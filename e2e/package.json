@@ -25,7 +25,8 @@
     "body-editor": "bun body-editor.ts",
     "palette-design": "bun palette-design.ts",
     "conventions": "bun conventions.ts",
-    "pages-list": "bun pages-list.ts"
+    "pages-list": "bun pages-list.ts",
+    "shots:landing": "bun shots/landing.ts"
   },
   "devDependencies": {
     "playwright": "1.61.1"

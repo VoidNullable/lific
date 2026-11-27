@@ -28,27 +28,27 @@ export function ForTeams() {
 
       <Reveal delay={100} className="mt-9 min-w-0">
         {/* One morning on APP: the issue page that records who closed
-            APP-42 and how, beside the plan that closing it advanced. Cut
-            from the TeamsStill composition in promo/. Both images are 640px
-            tall, so the column ratio keeps the windows level. */}
-        <div className="grid min-w-0 gap-4 md:grid-cols-[845fr_713fr]">
+            APP-42 and how, beside the plan that closing it advanced. Both
+            are the running app, taken by e2e/shots/landing.ts at one
+            height, so the column ratio keeps the windows level. */}
+        <div className="grid min-w-0 gap-4 md:grid-cols-[1404fr_1244fr]">
           <Window title="APP-42 · Conflict resolution" className="min-w-0">
             <img
               src="/teams-activity.webp"
-              width={845}
-              height={640}
+              width={1404}
+              height={936}
               loading="lazy"
-              alt="APP-42 activity, newest first: opencode-blake (agent) commented 'cargo test: 412 passed, 0 failed.', auto-completed a step (issue closed), and changed status from Active to Done, all via mcp; cursor-ada (agent) changed the description via mcp; ada changed priority from Medium to High via web. Below, comment #118 from opencode-blake, marked Verification: cargo test: 412 passed, 0 failed."
+              alt="APP-42 activity, newest first: OpenCode (agent) changed status from Active to Done and auto-completed a step (issue closed), both via mcp; Cursor (agent) changed the description via mcp; Ada changed priority from Medium to High via web; OpenCode changed status from Todo to Active via mcp; Blake added the plan step via web. Below, a comment from OpenCode marked Verification: cargo test: 412 passed, 0 failed."
               className="block h-auto w-full"
             />
           </Window>
           <Window title="APP-PLAN-2 · Ship offline sync" className="min-w-0">
             <img
               src="/teams-plan.webp"
-              width={713}
-              height={640}
+              width={1244}
+              height={936}
               loading="lazy"
-              alt="Plan APP-PLAN-2, Ship offline sync, 5 of 7 steps done: schema migration (APP-39), write-ahead op queue (APP-40) and conflict resolution (APP-42) with both its sub-steps are checked off; retry with exponential backoff (APP-43) and feature flag and rollout notes are still open"
+              alt="Plan APP-PLAN-2, Ship offline sync, 5 of 7 steps done: schema migration (via APP-39), write-ahead op queue (via APP-40) and conflict resolution (via APP-42) with both its sub-steps are checked off; retry with exponential backoff, linked to APP-43 which is active, and feature flag and rollout notes are still open"
               className="block h-auto w-full"
             />
           </Window>

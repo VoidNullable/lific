@@ -10,8 +10,8 @@ export function ForHumans() {
         <Body className="mt-8">See what needs you. Ignore the rest.</Body>
       </Reveal>
       <Reveal delay={100} className="mt-9 min-w-0">
-        {/* Home in the browser and the same morning on a phone, cut from
-            the HumansStill composition in promo/. From md up the phone
+        {/* Home in the browser and the same morning on a phone, both taken
+            from the running app by e2e/shots/landing.ts. From md up the phone
             hangs off the window's lower right corner; below md it stacks
             under the window, before the caption. */}
         <div className="grid min-w-0 md:grid-cols-[minmax(0,1fr)_auto] md:items-start xl:-mr-16">
@@ -19,10 +19,10 @@ export function ForHumans() {
             <Window title="localhost:3456" className="min-w-0">
               <img
                 src="/humans-home.webp"
-                width={1760}
-                height={1440}
+                width={2100}
+                height={1906}
                 loading="lazy"
-                alt="Lific Home on Thursday morning, greeting Blake. Needs you lists APP-51 Pick the launch date as assigned to him, APP-52 Sign the vendor contract as for any person, and APP-44 Approve retry limits as waiting on him. Below it, five active issues in App."
+                alt="Lific Home in the morning, greeting Blake. Only you lists APP-51 Pick the launch date as assigned to him, APP-52 Sign the vendor contract as marked for a person, and APP-44 Approve retry limits as waiting on him. Beside it, the agent queue ranks five issues agents can take, and Claimed now shows OpenCode holding APP-43 for another hour. Above, charts of open work by age and over the last 90 days."
                 className="block h-auto w-full"
               />
             </Window>
@@ -32,10 +32,10 @@ export function ForHumans() {
           </div>
           <img
             src="/humans-phone.webp"
-            width={660}
-            height={1386}
+            width={696}
+            height={1388}
             loading="lazy"
-            alt="APP-51 Pick the launch date on a phone. The agent's checklist offers Oct 20 (after the beta), Oct 27 (gives docs a week) and Nov 3, with Oct 27 ticked. Activity shows Blake changed the description just now, after opencode-blake created the issue and assigned it to him."
+            alt="APP-51 Pick the launch date on a phone. The agent's checklist offers Dec 8 (after the beta), Dec 15 (gives docs a week) and Jan 5, with Dec 15 ticked. Activity shows Blake changed the description just now via web, after the OpenCode agent created the issue and assigned it to him via mcp."
             className="relative z-10 order-2 mx-auto mt-6 block h-auto w-[220px] max-w-none drop-shadow-[0_24px_40px_rgb(0_0_0/0.55)] md:-ml-4 md:mt-[calc((100vw-3rem)*0.22)] md:w-[250px] lg:-ml-6 lg:mt-[213px] lg:w-[300px] xl:mt-[229px]"
           />
         </div>

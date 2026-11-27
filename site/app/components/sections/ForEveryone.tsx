@@ -14,7 +14,10 @@ export function ForEveryone() {
       <Reveal delay={100} className="mt-9 min-w-0">
         {/* One frozen moment, three windows: the agent's session, the
             board in the browser, and the project activity that records
-            both. Cut from the EveryoneSplit composition in promo/. */}
+            both. The session is cut from the EveryoneSplit composition in
+            promo/; the board and the activity are the running app, taken by
+            e2e/shots/landing.ts with the board cropped to the session's
+            shape. */}
         <div className="grid min-w-0 gap-4 md:grid-cols-[703fr_1029fr]">
           <Window title="opencode · ~/dev/app" className="min-w-0">
             <img
@@ -26,26 +29,32 @@ export function ForEveryone() {
               className="block h-auto w-full max-md:h-[150px] max-md:object-cover max-md:object-left-top"
             />
           </Window>
+          {/* The board and the activity scroll sideways on phones so the
+              text stays legible. */}
           <Window title="localhost:3456/#/APP/board" className="min-w-0">
-            <img
-              src="/everyone-board.webp"
-              width={1029}
-              height={502}
-              loading="lazy"
-              alt="The Lific board: APP-43 now in Active, labelled opencode-blake, and APP-51 just dropped in Done by blake's cursor"
-              className="block h-auto w-full"
-            />
+            <div className="overflow-x-auto">
+              <img
+                src="/everyone-board.webp"
+                width={1800}
+                height={878}
+                loading="lazy"
+                alt="The Lific board, Todo, Active and Done: APP-43 Retry with exponential backoff went Active 3 minutes ago, and APP-51 Pick the launch date sits at the top of Done, closed by Blake just now. In Todo, APP-44 Approve retry limits waits on @blake."
+                className="block h-auto w-full max-md:min-w-[640px]"
+              />
+            </div>
           </Window>
         </div>
         <Window title="APP · activity" className="mt-4 min-w-0">
-          <img
-            src="/everyone-activity.webp"
-            width={1760}
-            height={153}
-            loading="lazy"
-            alt="Activity: opencode-blake changed status of APP-43 from Todo to Active via mcp; blake changed status of APP-51 from Todo to Done via web"
-            className="block h-auto w-full"
-          />
+          <div className="overflow-x-auto">
+            <img
+              src="/everyone-activity.webp"
+              width={2476}
+              height={308}
+              loading="lazy"
+              alt="Today's activity, newest first: Blake changed status on APP-51 from Todo to Done and changed its description, both just now; OpenCode, an agent, changed status on APP-43 from Todo to Active 3 minutes ago. Beside it, the busiest actors: OpenCode, an agent, via mcp, and Blake, via web."
+              className="block h-auto w-full max-md:min-w-[900px]"
+            />
+          </div>
         </Window>
         <p className="mt-3 text-caption text-text-faint">
           Two people&apos;s worth of work. One of them is an agent.
