@@ -264,9 +264,9 @@ const shotDir = process.env.E2E_SCREENSHOT_DIR ?? tmpdir();
 const allGates: Gate[] = [];
 type Session = { page: Page; api: API; aside: Locator; context: BrowserContext };
 
-async function session(options: { route?: string; mobile?: boolean; collapsed?: number[]; api?: API; observeReveal?: boolean } = {}): Promise<Session> {
+async function session(options: { route?: string; mobile?: boolean; collapsed?: number[]; api?: API; observeReveal?: boolean; height?: number } = {}): Promise<Session> {
   const api = options.api ?? new API();
-  const context = await browser.newContext({ viewport: options.mobile ? { width: 390, height: 844 } : { width: 1280, height: 1000 }, reducedMotion: "reduce", colorScheme: "light" });
+  const context = await browser.newContext({ viewport: options.mobile ? { width: 390, height: 844 } : { width: 1280, height: options.height ?? 1000 }, reducedMotion: "reduce", colorScheme: "light" });
   await api.attach(context);
   if (options.observeReveal) await context.addInitScript(() => {
     (window as any).sidebarScrollCalls = [];
@@ -638,6 +638,43 @@ try {
     assert.deepEqual(await page.evaluate(() => (window as any).sidebarScrollCalls), [
       { id: "45", options: { block: "nearest" } }, { id: "44", options: { block: "nearest" } },
     ]);
+  });
+
+  await test("a short window scrolls the workspace views away with the projects", async () => {
+    for (const height of [1000, 640]) {
+      const api = new API();
+      const template = api.projects[0];
+      api.arrange([]);
+      api.projects = Array.from({ length: 30 }, (_, i) => ({
+        ...template, id: i + 1, identifier: `P${i + 1}`, name: `Project ${i + 1}`, sort_order: i,
+      }));
+      const s = await session({ api, height });
+      const { page, aside } = s;
+      await settle(s);
+      const nav = aside.locator("nav.sidebar-nav");
+      const tree = aside.locator(".sidebar-scroll");
+      const home = aside.locator('[data-workspace="home"]');
+      const homeY = (await home.boundingBox())!.y;
+      const navBox = (await nav.boundingBox())!;
+      await page.mouse.move(navBox.x + navBox.width / 2, navBox.y + navBox.height - 20);
+      await page.mouse.wheel(0, 400);
+      if (height === 1000) {
+        assert.equal(await nav.getAttribute("data-scroll-all"), null, "Tall window keeps the workspace views pinned");
+        await page.waitForFunction(() => document.querySelector("aside .sidebar-scroll")!.scrollTop > 0);
+        assert.equal(await nav.evaluate(el => el.scrollTop), 0);
+        assert.equal((await home.boundingBox())!.y, homeY, "Home stays put while the tree scrolls");
+      } else {
+        await attr(nav, "data-scroll-all", "true");
+        await page.waitForFunction(() => document.querySelector("aside nav.sidebar-nav")!.scrollTop > 0);
+        assert.equal(await tree.evaluate(el => el.scrollTop), 0, "Only the whole navigation scrolls");
+        assert.ok((await home.boundingBox())!.y < homeY, "Home scrolls away with the projects");
+        assert.ok(await nav.evaluate(el => el.scrollHeight > el.clientHeight));
+        // The window grows back: the views pin again.
+        await page.setViewportSize({ width: 1280, height: 1000 });
+        await attr(nav, "data-scroll-all", null);
+      }
+      await healthy(page, api);
+    }
   });
 
   await test("stable destinations and cached recents across slow failed refreshes", async () => {

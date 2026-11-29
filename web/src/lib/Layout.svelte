@@ -69,6 +69,7 @@
     saveSidebarCollapsed,
     SIDEBAR_DEFAULT_WIDTH,
   } from "./sidebarWidth";
+  import { observeNavFit } from "./sidebarNav";
 
   // LIF-583: a signed-out reader gets this same shell around a published
   // project, minus everything that belongs to an account: the workspace
@@ -768,6 +769,8 @@
   let springTimer: ReturnType<typeof setTimeout> | null = null;
   let springTarget: number | null = null;
   let scrollEl = $state<HTMLElement | null>(null);
+  let navEl = $state<HTMLElement | null>(null);
+  let navScrollsAll = $state(false);
   let scrollFrame = 0;
   const SPRING_MS = 600;
   const DRAG_SLOP = 5;
@@ -828,16 +831,17 @@
   // moved under a still pointer.
   function autoScroll() {
     if (!dragActive || !drag || !scrollEl) return;
-    const rect = scrollEl.getBoundingClientRect();
+    const scroller = navScrollsAll && navEl ? navEl : scrollEl;
+    const rect = scroller.getBoundingClientRect();
     const edge = 32;
     const inside = drag.x >= rect.left && drag.x <= rect.right;
     const step = !inside ? 0
       : drag.y < rect.top + edge ? -Math.ceil((rect.top + edge - drag.y) / 4)
       : drag.y > rect.bottom - edge ? Math.ceil((drag.y - rect.bottom + edge) / 4) : 0;
     if (step) {
-      const before = scrollEl.scrollTop;
-      scrollEl.scrollTop += step;
-      if (scrollEl.scrollTop !== before) updateDropTarget();
+      const before = scroller.scrollTop;
+      scroller.scrollTop += step;
+      if (scroller.scrollTop !== before) updateDropTarget();
     }
     scrollFrame = requestAnimationFrame(autoScroll);
   }
@@ -1269,9 +1273,12 @@
       </div>
       {/if}
 
-      <!-- Navigation. The workspace views stay put; only the project tree
-           below the rule scrolls. -->
-      <nav class="flex-1 min-h-0 flex flex-col">
+      <!-- Navigation. The workspace views stay put and only the project tree
+           below the rule scrolls, unless the window is too short to leave
+           the tree most of the height; then it all scrolls together. -->
+      <nav class="sidebar-nav flex-1 min-h-0 flex flex-col" bind:this={navEl}
+        data-scroll-all={navScrollsAll || undefined}
+        use:observeNavFit={{ tree: ".sidebar-scroll", key: signedOut, update: (asOne) => navScrollsAll = asOne }}>
         <!-- LIF-538: cross-project views for the signed-in person. Home keeps
              its LIF-237 role as the landing dashboard. -->
         {#snippet workspaceItem(href: string, label: string, Icon: typeof Home, count: number | null, tone: "accent" | "plain", key: string)}
@@ -1987,6 +1994,8 @@
   aside a:hover { text-decoration: none; }
   [data-sidebar-project] { color: inherit; }
   .project-subnav[hidden] { display: none; }
+  .sidebar-nav[data-scroll-all] { overflow-y: auto; }
+  .sidebar-nav[data-scroll-all] > .sidebar-scroll { flex: none; min-height: auto; overflow: visible; }
   .focus-title { display: none; }
   .recent-link:focus-visible .focus-title {
     display: block;
