@@ -16,43 +16,29 @@ A community contributor added it at 2.11.1 in
 
 ## How new versions get there
 
-The `winget` job in `.github/workflows/release.yml` runs after the release job
-on every tag. It runs [Komac](https://github.com/russellbanks/Komac) (pinned and
-checksum-verified), which:
+Nothing in this repository submits them. [Dumplings](https://github.com/SpecterShell/Dumplings),
+a community bot, watches the GitHub releases (its task is
+`Tasks/VoidNullable.lific` in that repository) and opens the winget-pkgs pull
+request for each new version. For 3.0.0 it opened
+[#491096](https://github.com/microsoft/winget-pkgs/pull/491096) within hours of
+the release, and Microsoft merged it the same day.
 
-1. reads the latest `VoidNullable.lific` manifest from winget-pkgs,
-2. downloads the new Windows binary and hashes it,
-3. writes a new version that keeps every other field (installer type,
-   dependency, descriptions, tags) and refreshes the release date and notes,
-4. pushes it to a fork of winget-pkgs owned by the token's account (creating
-   the fork if needed) and opens a pull request.
-
-Microsoft's validation pipeline and moderators then merge it, usually within a
-day or two. Nothing is live for users until that PR merges.
-
-The job is non-fatal (`continue-on-error: true`). Without the `WINGET_TOKEN`
-secret it skips with a notice.
-
-## One-time setup
-
-1. Create a **classic** personal access token at
-   <https://github.com/settings/tokens> with only the `public_repo` scope, on the
-   account that should own the winget-pkgs fork. Fine-grained tokens cannot open
-   pull requests against repositories you don't own, so classic is required.
-   Give it no expiry, or put the expiry on a calendar.
-2. In `VoidNullable/lific` → Settings → Secrets and variables → Actions → New
-   repository secret: name `WINGET_TOKEN`, value the token.
+Until 3.0.0 the release workflow had its own `winget` job running Komac. Its
+pull request ([#491090](https://github.com/microsoft/winget-pkgs/pull/491090))
+was closed as a duplicate of the bot's, so the job was removed. Do not add it
+back: a second submitter only produces duplicates for the moderators to close.
 
 ## Release checklist
 
-After a release, open the PR link the `winget` job printed and keep an eye on
-it. If a moderator asks for changes, answer on the PR.
+A day or two after a release, check that the version reached winget:
 
-## Re-running a failed update
+```bash
+gh pr list --repo microsoft/winget-pkgs --search "VoidNullable.lific" --state all
+```
 
-Re-run the `winget` job from the release's workflow run in the Actions tab.
-Komac refuses to open a duplicate when a PR for the same version is already
-open. To do it by hand:
+If no pull request for the new version appears, the bot may have broken on a
+change to the release assets (for example a renamed Windows binary). Submit it
+by hand with [Komac](https://github.com/russellbanks/Komac):
 
 ```bash
 GITHUB_TOKEN=... komac update VoidNullable.lific --version X.Y.Z \
@@ -60,9 +46,12 @@ GITHUB_TOKEN=... komac update VoidNullable.lific --version X.Y.Z \
   --submit
 ```
 
+`GITHUB_TOKEN` is a classic personal access token with only the `public_repo`
+scope; Komac pushes to that account's fork of winget-pkgs and opens the pull
+request from it.
+
 ## Stale description
 
 The manifest's description is copied forward from version to version, including
-its claims (the MCP tool count and token figure). When those change, edit them
-in the generated PR, or run Komac by hand without `--submit`, using `--output`,
-and adjust the files before submitting.
+its claims (the MCP tool count and token figure). When those change, comment on
+the bot's pull request or open a separate manifest update.
