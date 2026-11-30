@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.0.1 (2026-11-30)
+
+A web UI fix for the sidebar on short windows.
+
+### Web UI
+
+- On a short window the whole sidebar navigation now scrolls as one, so Home, Inbox, Assigned to me and Agent activity scroll away with the project list instead of leaving it a sliver of the height. Tall windows keep those views pinned above the projects as in 3.0.0.
+
 ## v3.0.0 (2026-11-27)
 
 ![Lific 3.0](https://raw.githubusercontent.com/VoidNullable/lific/v3.0.0/docs/assets/lific-3.0.png)
