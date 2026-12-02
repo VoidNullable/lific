@@ -531,7 +531,7 @@
     </button>
   </ErrorState>
 {:else}
-  <div class="h-full overflow-y-auto" bind:this={scroller}>
+  <div class="relative h-full overflow-y-auto" bind:this={scroller}>
     <div class="max-w-[1100px] mx-auto px-4 md:px-10 pt-8 pb-24 lg:flex lg:gap-12">
       <!-- Section index: a sticky column on wide screens, a scrolling row
            of chips above the content on narrow ones. -->
