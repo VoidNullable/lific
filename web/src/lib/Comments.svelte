@@ -781,6 +781,7 @@
   }
   .cmt__filter {
     display: inline-flex;
+    white-space: nowrap;
     align-items: center;
     gap: 0.375rem;
     color: var(--text-muted);
@@ -1055,9 +1056,10 @@
 
   .cmt__toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
+    gap: 0.5rem 0.75rem;
     padding: 0.5rem 0.625rem 0.5rem 1rem;
     border-top: 1px solid var(--border);
   }
@@ -1069,6 +1071,7 @@
     display: flex;
     align-items: center;
     gap: 0.625rem;
+    margin-left: auto;
   }
   .cmt__kbd {
     display: inline-flex;
@@ -1089,6 +1092,14 @@
     font-family: var(--font-mono);
     font-size: 0.625rem;
     line-height: 1;
+  }
+
+  /* Dragging, pasting and the keyboard shortcut are not for a phone. */
+  @media (max-width: 767px), (pointer: coarse) {
+    .cmt__hint,
+    .cmt__kbd {
+      display: none;
+    }
   }
 
   .cmt__send {

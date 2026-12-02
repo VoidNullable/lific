@@ -306,9 +306,9 @@
           }}
         ></textarea>
         <div class="flex items-center justify-between">
-          <span class="text-micro text-[var(--text-faint)]">Ctrl Enter to send</span>
+          <span class="max-md:hidden pointer-coarse:hidden text-micro text-[var(--text-faint)]">Ctrl Enter to send</span>
           <button
-            class="pane-btn pane-btn-primary"
+            class="pane-btn pane-btn-primary ml-auto"
             disabled={!reply.trim() || sending}
           >
             {sending ? "Sending…" : "Comment"}
