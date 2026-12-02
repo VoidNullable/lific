@@ -154,7 +154,7 @@
          px-3 py-2.5 text-left transition-opacity duration-100
          {positioned ? 'opacity-100' : 'opacity-0'}"
   style="left: {coords.x}px; top: {coords.y}px;"
-  onmouseenter={onEnter}
+  onpointerenter={(e) => { if (e.pointerType !== "touch") onEnter(); }}
   onmouseleave={onLeave}
 >
   {#if cached === null}

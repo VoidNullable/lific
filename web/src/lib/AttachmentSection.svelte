@@ -585,6 +585,11 @@
       color: var(--error);
     }
   }
+  @media (hover: none) {
+    .att__delete {
+      opacity: 1;
+    }
+  }
   .att__delete:disabled {
     opacity: 0.5;
   }

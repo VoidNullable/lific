@@ -130,7 +130,7 @@
           tabindex={!item.disabled && i === highlighted ? 0 : -1}
           class={itemClass(i, item.disabled)}
           onfocus={() => highlighted = i}
-          onpointerenter={() => focusItem(i)}
+          onpointerenter={(e) => { if (e.pointerType !== "touch") focusItem(i); }}
           onclick={(e) => activate(e, item)}
         >{@render content()}</a>
       {:else}
@@ -142,7 +142,7 @@
           tabindex={!item.disabled && i === highlighted ? 0 : -1}
           class={itemClass(i, item.disabled)}
           onfocus={() => highlighted = i}
-          onpointerenter={() => focusItem(i)}
+          onpointerenter={(e) => { if (e.pointerType !== "touch") focusItem(i); }}
           onclick={(e) => activate(e, item)}
         >{@render content()}</button>
       {/if}

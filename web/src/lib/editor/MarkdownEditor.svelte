@@ -227,7 +227,8 @@
   let hoverShow: ReturnType<typeof setTimeout> | null = null;
   let hoverHide: ReturnType<typeof setTimeout> | null = null;
 
-  function onHostOver(e: MouseEvent) {
+  function onHostOver(e: PointerEvent) {
+    if (e.pointerType === "touch") return;
     const ref = (e.target as Element | null)?.closest<HTMLElement>(".cm-md-ref[data-kind='issue']");
     if (!ref) return;
     if (hoverHide) clearTimeout(hoverHide);
@@ -352,7 +353,7 @@
   <div
     class="md-editor"
     class:md-editor--loading={!handle}
-    onmouseover={onHostOver}
+    onpointerover={onHostOver}
     onmouseout={onHostOut}
   >
     <div bind:this={host}></div>

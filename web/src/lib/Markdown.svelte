@@ -374,7 +374,7 @@
     for (const link of Array.from(links)) {
       link.dataset.hoverDecorated = "true";
       const ident = link.dataset.issueIdent as string;
-      link.addEventListener("mouseenter", () => scheduleHoverShow(link, ident));
+      link.addEventListener("pointerenter", (e) => { if (e.pointerType !== "touch") scheduleHoverShow(link, ident); });
       link.addEventListener("mouseleave", scheduleHoverHide);
       link.addEventListener("focus", () => scheduleHoverShow(link, ident));
       link.addEventListener("blur", scheduleHoverHide);
