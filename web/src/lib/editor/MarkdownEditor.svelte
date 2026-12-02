@@ -533,9 +533,11 @@
     font-weight: 500;
     cursor: pointer;
   }
-  .md-link-pop__open:hover {
-    background: var(--accent-subtle);
-    color: var(--accent);
+  @media (hover: hover) {
+    .md-link-pop__open:hover {
+      background: var(--accent-subtle);
+      color: var(--accent);
+    }
   }
   @media (prefers-reduced-motion: reduce) {
     .md-editor__footer {

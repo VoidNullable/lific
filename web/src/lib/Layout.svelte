@@ -1991,7 +1991,9 @@
 {/if}
 
 <style>
-  aside a:hover { text-decoration: none; }
+  @media (hover: hover) {
+    aside a:hover { text-decoration: none; }
+  }
   [data-sidebar-project] { color: inherit; }
   .project-subnav[hidden] { display: none; }
   .sidebar-nav[data-scroll-all] { overflow-y: auto; }
@@ -2028,7 +2030,9 @@
   /* The dragged item stays in place, faded, so its origin is never lost. */
   [data-drop-entry][data-dragging] > .sidebar-row,
   .sidebar-group-heading[data-dragging] { opacity: 0.4; }
-  [data-tree-root][data-dragging] .sidebar-row:hover { background: transparent; }
+  @media (hover: hover) {
+    [data-tree-root][data-dragging] .sidebar-row:hover { background: transparent; }
+  }
   .sidebar-drop-indicator {
     position: absolute;
     z-index: 5;

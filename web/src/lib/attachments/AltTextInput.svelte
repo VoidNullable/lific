@@ -152,9 +152,11 @@
       background 0.15s var(--ease-out-expo),
       color 0.15s var(--ease-out-expo);
   }
-  .alt__size:hover {
-    background: var(--surface);
-    color: var(--text);
+  @media (hover: hover) {
+    .alt__size:hover {
+      background: var(--surface);
+      color: var(--text);
+    }
   }
   .alt__size[aria-pressed="true"] {
     background: var(--accent);
@@ -164,9 +166,11 @@
     outline: 2px solid var(--accent);
     outline-offset: 1px;
   }
-  .alt__act:hover {
-    background: var(--surface);
-    color: var(--text);
+  @media (hover: hover) {
+    .alt__act:hover {
+      background: var(--surface);
+      color: var(--text);
+    }
   }
   .alt__act:focus-visible {
     outline: 2px solid var(--accent);

@@ -828,10 +828,15 @@
       border-color 0.15s var(--ease-out-expo),
       color 0.15s var(--ease-out-expo);
   }
-  .cmt__older-button:hover:not(:disabled),
   .cmt__older-button:focus-visible:not(:disabled) {
     border-color: var(--accent);
     color: var(--text);
+  }
+  @media (hover: hover) {
+    .cmt__older-button:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--text);
+    }
   }
   .cmt__older-button:disabled {
     opacity: 0.6;
@@ -900,9 +905,11 @@
     color: var(--text-faint);
     text-decoration: none;
   }
-  .cmt__anchor:hover {
-    color: var(--text-muted);
-    text-decoration: underline;
+  @media (hover: hover) {
+    .cmt__anchor:hover {
+      color: var(--text-muted);
+      text-decoration: underline;
+    }
   }
   .cmt__author {
     font-size: 0.875rem;
@@ -936,7 +943,10 @@
     border: 0; border-radius: 0.375rem; background: transparent;
     color: var(--text-muted);
   }
-  .cmt__menu-button:hover, .cmt__menu-button:focus-visible { background: var(--bg-subtle); color: var(--text); outline: none; }
+  .cmt__menu-button:focus-visible { background: var(--bg-subtle); color: var(--text); outline: none; }
+  @media (hover: hover) {
+    .cmt__menu-button:hover { background: var(--bg-subtle); color: var(--text); outline: none; }
+  }
   .cmt__menu {
     position: absolute; z-index: 30; right: 0; top: calc(100% + 0.25rem);
     min-width: 8rem; padding: 0.25rem; border: 1px solid var(--border);
@@ -947,7 +957,9 @@
     padding: 0.375rem 0.5rem; font-size: 0.75rem;
   }
   .cmt__menu > button { display: block; width: 100%; text-align: left; }
-  .cmt__menu > button:hover:not(:disabled) { background: var(--bg-subtle); }
+  @media (hover: hover) {
+    .cmt__menu > button:hover:not(:disabled) { background: var(--bg-subtle); }
+  }
   .cmt__menu p { margin: 0; padding: 0.375rem 0.5rem; font-size: 0.75rem; color: var(--text-muted); }
   .cmt__menu-confirm { display: flex; justify-content: flex-end; gap: 0.25rem; }
   .cmt__menu-confirm .cmt__delete { color: var(--error); }
@@ -1105,8 +1117,10 @@
       background 0.15s var(--ease-out-expo),
       opacity 0.15s var(--ease-out-expo);
   }
-  .cmt__send:hover:not(:disabled) {
-    background: var(--accent-hover);
+  @media (hover: hover) {
+    .cmt__send:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
   }
   .cmt__send:disabled {
     opacity: 0.4;
@@ -1116,7 +1130,9 @@
     border: 0; border-radius: 0.5rem; padding: 0.4375rem 0.625rem;
     background: transparent; color: var(--text-muted); font-size: 0.8125rem; font-weight: 500;
   }
-  .cmt__cancel:hover:not(:disabled) { color: var(--text); background: var(--bg-subtle); }
+  @media (hover: hover) {
+    .cmt__cancel:hover:not(:disabled) { color: var(--text); background: var(--bg-subtle); }
+  }
 
   /* ── @mention popover (LIF-263) ─────────────────────── */
   /* Command-Palette vocabulary: a floating surface card with a soft

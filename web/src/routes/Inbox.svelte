@@ -866,8 +866,10 @@
     color: var(--text);
     font-weight: 600;
   }
-  .stat:hover {
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .stat:hover {
+      background: var(--bg-subtle);
+    }
   }
   .stat-on {
     border-color: var(--accent);
@@ -888,8 +890,10 @@
     font-weight: 500;
     transition: background-color 120ms;
   }
-  .tool-btn:hover:not(:disabled) {
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .tool-btn:hover:not(:disabled) {
+      background: var(--bg-subtle);
+    }
   }
   .tool-btn:disabled {
     opacity: 0.45;
@@ -909,8 +913,10 @@
     color: var(--text-muted);
     transition: color 120ms;
   }
-  .tab:hover {
-    color: var(--text);
+  @media (hover: hover) {
+    .tab:hover {
+      color: var(--text);
+    }
   }
   .tab-on {
     color: var(--text);
@@ -950,8 +956,10 @@
     font-size: var(--text-caption);
     font-weight: 500;
   }
-  .bulk-btn:hover {
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .bulk-btn:hover {
+      background: var(--bg-subtle);
+    }
   }
   .bulk-in {
     animation: popover-in 160ms var(--ease-out-expo);

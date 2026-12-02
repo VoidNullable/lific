@@ -503,13 +503,17 @@
     opacity: 0;
     transition: opacity 0.15s var(--ease-out-expo);
   }
-  .att__item:hover .att__info,
   .att__info:focus-visible,
   .att__info[aria-expanded="true"] {
     opacity: 1;
   }
-  .att__info:hover {
-    color: var(--accent);
+  @media (hover: hover) {
+    .att__item:hover .att__info {
+      opacity: 1;
+    }
+    .att__info:hover {
+      color: var(--accent);
+    }
   }
   @media (hover: none) {
     .att__info {
@@ -533,12 +537,16 @@
     opacity: 0;
     transition: opacity 0.15s var(--ease-out-expo);
   }
-  .att__item:hover .att__insert,
   .att__insert:focus-visible {
     opacity: 1;
   }
-  .att__insert:hover {
-    color: var(--accent);
+  @media (hover: hover) {
+    .att__item:hover .att__insert {
+      opacity: 1;
+    }
+    .att__insert:hover {
+      color: var(--accent);
+    }
   }
   /* Without hover there is nothing to reveal it, so it simply shows. */
   @media (hover: none) {
@@ -566,12 +574,16 @@
   }
   /* Keyboard users get it on focus; pointer users on hover. It never hides
      the affordance from anyone who can reach it. */
-  .att__item:hover .att__delete,
   .att__delete:focus-visible {
     opacity: 1;
   }
-  .att__delete:hover {
-    color: var(--error);
+  @media (hover: hover) {
+    .att__item:hover .att__delete {
+      opacity: 1;
+    }
+    .att__delete:hover {
+      color: var(--error);
+    }
   }
   .att__delete:disabled {
     opacity: 0.5;
@@ -607,8 +619,10 @@
     border-radius: 0.375rem;
     color: var(--text-muted);
   }
-  .att__confirm-cancel:hover {
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .att__confirm-cancel:hover {
+      background: var(--bg-subtle);
+    }
   }
 
   /* Non-image attachments render as full-width viewer cards, so they stack
@@ -666,8 +680,10 @@
     border-radius: 0.25rem;
     color: var(--text-muted);
   }
-  .att__detail-close:hover {
-    color: var(--text);
+  @media (hover: hover) {
+    .att__detail-close:hover {
+      color: var(--text);
+    }
   }
   .att__detail-row {
     display: flex;
@@ -757,8 +773,10 @@
     cursor: zoom-in;
     transition: border-color 0.15s var(--ease-out-expo);
   }
-  .att__thumb:hover {
-    border-color: var(--accent);
+  @media (hover: hover) {
+    .att__thumb:hover {
+      border-color: var(--accent);
+    }
   }
   .att__thumb img {
     width: 100%;

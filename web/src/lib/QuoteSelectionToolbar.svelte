@@ -201,8 +201,10 @@
     white-space: nowrap;
     transition: background 0.12s ease;
   }
-  .qsel__btn:hover {
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .qsel__btn:hover {
+      background: var(--bg-subtle);
+    }
   }
 
   .qsel__sep {

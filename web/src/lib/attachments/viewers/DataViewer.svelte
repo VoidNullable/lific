@@ -229,8 +229,10 @@
     font-weight: 600;
     cursor: pointer;
   }
-  .dt__th:hover {
-    color: var(--text);
+  @media (hover: hover) {
+    .dt__th:hover {
+      color: var(--text);
+    }
   }
   .dt__table td {
     padding: 0.25rem 0.625rem;
@@ -242,8 +244,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .dt__table tbody tr:hover td {
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .dt__table tbody tr:hover td {
+      background: var(--bg-subtle);
+    }
   }
   .dt__foot {
     margin: 0;

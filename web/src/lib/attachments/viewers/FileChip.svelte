@@ -59,9 +59,11 @@
       border-color 0.15s var(--ease-out-expo),
       background 0.15s var(--ease-out-expo);
   }
-  .fc:hover {
-    border-color: var(--accent);
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .fc:hover {
+      border-color: var(--accent);
+      background: var(--bg-subtle);
+    }
   }
   .fc__icon,
   .fc__dl {
@@ -69,8 +71,10 @@
     color: var(--text-muted);
     flex-shrink: 0;
   }
-  .fc:hover .fc__dl {
-    color: var(--accent);
+  @media (hover: hover) {
+    .fc:hover .fc__dl {
+      color: var(--accent);
+    }
   }
   .fc__body {
     display: flex;

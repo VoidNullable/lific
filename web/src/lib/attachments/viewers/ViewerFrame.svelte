@@ -133,10 +133,12 @@
       background 0.15s var(--ease-out-expo),
       border-color 0.15s var(--ease-out-expo);
   }
-  :global(.vf__head .vf__btn:hover) {
-    color: var(--text);
-    background: var(--surface);
-    border-color: var(--border);
+  @media (hover: hover) {
+    :global(.vf__head .vf__btn:hover) {
+      color: var(--text);
+      background: var(--surface);
+      border-color: var(--border);
+    }
   }
   :global(.vf__head .vf__btn[aria-pressed="true"]) {
     color: var(--accent);

@@ -333,16 +333,20 @@
     color: var(--text);
     cursor: pointer;
   }
-  .em-btn:hover {
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .em-btn:hover {
+      background: var(--bg-subtle);
+    }
   }
   .em-btn--primary {
     background: var(--accent);
     border-color: var(--accent);
     color: var(--accent-text);
   }
-  .em-btn--primary:hover {
-    background: var(--accent-hover);
+  @media (hover: hover) {
+    .em-btn--primary:hover {
+      background: var(--accent-hover);
+    }
   }
   .em-btn--ghost {
     border-color: transparent;

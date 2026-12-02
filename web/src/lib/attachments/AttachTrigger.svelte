@@ -184,9 +184,11 @@
       background 0.15s var(--ease-out-expo),
       color 0.15s var(--ease-out-expo);
   }
-  .at__button:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .at__button:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .at__button:disabled {
     opacity: 0.6;
@@ -200,10 +202,12 @@
     font-size: var(--text-body-sm);
     font-weight: 400;
   }
-  .at__button--plain:hover:not(:disabled) {
-    border-color: transparent;
-    background: var(--bg-subtle);
-    color: var(--accent);
+  @media (hover: hover) {
+    .at__button--plain:hover:not(:disabled) {
+      border-color: transparent;
+      background: var(--bg-subtle);
+      color: var(--accent);
+    }
   }
 
   .at__menu {
@@ -234,9 +238,11 @@
     text-align: left;
     cursor: pointer;
   }
-  .at__item:hover {
-    background: var(--bg-subtle);
-    color: var(--accent);
+  @media (hover: hover) {
+    .at__item:hover {
+      background: var(--bg-subtle);
+      color: var(--accent);
+    }
   }
 
   .at__input {

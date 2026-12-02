@@ -382,13 +382,17 @@ html[data-motion="reduced"] *::after {
   outline: 2px solid var(--sidebar-accent);
   outline-offset: -2px;
 }
-.sidebar-theme a:hover { text-decoration: none; }
+@media (hover: hover) {
+  .sidebar-theme a:hover { text-decoration: none; }
+}
 .sidebar-theme .sidebar-destination {
   color: var(--text-muted);
 }
-.sidebar-theme .sidebar-destination:hover {
-  color: var(--text);
-  background: var(--sidebar-hover);
+@media (hover: hover) {
+  .sidebar-theme .sidebar-destination:hover {
+    color: var(--text);
+    background: var(--sidebar-hover);
+  }
 }
 .sidebar-theme .sidebar-destination[aria-current="page"] {
   /* The accent-tinted fill sits slightly nearer the accent than -chrome does,
@@ -417,11 +421,20 @@ html[data-motion="reduced"] *::after {
     0 1px 2px rgb(0 0 0 / 0.08);
   color: var(--text-muted);
 }
-.sidebar-launcher:is(:hover, :focus-visible) {
+.sidebar-launcher:focus-visible {
   border-color: color-mix(in oklab, var(--sidebar-accent) 55%, var(--border));
   color: var(--text);
 }
-.sidebar-launcher:is(:hover, :focus-visible) > svg { color: var(--sidebar-accent); }
+@media (hover: hover) {
+  .sidebar-launcher:hover {
+    border-color: color-mix(in oklab, var(--sidebar-accent) 55%, var(--border));
+    color: var(--text);
+  }
+}
+.sidebar-launcher:focus-visible > svg { color: var(--sidebar-accent); }
+@media (hover: hover) {
+  .sidebar-launcher:hover > svg { color: var(--sidebar-accent); }
+}
 .sidebar-key {
   min-width: 1.25rem;
   height: 1.25rem;
@@ -462,8 +475,10 @@ html[data-motion="reduced"] *::after {
   border: 1px solid var(--sidebar-guide);
   background: color-mix(in oklab, var(--text) 2.5%, var(--chrome));
 }
-.sidebar-account-card .sidebar-account:not([aria-current="page"]):hover {
-  background: color-mix(in oklab, var(--text) 5%, var(--chrome));
+@media (hover: hover) {
+  .sidebar-account-card .sidebar-account:not([aria-current="page"]):hover {
+    background: color-mix(in oklab, var(--text) 5%, var(--chrome));
+  }
 }
 .desktop-sidebar { container: sidebar / inline-size; }
 @container sidebar (max-width: 13rem) {
@@ -474,7 +489,9 @@ html[data-motion="reduced"] *::after {
   }
   .sidebar-account { grid-row: span 2; align-self: stretch; padding-inline: 0.25rem; }
 }
-.desktop-sidebar .sidebar-brand:hover > .font-display { color: var(--sidebar-accent); }
+@media (hover: hover) {
+  .desktop-sidebar .sidebar-brand:hover > .font-display { color: var(--sidebar-accent); }
+}
 .desktop-sidebar .sidebar-launcher-wrap { padding-bottom: 0.75rem; }
 .desktop-sidebar .sidebar-workspace-item + .sidebar-workspace-item { margin-top: 1px; }
 .desktop-sidebar .sidebar-subnav-rule {
@@ -522,14 +539,18 @@ html[data-motion="reduced"] *::after {
   border: 1px dashed var(--sidebar-guide);
   color: var(--text-faint);
 }
-.desktop-sidebar .sidebar-new-project .sidebar-destination:hover .sidebar-new-project-icon {
-  border-color: var(--sidebar-accent);
-  color: var(--sidebar-accent);
+@media (hover: hover) {
+  .desktop-sidebar .sidebar-new-project .sidebar-destination:hover .sidebar-new-project-icon {
+    border-color: var(--sidebar-accent);
+    color: var(--sidebar-accent);
+  }
 }
 .desktop-sidebar .sidebar-group-heading { margin-top: var(--sidebar-section-gap); }
 .desktop-sidebar .sidebar-group-projects .sidebar-group-heading { margin-top: var(--sidebar-project-gap); }
 .desktop-sidebar .sidebar-group-heading:first-child { margin-top: 0; }
-.desktop-sidebar .sidebar-group-heading:hover { background: var(--sidebar-hover); }
+@media (hover: hover) {
+  .desktop-sidebar .sidebar-group-heading:hover { background: var(--sidebar-hover); }
+}
 .desktop-sidebar .sidebar-folder { padding-block: var(--sidebar-project-pad); color: var(--text); }
 .desktop-sidebar .sidebar-folder-icon { color: var(--sidebar-accent); }
 .desktop-sidebar .sidebar-group-heading[data-collapsed] .sidebar-folder-icon { color: var(--text-muted); }
@@ -554,7 +575,9 @@ html[data-motion="reduced"] *::after {
   padding-left: 0.1875rem;
 }
 .desktop-sidebar .sidebar-project { margin-top: var(--sidebar-project-gap); }
-.desktop-sidebar .sidebar-project:hover { background: var(--sidebar-hover); }
+@media (hover: hover) {
+  .desktop-sidebar .sidebar-project:hover { background: var(--sidebar-hover); }
+}
 .desktop-sidebar .sidebar-project-link { padding-block: var(--sidebar-project-pad); }
 .desktop-sidebar .sidebar-project-icon {
   width: 1.5rem;
@@ -588,7 +611,10 @@ html[data-motion="reduced"] *::after {
 .mobile-sidebar .mobile-project-row,
 .mobile-sidebar .mobile-destinations .sidebar-destination { min-height: 52px; }
 .mobile-sidebar .mobile-project-icon { width: 1.375rem; height: 1.375rem; }
-.mobile-sidebar .mobile-project-row:is(:hover, :active) { background: var(--sidebar-hover); }
+.mobile-sidebar .mobile-project-row:active { background: var(--sidebar-hover); }
+@media (hover: hover) {
+  .mobile-sidebar .mobile-project-row:hover { background: var(--sidebar-hover); }
+}
 .mobile-sidebar [data-current-project] .mobile-project-chevron { color: var(--sidebar-accent); }
 .mobile-sidebar .mobile-group-heading { margin-top: var(--sidebar-section-gap); }
 .mobile-sidebar .mobile-group-projects .mobile-group-heading { margin-top: 0; }
@@ -716,8 +742,10 @@ html[data-motion="reduced"] *::after {
     text-decoration: none;
     transition: color 0.15s;
   }
-  a:hover {
-    text-decoration: underline;
+  @media (hover: hover) {
+    a:hover {
+      text-decoration: underline;
+    }
   }
 
   /* Form reset for Tailwind */
@@ -805,14 +833,16 @@ html[data-motion="reduced"] *::after {
     border-color 0.18s var(--ease-out-expo),
     box-shadow 0.18s var(--ease-out-expo);
 }
-.toolbar-pill:hover:not(:disabled) {
-  color: var(--text);
-  background: var(--surface);
-  border-color: var(--text-faint);
-  /* Drop the inset and hint a tiny outset on hover. */
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 0.04),
-    0 1px 3px rgb(0 0 0 / 0.05);
+@media (hover: hover) {
+  .toolbar-pill:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--surface);
+    border-color: var(--text-faint);
+    /* Drop the inset and hint a tiny outset on hover. */
+    box-shadow:
+      0 1px 2px rgb(0 0 0 / 0.04),
+      0 1px 3px rgb(0 0 0 / 0.05);
+  }
 }
 .toolbar-pill:focus-visible {
   outline: none;
@@ -991,8 +1021,10 @@ html[data-motion="reduced"] *::after {
   text-underline-offset: 2px;
 }
 
-.prose a:hover {
-  text-decoration-thickness: 2px;
+@media (hover: hover) {
+  .prose a:hover {
+    text-decoration-thickness: 2px;
+  }
 }
 
 .prose code {
@@ -1160,15 +1192,16 @@ html[data-motion="reduced"] *::after {
   text-decoration-thickness: 1.5px;
 }
 
-.prose .identifier-link:not([data-issue-status]):hover {
-  background: var(--accent);
-  color: var(--accent-text);
-}
-
-.prose .identifier-link[data-issue-status]:hover {
-  color: var(--text);
-  background: color-mix(in srgb, var(--issue-status-color) 26%, var(--surface));
-  box-shadow: 0 0 0 1px var(--issue-status-color);
+@media (hover: hover) {
+  .prose .identifier-link:not([data-issue-status]):hover {
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+  .prose .identifier-link[data-issue-status]:hover {
+    color: var(--text);
+    background: color-mix(in srgb, var(--issue-status-color) 26%, var(--surface));
+    box-shadow: 0 0 0 1px var(--issue-status-color);
+  }
 }
 
 /* ── @mention chips (LIF-263) ──────────────────────────── */
@@ -1214,9 +1247,13 @@ html[data-motion="reduced"] *::after {
     color 0.15s var(--ease-out-expo),
     border-color 0.15s var(--ease-out-expo);
 }
-.code-block-wrapper:hover .code-copy-btn,
 .code-copy-btn:focus-visible {
   opacity: 1;
+}
+@media (hover: hover) {
+  .code-block-wrapper:hover .code-copy-btn {
+    opacity: 1;
+  }
 }
 /* LIF-275: tap-simulated hover is unreliable on touch — keep the button
    always visible on coarse pointers instead of hover-revealed. */
@@ -1225,9 +1262,11 @@ html[data-motion="reduced"] *::after {
     opacity: 1;
   }
 }
-.code-copy-btn:hover {
-  color: var(--text);
-  border-color: var(--text-faint);
+@media (hover: hover) {
+  .code-copy-btn:hover {
+    color: var(--text);
+    border-color: var(--text-faint);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .code-copy-btn {
@@ -1318,7 +1357,9 @@ html[data-motion="reduced"] *::after {
   font-size: 0.75rem;
   font-weight: 500;
 }
-.palette-scope:hover { color: var(--text); }
+@media (hover: hover) {
+  .palette-scope:hover { color: var(--text); }
+}
 .palette-scope:focus-visible { outline: 2px solid var(--palette-accent); outline-offset: 1px; }
 .palette-pill {
   display: inline-flex;

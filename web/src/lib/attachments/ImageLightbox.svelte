@@ -346,8 +346,10 @@
     cursor: pointer;
     transition: background 0.15s var(--ease-out-expo);
   }
-  .lightbox__btn:hover {
-    background: rgba(0, 0, 0, 0.7);
+  @media (hover: hover) {
+    .lightbox__btn:hover {
+      background: rgba(0, 0, 0, 0.7);
+    }
   }
   .lightbox__btn:focus-visible {
     outline: 2px solid #fff;

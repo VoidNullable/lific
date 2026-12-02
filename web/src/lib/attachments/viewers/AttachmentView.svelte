@@ -112,8 +112,10 @@
     cursor: zoom-in;
     transition: filter 0.15s var(--ease-out-expo);
   }
-  .av__image:hover {
-    filter: brightness(0.96);
+  @media (hover: hover) {
+    .av__image:hover {
+      filter: brightness(0.96);
+    }
   }
   @media (prefers-reduced-motion: reduce) {
     .av__image {

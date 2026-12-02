@@ -341,8 +341,10 @@
     font-weight: 500;
     transition: background-color 120ms, border-color 120ms;
   }
-  .pane-btn:hover:not(:disabled) {
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .pane-btn:hover:not(:disabled) {
+      background: var(--bg-subtle);
+    }
   }
   .pane-btn:disabled {
     opacity: 0.45;
@@ -352,8 +354,10 @@
     border-color: var(--accent);
     color: var(--accent-text);
   }
-  .pane-btn-primary:hover:not(:disabled) {
-    background: var(--accent-hover);
+  @media (hover: hover) {
+    .pane-btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
   }
   .pane-icon {
     display: grid;
@@ -363,9 +367,11 @@
     border-radius: 0.35rem;
     color: var(--text-faint);
   }
-  .pane-icon:hover {
-    background: var(--bg-subtle);
-    color: var(--text);
+  @media (hover: hover) {
+    .pane-icon:hover {
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
   }
   .pane-body :global(p) {
     margin: 0.25rem 0;
