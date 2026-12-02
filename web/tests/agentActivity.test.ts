@@ -7,7 +7,7 @@ import {
   countNoun,
   isAgentWindow,
   isQuiet,
-  labelIndices,
+  labelLayout,
   lastSeenAgo,
   shortAgo,
   possessive,
@@ -56,22 +56,28 @@ describe("y-axis ticks", () => {
 });
 
 describe("label thinning", () => {
-  test("small series label every bucket", () => {
-    expect(labelIndices(7, 7)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  test("labels keep their gap and the newest stays inside, at any width", () => {
+    for (const [n, labelWidth, most] of [[12, 38, 12], [24, 38, 8], [7, 28, 12]]) {
+      for (let width = 200; width <= 1600; width += 7) {
+        const slot = (width - 38) / n;
+        const labels = labelLayout(n, 34, slot, width, labelWidth, 8, most);
+        expect(labels.at(-1)!.index).toBe(n - 1);
+        expect(labels.at(-1)!.x + labelWidth / 2).toBeLessThanOrEqual(width);
+        expect(labels.length).toBeLessThanOrEqual(most);
+        for (let i = 1; i < labels.length; i++) {
+          expect(labels[i].x - labels[i - 1].x).toBeGreaterThanOrEqual(labelWidth + 8 - 1e-9);
+        }
+      }
+    }
   });
 
-  test("12 buckets label every other one, always including the newest", () => {
-    expect(labelIndices(12)).toEqual([1, 3, 5, 7, 9, 11]);
-  });
-
-  test("24 buckets keep at most 8 labels", () => {
-    const idx = labelIndices(24);
-    expect(idx.length).toBeLessThanOrEqual(8);
-    expect(idx[idx.length - 1]).toBe(23);
+  test("a wide chart labels every slot it can", () => {
+    expect(labelLayout(12, 34, 47, 600, 38, 8, 12).length).toBe(12);
+    expect(labelLayout(7, 34, 100, 800, 28, 8, 12).length).toBe(7);
   });
 
   test("no buckets, no labels", () => {
-    expect(labelIndices(0)).toEqual([]);
+    expect(labelLayout(0, 34, 0, 400, 38, 8, 12)).toEqual([]);
   });
 });
 
