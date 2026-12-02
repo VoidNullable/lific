@@ -545,7 +545,7 @@
       busy={attach.uploads.busy}
       onFiles={(files, source) => attach.enqueue(files, source)}
     />
-    <span class="text-caption text-[var(--text-faint)]">
+    <span class="max-md:hidden pointer-coarse:hidden text-caption text-[var(--text-faint)]">
       Markdown · drag, paste or attach files
     </span>
   </div>

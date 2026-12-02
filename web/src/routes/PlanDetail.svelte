@@ -536,7 +536,7 @@
               <div class="flex items-center gap-2 mt-1">
                 <button class="text-caption font-medium text-[var(--accent-text)] bg-[var(--accent)] px-2 py-1 rounded-md hover:bg-[var(--accent-hover)]" onclick={commitEditDesc}>Save</button>
                 <button class="text-caption text-[var(--text-muted)] px-2 py-1 rounded-md hover:bg-[var(--bg-subtle)]" onclick={cancelEditDesc}>Cancel</button>
-                <span class="text-micro text-[var(--text-faint)] ml-auto">Markdown · Esc to cancel · ⌘S to save</span>
+                <span class="max-md:hidden pointer-coarse:hidden text-micro text-[var(--text-faint)] ml-auto">Markdown · Esc to cancel · ⌘S to save</span>
               </div>
             {:else if hasBody}
               <button class="block w-full text-left prose-step" onclick={() => startEditDesc(step)} title="Click to edit">
