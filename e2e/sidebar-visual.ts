@@ -176,7 +176,7 @@ export async function mobileVisualChecks(page: Page, directory: string, screensh
     await touchGeometry(page, "[data-mobile-root]");
     const suffix = `${theme}-${scale}-${compact ? "compact" : "comfortable"}`;
     if (screenshots) {
-      await root.locator('img[src="/logo.webp"]').click();
+      await root.getByText(/^v\d/).click();
       await page.screenshot({ path: resolve(directory, `mobile-root-${suffix}.png`) });
     }
     await root.getByRole("button", { name: "Open One navigation", exact: true }).click(); await depth(2);

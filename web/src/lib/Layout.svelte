@@ -31,6 +31,7 @@
     sameItem, stepMove, wrapFits, zoneAt, type DropResult, type DropZone, type FolderNode, type TreeNode,
   } from "./sidebarTree";
   import ProjectIcon from "./ProjectIcon.svelte";
+  import GitHubLink from "./GitHubLink.svelte";
   import MobileNav from "./MobileNav.svelte";
   import CommandPalette from "./CommandPalette.svelte";
   import ShortcutHelp from "./ShortcutHelp.svelte";
@@ -1231,10 +1232,10 @@
       <!-- Brand header -->
       <div class="px-3 pt-3 pb-2 flex items-center gap-1.5">
         <a
-          href="https://github.com/VoidNullable/lific"
-          target="_blank"
-          rel="noopener noreferrer"
-          title={`Lific v${__APP_VERSION__} on GitHub`}
+          href="#/"
+          use:navLink={navigate}
+          title="Home"
+          aria-label="Lific home"
           class="sidebar-brand flex flex-1 min-w-0 items-center gap-2.5 px-1 py-1 transition-colors"
         >
           <img src="/logo.webp" alt="" width="26" height="26" class="rounded-md shrink-0" />
@@ -1242,6 +1243,7 @@
             Lific
           </span>
         </a>
+        <GitHubLink size={15} class="size-7 rounded-md hover:bg-[var(--sidebar-hover)]" />
         <!-- LIF-360: collapse control. Sits beside the brand rather than in
              the footer so its position mirrors the expand control that takes
              its place in the topbar. -->
@@ -1683,7 +1685,9 @@
       {/snippet}
       {#snippet rail()}
         <div class="flex flex-col items-center gap-1 pt-3 pb-2 px-1.5">
-          <img src="/logo.webp" alt="Lific" width="26" height="26" class="rounded-md mb-1" />
+          <a href="#/" use:navLink={navigate} use:tip={"Home"} aria-label="Lific home" class="mb-1 rounded-md">
+            <img src="/logo.webp" alt="" width="26" height="26" class="rounded-md" />
+          </a>
           <button
             class="rail-item size-10 grid place-items-center rounded-md text-[var(--text-faint)]
                    hover:text-[var(--text)] hover:bg-[var(--sidebar-hover)] transition-colors"
@@ -1868,7 +1872,7 @@
           <span class="flex-1 min-w-0 px-1.5 flex items-center gap-2">
             <img src="/logo.webp" alt="" width="22" height="22" class="rounded-md shrink-0" />
             <span
-              class="truncate font-display text-heading tracking-tight text-[var(--text)] leading-none"
+              class="truncate font-display text-heading tracking-tight text-[var(--text)] leading-tight"
             >
               {mobileSection ?? "Lific"}
             </span>

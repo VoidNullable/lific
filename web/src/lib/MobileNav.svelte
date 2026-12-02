@@ -25,6 +25,7 @@
    * docked sidebar too — that compromise only existed because the accordion
    * had nowhere to put a second level.
    */
+  import GitHubLink from "./GitHubLink.svelte";
   import ProjectIcon from "./ProjectIcon.svelte";
   import { onMount, tick, untrack } from "svelte";
   import { mobileNavState } from "./mobileNavState.svelte";
@@ -172,11 +173,12 @@
     };
   });
 
-  /** Focus the pane's first control without scrolling: the pane is still sliding
-   *  in, and a focus scroll would jump it into place. */
+  /** Focus the pane's first control, skipping links that leave the menu, and
+   *  without scrolling: the pane is still sliding in, and a focus scroll would
+   *  jump it into place. */
   function focusPane() {
     const pane = level === 1 ? projectEl : rootEl;
-    pane?.querySelector<HTMLElement>("button, a[href]")?.focus({ preventScroll: true });
+    pane?.querySelector<HTMLElement>("button, a[href]:not([data-mobile-brand], [target='_blank'])")?.focus({ preventScroll: true });
   }
 
   function present(entry: MobileNavEntry | null) {
@@ -616,10 +618,19 @@
       <div
         class="shrink-0 flex items-center gap-2 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2"
       >
-        <img src="/logo.webp" alt="" width="28" height="28" class="rounded-md shrink-0" />
-        <span class="font-display text-heading tracking-tight text-[var(--text)] leading-none flex-1">
-          Lific
-        </span>
+        <a
+          data-mobile-brand
+          class="flex flex-1 min-w-0 items-center gap-2 rounded-lg"
+          href="#/"
+          aria-label="Lific home"
+          onclick={(e) => go(e, "/")}
+        >
+          <img src="/logo.webp" alt="" width="28" height="28" class="rounded-md shrink-0" />
+          <span class="font-display text-heading tracking-tight text-[var(--text)] leading-none">
+            Lific
+          </span>
+        </a>
+        <GitHubLink size={18} class="size-11 min-w-[44px] -mr-2 rounded-lg active:bg-[var(--bg-subtle)]" />
         <span
           class="text-micro text-[var(--text-faint)] shrink-0"
         >

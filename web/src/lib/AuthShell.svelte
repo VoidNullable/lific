@@ -15,6 +15,7 @@
   // decoration faking telemetry the page does not have. Below lg the sidebar
   // drops away and the panel goes full bleed so the form owns the phone. The
   // mascot rests silently in the corner at the app's empty-state scale.
+  import GitHubLink from "./GitHubLink.svelte";
   import Mascot from "./Mascot.svelte";
   import {
     getPreference,
@@ -129,7 +130,11 @@
         <span class="font-display text-heading tracking-tight text-[var(--text)] leading-none flex-1">
           Lific
         </span>
-        <span class="font-mono text-micro tracking-tight text-[var(--text-faint)] px-1.5 py-0.5 rounded-md bg-[var(--bg-subtle)]">
+        <GitHubLink size={15} />
+        <span
+          class="min-w-0 truncate -ml-1 font-mono text-micro tracking-tight text-[var(--text-faint)] px-1 py-0.5 rounded-md bg-[var(--bg-subtle)]"
+          title={`v${__APP_VERSION__}`}
+        >
           v{__APP_VERSION__}
         </span>
       </div>
