@@ -106,7 +106,7 @@
 {/snippet}
 
 <div class="h-full flex flex-col">
-  <div class="flex-1 overflow-y-auto">
+  <div class="relative flex-1 overflow-y-auto">
     {#if loading}
       <div class="max-w-[960px] mx-auto px-6 md:px-8 py-8 md:py-10">
         <WorkspaceSkeleton groups={[2, 4, 3]} />

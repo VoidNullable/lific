@@ -272,7 +272,7 @@
   </div>
 {/snippet}
 
-<div class="flex-1 h-full overflow-y-auto" bind:this={scroller}>
+<div class="relative flex-1 h-full overflow-y-auto" bind:this={scroller}>
   <div class="w-full max-w-[1100px] mx-auto px-4 md:px-10 pt-8 md:pt-10 pb-24">
     {#if loading}
       <div class="flex items-center gap-6 border-b border-[var(--border)] mb-8">

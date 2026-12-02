@@ -2250,7 +2250,7 @@
 
   <!-- Issue list. The select-all toggle lives in the Topbar's sub-tab
        strip (right edge) rather than on its own row here. -->
-  <div class="flex-1 overflow-y-auto" bind:this={listEl}>
+  <div class="relative flex-1 overflow-y-auto" bind:this={listEl}>
     {#if loading}
       <!-- LIF-281: grouped-list skeleton with shape+position parity to the
            loaded state. The default view (groupBy="status", density=
