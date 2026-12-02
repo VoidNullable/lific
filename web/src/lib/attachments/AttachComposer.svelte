@@ -153,18 +153,22 @@
       border-color 0.15s var(--ease-out-expo),
       color 0.15s var(--ease-out-expo);
   }
-  .bp__btn:hover {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .bp__btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .bp__btn--primary {
     border-color: transparent;
     background: var(--accent);
     color: var(--accent-text);
   }
-  .bp__btn--primary:hover {
-    background: var(--accent-hover);
-    color: var(--accent-text);
+  @media (hover: hover) {
+    .bp__btn--primary:hover {
+      background: var(--accent-hover);
+      color: var(--accent-text);
+    }
   }
   .bp__kbd {
     display: inline-flex;

@@ -333,9 +333,11 @@
       background 0.15s var(--ease-out-expo),
       color 0.15s var(--ease-out-expo);
   }
-  .pu__act:hover {
-    background: var(--bg-subtle);
-    color: var(--text);
+  @media (hover: hover) {
+    .pu__act:hover {
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
   }
   .pu__act:focus-visible {
     outline: 2px solid var(--accent);
@@ -377,18 +379,22 @@
       border-color 0.15s var(--ease-out-expo),
       color 0.15s var(--ease-out-expo);
   }
-  .pu__choice-btn:hover {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .pu__choice-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .pu__choice-btn--primary {
     border-color: transparent;
     background: var(--accent);
     color: var(--accent-text);
   }
-  .pu__choice-btn--primary:hover {
-    background: var(--accent-hover);
-    color: var(--accent-text);
+  @media (hover: hover) {
+    .pu__choice-btn--primary:hover {
+      background: var(--accent-hover);
+      color: var(--accent-text);
+    }
   }
   .pu__choice-cancel {
     margin-left: auto;

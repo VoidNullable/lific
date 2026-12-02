@@ -197,7 +197,7 @@
     // text-selection sweep it would otherwise trigger.
     if (e.shiftKey) e.preventDefault();
   }}
-  onmouseenter={(e) => onMouseEnterRow(e, idx)}
+  onpointerenter={(e) => { if (e.pointerType !== "touch") onMouseEnterRow(e, idx); }}
   oncontextmenu={handleContextMenu}
   onkeydown={(e) => {
     if ((e.key === "Enter" || e.key === " ") && (e.target as HTMLElement).closest("button")) e.stopPropagation();

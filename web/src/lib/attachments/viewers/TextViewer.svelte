@@ -580,8 +580,10 @@
     text-align: left;
     cursor: pointer;
   }
-  .tv__more:hover {
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .tv__more:hover {
+      background: var(--bg-subtle);
+    }
   }
 
   .tv__scroll {
@@ -632,9 +634,11 @@
     color: var(--text-muted);
     cursor: pointer;
   }
-  .tv__find-btn:hover {
-    color: var(--text);
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .tv__find-btn:hover {
+      color: var(--text);
+      background: var(--bg-subtle);
+    }
   }
 
   .tv__code {
@@ -664,9 +668,11 @@
     cursor: pointer;
     user-select: none;
   }
-  .tv__num:hover {
-    color: var(--accent);
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .tv__num:hover {
+      color: var(--accent);
+      background: var(--bg-subtle);
+    }
   }
   .tv__text {
     flex: 1 1 auto;
@@ -723,8 +729,10 @@
     font-size: var(--text-micro);
     cursor: pointer;
   }
-  .tv__foot-btn:hover {
-    color: var(--accent);
-    border-color: var(--accent);
+  @media (hover: hover) {
+    .tv__foot-btn:hover {
+      color: var(--accent);
+      border-color: var(--accent);
+    }
   }
 </style>

@@ -126,8 +126,10 @@
   .jn__row--toggle {
     cursor: pointer;
   }
-  .jn__row--toggle:hover {
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .jn__row--toggle:hover {
+      background: var(--bg-subtle);
+    }
   }
   .jn__caret {
     display: inline-flex;

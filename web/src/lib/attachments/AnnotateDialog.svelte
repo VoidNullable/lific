@@ -690,9 +690,11 @@
     color: var(--text-faint);
     cursor: pointer;
   }
-  .ann-prompt__skip:hover {
-    background: var(--bg-subtle);
-    color: var(--text);
+  @media (hover: hover) {
+    .ann-prompt__skip:hover {
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
   }
   .ann-prompt__bar {
     position: absolute;
@@ -748,9 +750,11 @@
       background 0.15s var(--ease-out-expo),
       color 0.15s var(--ease-out-expo);
   }
-  .ann__tool:hover:not(:disabled) {
-    background: var(--surface);
-    color: var(--accent);
+  @media (hover: hover) {
+    .ann__tool:hover:not(:disabled) {
+      background: var(--surface);
+      color: var(--accent);
+    }
   }
   .ann__tool.is-active {
     background: var(--accent);
@@ -783,9 +787,11 @@
     font-size: var(--text-caption);
     cursor: pointer;
   }
-  .ann__text-btn:hover:not(:disabled) {
-    background: var(--surface);
-    color: var(--text);
+  @media (hover: hover) {
+    .ann__text-btn:hover:not(:disabled) {
+      background: var(--surface);
+      color: var(--text);
+    }
   }
   .ann__text-btn:disabled {
     opacity: 0.45;
@@ -853,17 +859,21 @@
     background: transparent;
     color: var(--text-muted);
   }
-  .ann__cancel:hover {
-    color: var(--text);
-    border-color: var(--text-faint);
+  @media (hover: hover) {
+    .ann__cancel:hover {
+      color: var(--text);
+      border-color: var(--text-faint);
+    }
   }
   .ann__accept {
     border: 0;
     background: var(--accent);
     color: var(--accent-text);
   }
-  .ann__accept:hover:not(:disabled) {
-    background: var(--accent-hover);
+  @media (hover: hover) {
+    .ann__accept:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
   }
   .ann__accept:disabled {
     opacity: 0.6;

@@ -708,8 +708,10 @@
     color: var(--text-muted);
     transition: color 120ms, border-color 120ms;
   }
-  .outline-item:hover {
-    color: var(--text);
+  @media (hover: hover) {
+    .outline-item:hover {
+      color: var(--text);
+    }
   }
   .outline-item-on {
     color: var(--accent);

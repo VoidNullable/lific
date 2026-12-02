@@ -294,9 +294,11 @@
       border-color 0.15s var(--ease-out-expo),
       color 0.15s var(--ease-out-expo);
   }
-  .vn__button:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
+  @media (hover: hover) {
+    .vn__button:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
   }
   .vn__button.is-live {
     border-color: var(--error);
@@ -385,17 +387,21 @@
     background: transparent;
     color: var(--text-muted);
   }
-  .vn__ghost:hover {
-    color: var(--text);
-    border-color: var(--text-faint);
+  @media (hover: hover) {
+    .vn__ghost:hover {
+      color: var(--text);
+      border-color: var(--text-faint);
+    }
   }
   .vn__primary {
     border: 0;
     background: var(--accent);
     color: var(--accent-text);
   }
-  .vn__primary:hover {
-    background: var(--accent-hover);
+  @media (hover: hover) {
+    .vn__primary:hover {
+      background: var(--accent-hover);
+    }
   }
 
   @keyframes vn-pulse {

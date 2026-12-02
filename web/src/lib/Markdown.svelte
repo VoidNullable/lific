@@ -374,7 +374,7 @@
     for (const link of Array.from(links)) {
       link.dataset.hoverDecorated = "true";
       const ident = link.dataset.issueIdent as string;
-      link.addEventListener("mouseenter", () => scheduleHoverShow(link, ident));
+      link.addEventListener("pointerenter", (e) => { if (e.pointerType !== "touch") scheduleHoverShow(link, ident); });
       link.addEventListener("mouseleave", scheduleHoverHide);
       link.addEventListener("focus", () => scheduleHoverShow(link, ident));
       link.addEventListener("blur", scheduleHoverHide);
@@ -770,8 +770,10 @@
     width: auto;
     margin: 0;
   }
-  :global(.prose img.attachment-image:hover) {
-    filter: brightness(0.96);
+  @media (hover: hover) {
+    :global(.prose img.attachment-image:hover) {
+      filter: brightness(0.96);
+    }
   }
 
   /* Non-image download chip. Reads as a compact pill with a file icon,
@@ -795,9 +797,11 @@
       border-color 0.15s var(--ease-out-expo),
       background 0.15s var(--ease-out-expo);
   }
-  :global(.prose a.attachment-chip:hover) {
-    border-color: var(--accent);
-    background: var(--surface);
+  @media (hover: hover) {
+    :global(.prose a.attachment-chip:hover) {
+      border-color: var(--accent);
+      background: var(--surface);
+    }
   }
   :global(.prose a.attachment-chip .attachment-chip__icon),
   :global(.prose a.attachment-chip .attachment-chip__dl) {
@@ -812,8 +816,10 @@
     white-space: nowrap;
     min-width: 0;
   }
-  :global(.prose a.attachment-chip:hover .attachment-chip__dl) {
-    color: var(--accent);
+  @media (hover: hover) {
+    :global(.prose a.attachment-chip:hover .attachment-chip__dl) {
+      color: var(--accent);
+    }
   }
 
   /* LIF-418: the span an AttachmentView is mounted into. Block-level so a

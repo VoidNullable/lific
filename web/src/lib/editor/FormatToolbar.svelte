@@ -149,9 +149,11 @@
       background 0.12s ease,
       color 0.12s ease;
   }
-  .fmt__btn:hover {
-    background: var(--bg-subtle);
-    color: var(--text);
+  @media (hover: hover) {
+    .fmt__btn:hover {
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
   }
   .fmt__btn[aria-pressed="true"] {
     background: var(--accent-subtle);

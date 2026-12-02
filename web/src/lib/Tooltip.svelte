@@ -140,7 +140,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <span
   bind:this={trigger}
-  onmouseenter={show}
+  onpointerenter={(e) => { if (e.pointerType !== "touch") show(); }}
   onmouseleave={hide}
   onfocusin={show}
   onfocusout={hide}

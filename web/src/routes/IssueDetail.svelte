@@ -1030,9 +1030,13 @@
   .prop-trigger-edit {
     cursor: pointer;
   }
-  .prop-trigger-edit:hover,
   .prop-trigger-edit[aria-expanded="true"] {
     background: var(--bg-subtle);
+  }
+  @media (hover: hover) {
+    .prop-trigger-edit:hover {
+      background: var(--bg-subtle);
+    }
   }
   .prop-menu {
     position: absolute;
@@ -1057,8 +1061,10 @@
     color: var(--text);
     transition: background-color 100ms;
   }
-  .menu-item:hover {
-    background: var(--bg-subtle);
+  @media (hover: hover) {
+    .menu-item:hover {
+      background: var(--bg-subtle);
+    }
   }
   .menu-item-on {
     color: var(--accent);

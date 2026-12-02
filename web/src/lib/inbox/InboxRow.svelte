@@ -257,8 +257,10 @@
     color: var(--text-muted);
     transition: background-color 120ms, color 120ms;
   }
-  .act:hover {
-    background: var(--bg-subtle);
-    color: var(--text);
+  @media (hover: hover) {
+    .act:hover {
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
   }
 </style>

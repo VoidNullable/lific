@@ -125,7 +125,7 @@
     onOpen(page);
   }}
   oncontextmenu={(e) => onContextMenu(page, e)}
-  onmouseenter={(e) => onHover?.(page, e)}
+  onpointerenter={(e) => { if (e.pointerType !== "touch") onHover?.(page, e); }}
   use:longpress={{ onLongPress: (e) => onLongPress(page, e) }}
 >
   <div class="flex items-center gap-2.5 min-w-0">
