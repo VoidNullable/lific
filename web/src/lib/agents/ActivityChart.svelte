@@ -11,7 +11,7 @@
     bucketLabel,
     bucketRange,
     countTicks,
-    labelIndices,
+    labelLayout,
     totalOf,
   } from "./activity";
 
@@ -31,6 +31,7 @@
   const PAD_T = 8;
   const PAD_B = 28;
   const plotH = H - PAD_T - PAD_B;
+  const LABEL_GAP = 8;
 
   let width = $state(720);
   let plotW = $derived(Math.max(0, width - PAD_L - PAD_R));
@@ -68,7 +69,11 @@
     return out;
   }
 
-  let labelled = $derived(new Set(labelIndices(n, win === "24h" ? 8 : 12)));
+  // The widest label at 13px: a weekday ("Wed") or a time ("00:00").
+  let labelW = $derived(win === "7d" ? 28 : 38);
+  let labels = $derived(
+    new Map(labelLayout(n, PAD_L, slot, width, labelW, LABEL_GAP, win === "24h" ? 8 : 12).map((l) => [l.index, l.x])),
+  );
   let hover = $state<number | null>(null);
 
   let summary = $derived(
@@ -105,8 +110,8 @@
     <line x1={PAD_L + 0.5} x2={PAD_L + 0.5} y1={PAD_T} y2={PAD_T + plotH} stroke="var(--aa-axis)" stroke-width="1" />
 
     {#each buckets as b, i (b.start)}
-      {#if labelled.has(i)}
-        <text x={slotCenter(i)} y={H - 6} text-anchor="middle" fill="var(--aa-text-2)" font-size="13">
+      {#if labels.has(i)}
+        <text x={labels.get(i)} y={H - 6} text-anchor="middle" fill="var(--aa-text-2)" font-size="13">
           {bucketLabel(b.start, win)}
         </text>
       {/if}

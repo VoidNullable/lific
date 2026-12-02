@@ -110,13 +110,27 @@ export function countTicks(max: number, target = 4): number[] {
   return out;
 }
 
-/** Which bucket indices get an x-axis label. Counts back from the newest
- *  bucket so "now" is always labeled, and keeps at most `maxLabels`. */
-export function labelIndices(n: number, maxLabels = 8): number[] {
+/** X-axis label positions. Counts back from the newest slot, whose label is
+ *  clamped inside `right`, using the smallest stride that keeps `gap` between
+ *  labels and shows at most `most`. */
+export function labelLayout(
+  n: number,
+  left: number,
+  slot: number,
+  right: number,
+  labelWidth: number,
+  gap: number,
+  most: number,
+): { index: number; x: number }[] {
   if (n <= 0) return [];
-  const stride = Math.max(1, Math.ceil(n / maxLabels));
-  const out: number[] = [];
-  for (let i = n - 1; i >= 0; i -= stride) out.unshift(i);
+  const centre = (i: number) => left + slot * i + slot / 2;
+  const last = Math.min(centre(n - 1), right - labelWidth / 2);
+  const fits = (stride: number) =>
+    stride * slot >= labelWidth + gap && (stride >= n || last - centre(n - 1 - stride) >= labelWidth + gap);
+  let stride = Math.max(1, Math.ceil(n / most));
+  while (stride < n && !fits(stride)) stride++;
+  const out: { index: number; x: number }[] = [];
+  for (let i = n - 1; i >= 0; i -= stride) out.unshift({ index: i, x: i === n - 1 ? last : centre(i) });
   return out;
 }
 
