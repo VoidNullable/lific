@@ -46,7 +46,7 @@
   import { ageLabel, daysSince, heat, importanceScore } from "../lib/issues/importance";
   import {
     Plus,
-    Command,
+    Search,
     FileText,
     UserCheck,
     User,
@@ -375,6 +375,8 @@
   // "New issue" lands in the most recently active project.
   let quickIssueProject = $derived(projectIdent(activeProjectIds[0] ?? null));
 
+  const modKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
+
   function openPalette() {
     // The palette listens for cmd/ctrl+K globally (CommandPalette.svelte,
     // mounted once in Layout) — dispatch the same chord rather than
@@ -476,10 +478,14 @@
             onclick={openPalette}
             title="Open command palette"
           >
-            <Command size={13} />
+            <Search size={13} />
             Jump to…
-            <kbd class="font-mono text-micro leading-none text-[var(--text-faint)]
-                        border border-[var(--border)] rounded px-1 py-0.5 ml-0.5">⌘K</kbd>
+            <span class="pointer-coarse:hidden inline-flex gap-0.5 ml-0.5">
+              {#each [modKey, "K"] as key (key)}
+                <kbd class="font-mono text-micro leading-none text-[var(--text-faint)]
+                            border border-[var(--border)] rounded px-1 py-0.5">{key}</kbd>
+              {/each}
+            </span>
           </button>
         </div>
       </header>
