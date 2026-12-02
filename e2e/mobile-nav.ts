@@ -155,6 +155,17 @@ try {
   await depth(0); await closed();
   assert.deepEqual(await page.evaluate(() => (window as any).navCalls), ["/ONE/issues"]);
 
+  // The pane stays put while the panel slides out.
+  const paneX = () => page.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector("[data-mobile-project]")!).transform).m41);
+  const settled = () => page.waitForFunction(() => document.querySelector("[data-mobile-nav]")!.getAnimations({ subtree: true }).length === 0);
+  await page.locator("#direct").click(); await depth(2);
+  await settled();
+  await projectPane.getByRole("button", { name: "Close navigation", exact: true }).click();
+  await depth(0); await closed();
+  assert.equal(await paneX(), 0);
+  await settled();
+  assert.equal(await paneX(), 0);
+
   await page.locator("#direct").click(); await depth(2);
   await page.keyboard.press("Escape"); await depth(1);
   await page.keyboard.press("Escape"); await depth(0); await closed();

@@ -172,9 +172,11 @@
     };
   });
 
+  /** Focus the pane's first control without scrolling: the pane is still sliding
+   *  in, and a focus scroll would jump it into place. */
   function focusPane() {
     const pane = level === 1 ? projectEl : rootEl;
-    pane?.querySelector<HTMLElement>("button, a[href]")?.focus();
+    pane?.querySelector<HTMLElement>("button, a[href]")?.focus({ preventScroll: true });
   }
 
   function present(entry: MobileNavEntry | null) {
@@ -190,10 +192,12 @@
         ? active : document.querySelector<HTMLElement>('button[aria-label="Open navigation"]');
       paneSnap = true;
     }
-    if (entry?.project) {
-      viewIdentifier = entry.project;
+    settling = false;
+    // Closing keeps the level, so the panel slides out with the pane it shows.
+    if (entry) {
+      if (entry.project) viewIdentifier = entry.project;
+      level = entry.depth === 2 ? 1 : 0;
     }
-    level = entry?.depth === 2 ? 1 : 0;
     historyOpen = !!entry;
     open = !!entry;
     mobileNavState.open = open;
@@ -320,6 +324,8 @@
   // scrolls (the panes are `touch-action: pan-y`, so the browser keeps
   // vertical panning and only hands us the horizontal component).
   let dragging = $state(false);
+  // After a committed swipe back, show the root until the history step lands.
+  let settling = $state(false);
   let dragProgress = $state(0); // level position while dragging, 0..1
   let dragShift = $state(0); // px the whole panel is pulled left by
   let pending = false;
@@ -334,6 +340,7 @@
 
   function onPointerDown(e: PointerEvent) {
     if (e.pointerType === "mouse" || !open) return;
+    settling = false;
     pending = true;
     activePointer = e.pointerId;
     startX = e.clientX;
@@ -393,8 +400,10 @@
     dragProgress = 0;
     dragShift = 0;
     if (!commit) return;
-    if (level === 1) pop();
-    else close();
+    if (level === 1) {
+      settling = true;
+      pop();
+    } else close();
   }
 
   function onPointerCancel(e: PointerEvent) {
@@ -407,7 +416,7 @@
   }
 
   // ── Derived presentation ────────────────────────────────────
-  let progress = $derived(dragging ? dragProgress : level);
+  let progress = $derived(dragging || settling ? dragProgress : level);
   // The root pane drifts a quarter-width left and dims as the project pane
   // covers it; that depth cue is what reads as "pushed" rather than "swapped".
   let rootStyle = $derived(
@@ -576,7 +585,7 @@
     bind:this={panelEl}
     bind:clientWidth={panelWidth}
     data-mobile-nav
-    class="sidebar-theme mobile-sidebar md:hidden fixed inset-0 z-[60] flex flex-col overflow-hidden bg-[var(--chrome)]
+    class="sidebar-theme mobile-sidebar md:hidden fixed inset-0 z-[60] flex flex-col overflow-clip bg-[var(--chrome)]
            ease-[var(--ease-out-expo)] focus:outline-none
            {dragging ? 'transition-none' : 'transition-transform duration-300'}
            {open ? '' : 'pointer-events-none'}"
