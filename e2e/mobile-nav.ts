@@ -117,7 +117,15 @@ try {
     await page.screenshot({ path: process.env.E2E_SCREENSHOT });
   }
   await page.keyboard.press("Shift+Tab");
+  assert.equal(await active(), "Lific on GitHub");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await active(), "Lific home");
+  await page.keyboard.press("Shift+Tab");
   assert.match((await active())!, /Choose theme/);
+  await page.keyboard.press("Tab");
+  assert.equal(await active(), "Lific home");
+  await page.keyboard.press("Tab");
+  assert.equal(await active(), "Lific on GitHub");
   await page.keyboard.press("Tab");
   assert.equal(await active(), "Close navigation");
   await rootPane.getByRole("button", { name: "Open One navigation", exact: true }).click();
@@ -130,7 +138,7 @@ try {
   assert.equal(await active(), "Open One navigation");
   await page.goBack(); await depth(0); await closed();
   assert.equal(await active(), "Open navigation");
-  await rootPane.locator('a[href="#/"]').evaluate((el: HTMLElement) => el.focus());
+  await rootPane.locator('a.sidebar-destination[href="#/"]').evaluate((el: HTMLElement) => el.focus());
   assert.equal(await active(), "Open navigation");
   await page.goForward(); await depth(1);
   await page.goForward(); await depth(2);
