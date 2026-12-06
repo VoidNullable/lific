@@ -1,5 +1,20 @@
 # Changelog
 
+## v3.0.2 (2026-12-06)
+
+Web UI fixes, most of them for phones and touch screens, all contributed by [@STmihan](https://github.com/STmihan).
+
+### Web UI
+
+- The logo opens Home in the sidebar, the collapsed sidebar and the mobile menu. The link to GitHub moves to its own icon: next to the collapse button in the sidebar, and beside the version in the mobile menu and on the sign-in page. (PR #116)
+- Rows and buttons no longer stay highlighted after a tap on a phone. Hover styles apply only on devices that can hover, and tooltips, issue hover cards and context menu highlights ignore taps. The delete button of an attachment is always visible on a touch screen. (PR #111)
+- In the mobile menu, opening a project no longer jumps into place, closing the menu moves only the panel, and a finished swipe back no longer springs back before it leaves. (PR #110)
+- The time labels under the agent activity chart no longer overlap on a narrow screen, and the last one stays inside the chart. (PR #112)
+- The toolbar under a comment wraps instead of overlapping, and "Record as decision" stays on one line. Keyboard and drag-and-drop hints are hidden on narrow and touch screens, in comments, the inbox reply, new issues and plan steps. (PR #113)
+- The Jump to button on Home shows Ctrl K on Windows and Linux and ⌘K on a Mac, and no shortcut on a touch screen. (PR #114)
+- Account settings, project settings and the issue list no longer scroll twice, which could leave half the screen empty. (PR #115)
+- The title in the mobile header is no longer cut off at the bottom. (PR #116)
+
 ## v3.0.1 (2026-11-30)
 
 A web UI fix for the sidebar on short windows.
