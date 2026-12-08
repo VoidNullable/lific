@@ -278,6 +278,40 @@ try {
   await shot(page, "6-phone");
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
 
+  // ── a wide table stays inside the column ───────────────
+  // The table scrolls in its own box; it must not widen the editor, or every
+  // paragraph wraps at the table's width and runs past the column.
+  await page.setViewportSize({ width: 1000, height: 1400 });
+  await page.evaluate(() => (window as unknown as { __ref(): { flush(): Promise<void> } }).__ref().flush());
+  const cells = Array.from({ length: 14 }, (_, i) => `Column ${i} with a fairly long header`);
+  const wide = [
+    "A paragraph long enough to wrap several times over. ".repeat(8),
+    "",
+    `| ${cells.join(" | ")} |`,
+    `| ${cells.map(() => "---").join(" | ")} |`,
+    `| ${cells.map((c) => c.toUpperCase()).join(" | ")} |`,
+  ].join("\n");
+  await page.evaluate((t) => (window as unknown as { __remote(t: string, s: number): void }).__remote(t, 500), wide);
+  await page.locator(".cm-md-block table").waitFor();
+  await shot(page, "7-wide-table");
+  const widths = await page.evaluate(() => {
+    const main = document.querySelector("main")!;
+    const cs = getComputedStyle(main);
+    const column = main.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const table = document.querySelector(".cm-md-block table")!;
+    return {
+      column,
+      content: document.querySelector(".cm-content")!.getBoundingClientRect().width,
+      line: document.querySelector(".cm-line")!.getBoundingClientRect().width,
+      table: table.getBoundingClientRect().width,
+      tableScrolls: table.scrollWidth > table.clientWidth,
+    };
+  });
+  assert.ok(widths.content <= widths.column + 1, `editor fits the column: ${JSON.stringify(widths)}`);
+  assert.ok(widths.line <= widths.column + 1, `paragraphs wrap at the column: ${JSON.stringify(widths)}`);
+  assert.ok(widths.table <= widths.column + 1, `the table fits the column: ${JSON.stringify(widths)}`);
+  assert.ok(widths.tableScrolls, "the table scrolls sideways in its own box");
+
   assert.deepEqual(errors, []);
   console.log("body editor: ok");
 } finally {

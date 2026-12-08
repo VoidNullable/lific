@@ -16,7 +16,10 @@ export const editorTheme = EditorView.theme({
     lineHeight: "1.7",
     overflow: "visible",
   },
+  // min-width 0: a wide table's natural width must not become the content's
+  // minimum, or every line wraps at the table's width past the column.
   ".cm-content": {
+    minWidth: "0",
     padding: "0",
     caretColor: "var(--accent)",
     minHeight: "var(--md-editor-min-height, 3.4em)",
@@ -208,7 +211,15 @@ export const editorTheme = EditorView.theme({
   // Rendered blocks (tables, diagrams, raw HTML)
   // Rendered HTML must not inherit the editor's pre-wrap whitespace, or
   // the newlines between table rows show up as gaps.
-  ".cm-md-block": { cursor: "text", padding: "0.1rem 0", whiteSpace: "normal" },
+  // Normal word wrapping too: the editor's break-anywhere would chop table
+  // cells mid-word instead of letting a wide table scroll as it does when read.
+  ".cm-md-block": {
+    cursor: "text",
+    padding: "0.1rem 0",
+    whiteSpace: "normal",
+    overflowWrap: "normal",
+    wordBreak: "normal",
+  },
   ".cm-md-block .prose > :first-child": { marginTop: "0" },
   ".cm-md-block .prose > :last-child": { marginBottom: "0" },
 
