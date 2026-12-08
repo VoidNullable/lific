@@ -17,6 +17,7 @@ const content = ["![dense log](/api/attachments/1)", "", "text", "", "![second](
 const fixture = `<script>
   import Markdown from './lib/Markdown.svelte';
 </script>
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape') window.__outerEscapes = (window.__outerEscapes ?? 0) + 1; }} />
 <main style="max-width: 700px"><Markdown content={"${content}"} /></main>`;
 const originalHtml = await Bun.file(root + "/index.html").text();
 const html = originalHtml.replace(
@@ -151,6 +152,9 @@ try {
   assert.ok(Math.abs(r.width - 800) <= 1, `second image at its own size ${r.width}`);
   await page.keyboard.press("Escape");
   await page.locator(".lightbox").waitFor({ state: "detached" });
+  // The window listener stands in for the issue view's Escape-to-list; the
+  // lightbox must swallow the key so the view stays put.
+  assert.equal(await page.evaluate(() => (window as any).__outerEscapes ?? 0), 0, "Escape leaked past the lightbox");
   assert.deepEqual(errors, []);
   console.log("lightbox: ok");
 } finally {

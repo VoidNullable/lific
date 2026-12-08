@@ -194,7 +194,10 @@
   }
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<!-- Capture phase: the issue and page views also listen on window (Escape backs
+     out to the list) and registered first, so a bubble listener here would run
+     after them. -->
+<svelte:window onkeydowncapture={onKeydown} />
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
