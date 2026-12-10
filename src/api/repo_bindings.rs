@@ -22,6 +22,7 @@
 //!   is authorized; nothing here widens a binding as a side effect of a read.
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -44,25 +45,53 @@ use super::with_read;
 
 /// Repo-binding mutations, capped per authenticated user.
 ///
-/// The login/signup limiter is injected from `server.rs` as an axum
-/// `Extension`, because its window is operator-configurable. This one is not:
-/// it is a fixed policy ceiling on a low-frequency administrative action, so
-/// it lives module-locally and the router signature stays exactly as it is.
-/// Nothing outside this module needs to see it.
-static BIND_LIMITER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::new(30, Duration::from_secs(3600)));
+/// Production builds the limiter from
+/// `server.rate_limits.repo_binding_changes_per_hour` and injects it as an
+/// axum `Extension`. A missing extension falls back to the built-in ceiling
+/// instead of unlimited, so a caller that forgets to wire it stays protected.
+const DEFAULT_REPO_BINDING_CHANGES_PER_HOUR: u32 = 30;
+
+/// A per-instance mutation limiter. The inner `None` is the operator's
+/// explicit `0`, which turns the ceiling off.
+#[derive(Debug)]
+pub(crate) struct RepoBindingLimiter(Option<RateLimiter>);
+
+impl RepoBindingLimiter {
+    pub(crate) fn from_per_hour(per_hour: u32) -> Self {
+        Self((per_hour > 0).then(|| RateLimiter::new(per_hour as usize, Duration::from_secs(3600))))
+    }
+
+    fn check(&self, user_id: i64) -> Result<(), LificError> {
+        let Some(limiter) = &self.0 else {
+            return Ok(());
+        };
+        let key = format!("bind:{user_id}");
+        if limiter.check(&key) {
+            return Ok(());
+        }
+        let retry = limiter.retry_after(&key);
+        Err(LificError::BadRequest(
+            crate::ratelimit::retry_after_message("too many repo binding changes", retry),
+        ))
+    }
+}
+
+static DEFAULT_BIND_LIMITER: LazyLock<RepoBindingLimiter> =
+    LazyLock::new(|| RepoBindingLimiter::from_per_hour(DEFAULT_REPO_BINDING_CHANGES_PER_HOUR));
 
 /// The refusal a `bind`/`delete`/`merge` gets once a caller has spent their
 /// hour's budget. Same shape the auth endpoints use for their limiters.
-fn check_mutation_rate(user_id: i64) -> Result<(), LificError> {
-    let key = format!("bind:{user_id}");
-    if BIND_LIMITER.check(&key) {
-        return Ok(());
+fn check_mutation_rate(user_id: i64, limiter: &RepoBindingLimiter) -> Result<(), LificError> {
+    limiter.check(user_id)
+}
+
+/// The configured limiter when the server injected one, otherwise the
+/// built-in default.
+fn mutation_limiter(injected: &Option<Extension<Arc<RepoBindingLimiter>>>) -> &RepoBindingLimiter {
+    match injected {
+        Some(Extension(limiter)) => limiter,
+        None => &DEFAULT_BIND_LIMITER,
     }
-    let retry = BIND_LIMITER.retry_after(&key);
-    Err(LificError::BadRequest(
-        crate::ratelimit::retry_after_message("too many repo binding changes", retry),
-    ))
 }
 
 /// The one thing `bind` says about an alias somebody else owns. Constant on
@@ -291,10 +320,11 @@ fn bind_in_transaction(
 pub(super) async fn bind_repo(
     State(db): State<DbPool>,
     Extension(identity): Extension<Option<ResolvedIdentity>>,
+    limiter: Option<Extension<Arc<RepoBindingLimiter>>>,
     Json(input): Json<BindRequest>,
 ) -> Result<Json<serde_json::Value>, LificError> {
     let caller = super::require_user(&identity)?;
-    check_mutation_rate(caller.id)?;
+    check_mutation_rate(caller.id, mutation_limiter(&limiter))?;
 
     if input.aliases.is_empty() {
         return Err(LificError::BadRequest(
@@ -365,10 +395,11 @@ pub(super) async fn list_project_bindings(
 pub(super) async fn delete_repo_binding(
     State(db): State<DbPool>,
     Extension(identity): Extension<Option<ResolvedIdentity>>,
+    limiter: Option<Extension<Arc<RepoBindingLimiter>>>,
     Path(binding_id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, LificError> {
     let caller = super::require_user(&identity)?;
-    check_mutation_rate(caller.id)?;
+    check_mutation_rate(caller.id, mutation_limiter(&limiter))?;
 
     // 404 before 403: a binding in a project the caller cannot see must be
     // indistinguishable from one that does not exist.
@@ -404,10 +435,11 @@ pub(super) async fn delete_repo_binding(
 pub(super) async fn merge_repo_bindings(
     State(db): State<DbPool>,
     Extension(identity): Extension<Option<ResolvedIdentity>>,
+    limiter: Option<Extension<Arc<RepoBindingLimiter>>>,
     Json(input): Json<MergeRequest>,
 ) -> Result<Json<serde_json::Value>, LificError> {
     let caller = super::require_user(&identity)?;
-    check_mutation_rate(caller.id)?;
+    check_mutation_rate(caller.id, mutation_limiter(&limiter))?;
 
     let visible = authz::visible_project_ids(&db, &identity)?;
     let (from_project, into_project) = with_read(&db, |conn| {
@@ -443,9 +475,11 @@ mod tests {
     use crate::db::DbPool;
     use crate::db::models::{CreateProject, Role, User};
     use crate::db::queries;
+    use axum::Extension;
     use axum::http::StatusCode;
     use http_body_util::BodyExt;
     use rusqlite::{Connection, params};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
 
     /// The mutation limiter is a process-wide static keyed on `bind:{user_id}`
@@ -567,6 +601,14 @@ mod tests {
             serde_json::json!({ "project": project, "aliases": aliases }),
         )
         .await
+    }
+
+    /// Install the limiter the server builds from
+    /// `server.rate_limits.repo_binding_changes_per_hour`.
+    fn with_bind_limit(app: axum::Router, per_hour: u32) -> axum::Router {
+        app.layer(Extension(Arc::new(
+            super::RepoBindingLimiter::from_per_hour(per_hour),
+        )))
     }
 
     async fn resolve(
@@ -1034,5 +1076,49 @@ mod tests {
                 .unwrap()
                 .contains("too many repo binding changes")
         );
+    }
+
+    #[tokio::test]
+    async fn the_configured_ceiling_replaces_the_default() {
+        let f = fixture();
+        let app = with_bind_limit(app_as_user(f.db, &f.lead), 2);
+
+        for n in 0..2 {
+            let resp = bind(
+                &app,
+                "APR",
+                vec![alias("root", &format!("/mnt/dev/cfg-{n}"))],
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK, "attempt {n} must be allowed");
+        }
+
+        // A third call is over the configured ceiling even though the built-in
+        // default of 30 would have allowed it.
+        let resp = bind(&app, "APR", vec![alias("root", "/mnt/dev/cfg-over")]).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            parse_json(resp).await["error"]
+                .as_str()
+                .unwrap()
+                .contains("too many repo binding changes")
+        );
+    }
+
+    #[tokio::test]
+    async fn zero_disables_the_ceiling() {
+        let f = fixture();
+        let app = with_bind_limit(app_as_user(f.db, &f.lead), 0);
+
+        // More than the built-in default of 30, all accepted.
+        for n in 0..35 {
+            let resp = bind(
+                &app,
+                "APR",
+                vec![alias("root", &format!("/mnt/dev/off-{n}"))],
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK, "attempt {n} must be allowed");
+        }
     }
 }

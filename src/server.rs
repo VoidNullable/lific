@@ -395,6 +395,12 @@ pub(crate) fn build_app_with_store(
         ratelimit::RateLimiter::new(30, std::time::Duration::from_secs(10 * 60)),
     ));
 
+    // LIF-449: repo-binding mutations are capped per user. The ceiling is
+    // operator-configurable; `0` disables it for first-setup imports.
+    let repo_binding_limiter = Arc::new(api::RepoBindingLimiter::from_per_hour(
+        cfg.server.rate_limits.repo_binding_changes_per_hour,
+    ));
+
     // Routes behind auth: REST API + MCP
     let mcp_public_url = cfg.server.public_url.clone();
     let mcp_allowed_hosts_for_links = mcp_allowed_hosts.clone();
@@ -435,6 +441,7 @@ pub(crate) fn build_app_with_store(
         .layer(axum::Extension(trusted_proxies.clone()))
         .layer(axum::Extension(attachment_config))
         .layer(axum::Extension(attachment_upload_limiter))
+        .layer(axum::Extension(repo_binding_limiter))
         .layer(axum::Extension(crate::config::AuthConfig::from_server(
             &cfg.auth,
             cfg.server.public_url.as_deref(),

@@ -285,6 +285,32 @@ pub fn is_localhost_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Per-instance ceilings on low-frequency authenticated actions.
+///
+/// These are ordinary configuration, not secrets: they live in `[server]` so
+/// an operator can raise or disable a ceiling that gets in the way on a
+/// single-user instance, without a code change.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RateLimitsConfig {
+    /// Repository binding mutations (bind, unbind, merge) allowed per user per
+    /// hour. `0` disables the limit.
+    ///
+    /// The default protects a shared instance from a runaway script. First
+    /// setup is the exception: binding an existing repository to each project
+    /// is one mutation per project, so the ceiling gets in the way when
+    /// importing a large instance.
+    pub repo_binding_changes_per_hour: u32,
+}
+
+impl Default for RateLimitsConfig {
+    fn default() -> Self {
+        Self {
+            repo_binding_changes_per_hour: 30,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerConfig {
@@ -302,6 +328,8 @@ pub struct ServerConfig {
     /// isolated reverse-proxy addresses that cannot be reached directly.
     /// Example: ["10.0.0.0/8"]
     pub trusted_proxies: Vec<String>,
+    /// Rate-limit ceilings for authenticated actions.
+    pub rate_limits: RateLimitsConfig,
     /// Remember only presence so obsolete secrets never reach logs or serialized config.
     #[serde(
         rename = "mcp_path_token",
@@ -387,6 +415,7 @@ impl Default for ServerConfig {
             public_url: None,
             cors_origins: Vec::new(),
             trusted_proxies: Vec::new(),
+            rate_limits: RateLimitsConfig::default(),
             removed_mcp_path_token: false,
             removed_mcp_path_user: false,
         }
@@ -1096,6 +1125,36 @@ enabled = false
         // Explicit 0: parses, and means keep forever rather than "prune all".
         let cfg: Config = toml::from_str("[backup]\naudit_retention_days = 0\n").unwrap();
         assert_eq!(cfg.backup.audit_retention_days, Some(0));
+    }
+
+    // LIF-449: the repo-binding mutation ceiling is operator-configurable so a
+    // first-setup import of many repositories is not blocked by the default.
+    // `0` disables it.
+    #[test]
+    fn repo_binding_rate_limit_defaults_to_thirty_and_parses_from_toml() {
+        assert_eq!(
+            Config::default()
+                .server
+                .rate_limits
+                .repo_binding_changes_per_hour,
+            30
+        );
+
+        let cfg: Config =
+            toml::from_str("[server.rate_limits]\nrepo_binding_changes_per_hour = 120\n").unwrap();
+        assert_eq!(cfg.server.rate_limits.repo_binding_changes_per_hour, 120);
+
+        let cfg: Config =
+            toml::from_str("[server.rate_limits]\nrepo_binding_changes_per_hour = 0\n").unwrap();
+        assert_eq!(cfg.server.rate_limits.repo_binding_changes_per_hour, 0);
+
+        // A [server] section without the nested table keeps the default.
+        let cfg: Config = toml::from_str("[server]\nport = 1234\n").unwrap();
+        assert_eq!(cfg.server.rate_limits.repo_binding_changes_per_hour, 30);
+
+        // And the value `lific init` writes round-trips.
+        let written: Config = toml::from_str(&Config::default_toml()).unwrap();
+        assert_eq!(written.server.rate_limits.repo_binding_changes_per_hour, 30);
     }
 
     #[test]

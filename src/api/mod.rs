@@ -63,6 +63,7 @@ use crate::error::LificError;
 pub use anonymous::AnonymousReads;
 pub(crate) use anonymous::{is_anonymous_read, serve as serve_anonymous};
 pub use attachments::{AttachmentConfig, AttachmentUploadLimiter};
+pub(crate) use repo_bindings::RepoBindingLimiter;
 
 /// Build the full API router.
 #[cfg_attr(not(test), allow(dead_code))]
