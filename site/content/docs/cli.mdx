@@ -122,6 +122,8 @@ lific service restart
 | `stop` | Stops the service but keeps it installed, so it starts again after a reboot. |
 | `restart` | Restarts the service, or starts it if it was stopped. |
 
+`install` and `restart` wait up to 15 seconds for the server to answer before they report success. If it does not come up, for example because the configuration makes it refuse to start, they exit nonzero and say why; on Linux they print the service's last journal lines, which usually name the cause.
+
 ### completion
 
 Prints shell completions for `bash`, `zsh`, `fish`, `powershell` or `elvish`. It needs no configuration or database.
