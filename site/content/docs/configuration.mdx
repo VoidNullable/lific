@@ -52,6 +52,9 @@ port = 3456
 cors_origins = []
 trusted_proxies = []
 
+[server.rate_limits]
+repo_binding_changes_per_hour = 30
+
 [database]
 path = "lific.db"
 
@@ -91,6 +94,14 @@ The origin of `public_url` is also one of the origins a write signed in with the
 A trusted proxy can instead send the client address in `X-Lific-Client-IP`, together with `X-Lific-Proxy-Secret`. Lific accepts that pair only from an address in `trusted_proxies`, and only when the secret equals the `LIFIC_TRUSTED_PROXY_SECRET` environment variable of the server process. If a trusted proxy sends either header without a valid pair, including when the variable is unset, requests to rate-limited routes are answered with `503` rather than counted against a bucket every visitor shares. Set the variable before the proxy starts sending the headers, use a long random value, and have the proxy strip any copies of both headers that arrive from clients. [Self-hosting](/docs/self-hosting) shows complete proxy setups.
 
 The former `mcp_path_token` and `mcp_path_user` settings are accepted but ignored in 3.0. Startup and `lific doctor` warn for each present key that it no longer has any effect and should be removed. Connect clients to `/mcp` with an Authorization header or OAuth. Other unknown settings still fail validation. See [Upgrading](/docs/upgrading#v30).
+
+## `[server.rate_limits]`
+
+Ceilings for authenticated actions that are normally rare. They count per user in a rolling one-hour window and apply to repository binding changes: `POST /api/repos/bind`, `POST /api/repos/merge` and `DELETE /api/repos/bindings/{id}`. A refusal reports how long until the next attempt is allowed.
+
+| Key | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `repo_binding_changes_per_hour` | integer | `30` | Repository binding changes allowed per user per hour. Set `0` to turn the ceiling off, for example while binding an existing instance's repositories during first setup. |
 
 ## `[database]`
 
