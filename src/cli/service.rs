@@ -908,6 +908,62 @@ pub fn restart(manager: Manager) -> Result<(), String> {
     }
 }
 
+/// Whether the manager already knows the server died after a start, so a
+/// caller waiting for it to answer can stop early. Only systemd reports this
+/// cheaply: a unit that exited is `failed`, or waiting in `auto-restart` under
+/// `Restart=on-failure`. Elsewhere this is always false and the caller waits.
+pub fn has_crashed(manager: Manager) -> bool {
+    match manager {
+        Manager::SystemdUser => Command::new("systemctl")
+            .args([
+                "--user",
+                "show",
+                SYSTEMD_UNIT_NAME,
+                "--property=ActiveState,SubState",
+            ])
+            .output()
+            .is_ok_and(|o| unit_state_is_crashed(&String::from_utf8_lossy(&o.stdout))),
+        Manager::Launchd | Manager::WindowsUser => false,
+    }
+}
+
+fn unit_state_is_crashed(show: &str) -> bool {
+    show.lines().any(|line| {
+        matches!(
+            line.trim(),
+            "ActiveState=failed" | "SubState=auto-restart" | "SubState=failed"
+        )
+    })
+}
+
+/// The service's last few log lines, when the platform can read them without
+/// knowing the instance directory. On systemd that is the journal, which holds
+/// the reason a server refused to start.
+pub fn recent_log(manager: Manager) -> Option<String> {
+    match manager {
+        Manager::SystemdUser => {
+            let out = Command::new("journalctl")
+                .args([
+                    "--user",
+                    "-u",
+                    SYSTEMD_UNIT_NAME,
+                    "-n",
+                    "5",
+                    "--since",
+                    "-2min",
+                    "--no-pager",
+                    "-o",
+                    "cat",
+                ])
+                .output()
+                .ok()?;
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            (out.status.success() && !text.is_empty()).then_some(text)
+        }
+        Manager::Launchd | Manager::WindowsUser => None,
+    }
+}
+
 /// The hint we print for reading service logs on this platform.
 pub fn logs_hint(manager: Manager) -> String {
     match manager {
@@ -943,6 +999,23 @@ mod tests {
             config: PathBuf::from("/home/u/tracker/lific.toml"),
             workdir: PathBuf::from("/home/u/tracker"),
         }
+    }
+
+    #[test]
+    fn a_failed_or_restarting_unit_counts_as_crashed() {
+        assert!(unit_state_is_crashed(
+            "ActiveState=activating\nSubState=auto-restart\n"
+        ));
+        assert!(unit_state_is_crashed(
+            "ActiveState=failed\nSubState=failed\n"
+        ));
+        assert!(!unit_state_is_crashed(
+            "ActiveState=active\nSubState=running\n"
+        ));
+        assert!(!unit_state_is_crashed(
+            "ActiveState=activating\nSubState=start\n"
+        ));
+        assert!(!unit_state_is_crashed(""));
     }
 
     #[test]
