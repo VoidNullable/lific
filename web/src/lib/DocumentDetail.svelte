@@ -384,10 +384,10 @@
       <div class="flex gap-0 min-h-full">
         <div
           class="flex-1 min-w-0 {layout === 'wide'
-            ? 'px-4 py-6 sm:px-10 sm:py-8'
+            ? 'doc-row px-4 py-6 sm:px-10 sm:py-8'
             : 'px-4 py-5 sm:px-8 sm:py-6'}"
         >
-          <div class={layout === "wide" ? "max-w-[760px] mx-auto xl:mx-0" : ""}>
+          <div class={layout === "wide" ? "doc-measure" : ""}>
             <Skeleton variant="bar" class="h-7 w-2/3 mb-6" />
             <div class="flex flex-col gap-2.5 max-w-[640px]">
               <Skeleton variant="bar" class="h-3.5 w-full" />
@@ -467,9 +467,11 @@
           {/if}
         </div>
       {:else}
-        <div class="px-4 py-6 sm:px-10 sm:py-8 flex gap-12 justify-center">
-          <div bind:this={contentEl} class="flex-1 min-w-0 max-w-[760px]">
-            {@render mainColumn()}
+        <div class="doc-row px-4 py-6 sm:px-10 sm:py-8 flex gap-12 justify-center">
+          <div class="doc-column flex-1 min-w-0">
+            <div bind:this={contentEl} class="doc-measure">
+              {@render mainColumn()}
+            </div>
           </div>
           {#if toc.length}
             <nav class="hidden xl:block w-[220px] shrink-0" aria-label="On this page">
@@ -719,5 +721,33 @@
   }
   details[open] summary {
     color: var(--text);
+  }
+
+  /* The wide (page) layout keeps prose at a reading measure of 75ch of the
+     body text, while tables, code blocks and diagrams may run wider, up to
+     the outline. The prose sits centered in the column; the wide blocks start
+     at its left edge and use the room to its right (GitHub #109).
+     Registered as a length so the `ch` value resolves where it is declared
+     and keeps that size in headings and code, whose fonts differ. */
+  @property --doc-measure {
+    syntax: "<length>";
+    inherits: true;
+    initial-value: 0px;
+  }
+  .doc-row {
+    /* 75ch of the 0.875rem body text, declared on a 1rem element. */
+    --doc-measure: calc(75ch * 0.875);
+  }
+  .doc-column {
+    max-width: calc(var(--doc-measure) * 2);
+  }
+  .doc-measure {
+    padding-left: max(0px, calc((100% - var(--doc-measure)) / 2));
+  }
+  .doc-measure > :global(:not(.em-live, .em-rendered)),
+  .doc-measure :global(.md-editor__footer),
+  .doc-measure :global(.em-live .cm-line:not(.cm-md-codeblock)),
+  .doc-measure :global(.prose > :not(table, pre, .code-block-wrapper, .mermaid-block)) {
+    max-width: var(--doc-measure);
   }
 </style>

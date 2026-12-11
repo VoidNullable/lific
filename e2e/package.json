@@ -26,6 +26,7 @@
     "palette-design": "bun palette-design.ts",
     "conventions": "bun conventions.ts",
     "pages-list": "bun pages-list.ts",
+    "page-measure": "bun page-measure.ts",
     "shots:landing": "bun shots/landing.ts"
   },
   "devDependencies": {
