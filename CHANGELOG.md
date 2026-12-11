@@ -1,5 +1,23 @@
 # Changelog
 
+## v3.0.3 (2026-12-10)
+
+A configurable limit on repository binding changes, a `lific service` that checks the server actually started, and roomier tables and code blocks on pages.
+
+### Configuration
+
+- New `[server.rate_limits]` table with `repo_binding_changes_per_hour`, the number of repository binding changes (bind, unbind, merge) one user may make per hour. The default stays 30; `0` turns the limit off, for example while binding many existing repositories during first setup. (PR #120 by [@alphan3231](https://github.com/alphan3231), requested in #118 by [@oschrenk](https://github.com/oschrenk))
+
+### CLI
+
+- `lific service restart` and `lific service install` no longer report success when the server exits right after starting, as it does when the configuration makes it refuse to start. They wait up to 15 seconds for the server to answer, exit nonzero if it does not, and on Linux print the service's last journal lines, which name the cause. Restart checks the address of the configuration the service runs, and a server bound to every interface says so next to the local URL. (#119, reported by [@vvuk](https://github.com/vvuk))
+
+### Web UI
+
+- On pages, wide tables, code blocks and diagrams may run wider than the text, up to the outline, while paragraphs keep a reading measure. (#109, requested by [@viddo](https://github.com/viddo))
+- A wide table in the page editor scrolls in its own box instead of widening the editor under the outline.
+- Escape in the image lightbox closes only the lightbox, instead of also leaving the issue or page.
+
 ## v3.0.2 (2026-12-06)
 
 Web UI fixes, most of them for phones and touch screens, all contributed by [@STmihan](https://github.com/STmihan).
