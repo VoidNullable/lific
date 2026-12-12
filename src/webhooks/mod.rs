@@ -100,8 +100,7 @@ pub(crate) fn send_test(conn: &Connection, project: Option<i64>) -> Result<(), L
 struct AuditEntry {
     id: i64,
     project: Option<i64>,
-    entity: String,
-    action: String,
+    event: Option<&'static str>,
 }
 
 /// The first row enqueues all the fields, including any beyond the batch.
@@ -115,14 +114,38 @@ fn read_batch(conn: &Connection) -> rusqlite::Result<Vec<AuditEntry>> {
          WHERE a.id > (SELECT cursor FROM webhook_state WHERE id = 1) ORDER BY a.id LIMIT ?1",
     )?;
     stmt.query_map([BATCH], |row| {
+        let id = row.get(0)?;
+        let event = match (row.get_ref(2)?.as_str(), row.get_ref(3)?.as_str()) {
+            (Ok(entity), Ok(action)) => event::event_name(entity, action),
+            _ => {
+                warn!(audit_id = id, "invalid webhook entity or action");
+                None
+            }
+        };
         Ok(AuditEntry {
-            id: row.get(0)?,
+            id,
             project: row.get(1)?,
-            entity: row.get(2)?,
-            action: row.get(3)?,
+            event,
         })
     })?
     .collect()
+}
+
+// Only quarantine data errors specific to this event. A failed SQLite
+// operation must roll back intake, including any progress on the cursor.
+fn invalid_event(err: &LificError) -> bool {
+    use rusqlite::Error;
+    matches!(
+        err,
+        LificError::BadRequest(_)
+            | LificError::NotFound(_)
+            | LificError::Database(
+                Error::InvalidColumnType(..)
+                    | Error::FromSqlConversionFailure(..)
+                    | Error::IntegralValueOutOfRange(..)
+                    | Error::Utf8Error(_)
+            )
+    )
 }
 
 fn ingest(pool: &DbPool) -> Result<bool, LificError> {
@@ -145,14 +168,26 @@ fn ingest(pool: &DbPool) -> Result<bool, LificError> {
                 break;
             }
             if let Some(project) = m.project
-                && let Some(event) = event::event_name(&m.entity, &m.action)
+                && let Some(event) = m.event
                 && let Some(target) = settings::resolve(tx, Some(project))?
                 && target.accepts(event, m.id)
             {
-                let payload = event::payload(tx, event, m.id, project)?;
-                enqueue(tx, Some(project), target.via_instance, event, &payload)?;
-                budget.count += 1;
-                budget.bytes += payload.len() as i64;
+                match event::payload(tx, event, m.id, project) {
+                    Ok(payload) => {
+                        enqueue(tx, Some(project), target.via_instance, event, &payload)?;
+                        budget.count += 1;
+                        budget.bytes += payload.len() as i64;
+                    }
+                    Err(err) if invalid_event(&err) => {
+                        warn!(project, event, audit_id = m.id, "invalid webhook event");
+                        tx.execute(
+                            "INSERT INTO webhook_deliveries(project_id,via_instance,event,status,error)
+                             VALUES (?1,?2,?3,'failed','invalid event data at audit row ' || ?4)",
+                            params![project, target.via_instance, event, m.id],
+                        )?;
+                    }
+                    Err(err) => return Err(err),
+                }
             }
             cursor = Some(m.id);
         }

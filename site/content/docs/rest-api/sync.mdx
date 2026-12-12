@@ -235,3 +235,5 @@ Each change includes `event`, `audit_id`, `timestamp` (UTC), `actor` (`id`, `use
 The snapshot shows the entity **when Lific queued the delivery**. It can include a later edit, or be `null` if the item was deleted or moved out of the project. A change that affects other entities, such as finishing a step that closes an issue, can produce a separate event for each one.
 
 Return a `2xx` status within 10 seconds. On other responses or network failures, Lific retries the same bytes and delivery id after 10 seconds, 1 minute, 5 minutes and 30 minutes. The log shows `pending`, `delivered`, `failed` or `cancelled`, with the attempt count, HTTP status and any transport error. Lific discards the body when delivery ends and removes finished log entries older than seven days.
+
+If a delivery fails with zero attempts, check its error in the log. For example, when an invalid record prevents Lific from building a payload, the error identifies the audit row. Other events still go out.

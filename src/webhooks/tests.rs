@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::{
     self,
-    models::{CreateIssue, CreateProject, Status, UpdateIssue},
+    models::{CreateIssue, CreatePage, CreateProject, Status, UpdateIssue},
     queries,
 };
 use serde_json::Value;
@@ -233,6 +233,63 @@ fn changing_the_destination_never_redirects_backlog_or_delayed_retries() {
     let log = describe(&conn, Some(project)).unwrap();
     assert_eq!(log["deliveries"][0]["status"], "delivered");
     assert_eq!(log["deliveries"][1]["status"], "cancelled");
+}
+
+#[test]
+fn an_invalid_snapshot_is_logged_without_blocking_other_projects() {
+    let (pool, broken) = enabled();
+    let healthy = project(&pool, "GOOD");
+    {
+        let conn = pool.write().unwrap();
+        let page = queries::create_page(
+            &conn,
+            &CreatePage {
+                project_id: Some(broken),
+                title: "Old notes".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        conn.execute("UPDATE pages SET sequence=NULL WHERE id=?1", [page.id])
+            .unwrap();
+    }
+    issue(&pool, healthy);
+    ingest(&pool).unwrap();
+    assert_eq!(claim(&pool).unwrap().unwrap().event, "issue.created");
+    assert!(!ingest(&pool).unwrap());
+    let conn = pool.read().unwrap();
+    let log = describe(&conn, Some(broken)).unwrap();
+    let failed = &log["deliveries"][0];
+    assert_eq!(failed["event"], "page.created");
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["attempts"], 0);
+    assert!(failed["error"].as_str().unwrap().contains("audit row"));
+    assert_eq!(log["deliveries"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_database_failure_rolls_back_the_whole_batch_for_retry() {
+    let (pool, project) = enabled();
+    issue(&pool, project);
+    issue(&pool, project);
+    pool.write()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER stop_second BEFORE INSERT ON webhook_deliveries
+         WHEN EXISTS (SELECT 1 FROM webhook_deliveries)
+         BEGIN SELECT RAISE(ABORT, 'write refused'); END;",
+        )
+        .unwrap();
+    assert!(ingest(&pool).is_err());
+    assert!(claim(&pool).unwrap().is_none());
+    pool.write()
+        .unwrap()
+        .execute_batch("DROP TRIGGER stop_second")
+        .unwrap();
+    ingest(&pool).unwrap();
+    for _ in 0..2 {
+        assert_eq!(claim(&pool).unwrap().unwrap().event, "issue.created");
+    }
 }
 
 #[test]
