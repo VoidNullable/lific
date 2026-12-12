@@ -421,7 +421,9 @@ fn prune_audit_log(pool: &DbPool, audit_retention_days: Option<u32>) {
 
     let cutoff = format!("-{days} days");
     match conn.execute(
-        "DELETE FROM audit_log WHERE ts < datetime('now', ?1)",
+        "DELETE FROM audit_log WHERE ts < datetime('now', ?1)
+         AND (NOT EXISTS (SELECT 1 FROM webhook_settings WHERE url IS NOT NULL)
+              OR id <= (SELECT cursor FROM webhook_state WHERE id = 1))",
         rusqlite::params![cutoff],
     ) {
         Ok(0) => {}
@@ -1102,6 +1104,21 @@ mod tests {
         prune_audit_log(&pool, Some(30));
 
         assert_eq!(audit_labels(&pool), vec!["recent", "today"]);
+    }
+
+    #[test]
+    fn audit_pruning_waits_for_intake_but_not_for_a_receiver() {
+        let pool = crate::db::open_memory().unwrap();
+        seed_audit_row(&pool, "queued", 400);
+        pool.write().unwrap().execute_batch(
+            "INSERT INTO webhook_settings(mode,url,secret,after_audit_id)
+             VALUES ('custom','https://example.org','test',0);
+             UPDATE webhook_state SET cursor=(SELECT MAX(id) FROM audit_log);
+             INSERT INTO webhook_deliveries(via_instance,event,payload) VALUES (1,'issue.created','{}');"
+        ).unwrap();
+        seed_audit_row(&pool, "unread", 400);
+        prune_audit_log(&pool, Some(30));
+        assert_eq!(audit_labels(&pool), vec!["unread"]);
     }
 
     #[test]

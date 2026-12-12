@@ -108,6 +108,14 @@ pub struct Config {
     pub log: LogConfig,
     pub auth: AuthConfig,
     pub retention: RetentionConfig,
+    pub webhooks: WebhookConfig,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebhookConfig {
+    /// When omitted, only a local instance can reach receivers on its LAN.
+    pub allow_private_targets: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

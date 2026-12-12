@@ -246,7 +246,7 @@ pub(super) async fn update_step(
             require_issue_project_role(&db, &identity, issue_id)?;
         }
     }
-    let (resp, issue_event) = with_write(&db, |conn| {
+    let edit = |conn: &rusqlite::Connection| {
         plans::assert_step_in_plan(conn, plan_id, step_id)?;
         if let Some(ref t) = input.title {
             plans::set_step_title(conn, step_id, t)?;
@@ -289,6 +289,9 @@ pub(super) async fn update_step(
             None
         };
         Ok((StepUpdateResponse { plan, effect }, issue_event))
+    };
+    let (resp, issue_event) = with_write(&db, |conn| {
+        crate::db::queries::audited_edit(conn, "update_step", || edit(conn))
     })?;
     realtime.send(RealtimeEvent::ProjectUpdated { project_id });
     if let Some((issue_project_id, issue_id)) = issue_event {

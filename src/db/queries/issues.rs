@@ -720,7 +720,7 @@ pub fn create_issue(conn: &Connection, input: &CreateIssue) -> Result<Issue, Lif
     // and report an error, which is exactly the split the savepoint exists to
     // prevent — the caller would see a failure and the database a success.
     let description = unescape_text(&input.description);
-    super::savepoint(conn, "create_issue", || {
+    super::audited_edit(conn, "create_issue", || {
         let next_seq = super::issue_move::next_issue_sequence(conn, input.project_id)?;
         conn.execute(
             "INSERT INTO issues (project_id, sequence, title, description, status, priority, module_id, start_date, target_date, source)
@@ -773,7 +773,7 @@ pub fn update_issue(conn: &Connection, id: i64, input: &UpdateIssue) -> Result<I
         validate_module_project(conn, issue.project_id, module_id)?;
     }
 
-    super::savepoint::<_, Issue>(conn, "update_issue", || {
+    super::audited_edit(conn, "update_issue", || {
         // LIF-441: the precondition is checked inside the savepoint, on the
         // same connection and transaction that writes, so no one can slip a
         // write between the check and the update. Re-read rather than reusing

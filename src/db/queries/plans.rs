@@ -311,7 +311,7 @@ fn insert_step_tree(
 
 pub fn update_plan(conn: &Connection, id: i64, input: &UpdatePlan) -> Result<Plan, LificError> {
     read_plan_row(conn, id)?;
-    savepoint(conn, "update_plan", || {
+    super::audited_edit(conn, "update_plan", || {
         if let Some(ref title) = input.title {
             conn.execute(
                 "UPDATE plans SET title = ?1 WHERE id = ?2",

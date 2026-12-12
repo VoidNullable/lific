@@ -35,6 +35,7 @@ mod sync;
 pub(crate) mod upload_tickets;
 mod views;
 mod waits;
+mod webhooks;
 
 use axum::{
     Router,
@@ -96,6 +97,16 @@ fn router_impl(
             "/api/instance/settings",
             get(auth::instance_settings_get).patch(auth::instance_settings_patch),
         )
+        .route(
+            "/api/instance/webhook",
+            get(webhooks::get).put(webhooks::put),
+        )
+        .route("/api/instance/webhook/test", post(webhooks::test))
+        .route(
+            "/api/projects/{id}/webhook",
+            get(webhooks::get).put(webhooks::put),
+        )
+        .route("/api/projects/{id}/webhook/test", post(webhooks::test))
         // Auth
         .route("/api/auth/signup", post(auth::auth_signup))
         .route("/api/auth/login", post(auth::auth_login))

@@ -146,6 +146,12 @@ fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
             Exempt(NOT_PROJECT_SCOPED),
         ),
         (("GET", "/api/health"), Exempt(PUBLIC)),
+        (("GET", "/api/instance/webhook"), Exempt(NOT_PROJECT_SCOPED)),
+        (("PUT", "/api/instance/webhook"), Exempt(NOT_PROJECT_SCOPED)),
+        (
+            ("POST", "/api/instance/webhook/test"),
+            Exempt(NOT_PROJECT_SCOPED),
+        ),
         (
             ("GET", "/api/events/ws"),
             Exempt("cookie-authenticated event stream, not project-scoped"),
@@ -358,6 +364,9 @@ fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
         (("POST", "/api/projects/{id}/import/github"), Gated(Lead)),
         // ── Membership management (LIF-199, REST/web-only) ──
         (("GET", "/api/projects/{id}/members"), Gated(Viewer)),
+        (("GET", "/api/projects/{id}/webhook"), Gated(Lead)),
+        (("PUT", "/api/projects/{id}/webhook"), Gated(Lead)),
+        (("POST", "/api/projects/{id}/webhook/test"), Gated(Lead)),
         (("POST", "/api/projects/{id}/members"), Gated(Lead)),
         (
             ("PATCH", "/api/projects/{id}/members/{user_id}"),

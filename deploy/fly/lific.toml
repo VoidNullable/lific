@@ -37,6 +37,9 @@ retain = 24
 [log]
 level = "info"
 
+[webhooks]
+allow_private_targets = false
+
 [auth]
 # Accounts are created by the operator. The public issue view is the only
 # anonymous surface; nobody self-registers on the community tracker.

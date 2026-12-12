@@ -381,6 +381,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "project folders",
         include_str!("../../migrations/078_project_folders.sql"),
     ),
+    (
+        79,
+        "webhook subscriptions and deliveries",
+        include_str!("../../migrations/079_webhooks.sql"),
+    ),
 ];
 
 /// The migration whose data step runs in Rust: it rewrites stored page

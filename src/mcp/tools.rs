@@ -6300,7 +6300,7 @@ No issues found."
         }
 
         let context = current_issue_link_context();
-        let (notes, plan, events) = self.write(|conn| {
+        let edit = |conn: &rusqlite::Connection| {
             let plan_id = queries::plans::resolve_plan_identifier(conn, &input.plan)?;
             let mut notes: Vec<String> = Vec::new();
             let mut events = Vec::new();
@@ -6471,7 +6471,9 @@ No issues found."
 
             let plan = queries::plans::get_plan(conn, plan_id)?;
             Ok((notes, plan, events))
-        })?;
+        };
+        let (notes, plan, events) =
+            self.write(|conn| queries::audited_edit(conn, "update_plan_step", || edit(conn)))?;
         events.into_iter().for_each(|event| self.emit(event));
         self.emit(crate::realtime::RealtimeEvent::ProjectUpdated {
             project_id: plan.project_id,

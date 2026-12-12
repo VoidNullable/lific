@@ -190,6 +190,28 @@ pub(crate) fn project_visibility_sql(
     }
 }
 
+/// A single user edit can write each field with a separate UPDATE. Give the
+/// audit triggers a common starting point while this savepoint holds the
+/// writer. Nested edits share it, and rollback clears it on failure.
+pub(crate) fn audited_edit<T>(
+    conn: &rusqlite::Connection,
+    name: &str,
+    edit: impl FnOnce() -> Result<T, crate::error::LificError>,
+) -> Result<T, crate::error::LificError> {
+    savepoint(conn, name, || {
+        let started = conn.execute(
+            "UPDATE webhook_state SET edit_start = (SELECT COALESCE(MAX(id),0) FROM audit_log)
+             WHERE edit_start IS NULL AND EXISTS (SELECT 1 FROM webhook_settings WHERE url IS NOT NULL)",
+            [],
+        )?;
+        let value = edit()?;
+        if started != 0 {
+            conn.execute("UPDATE webhook_state SET edit_start = NULL", [])?;
+        }
+        Ok(value)
+    })
+}
+
 /// Run a closure inside a SQLite SAVEPOINT so that multi-statement writes are atomic.
 /// On success the savepoint is released; on error it is rolled back.
 pub(crate) fn savepoint<F, T>(
