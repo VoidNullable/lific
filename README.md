@@ -43,6 +43,7 @@ lific connect         # MCP config for your AI clients
 Restart your AI client. The web UI is at http://localhost:3456. `lific doctor` checks config, database, server and an MCP round trip, and exits nonzero if anything is broken.
 
 - `brew install voidnullable/tap/lific` replaces `cargo install` on macOS and Linux: a release binary in seconds, no Rust toolchain.
+  On Linux, if `lific init` installed a background service, run `lific service install` after `brew upgrade lific` (with the same `--config` if you used one). This points the service at the new binary. See [Homebrew installation](https://lific.dev/docs/installation#install-with-homebrew).
 - `winget install VoidNullable.lific` does the same on Windows.
 - `lific init --here` keeps config and database in the current directory.
 - `lific init --no-service` skips the background service; run `lific start` yourself.
