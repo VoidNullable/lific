@@ -650,6 +650,13 @@ pub(super) async fn update_me(
 ) -> Result<Json<serde_json::Value>, LificError> {
     let user = require_user(&identity)?;
     let full = with_write(&db, |conn| {
+        // A bot API key can also edit its profile. Apply the same naming
+        // rules here as when the human edits the connection in Settings.
+        if let Some(name) = &input.display_name
+            && crate::db::queries::users::get_user_by_id(conn, user.id)?.is_bot
+        {
+            bot_display_name(name)?;
+        }
         crate::db::queries::users::update_profile(
             conn,
             user.id,
@@ -2223,6 +2230,15 @@ mod tests {
             assert_eq!(status_with(&f.app, &f.bot_key).await, StatusCode::OK);
 
             for name in ["", "  ", "bad\nname", &"x".repeat(81)] {
+                let (status, _) = send(
+                    &f.app,
+                    "PATCH",
+                    "/api/auth/me",
+                    &f.bot_key,
+                    Some(serde_json::json!({"display_name": name})),
+                )
+                .await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}");
                 let (status, _) = send(
                     &f.app,
                     "PATCH",

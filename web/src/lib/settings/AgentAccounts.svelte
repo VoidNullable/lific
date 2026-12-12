@@ -51,6 +51,7 @@
 
   function startRename(bot: Bot) {
     error = "";
+    confirming = null;
     renaming = { id: bot.id, name: bot.display_name };
   }
 
@@ -193,7 +194,7 @@
               <button
                 id="agent-rename-{bot.id}"
                 class={quiet}
-                disabled={busyId === bot.id}
+                disabled={busyId !== null || renaming !== null}
                 aria-label="Rename {bot.display_name}"
                 onclick={() => startRename(bot)}
               >
@@ -203,7 +204,7 @@
             {#if status !== "none"}
               <button
                 class="{quiet} hover:!text-[var(--error)]"
-                disabled={busyId === bot.id}
+                disabled={busyId !== null || renaming !== null}
                 aria-expanded={isConfirming === "revoke"}
                 onclick={() => (confirming = isConfirming === "revoke" ? null : { id: bot.id, action: "revoke" })}
               >
@@ -212,7 +213,7 @@
             {:else}
               <button
                 class="{quiet} hover:!text-[var(--error)]"
-                disabled={busyId === bot.id}
+                disabled={busyId !== null || renaming !== null}
                 aria-expanded={isConfirming === "delete"}
                 onclick={() => (confirming = isConfirming === "delete" ? null : { id: bot.id, action: "delete" })}
               >
@@ -220,6 +221,7 @@
               </button>
               <button
                 class="inline-flex items-center gap-1.5 text-body-sm font-medium text-[var(--text)] border border-[var(--border)] px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
+                disabled={busyId !== null || renaming !== null}
                 onclick={() => (dialog = { kind: "rekey", bot })}
               >
                 <KeyRound size={13} /> New key
@@ -242,7 +244,7 @@
             <div class="flex items-center gap-2">
               <button
                 class="text-body-sm font-medium text-[var(--error-text)] bg-[var(--error)] px-3 py-1.5 rounded-md hover:opacity-90 transition-opacity disabled:opacity-50"
-                disabled={busyId === bot.id}
+                disabled={busyId !== null}
                 onclick={() => (isConfirming === "revoke" ? revoke(bot) : remove(bot))}
               >
                 {#if busyId === bot.id}Working…{:else if isConfirming === "revoke"}Yes, revoke{:else}Delete account{/if}
