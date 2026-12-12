@@ -555,8 +555,8 @@ export interface CreateBotResponse {
   tool: string;
 }
 
-export async function listBots() {
-  return request<Bot[]>("/auth/bots");
+export async function listBots(ownerId?: number) {
+  return request<Bot[]>(ownerId == null ? "/auth/bots" : `/auth/bots?owner_id=${ownerId}`);
 }
 
 export async function createBot(tool: string, display_name?: string) {

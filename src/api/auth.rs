@@ -1145,14 +1145,28 @@ pub(super) async fn revoke_key(
 
 // ── Bot (connected tool) endpoints ───────────────────────────
 
+#[derive(serde::Deserialize)]
+pub(super) struct BotListQuery {
+    owner_id: Option<i64>,
+}
+
 pub(super) async fn list_bots(
     State(db): State<DbPool>,
     Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
+    axum::extract::Query(query): axum::extract::Query<BotListQuery>,
 ) -> Result<Json<Vec<Bot>>, LificError> {
     let user = require_user(&identity)?;
-
+    let owner = query.owner_id.unwrap_or(user.id);
     with_read(&db, |conn| {
-        crate::db::queries::users::list_bots(conn, user.id)
+        if owner == user.id {
+            return crate::db::queries::users::list_bots(conn, owner);
+        }
+        // The administrator looking up a connection to rename must still
+        // be an administrator in the snapshot that returns the roster.
+        require_admin(&identity)?;
+        let tx = conn.unchecked_transaction()?;
+        crate::auth::require_fresh_admin(&crate::auth::fresh_caller(&tx, user.id)?)?;
+        crate::db::queries::users::list_bots(&tx, owner)
     })
     .map(Json)
 }
@@ -2294,6 +2308,18 @@ mod tests {
                 .unwrap();
                 (session(f.stranger_id), session(admin.id), strangers_bot)
             };
+            let uri = format!("/api/auth/bots?owner_id={}", f.user_id);
+            let (status, _) = send(&f.app, "GET", &uri, &stranger, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            let (status, bots) = send(&f.app, "GET", &uri, &admin, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(bots[0]["id"], f.bot_id);
+            assert!(
+                bots.as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|b| b["owner_id"] == f.user_id)
+            );
             let rename = |id: i64, token: String| {
                 let app = f.app.clone();
                 async move {
