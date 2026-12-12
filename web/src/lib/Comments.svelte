@@ -21,6 +21,7 @@
     type AttachmentEntity,
   } from "./api";
   import { fuzzyMatch } from "./fuzzy";
+  import { ownedName } from "./agentName";
   import SignInButton from "./SignInButton.svelte";
   import { isSignedOut } from "./signedOut";
   import { MENTION_RE } from "./mentions";
@@ -563,7 +564,7 @@
           <div class="cmt__body">
             <div class="cmt__meta">
               <a href="#comment-{comment.id}" class="cmt__anchor">#{comment.id}</a>
-              <span class="cmt__author">{author}</span>
+              <span class="cmt__author">{ownedName(author, comment.author_owner_username)}</span>
               {#if comment.kind === "verification"}
                 <span class="cmt__kind" title="Evidence recorded when this issue was closed">Verification</span>
               {:else if comment.kind === "decision"}

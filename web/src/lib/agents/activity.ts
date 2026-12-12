@@ -179,9 +179,7 @@ export function statusDetail(status: AgentStatus, lastSeen: string | null, nowMs
 }
 
 /** "Blake's" for the owner line. */
-export function possessive(name: string): string {
-  return /s$/i.test(name) ? `${name}'` : `${name}'s`;
-}
+export { possessive } from "../agentName";
 
 // ── Recent feed copy ────────────────────────────────────────
 

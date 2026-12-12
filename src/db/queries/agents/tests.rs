@@ -514,3 +514,49 @@ fn an_unknown_window_is_a_bad_request() {
     ));
     assert_eq!(Window::parse(None).unwrap(), Window::Hour);
 }
+
+/// GitHub #122: the recent feed names each agent's owner, so two people's
+/// "Claude Code" read apart.
+#[test]
+fn recent_actions_name_the_agents_owner() {
+    let pool = db();
+    let conn = pool.write().unwrap();
+    let pid = project(&conn, "AGT");
+    let target = issue(&conn, pid, "Shared");
+    for (minutes, owner) in [(2, "alice"), (1, "bob")] {
+        let owner_id = user(&conn, owner, None);
+        let bot = user(&conn, &format!("claude-code-{owner}"), Some(owner_id));
+        conn.execute(
+            "UPDATE users SET display_name = 'Claude Code' WHERE id = ?1",
+            params![bot],
+        )
+        .unwrap();
+        audit(
+            &conn,
+            bot,
+            &ago(minutes, 0),
+            ("issue", target),
+            Some(pid),
+            Some(target),
+            "update",
+            Some("title"),
+            Some("Shared"),
+        );
+    }
+
+    let out = activity(&conn, &input(Window::Hour)).unwrap();
+    let agents: Vec<_> = out
+        .recent
+        .iter()
+        .map(|r| {
+            (
+                r.agent.display_name.as_str(),
+                r.agent.owner_username.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        agents,
+        [("Claude Code", Some("bob")), ("Claude Code", Some("alice"))]
+    );
+}

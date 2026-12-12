@@ -267,3 +267,53 @@ fn a_worker_header_is_taken_as_sent_when_it_is_a_worker_id() {
     assert!(hashed.starts_with("s-") && hashed != "has spaces in it");
     assert_eq!(worker_from_header("  "), None);
 }
+
+/// GitHub #122: claims by two people's same-named agents carry each owner's
+/// username, while a person's own claim carries none.
+#[test]
+fn claims_by_same_named_agents_carry_their_owners() {
+    let (pool, first, alice, bob) = setup();
+    let _now = pin_now("2026-11-26 12:00:00");
+    let conn = pool.write().unwrap();
+    let project_id: i64 = conn
+        .query_row(
+            "SELECT project_id FROM issues WHERE id = ?1",
+            [first],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut issues = vec![first];
+    for title in ["Second", "Third"] {
+        let issue = queries::create_issue(
+            &conn,
+            &CreateIssue {
+                project_id,
+                title: title.into(),
+                status: Status::Todo,
+                priority: Priority::None,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        issues.push(issue.id);
+    }
+    let bots = [alice, bob].map(|owner| {
+        queries::users::ensure_bot(&conn, owner, "claude-code", "Claude Code")
+            .unwrap()
+            .id
+    });
+    claim(&conn, issues[0], "CLM-1", &worker(bots[0], None), 15).unwrap();
+    let held = claim(&conn, issues[1], "CLM-2", &worker(bots[1], None), 15).unwrap();
+    claim(&conn, issues[2], "CLM-3", &worker(alice, None), 15).unwrap();
+
+    assert_eq!(held.display_name.as_deref(), Some("Claude Code"));
+    assert_eq!(held.username, "claude-code-bob");
+    assert_eq!(held.owner_username.as_deref(), Some("bob"));
+
+    let all = claims_by_issue(&conn, &issues).unwrap();
+    let owners: Vec<_> = issues
+        .iter()
+        .map(|id| all[id].owner_username.as_deref())
+        .collect();
+    assert_eq!(owners, [Some("alice"), Some("bob"), None]);
+}

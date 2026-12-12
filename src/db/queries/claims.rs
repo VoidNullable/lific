@@ -135,8 +135,9 @@ pub fn status_on_claim(current: Status) -> Option<Status> {
 }
 
 const SELECT: &str = "SELECT c.issue_id, c.user_id, u.username, u.display_name, c.worker,
-                             c.claimed_at, c.expires_at
-                        FROM issue_claims c JOIN users u ON u.id = c.user_id";
+                             c.claimed_at, c.expires_at, o.username
+                        FROM issue_claims c JOIN users u ON u.id = c.user_id
+                        LEFT JOIN users o ON o.id = u.owner_id";
 
 fn claim_row(row: &Row<'_>) -> rusqlite::Result<(i64, IssueClaim)> {
     Ok((
@@ -147,6 +148,7 @@ fn claim_row(row: &Row<'_>) -> rusqlite::Result<(i64, IssueClaim)> {
             display_name: row
                 .get::<_, Option<String>>(3)?
                 .filter(|name| !name.is_empty()),
+            owner_username: row.get(7)?,
             worker: row.get(4)?,
             claimed_at: row.get(5)?,
             expires_at: row.get(6)?,

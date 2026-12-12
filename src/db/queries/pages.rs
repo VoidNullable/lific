@@ -351,7 +351,7 @@ pub fn create_page(conn: &Connection, input: &CreatePage) -> Result<Page, LificE
     // itself. `create_issue` uses the same shape (LIF-130), including
     // LIF-409's hydrating read inside the savepoint.
     let content = unescape_text(&input.content);
-    super::savepoint(conn, "create_page", || {
+    super::audited_edit(conn, "create_page", || {
         let next_seq = super::number_sequences::next(
             conn,
             input.project_id,
@@ -442,7 +442,7 @@ pub fn update_page(conn: &Connection, id: i64, input: &UpdatePage) -> Result<Pag
             page.identifier
         )));
     }
-    super::savepoint::<_, Page>(conn, "update_page", || {
+    super::audited_edit(conn, "update_page", || {
         // LIF-441: see `update_issue` — checked inside the savepoint so the
         // precondition and the write cannot be separated.
         if let Some(expected) = input.expected_seq {

@@ -4317,12 +4317,17 @@ mod tests {
         let uid = seed_user(&pool, "toolowner2");
         let token = insert_oauth_token(&pool, "surface", Some(uid));
 
-        let cases: [(&str, &str, Option<serde_json::Value>); 9] = [
+        let cases: [(&str, &str, Option<serde_json::Value>); 10] = [
             ("GET", "/api/auth/keys", None),
             ("DELETE", "/api/auth/keys/1", None),
             ("GET", "/api/auth/bots", None),
             ("POST", "/api/auth/bots", Some(serde_json::json!({}))),
             ("POST", "/api/auth/bots/1/disconnect", None),
+            (
+                "PATCH",
+                "/api/auth/bots/1",
+                Some(serde_json::json!({"display_name": "x"})),
+            ),
             ("DELETE", "/api/auth/bots/1", None),
             ("POST", "/api/auth/me/password", Some(serde_json::json!({}))),
             ("DELETE", "/api/auth/me/sessions", None),
@@ -4483,6 +4488,7 @@ mod tests {
             (Method::GET, "/api/auth/bots"),
             (Method::POST, "/api/auth/bots"),
             (Method::POST, "/api/auth/bots/7/disconnect"),
+            (Method::PATCH, "/api/auth/bots/7"),
             (Method::DELETE, "/api/auth/bots/7"),
             (Method::POST, "/api/auth/me/password"),
             (Method::DELETE, "/api/auth/me/sessions"),

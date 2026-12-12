@@ -98,6 +98,13 @@ fn sweep_once(pool: &DbPool, trash_days: u32) {
         Err(e) => warn!(error = %e, "agent read expiry failed"),
     }
     expire_op_keys(&conn);
+    if let Err(e) = conn.execute(
+        "DELETE FROM webhook_deliveries
+         WHERE status != 'pending' AND created_at < datetime('now', '-7 days')",
+        [],
+    ) {
+        warn!(error = %e, "webhook delivery log expiry failed");
+    }
 }
 
 fn expire_op_keys(conn: &rusqlite::Connection) {

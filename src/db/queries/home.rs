@@ -221,11 +221,12 @@ fn live_claims(
     let mut stmt = conn.prepare(
         "SELECT i.id, i.project_id, p.identifier || '-' || i.sequence, i.title, i.status,
                 i.priority, c.user_id, u.username, u.display_name, c.worker,
-                c.claimed_at, c.expires_at
+                c.claimed_at, c.expires_at, o.username
            FROM issue_claims c
            JOIN issues i ON i.id = c.issue_id
            JOIN projects p ON p.id = i.project_id
            JOIN users u ON u.id = c.user_id
+           LEFT JOIN users o ON o.id = u.owner_id
           WHERE c.expires_at > ?1 AND i.deleted_at IS NULL
             AND i.status NOT IN ('done', 'cancelled')
           ORDER BY c.claimed_at DESC, i.id",
@@ -244,6 +245,7 @@ fn live_claims(
                 display_name: row
                     .get::<_, Option<String>>(8)?
                     .filter(|name| !name.is_empty()),
+                owner_username: row.get(12)?,
                 worker: row.get(9)?,
                 claimed_at: row.get(10)?,
                 expires_at: row.get(11)?,

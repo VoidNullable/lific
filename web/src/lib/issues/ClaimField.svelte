@@ -24,10 +24,12 @@
     <div class="flex flex-col gap-0.5 text-body-sm min-w-0">
       <span class="flex items-center gap-2 min-w-0">
         <Lock size={14} class="shrink-0 text-[var(--accent)]" />
-        <span class="text-[var(--text)] truncate" data-testid="issue-claim-holder">{claimHolder(live)}</span>
-        <span class="text-micro text-[var(--text-faint)] tabular-nums shrink-0">{claimRemaining(live, at ?? now())}</span>
+        <span class="text-[var(--text)] [overflow-wrap:anywhere]" data-testid="issue-claim-holder">{claimHolder(live)}</span>
       </span>
-      <span class="pl-[22px] text-micro font-mono text-[var(--text-faint)] truncate">{claimSession(live)}</span>
+      <span class="pl-[22px] flex flex-wrap gap-x-2 text-micro text-[var(--text-faint)]">
+        <span class="font-mono truncate">{claimSession(live)}</span>
+        <span class="tabular-nums shrink-0">{claimRemaining(live, at ?? now())}</span>
+      </span>
     </div>
   </div>
 {/if}

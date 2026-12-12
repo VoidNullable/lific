@@ -165,6 +165,8 @@ A connected tool is a bot account owned by you, with its own API key. It acts wi
 
 ### GET `/api/auth/bots`
 
+Administrators can pass `?owner_id=42` to list a different person's connections. Other users can list only their own.
+
 Your connected tools: `id`, `username`, `display_name`, `owner_id`, `created_at`, `tool_id`, `connected`, `key_created_at`, `oauth`, `last_active`, `changes` and `comments`. `connected` is true while the bot holds a live API key or OAuth token. `key_created_at` is when its newest live API key was issued (null without one), and `oauth` is true while a live OAuth token connects it. `last_active` is its most recent write or MCP read (null if it has done neither), `changes` counts the writes it has made, and `comments` counts the comments it wrote.
 
 ### POST `/api/auth/bots`
@@ -176,6 +178,10 @@ Body: `tool` and optional `display_name`. `tool` is a connection id of 1 to 48 l
 A tool that already holds a live credential is refused with `400`; disconnect it first. A tool whose credential was revoked reconnects under the same bot account.
 
 Returns `bot` (`id`, `username`, `display_name`), `key` and `tool`. The key is shown only here.
+
+### PATCH `/api/auth/bots/{id}`
+
+Renames the tool. Body: `display_name` (1 to 80 characters). Comments and activity it already wrote show the new name too; its `username`, credentials and history do not change. Yours, or any if you are an administrator. Returns `id`, `username` and `display_name`.
 
 ### POST `/api/auth/bots/{id}/disconnect`
 

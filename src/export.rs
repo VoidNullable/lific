@@ -989,7 +989,10 @@ fn render_issue_markdown(
         for comment in comments {
             out.push_str(&format!(
                 "### {} ({})\n\n{}\n\n",
-                comment.author_display_name,
+                crate::db::models::owned_name(
+                    &comment.author_display_name,
+                    comment.author_owner_username.as_deref(),
+                ),
                 comment.created_at,
                 comment.content.trim_end()
             ));

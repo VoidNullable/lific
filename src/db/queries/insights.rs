@@ -210,9 +210,11 @@ fn top_actors(
                  WHERE t.project_id = a.project_id
                    AND t.actor_user_id IS a.actor_user_id
                    AND t.ts >= ?2
-                 GROUP BY t.transport ORDER BY COUNT(*) DESC LIMIT 1) AS top_transport
+                 GROUP BY t.transport ORDER BY COUNT(*) DESC LIMIT 1) AS top_transport,
+                o.username
          FROM audit_log a
          LEFT JOIN users u ON u.id = a.actor_user_id
+         LEFT JOIN users o ON o.id = u.owner_id
          WHERE a.project_id = ?1 AND a.ts >= ?2
          GROUP BY a.actor_user_id
          ORDER BY actions DESC
@@ -224,6 +226,7 @@ fn top_actors(
             username: row.get(1)?,
             display_name: row.get(2)?,
             is_bot: row.get::<_, i64>(3)? != 0,
+            owner_username: row.get(7)?,
             actions: row.get(4)?,
             last_ts: row.get(5)?,
             top_transport: row.get(6)?,

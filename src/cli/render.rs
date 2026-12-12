@@ -605,6 +605,7 @@ mod tests {
             user_id: 1,
             author: "ada".into(),
             author_display_name: "Ada".into(),
+            author_owner_username: None,
             content: content.into(),
             created_at: "2026-01-01 00:00:00".into(),
             updated_at: "2026-01-01 00:00:00".into(),

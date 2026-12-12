@@ -123,7 +123,7 @@ Automatic backups run from any process that opens the database directly: `lific 
 | `dir` | path | `"backups"` | Where archives go. A relative path resolves against the database's directory. The directory is created if missing. |
 | `interval_minutes` | integer | `60` | Minutes between backups. |
 | `retain` | integer | `24` | How many archives to keep. After each backup, the oldest beyond this number are deleted. |
-| `audit_retention_days` | integer | unset | Days of audit log history to keep. Older entries are deleted after each successful backup, so history is only removed once an archive holds it. Unset or `0` keeps the history forever. |
+| `audit_retention_days` | integer | unset | Days of audit log history to keep. Each successful backup removes older entries, except those the webhook worker has yet to read. Unset or `0` keeps the history forever. |
 
 `interval_minutes = 0` and `retain = 0` are not honored. A zero interval is not a schedule, and keeping zero archives would delete every backup seconds after writing it. Either value falls back to its default, and the server logs a warning saying so. To stop taking backups, set `enabled = false`.
 
@@ -142,6 +142,19 @@ The level applies to `lific start` and `lific mcp`. Setting the `RUST_LOG` envir
 | `trash_days` | integer | `30` | Days a deleted issue, page or comment stays in the trash, where it can still be restored, before it is removed for good. `0` never empties the trash. |
 
 The server empties the trash 30 seconds after it starts and then every six hours, so an item can outlive its window by up to six hours. The sweep runs only while `lific start` is serving, and a changed value takes effect at the next restart. The same sweep deletes create retry keys (`op_key` and `Idempotency-Key`) older than 24 hours, whatever `trash_days` says. A stdio `lific mcp` session deletes them too, when it starts and every six hours, but leaves the trash to the server.
+
+## `[webhooks]`
+
+An administrator can configure a [webhook](/docs/rest-api/sync#webhooks) for the instance. Project leads can choose a different receiver for their project. By default, Lific allows private and loopback receivers only when the server binds to loopback and `public_url` is absent or points to a local or private host.
+
+To require public addresses on any installation, set:
+
+```toml
+[webhooks]
+allow_private_targets = false
+```
+
+Set it to `true` if you trust project leads to send requests to services on the server's own network. Lific checks the address on every delivery, including retries. It connects directly and never follows redirects.
 
 ## `[auth]`
 

@@ -91,7 +91,7 @@ pub fn move_issue(
     target_project_id: i64,
     input: &MoveIssue,
 ) -> Result<MovedIssue, LificError> {
-    super::savepoint(conn, "move_issue", || {
+    super::audited_edit(conn, "move_issue", || {
         let before = get_issue(conn, issue_id)?;
         if before.project_id == target_project_id {
             return Err(LificError::BadRequest(format!(

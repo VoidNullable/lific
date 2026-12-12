@@ -462,6 +462,7 @@
             <AgentAccounts
               {bots}
               userId={user.id}
+              isAdmin={user.is_admin}
               username={user.username}
               {webAutoLogin}
               reload={loadBots}

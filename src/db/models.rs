@@ -1,5 +1,21 @@
 use serde::{Deserialize, Serialize};
 
+/// Display a connected agent alongside its owner when the username isn't
+/// otherwise visible. Keep the stored display name usable for editing.
+pub(crate) fn owned_name<'a>(name: &'a str, owner: Option<&str>) -> std::borrow::Cow<'a, str> {
+    match owner {
+        Some(owner) => {
+            let mark = if owner.ends_with(['s', 'S']) {
+                "'"
+            } else {
+                "'s"
+            };
+            format!("{owner}{mark} {name}").into()
+        }
+        None => name.into(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
     pub id: i64,
@@ -375,6 +391,11 @@ pub struct IssueClaim {
     pub username: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// GitHub #122: the username of the person who owns the holder, when the
+    /// holder is an agent with an owner. Display only, so two agents with the
+    /// same display name read as "alice's Claude Code" and "bob's Claude Code".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_username: Option<String>,
     /// `None`: the claim is tied to the account alone, so any session of
     /// that account holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1175,6 +1196,11 @@ pub struct Comment {
     pub author: String,
     /// Author display name (joined from users table on read)
     pub author_display_name: String,
+    /// GitHub #122: when the author is an agent, its owner's username, so
+    /// identical agent names can be told apart. Display only; `None` for
+    /// people, ownerless agents and imported comments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_owner_username: Option<String>,
     pub content: String,
     pub created_at: String,
     pub updated_at: String,
@@ -1321,6 +1347,10 @@ pub struct Activity {
     pub actor_username: Option<String>,
     pub actor_display_name: Option<String>,
     pub actor_is_bot: bool,
+    /// GitHub #122: when the actor is an agent, its owner's username. Display
+    /// only; `None` for people, ownerless agents and imported rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_owner_username: Option<String>,
     /// web | mcp | api | cli | system
     pub transport: String,
     pub entity_type: String,
@@ -1352,6 +1382,9 @@ pub struct ActorStat {
     pub username: Option<String>,
     pub display_name: Option<String>,
     pub is_bot: bool,
+    /// GitHub #122: an agent's owner's username, for display.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_username: Option<String>,
     /// Total audit entries by this actor in the project.
     pub actions: i64,
     /// Timestamp of their most recent action.

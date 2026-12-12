@@ -172,3 +172,74 @@ Anything else closes the socket: another text message, a binary frame, a frame o
 The server sends a ping every 30 seconds. Browsers and WebSocket libraries answer pings on their own, so a client that only listens stays connected with no code of its own. A socket that answers nothing for 120 seconds is closed. Sending `heartbeat` also counts as an answer.
 
 These events cover writes made through the running server, over REST, MCP or the web UI. Local CLI commands and local stdio MCP write the database file directly and do not produce events; clients pick those changes up on their next refetch or `/changes` call.
+
+## Webhooks
+
+Lific can send a signed JSON `POST` to your service when a project changes. The server reads the audit log every two seconds, so it also sees edits made by a local CLI or stdio MCP client. It skips workspace pages and history copied from project archives. A new receiver starts with the next change.
+
+### Settings and tests
+
+Use a browser session. Instance settings require an administrator; project settings require a lead or administrator. Saving or testing either requires a [recent sign-in](/docs/web-ui#when-lific-asks-for-your-password-again).
+
+| Method | Instance | Project |
+| --- | --- | --- |
+| Read settings and the last 25 deliveries | `GET /api/instance/webhook` | `GET /api/projects/{id}/webhook` |
+| Replace settings | `PUT /api/instance/webhook` | `PUT /api/projects/{id}/webhook` |
+| Queue a test | `POST /api/instance/webhook/test` | `POST /api/projects/{id}/webhook/test` |
+
+Example `PUT` body for a receiver that picks up new issues and status changes:
+
+```json
+{
+  "mode": "custom",
+  "url": "https://hooks.example.org/triage",
+  "secret": "<replace with a random signing secret>",
+  "events": ["issue.created", "issue.updated"]
+}
+```
+
+The instance starts `off`. Projects start in `inherit`. Each event goes to at most one receiver.
+
+- `custom`: the instance needs a URL. A project can omit `url` to use the instance URL and key together. Omitting `events` selects every event on the instance, or inherits the instance selection on a project. A supplied list must contain at least one event.
+- `inherit`: project only. Remove the override and follow the instance.
+- `off`: remove this configuration and stop sending. A project with its own URL can still send when the instance webhook is off.
+
+Use an HTTP or HTTPS URL of at most 2,048 bytes, without a username, password or fragment. The server's [address policy](/docs/configuration#webhooks) applies. Each new or changed URL needs a `secret` of 32 to 128 printable ASCII characters without spaces. Omit it for an unchanged URL to keep the current key. Changing settings cancels queued deliveries for the affected receiver. A request already in flight can still arrive.
+
+All three operations return `mode`, `url`, `events`, `has_secret`, `enabled`, `available_events` and `deliveries`. The URL and event list describe this scope's own settings; `enabled` accounts for inheritance. Responses never contain the signing key. Project responses never include the instance URL. The test takes no parameters and queues `{"event":"webhook.test","project_id":null}` with the project id in place of `null` for a project test.
+
+Wait at least 10 seconds between tests and let the previous test finish. The endpoint returns `429` if you try again sooner. The instance and each project have separate test limits.
+
+### Receiving a delivery
+
+Verify `X-Lific-Signature` before parsing the body. Compute HMAC-SHA256 over the exact request bytes using the secret as text, prepend `sha256=` to the lowercase hex digest, then compare in constant time. For example, in Python:
+
+```python
+import hmac
+
+def verified(secret, raw_body, signature):
+    expected = b"sha256=" + hmac.new(secret.encode(), raw_body, "sha256").hexdigest().encode()
+    return hmac.compare_digest(expected, signature.encode())
+```
+
+`X-Lific-Event` names the event. Use `X-Lific-Delivery` to recognize retries from the same instance. Lific can send several requests at once, so they may arrive out of order.
+
+| Entity | Event names |
+| --- | --- |
+| Issue | `issue.created`, `issue.updated`, `issue.deleted`, `issue.restored`, `issue.linked`, `issue.unlinked` |
+| Comment | `comment.created`, `comment.updated`, `comment.deleted`, `comment.restored` |
+| Page | `page.created`, `page.updated`, `page.deleted`, `page.restored` |
+| Plan | `plan.created`, `plan.updated`, `plan.deleted` |
+| Step | `plan_step.created`, `plan_step.updated`, `plan_step.deleted` |
+
+Each change includes `event`, `audit_id`, `timestamp` (UTC), `actor` (`id`, `username`, `is_bot`, `transport`), `project` (`id`, `identifier`), `entity_type`, `entity_id`, `entity_label`, `changes` and `snapshot`. An edit can affect several fields. For a transition to `todo`, look for `"status": {"old": "backlog", "new": "todo"}` in `changes`. Scalar values are audit text or `null`. Changes to labels, assignees, waits and relations use `added` or `removed` arrays.
+
+The snapshot shows the entity **when Lific prepared the request body**. It can include a later edit, or be `null` if the item was deleted or moved out of the project. A change that affects other entities, such as finishing a step that closes an issue, can produce a separate event for each one.
+
+Return a `2xx` status within 10 seconds. On other responses or network failures, Lific retries the same bytes and delivery id after 10 seconds, 1 minute, 5 minutes and 30 minutes. The log shows `pending`, `delivered`, `failed` or `cancelled`, with the attempt count, HTTP status and any transport error. Lific discards the body when delivery ends and removes finished log entries older than seven days.
+
+### When a receiver falls behind
+
+Each configured receiver can use two of the four sender slots. Projects that use the instance URL share its slots. When a receiver has 2,048 pending bodies or reaches 32 MiB, Lific waits for space before preparing more bodies for it. If the whole queue fills, Lific pauses at the last audit row it read and resumes there when space opens.
+
+While waiting for one receiver, Lific keeps the audit rows for up to 4,096 more events for it. Beyond that, new deliveries for that receiver fail without an HTTP request. A delivery can also fail before the first attempt if the audit record or entity is malformed. In both cases the error in the delivery log identifies the audit row.

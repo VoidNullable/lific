@@ -228,6 +228,8 @@ pub struct RecentAction {
 pub struct AgentRef {
     pub user_id: i64,
     pub display_name: String,
+    /// GitHub #122: the owner's username, so same-named agents differ.
+    pub owner_username: Option<String>,
 }
 
 pub struct ActivityInput<'a> {
@@ -897,6 +899,10 @@ fn describe(
                 .get(&item.actor)
                 .map(|bot| bot.display_name.clone())
                 .unwrap_or_default(),
+            owner_username: bots
+                .get(&item.actor)
+                .and_then(|bot| bot.owner.as_ref())
+                .map(|owner| owner.username.clone()),
         },
         entity_type: target.entity_type,
         identifier,

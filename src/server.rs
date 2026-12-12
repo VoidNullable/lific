@@ -442,6 +442,7 @@ pub(crate) fn build_app_with_store(
         .layer(axum::Extension(attachment_config))
         .layer(axum::Extension(attachment_upload_limiter))
         .layer(axum::Extension(repo_binding_limiter))
+        .layer(axum::Extension(crate::webhooks::Policy::from_config(cfg)))
         .layer(axum::Extension(crate::config::AuthConfig::from_server(
             &cfg.auth,
             cfg.server.public_url.as_deref(),
@@ -702,6 +703,7 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
     // something has to collect them once they are past the recovery window.
     // The same sweep expires agent read telemetry (LIF-541).
     crate::retention::start_retention_task(pool.clone(), cfg.retention.trash_days);
+    crate::webhooks::start(pool.clone(), crate::webhooks::Policy::from_config(cfg));
 
     // LIF-541: MCP reads are buffered in memory; write them out every few
     // seconds.

@@ -12,6 +12,7 @@
 
 import type { IssueClaim } from "../api";
 import { personName } from "./assignees";
+import { ownedName } from "../agentName";
 
 /** A server timestamp (UTC `YYYY-MM-DD HH:MM:SS`) in epoch milliseconds. */
 export function serverMs(ts: string): number {
@@ -43,8 +44,9 @@ export function liveClaim(
   return serverMs(claim.expires_at) > serverNowMs ? claim : null;
 }
 
+/** The holder's name; an agent's carries its owner: "alice's Claude Code". */
 export function claimHolder(claim: IssueClaim): string {
-  return personName(claim);
+  return ownedName(personName(claim), claim.owner_username);
 }
 
 /** Time left at the server's time `serverNowMs`, rounded up to the minute:

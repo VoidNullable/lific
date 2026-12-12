@@ -33,6 +33,7 @@ mod stale_active;
 mod storage;
 #[cfg(test)]
 mod test_env;
+mod webhooks;
 
 #[cfg(test)]
 #[global_allocator]

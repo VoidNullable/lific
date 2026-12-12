@@ -14,6 +14,7 @@ import {
   recentVerb,
   statusDetail,
 } from "../src/lib/agents/activity";
+import { ownedName } from "../src/lib/agentName";
 
 const UTC = "UTC";
 
@@ -117,6 +118,13 @@ describe("status copy", () => {
   test("owner possessive", () => {
     expect(possessive("Blake")).toBe("Blake's");
     expect(possessive("Chris")).toBe("Chris'");
+  });
+
+  test("an owned agent is named with its owner; others pass through (GitHub #122)", () => {
+    expect(ownedName("Claude Code", "alice")).toBe("alice's Claude Code");
+    expect(ownedName("Claude Code", "james")).toBe("james' Claude Code");
+    expect(ownedName("Claude Code", null)).toBe("Claude Code");
+    expect(ownedName("Blake", undefined)).toBe("Blake");
   });
 });
 
