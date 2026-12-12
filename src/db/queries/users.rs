@@ -1383,6 +1383,24 @@ fn verify_bot_owner(
     Ok(())
 }
 
+/// Change a bot's display name, already validated by the caller. Comments and
+/// activity read the name from the account, so past entries show it too. Only
+/// the owner or an admin can do this.
+pub fn rename_bot(
+    conn: &Connection,
+    bot_id: i64,
+    display_name: &str,
+    requester_id: i64,
+    is_admin: bool,
+) -> Result<User, LificError> {
+    verify_bot_owner(conn, bot_id, requester_id, is_admin, "rename")?;
+    conn.execute(
+        "UPDATE users SET display_name = ?1 WHERE id = ?2 AND is_bot = 1",
+        params![display_name, bot_id],
+    )?;
+    get_user_by_id(conn, bot_id)
+}
+
 /// Disconnect a bot: revoke its credentials (API keys and OAuth tokens) so the
 /// bot can no longer act. The bot's identity is kept — reconnecting later
 /// reuses it. Only the owner or admin can do this.

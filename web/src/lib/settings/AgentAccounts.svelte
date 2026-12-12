@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { disconnectBot, deleteBot, type Bot } from "../api";
+  import { tick } from "svelte";
+  import { disconnectBot, deleteBot, renameBot, type Bot } from "../api";
   import ToolIcon from "../ToolIcon.svelte";
   import { formatRelative, formatDate } from "../format";
   import AgentKeyDialog, { type AgentDialogStart } from "./AgentKeyDialog.svelte";
@@ -24,6 +25,7 @@
 
   let dialog = $state<AgentDialogStart | null>(null);
   let confirming = $state<{ id: number; action: "revoke" | "delete" } | null>(null);
+  let renaming = $state<{ id: number; name: string } | null>(null);
   let busyId = $state<number | null>(null);
   let error = $state("");
 
@@ -45,6 +47,41 @@
     confirming = null;
     await reload();
     busyId = null;
+  }
+
+  function startRename(bot: Bot) {
+    error = "";
+    renaming = { id: bot.id, name: bot.display_name };
+  }
+
+  /** Close the name field and put focus back on the button that opened it. */
+  async function endRename(bot: Bot) {
+    error = "";
+    renaming = null;
+    await tick();
+    document.getElementById(`agent-rename-${bot.id}`)?.focus();
+  }
+
+  async function rename(bot: Bot) {
+    const name = renaming?.name.trim();
+    if (!name || busyId !== null) return;
+    if (name === bot.display_name) return endRename(bot);
+    busyId = bot.id;
+    error = "";
+    const res = await renameBot(bot.id, name);
+    // Reload before closing, so the row never shows the old name again.
+    if (res.ok) await reload();
+    busyId = null;
+    if (res.ok) return endRename(bot);
+    error = res.error;
+    await tick();
+    document.getElementById(`agent-name-${bot.id}`)?.focus();
+  }
+
+  /** Focus a field as it appears, with its text selected to type over. */
+  function selectOnMount(node: HTMLInputElement) {
+    node.focus();
+    node.select();
   }
 
   function plural(n: number, word: string) {
@@ -100,7 +137,27 @@
           </div>
           <div class="flex-1 min-w-[12rem]">
             <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span class="text-body font-medium text-[var(--text)] break-all">{bot.display_name}</span>
+              {#if renaming?.id === bot.id}
+                <form
+                  class="flex flex-wrap items-center gap-1.5"
+                  onsubmit={(e) => { e.preventDefault(); rename(bot); }}
+                >
+                  <input
+                    id="agent-name-{bot.id}"
+                    use:selectOnMount
+                    bind:value={renaming.name}
+                    maxlength="80"
+                    aria-label="Name for @{bot.username}"
+                    readonly={busyId === bot.id}
+                    onkeydown={(e) => { if (e.key === "Escape" && busyId !== bot.id) endRename(bot); }}
+                    class="w-56 max-w-full text-body-sm rounded-md border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] px-2.5 py-1 outline-none transition-colors focus:border-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent-subtle)]"
+                  />
+                  <button type="submit" class={quiet} disabled={busyId !== null || !renaming.name.trim()}>Save</button>
+                  <button type="button" class={quiet} disabled={busyId === bot.id} onclick={() => endRename(bot)}>Cancel</button>
+                </form>
+              {:else}
+                <span class="text-body font-medium text-[var(--text)] break-all">{bot.display_name}</span>
+              {/if}
               {#if status === "key"}
                 <span class="inline-flex items-center gap-1 text-caption text-[var(--success)] bg-[var(--success-bg)] px-1.5 py-px rounded-full">
                   <span class="size-1.5 rounded-full bg-[var(--success)]"></span> Key active
@@ -132,6 +189,17 @@
             </p>
           </div>
           <div class="shrink-0 flex items-center gap-1 ml-auto">
+            {#if renaming?.id !== bot.id}
+              <button
+                id="agent-rename-{bot.id}"
+                class={quiet}
+                disabled={busyId === bot.id}
+                aria-label="Rename {bot.display_name}"
+                onclick={() => startRename(bot)}
+              >
+                Rename
+              </button>
+            {/if}
             {#if status !== "none"}
               <button
                 class="{quiet} hover:!text-[var(--error)]"

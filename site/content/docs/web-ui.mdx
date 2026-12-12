@@ -275,6 +275,8 @@ Each agent works in Lific through its own account and API key, so its work is re
 
 **New agent account** asks which tool will use it, which only picks the setup steps shown next. There are steps for OpenCode, Cursor, Claude Code, Claude Desktop, Codex, Pi, VS Code and Zed, and **Other MCP client** for anything else. Then give it a name and an account ID; the dialog shows the username the account will get before it creates the account and its key. The username is the account ID followed by your own username. Give each machine or setup its own account, with an ID such as `codex-laptop`, so its activity is labeled correctly. A client that signs in through OAuth gets an account when you approve it. [`lific connect`](/docs/connect) on the command line does the same from a terminal and supports more clients, including Gemini CLI, Windsurf, Goose and Crush.
 
+**Rename** changes the name an agent is shown under, including on the comments and activity it already wrote. Its username stays, and reconnecting keeps the new name.
+
 **Revoke key** (or **Revoke access** for an OAuth sign-in) stops an agent working until you give it a **New key**; the account and everything it did stay. **Delete** removes an account that has no key, and names the comments that go with it. Both ask first.
 
 ### Change your password or sign out everywhere

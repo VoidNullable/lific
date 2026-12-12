@@ -122,7 +122,10 @@ fn router_impl(
             get(auth::list_bots).post(auth::create_bot),
         )
         .route("/api/auth/bots/{id}/disconnect", post(auth::disconnect_bot))
-        .route("/api/auth/bots/{id}", delete(auth::delete_bot))
+        .route(
+            "/api/auth/bots/{id}",
+            patch(auth::rename_bot).delete(auth::delete_bot),
+        )
         // Comments
         .route(
             "/api/issues/{issue_id}/comments",
