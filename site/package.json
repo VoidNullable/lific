@@ -10,6 +10,8 @@
     "postinstall": "fumadocs-mdx"
   },
   "dependencies": {
+    "@fontsource-variable/dm-sans": "5.3.1",
+    "@fontsource-variable/space-grotesk": "5.3.1",
     "@icons-pack/react-simple-icons": "^13.13.0",
     "fumadocs-core": "^16.11.4",
     "fumadocs-mdx": "^15.1.1",

@@ -1,18 +1,8 @@
 import type { Metadata, Viewport } from "next";
-import { DM_Sans, Space_Grotesk } from "next/font/google";
+// Keep builds independent of the Google Fonts service.
+import "@fontsource-variable/space-grotesk";
+import "@fontsource-variable/dm-sans";
 import "./globals.css";
-
-// Same faces the product web UI loads (web/index.html).
-const spaceGrotesk = Space_Grotesk({
-  variable: "--font-space-grotesk",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-});
-
-const dmSans = DM_Sans({
-  variable: "--font-dm-sans",
-  subsets: ["latin"],
-});
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://lific.dev"),
@@ -62,7 +52,7 @@ export default function RootLayout({
       lang="en"
       // `dark` is permanent: the site has one (dark) theme, and the
       // fumadocs styles on /docs key their dark palette off this class.
-      className={`${spaceGrotesk.variable} ${dmSans.variable} dark h-full antialiased`}
+      className="dark h-full antialiased"
     >
       <body className="min-h-full flex flex-col">
         {/* Reveal gates content behind JS; without it, show everything. */}

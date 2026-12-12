@@ -12,6 +12,9 @@
  */
 
 :root {
+  --font-space-grotesk: "Space Grotesk Variable";
+  --font-dm-sans: "DM Sans Variable";
+
   /* Three-tier elevation (dark): bg = recessed floor, bg-subtle =
      inset wells, surface = focal cards, chrome = the floating shell. */
   --bg: #0d1110;
@@ -117,7 +120,7 @@
   --color-btn-success-text: var(--btn-success-text);
 
   /* Product font roles — web/src/app.css @theme */
-  --font-display: var(--font-space-grotesk), "DM Sans", -apple-system,
+  --font-display: var(--font-space-grotesk), var(--font-dm-sans), -apple-system,
     sans-serif;
   --font-body: var(--font-dm-sans), -apple-system, BlinkMacSystemFont,
     sans-serif;
