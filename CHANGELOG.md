@@ -1,5 +1,25 @@
 # Changelog
 
+## v3.0.4 (2026-12-12)
+
+When two people connect the same tool, you can now tell whose agent made a change. Lific can also send a signed request to another service when an issue moves to `todo`.
+
+### Connected agents
+
+- Comments, activity feeds, claims and MCP `get_activity` show the owner alongside an agent's name, for example `alice's Claude Code`. (#122, reported by [@ayushguptax](https://github.com/ayushguptax))
+- Rename an agent in **Settings → Agents**. Administrators can select another owner. Earlier comments and activity show the new name, and the agent keeps its username and credentials. (PR #123 by [@ayushguptax](https://github.com/ayushguptax))
+
+### Webhooks
+
+Administrators can set a receiver in **Settings → Instance → Webhooks**. Project leads can change the URL or events for their project, or turn delivery off. A project with its own URL sends only to that receiver. (#97, proposed by [@lardissone](https://github.com/lardissone))
+
+Lific reads the audit log, so changes from the local CLI and stdio MCP also trigger deliveries. Requests include the changed fields and a snapshot of the item. The [webhook reference](https://lific.dev/docs/rest-api/sync#webhooks) covers event names, signature verification and retries.
+
+### Upgrading
+
+- Back up with `lific dump` before upgrading. The first run migrates the database to schema 79. Upgrade every Lific binary that opens the same file, including local stdio clients. Webhooks start disabled.
+- On Linux, if `lific init` installed a service, run `lific service install` after `brew upgrade lific` so the service uses the new binary. The [quickstart](https://lific.dev/docs/quickstart) also clarifies when scripted `lific connect` runs need `--stdio`. (PRs #121 and #124 by [@alphan3231](https://github.com/alphan3231))
+
 ## v3.0.3 (2026-12-10)
 
 A configurable limit on repository binding changes, a `lific service` that checks the server actually started, and roomier tables and code blocks on pages.
