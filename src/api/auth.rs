@@ -1158,6 +1158,18 @@ pub(super) struct CreateBotRequest {
     display_name: Option<String>,
 }
 
+/// The name a connected tool may carry, trimmed. Creating and renaming a bot
+/// share this rule.
+fn bot_display_name(raw: &str) -> Result<&str, LificError> {
+    let name = raw.trim();
+    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err(LificError::BadRequest(
+            "connection name must be 1-80 characters without control characters".into(),
+        ));
+    }
+    Ok(name)
+}
+
 /// POST /api/auth/bots: connect a tool. Finds or creates the caller's bot for
 /// it and mint that bot's API key.
 ///
@@ -1198,18 +1210,7 @@ pub(super) async fn create_bot(
         "zed" => "Zed",
         _ => &tool,
     };
-    let display_name = input
-        .display_name
-        .as_deref()
-        .map_or(default_name, str::trim);
-    if display_name.is_empty()
-        || display_name.chars().count() > 80
-        || display_name.chars().any(char::is_control)
-    {
-        return Err(LificError::BadRequest(
-            "connection name must be 1-80 characters without control characters".into(),
-        ));
-    }
+    let display_name = bot_display_name(input.display_name.as_deref().unwrap_or(default_name))?;
 
     let bot_username = format!("{tool}-{}", user.username);
 
@@ -1246,6 +1247,37 @@ pub(super) async fn create_bot(
         },
         "key": plaintext_key,
         "tool": tool,
+    })))
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct RenameBotRequest {
+    display_name: String,
+}
+
+/// PATCH /api/auth/bots/{id}: change a connected tool's display name. Its
+/// username, credentials and history stay as they are.
+///
+/// No recency requirement, unlike [`create_bot`]: this hands out no
+/// credential. Ownership is the rule [`disconnect_bot`] uses.
+pub(super) async fn rename_bot(
+    State(db): State<DbPool>,
+    Path(id): Path<i64>,
+    Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
+    Json(input): Json<RenameBotRequest>,
+) -> Result<Json<serde_json::Value>, LificError> {
+    let user = require_user(&identity)?;
+    let display_name = bot_display_name(&input.display_name)?;
+
+    let bot = db.transaction(|tx| {
+        let caller = crate::auth::fresh_caller(tx, user.id)?;
+        crate::db::queries::users::rename_bot(tx, id, display_name, caller.id, caller.is_admin)
+    })?;
+
+    Ok(Json(serde_json::json!({
+        "id": bot.id,
+        "username": bot.username,
+        "display_name": bot.display_name,
     })))
 }
 
@@ -2158,6 +2190,145 @@ mod tests {
             .await;
             assert_eq!(status, StatusCode::OK, "{body}");
             assert_ne!(body["bot"]["id"].as_i64(), Some(ids[0]));
+        }
+
+        #[tokio::test]
+        async fn an_owner_renames_a_connected_tool_and_it_keeps_its_key_and_username() {
+            let f = fixture();
+            // Renaming grants nothing, so a session past the recent-sign-in
+            // window may still do it.
+            f.db.write()
+                .unwrap()
+                .execute(
+                    "UPDATE sessions SET created_at = datetime('now', '-16 minutes')",
+                    [],
+                )
+                .unwrap();
+            let uri = format!("/api/auth/bots/{}", f.bot_id);
+
+            let (status, body) = send(
+                &f.app,
+                "PATCH",
+                &uri,
+                &f.session,
+                Some(serde_json::json!({"display_name": "  Owner's OpenCode  "})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["display_name"], "Owner's OpenCode");
+            assert_eq!(body["username"], "opencode-owner");
+
+            let (_, bots) = send(&f.app, "GET", "/api/auth/bots", &f.session, None).await;
+            assert_eq!(bots[0]["display_name"], "Owner's OpenCode");
+            assert_eq!(status_with(&f.app, &f.bot_key).await, StatusCode::OK);
+
+            for name in ["", "  ", "bad\nname", &"x".repeat(81)] {
+                let (status, _) = send(
+                    &f.app,
+                    "PATCH",
+                    &uri,
+                    &f.session,
+                    Some(serde_json::json!({"display_name": name})),
+                )
+                .await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}");
+            }
+            let (_, bots) = send(&f.app, "GET", "/api/auth/bots", &f.session, None).await;
+            assert_eq!(bots[0]["display_name"], "Owner's OpenCode");
+
+            let longest = "x".repeat(80);
+            let (status, body) = send(
+                &f.app,
+                "PATCH",
+                &uri,
+                &f.session,
+                Some(serde_json::json!({"display_name": longest})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+
+        #[tokio::test]
+        async fn only_the_owner_or_an_admin_renames_a_connected_tool() {
+            let f = fixture();
+            // `owner` in the fixture is an admin, so the plain-owner case needs
+            // a bot that belongs to the non-admin account.
+            let (stranger, admin, strangers_bot) = {
+                let conn = f.db.write().unwrap();
+                let strangers_bot =
+                    crate::db::queries::users::ensure_bot(&conn, f.stranger_id, "zed", "Zed")
+                        .unwrap()
+                        .id;
+                let session = |id| {
+                    crate::db::queries::users::create_session(&conn, id, None)
+                        .unwrap()
+                        .token
+                };
+                let admin = crate::db::queries::users::create_user(
+                    &conn,
+                    &crate::db::models::CreateUser {
+                        username: "rename-admin".into(),
+                        email: "rename-admin@test.local".into(),
+                        password: PASSWORD.into(),
+                        display_name: None,
+                        is_admin: true,
+                        is_bot: false,
+                    },
+                )
+                .unwrap();
+                (session(f.stranger_id), session(admin.id), strangers_bot)
+            };
+            let rename = |id: i64, token: String| {
+                let app = f.app.clone();
+                async move {
+                    send(
+                        &app,
+                        "PATCH",
+                        &format!("/api/auth/bots/{id}"),
+                        &token,
+                        Some(serde_json::json!({"display_name": "Renamed"})),
+                    )
+                    .await
+                    .0
+                }
+            };
+
+            assert_eq!(
+                rename(f.bot_id, stranger.clone()).await,
+                StatusCode::BAD_REQUEST,
+                "another account"
+            );
+            assert_eq!(
+                rename(f.bot_id, f.bot_key.clone()).await,
+                StatusCode::BAD_REQUEST,
+                "the tool's own key"
+            );
+            assert_eq!(
+                rename(f.bot_id, f.bot_oauth.clone()).await,
+                StatusCode::FORBIDDEN,
+                "an OAuth token"
+            );
+            assert_eq!(
+                rename(f.stranger_id, admin.clone()).await,
+                StatusCode::NOT_FOUND,
+                "a person is not a connected tool"
+            );
+            let name = |id| {
+                crate::db::queries::users::get_user_by_id(&f.db.read().unwrap(), id)
+                    .unwrap()
+                    .display_name
+            };
+            assert_eq!(name(f.bot_id), "OpenCode");
+            assert_ne!(name(f.stranger_id), "Renamed");
+
+            assert_eq!(
+                rename(strangers_bot, stranger).await,
+                StatusCode::OK,
+                "an owner who is not an admin"
+            );
+            assert_eq!(name(strangers_bot), "Renamed");
+            assert_eq!(rename(f.bot_id, admin).await, StatusCode::OK, "an admin");
+            assert_eq!(name(f.bot_id), "Renamed");
         }
 
         #[tokio::test]
@@ -4719,6 +4890,13 @@ mod tests {
             StatusCode::OK,
             "disconnect another's tool"
         );
+        let rename = json_patch(
+            &app,
+            &format!("/api/auth/bots/{}", victim_bot.id),
+            json!({"display_name": "Renamed"}),
+        )
+        .await;
+        assert_ne!(rename.status(), StatusCode::OK, "rename another's tool");
         let delete = json_delete(&app, &format!("/api/auth/bots/{}", victim_bot.id)).await;
         assert_ne!(delete.status(), StatusCode::OK, "delete another's tool");
 
@@ -4743,6 +4921,7 @@ mod tests {
             .unwrap();
         assert_eq!(live, 2, "the victim's credentials are untouched");
         drop(conn);
+        assert_eq!(reload(&db, victim_bot.id).display_name, "Zed");
         assert!(reload(&db, other.id).is_admin);
         assert!(reload(&db, other.id).is_active);
     }
