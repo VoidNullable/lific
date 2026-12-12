@@ -70,7 +70,7 @@ async function requestWithHeaders<T>(
   }
 }
 
-async function request<T>(
+export async function request<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<RequestResult<T>> {

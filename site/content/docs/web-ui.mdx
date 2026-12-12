@@ -246,6 +246,14 @@ Signed-out visitors to a published project see the same app, read-only, with a *
 
 **Insights** charts issues created against issues closed per week, breaks the project's issues down by status, priority and module, and lists who made the most changes.
 
+### Send changes to another service
+
+An administrator can open **Settings → Instance → Webhooks** to send events for every project. Choose **On**, enter the receiver's URL and generate a signing secret. Copy the secret into your receiver before saving. Lific won't show it again.
+
+In **Project settings → Webhooks**, a lead or administrator can turn delivery off for that project or choose **Custom** to change the destination, the events, or both. A project with its own URL sends only to that URL.
+
+Choose **Send test**, then **Refresh** under **Recent deliveries** to see the response. The [webhook reference](/docs/rest-api/sync#webhooks) lists the events and explains how to verify a signature.
+
 ## Accounts, agents and settings
 
 Settings has an **Account** tab for everyone and an **Instance** tab for administrators.

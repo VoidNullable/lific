@@ -34,6 +34,7 @@
   import ImportPanel from "../lib/ImportPanel.svelte";
   import PublishPanel from "../lib/PublishPanel.svelte"; // LIF-465
   import ArchiveTransferPanel from "../lib/ArchiveTransferPanel.svelte";
+  import WebhookSettings from "../lib/WebhookSettings.svelte";
   import ProjectTopbar from "../lib/overview/ProjectTopbar.svelte";
   import { loadListState, saveListState } from "../lib/issues/persistence";
   import ProjectIcon from "../lib/ProjectIcon.svelte";
@@ -428,6 +429,9 @@
       { id: "labels", label: "Labels", show: true },
       { id: "members", label: "Members", show: canManage },
       { id: "sharing", label: "Public access", show: canPublish },
+      // Lead/admin, the same real answer as publishing: `canManage` fails open
+      // while the role is still unknown.
+      { id: "webhooks", label: "Webhooks", show: canPublish },
       { id: "data", label: "Import and export", show: true },
       { id: "danger", label: "Danger zone", show: canManage },
     ].filter((s) => s.show),
@@ -755,6 +759,19 @@
               {project}
               onChange={(updated) => { project = updated; }}
             />
+          </section>
+        {/if}
+
+        <!-- ── WEBHOOKS ────────────────────────────────────── -->
+        <!-- Keyed by project: the component keeps an unsaved draft per
+             project, so switching projects neither loses it nor sends it to
+             the wrong one. -->
+        {#if canPublish}
+          <section id="settings-webhooks" class="scroll-mt-6" aria-labelledby="settings-webhooks-heading">
+            {@render sectionHead("webhooks", "Webhooks", "Send this project's events to another service.")}
+            {#key project.id}
+              <WebhookSettings scope={{ kind: "project", projectId: project.id }} userId={currentUserId} {webAutoLogin} />
+            {/key}
           </section>
         {/if}
 
