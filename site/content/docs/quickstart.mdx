@@ -66,7 +66,7 @@ lific connect
 
 `connect` asks how your tools should reach Lific, then which tools to configure. Tools it finds on your machine are already selected. For each one it writes a `lific` entry into that tool's MCP configuration and creates a separate API key, so the activity log shows which tool made each change and you can revoke one without touching the others.
 
-The default transport, local stdio, has your tool start `lific mcp` itself and talk to the database directly, so it works even while the server is stopped. [Connect agents](/docs/connect) explains the other transports and lists every supported tool.
+The interactive menu preselects local stdio. With that transport, your tool starts `lific mcp` and talks to the database directly, so it works even while the server is stopped. Non-interactive runs use remote HTTP by default, so pass `--stdio` in a script if you want the same behaviour as the interactive default. [Connect agents](/docs/connect) explains the other transports and lists every supported tool.
 
 Restart the tool, then check the connection by asking your agent:
 
