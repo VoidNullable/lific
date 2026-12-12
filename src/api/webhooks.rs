@@ -153,6 +153,12 @@ mod tests {
             parse_json(test).await["deliveries"][0]["event"],
             "webhook.test"
         );
+        assert_eq!(
+            json_post(&admin, &format!("{INSTANCE}/test"), json!({}))
+                .await
+                .status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
         let local = receiver("https://example.net/project");
         assert_eq!(json_put(&lead, &path, local).await.status(), StatusCode::OK);
         let test = json_post(&lead, &format!("{path}/test"), json!({})).await;

@@ -423,7 +423,9 @@ fn prune_audit_log(pool: &DbPool, audit_retention_days: Option<u32>) {
     match conn.execute(
         "DELETE FROM audit_log WHERE ts < datetime('now', ?1)
          AND (NOT EXISTS (SELECT 1 FROM webhook_settings WHERE url IS NOT NULL)
-              OR id <= (SELECT cursor FROM webhook_state WHERE id = 1))",
+              OR id <= (SELECT cursor FROM webhook_state WHERE id = 1))
+         AND NOT EXISTS (SELECT 1 FROM webhook_deliveries
+                         WHERE deferred_audit_id = COALESCE(audit_log.mutation_id, audit_log.id))",
         rusqlite::params![cutoff],
     ) {
         Ok(0) => {}
@@ -1119,6 +1121,37 @@ mod tests {
         seed_audit_row(&pool, "unread", 400);
         prune_audit_log(&pool, Some(30));
         assert_eq!(audit_labels(&pool), vec!["unread"]);
+    }
+
+    #[test]
+    fn audit_pruning_keeps_every_field_of_a_deferred_webhook_and_releases_it_after_preparation() {
+        let pool = crate::db::open_memory().unwrap();
+        for name in ["head", "other", "field"] {
+            seed_audit_row(&pool, name, 400);
+        }
+        pool.write()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO webhook_settings(mode,url,secret,after_audit_id)
+             VALUES ('custom','https://example.org','test',0);
+             UPDATE audit_log SET mutation_id=(SELECT min(id) FROM audit_log)
+              WHERE entity_label IN ('head','field');
+             UPDATE webhook_state SET cursor=(SELECT max(id) FROM audit_log);
+             INSERT INTO webhook_deliveries(via_instance,event,deferred_audit_id)
+              SELECT 1,'issue.updated',min(id) FROM audit_log;",
+            )
+            .unwrap();
+        prune_audit_log(&pool, Some(30));
+        assert_eq!(audit_labels(&pool), vec!["field", "head"]);
+        pool.write()
+            .unwrap()
+            .execute(
+                "UPDATE webhook_deliveries SET deferred_audit_id=NULL, payload='{}'",
+                [],
+            )
+            .unwrap();
+        prune_audit_log(&pool, Some(30));
+        assert!(audit_labels(&pool).is_empty());
     }
 
     #[test]

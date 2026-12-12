@@ -208,6 +208,8 @@ Use an HTTP or HTTPS URL of at most 2,048 bytes, without a username, password or
 
 All three operations return `mode`, `url`, `events`, `has_secret`, `enabled`, `available_events` and `deliveries`. The URL and event list describe this scope's own settings; `enabled` accounts for inheritance. Responses never contain the signing key. Project responses never include the instance URL. The test takes no parameters and queues `{"event":"webhook.test","project_id":null}` with the project id in place of `null` for a project test.
 
+Wait at least 10 seconds between tests and let the previous test finish. The endpoint returns `429` if you try again sooner. The instance and each project have separate test limits.
+
 ### Receiving a delivery
 
 Verify `X-Lific-Signature` before parsing the body. Compute HMAC-SHA256 over the exact request bytes using the secret as text, prepend `sha256=` to the lowercase hex digest, then compare in constant time. For example, in Python:
@@ -232,8 +234,12 @@ def verified(secret, raw_body, signature):
 
 Each change includes `event`, `audit_id`, `timestamp` (UTC), `actor` (`id`, `username`, `is_bot`, `transport`), `project` (`id`, `identifier`), `entity_type`, `entity_id`, `entity_label`, `changes` and `snapshot`. An edit can affect several fields. For a transition to `todo`, look for `"status": {"old": "backlog", "new": "todo"}` in `changes`. Scalar values are audit text or `null`. Changes to labels, assignees, waits and relations use `added` or `removed` arrays.
 
-The snapshot shows the entity **when Lific queued the delivery**. It can include a later edit, or be `null` if the item was deleted or moved out of the project. A change that affects other entities, such as finishing a step that closes an issue, can produce a separate event for each one.
+The snapshot shows the entity **when Lific prepared the request body**. It can include a later edit, or be `null` if the item was deleted or moved out of the project. A change that affects other entities, such as finishing a step that closes an issue, can produce a separate event for each one.
 
 Return a `2xx` status within 10 seconds. On other responses or network failures, Lific retries the same bytes and delivery id after 10 seconds, 1 minute, 5 minutes and 30 minutes. The log shows `pending`, `delivered`, `failed` or `cancelled`, with the attempt count, HTTP status and any transport error. Lific discards the body when delivery ends and removes finished log entries older than seven days.
 
-If a delivery fails with zero attempts, check its error in the log. For example, when an invalid record prevents Lific from building a payload, the error identifies the audit row. Other events still go out.
+### When a receiver falls behind
+
+Each configured receiver can use two of the four sender slots. Projects that use the instance URL share its slots. When a receiver has 2,048 pending bodies or reaches 32 MiB, Lific waits for space before preparing more bodies for it. If the whole queue fills, Lific pauses at the last audit row it read and resumes there when space opens.
+
+While waiting for one receiver, Lific keeps the audit rows for up to 4,096 more events for it. Beyond that, new deliveries for that receiver fail without an HTTP request. A delivery can also fail before the first attempt if the audit record or entity is malformed. In both cases the error in the delivery log identifies the audit row.

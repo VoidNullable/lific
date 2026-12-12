@@ -90,12 +90,15 @@ fn one_issue_edit_spans_separate_field_writes_but_not_the_next_edit() {
     })
     .unwrap();
     ingest(&pool).unwrap();
-    assert_eq!(claim(&pool).unwrap().unwrap().event, "issue.created");
+    let created = claim(&pool).unwrap().unwrap();
+    assert_eq!(created.event, "issue.created");
+    record(&pool, created.id, 0, Ok(204)).unwrap();
     for (title, status) in [("Picked", "active"), ("Finished", "done")] {
         let job = claim(&pool).unwrap().unwrap();
         let event: Value = serde_json::from_str(&job.body).unwrap();
         assert_eq!(event["changes"]["title"]["new"], title);
         assert_eq!(event["changes"]["status"]["new"], status);
+        record(&pool, job.id, 0, Ok(204)).unwrap();
     }
     assert!(claim(&pool).unwrap().is_none());
 }
@@ -128,6 +131,7 @@ fn one_delivery_per_row_update_even_in_one_transaction_and_at_a_batch_boundary()
     assert!(!ingest(&pool).unwrap());
     let created = claim(&pool).unwrap().unwrap();
     assert_eq!(created.event, "issue.created");
+    record(&pool, created.id, 0, Ok(204)).unwrap();
     for (old, new) in [("First", "Second"), ("Second", "Third")] {
         let job = claim(&pool).unwrap().unwrap();
         assert_eq!(job.event, "issue.updated");
@@ -135,6 +139,7 @@ fn one_delivery_per_row_update_even_in_one_transaction_and_at_a_batch_boundary()
         assert_eq!(body["changes"]["title"], json!({"old":old,"new":new}));
         assert!(body["changes"]["description"].is_object());
         assert_eq!(body["snapshot"]["title"], "Third");
+        record(&pool, job.id, 0, Ok(204)).unwrap();
     }
     assert!(claim(&pool).unwrap().is_none());
 }
@@ -177,6 +182,7 @@ fn a_project_inherits_each_field_and_never_sends_to_two_destinations() {
         let job = claim(&pool).unwrap().unwrap();
         assert_eq!(job.event, event);
         assert_eq!(job.target.url, url);
+        record(&pool, job.id, 0, Ok(204)).unwrap();
     }
     assert!(claim(&pool).unwrap().is_none());
 }
@@ -293,16 +299,150 @@ fn a_database_failure_rolls_back_the_whole_batch_for_retry() {
 }
 
 #[test]
-fn a_full_queue_resumes_at_the_first_unread_row() {
-    let (pool, project) = enabled();
-    issue(&pool, project);
+fn a_saturated_receiver_defers_work_without_delaying_another_receiver() {
+    let (pool, slow) = enabled();
+    let healthy = project(&pool, "GOOD");
+    configure(
+        &pool,
+        Some(healthy),
+        json!({"mode":"custom","url":"https://example.net","secret":KEY}),
+    );
     pool.write()
         .unwrap()
         .execute(
             "WITH RECURSIVE ids(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM ids WHERE x < ?1)
-         INSERT INTO webhook_deliveries(event,via_instance,payload,next_attempt)
-         SELECT 'webhook.test',1,'{}',unixepoch()+3600 FROM ids",
-            [MAX_PENDING],
+         INSERT INTO webhook_deliveries(project_id,event,via_instance,payload,next_attempt)
+         SELECT ?2,'issue.updated',1,'{}',0 FROM ids",
+            params![MAX_PENDING / 2, slow],
+        )
+        .unwrap();
+    let waiting = issue(&pool, slow);
+    issue(&pool, healthy);
+    assert!(!ingest(&pool).unwrap());
+    assert!(matches!(
+        send_test(&pool.write().unwrap(), None),
+        Err(LificError::Unavailable(_))
+    ));
+    // The first two requests are still in flight, with another 2,046
+    // already due behind them. The next sender is free for another URL.
+    let a = claim(&pool).unwrap().unwrap();
+    let b = claim(&pool).unwrap().unwrap();
+    assert_eq!(a.target.url, "https://example.org");
+    assert_eq!(b.target.url, a.target.url);
+    let job = claim(&pool).unwrap().unwrap();
+    assert_eq!(job.target.url, "https://example.net");
+    assert!(claim(&pool).unwrap().is_none());
+    record(&pool, job.id, 0, Ok(204)).unwrap();
+    // Backoff is not a lease, and freeing space wakes the deferred event
+    // even if there has been no new activity since the previous poll.
+    record(&pool, a.id, 0, Ok(503)).unwrap();
+    assert_eq!(claim(&pool).unwrap().unwrap().event, "issue.updated");
+    record(&pool, b.id, 0, Ok(204)).unwrap();
+    pool.write().unwrap().execute(
+        "UPDATE webhook_deliveries SET next_attempt=unixepoch()+3600 WHERE event='issue.updated'",
+        [],
+    ).unwrap();
+    ingest(&pool).unwrap();
+    let resumed = claim(&pool).unwrap().unwrap();
+    assert_eq!(resumed.target.url, "https://example.org");
+    assert_eq!(
+        serde_json::from_str::<Value>(&resumed.body).unwrap()["entity_id"],
+        waiting
+    );
+}
+
+#[test]
+fn a_prolonged_outage_bounds_retained_mutations_and_reports_overflow() {
+    let (pool, id) = enabled();
+    pool.write()
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE ids(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM ids WHERE x < ?1)
+         INSERT INTO webhook_deliveries(project_id,event,via_instance,payload,next_attempt)
+         SELECT ?2,'issue.updated',1,'{}',unixepoch()+3600 FROM ids",
+            params![MAX_PENDING / 2, id],
+        )
+        .unwrap();
+    pool.write()
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE ids(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM ids WHERE x < ?1)
+         INSERT INTO audit_log(project_id,entity_type,entity_id,action,transport)
+         SELECT ?2,'issue',x,'create','cli' FROM ids",
+            params![MAX_WAITING + 1, id],
+        )
+        .unwrap();
+    while ingest(&pool).unwrap() {}
+    let conn = pool.read().unwrap();
+    let log = describe(&conn, Some(id)).unwrap();
+    assert_eq!(log["deliveries"][0]["status"], "failed");
+    assert_eq!(log["deliveries"][0]["attempts"], 0);
+    assert_eq!(log["deliveries"][1]["status"], "pending");
+    let (held, last) = conn
+        .query_row(
+            "SELECT count(deferred_audit_id),max(deferred_audit_id) FROM webhook_deliveries",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .unwrap();
+    assert_eq!(held, MAX_WAITING);
+    assert_eq!(last + 1, db::page_audit::last_audit_id(&conn).unwrap());
+}
+
+#[test]
+fn changing_a_saturated_receiver_cancels_its_waiting_references() {
+    let (pool, id) = enabled();
+    pool.write()
+        .unwrap()
+        .execute(
+            "INSERT INTO webhook_deliveries(event,via_instance,payload,next_attempt)
+         VALUES ('issue.updated',1,zeroblob(?1),unixepoch()+3600)",
+            [MAX_PENDING_BYTES / 2],
+        )
+        .unwrap();
+    issue(&pool, id);
+    ingest(&pool).unwrap();
+    assert!(claim(&pool).unwrap().is_none());
+    configure(
+        &pool,
+        None,
+        json!({"mode":"custom","url":"https://example.net","secret":KEY}),
+    );
+    ingest(&pool).unwrap();
+    assert!(claim(&pool).unwrap().is_none());
+    let conn = pool.read().unwrap();
+    assert_eq!(
+        describe(&conn, Some(id)).unwrap()["deliveries"][0]["status"],
+        "cancelled"
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM webhook_deliveries WHERE deferred_audit_id IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn a_full_queue_resumes_at_the_first_unread_row() {
+    let (pool, first) = enabled();
+    let other = project(&pool, "SEC");
+    configure(
+        &pool,
+        Some(other),
+        json!({"mode":"custom","url":"https://example.net","secret":KEY}),
+    );
+    issue(&pool, first);
+    pool.write()
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE ids(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM ids WHERE x < ?1)
+         INSERT INTO webhook_deliveries(project_id,event,via_instance,payload,next_attempt)
+         SELECT CASE WHEN x%2 THEN ?2 ELSE ?3 END,'issue.updated',x%2,'{}',unixepoch()+3600 FROM ids",
+            params![MAX_PENDING, first, other],
         )
         .unwrap();
     assert!(!ingest(&pool).unwrap());

@@ -140,7 +140,8 @@ pub(crate) fn save(
     // receiver leaves independent project receivers alone.
     let high = last_audit_id(conn)?;
     conn.execute(
-        "UPDATE webhook_deliveries SET status = 'cancelled', payload = NULL, error = 'settings changed'
+        "UPDATE webhook_deliveries SET status = 'cancelled', payload = NULL, deferred_audit_id = NULL,
+             error = 'settings changed'
          WHERE status = 'pending' AND
             ((?1 IS NULL AND via_instance = 1) OR project_id = ?1)",
         [project],

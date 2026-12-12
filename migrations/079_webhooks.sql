@@ -76,24 +76,35 @@ BEGIN
 END;
 CREATE INDEX webhook_targets ON webhook_settings(project_id) WHERE url IS NOT NULL;
 
--- Keep a stable id and the exact signed bytes through retries. Drop the
--- body once the row becomes a log entry. A lease is just a future due time.
+-- A pending event initially holds an audit reference. Once the receiver
+-- has room, replace it with the exact bytes to sign on every attempt.
+-- Project overrides that only change events share the instance receiver.
 CREATE TABLE webhook_deliveries (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id   INTEGER REFERENCES projects(id) ON DELETE CASCADE,
     via_instance INTEGER NOT NULL,
+    receiver     INTEGER GENERATED ALWAYS AS (CASE WHEN NOT via_instance THEN project_id END) VIRTUAL,
     event        TEXT NOT NULL,
+    deferred_audit_id INTEGER,
     payload      TEXT,
     status       TEXT NOT NULL DEFAULT 'pending'
                  CHECK (status IN ('pending','delivered','failed','cancelled')),
     attempts     INTEGER NOT NULL DEFAULT 0,
     next_attempt INTEGER NOT NULL DEFAULT (unixepoch()),
+    leased       INTEGER NOT NULL DEFAULT 0,
     http_status  INTEGER,
     error        TEXT,
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
-    CHECK ((status = 'pending') = (payload IS NOT NULL))
+    CHECK ((status = 'pending') = (payload IS NOT NULL) + (deferred_audit_id IS NOT NULL))
 );
-CREATE INDEX webhook_due ON webhook_deliveries(next_attempt, id) WHERE status = 'pending';
+CREATE INDEX webhook_due ON webhook_deliveries(next_attempt, id) WHERE status = 'pending' AND payload IS NOT NULL;
+-- Grouping by receiver otherwise sorts entire bodies into a temporary table.
+CREATE INDEX webhook_payloads ON webhook_deliveries(receiver, octet_length(payload))
+    WHERE status = 'pending' AND payload IS NOT NULL;
+CREATE INDEX webhook_leases ON webhook_deliveries(receiver, next_attempt) WHERE status = 'pending' AND leased = 1;
+CREATE INDEX webhook_deferred ON webhook_deliveries(receiver, id) WHERE deferred_audit_id IS NOT NULL;
+CREATE UNIQUE INDEX webhook_audit_ref ON webhook_deliveries(deferred_audit_id) WHERE deferred_audit_id IS NOT NULL;
+CREATE INDEX webhook_tests ON webhook_deliveries(project_id, created_at) WHERE event = 'webhook.test';
 CREATE INDEX webhook_log ON webhook_deliveries(project_id, id);
 CREATE INDEX webhook_instance_log ON webhook_deliveries(id) WHERE via_instance = 1;
 CREATE INDEX webhook_expiry ON webhook_deliveries(created_at) WHERE status != 'pending';
