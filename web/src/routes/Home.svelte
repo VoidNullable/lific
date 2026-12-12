@@ -55,6 +55,7 @@
     Lock,
   } from "lucide-svelte";
   import { projectCodeOf } from "../lib/references";
+  import { ownedName } from "../lib/agentName";
   import { getContext } from "svelte";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
 
@@ -329,7 +330,7 @@
   }
 
   function activityActor(a: Activity): string {
-    return a.actor_display_name || a.actor_username || "system";
+    return ownedName(a.actor_display_name || a.actor_username || "system", a.actor_owner_username);
   }
 
   let activityRate = $derived.by(() => {

@@ -352,9 +352,11 @@ pub fn list_activity_for(
                 COALESCE(a.imported_author, u.username), COALESCE(a.imported_author, u.display_name),
                 COALESCE(u.is_bot, 0), a.transport, a.entity_type, a.entity_id,
                 a.entity_label, a.project_id, a.issue_id, a.page_id,
-                a.action, a.field, a.old_value, a.new_value
+                a.action, a.field, a.old_value, a.new_value,
+                CASE WHEN a.imported_author IS NULL THEN o.username END
          FROM audit_log a
          LEFT JOIN users u ON u.id = a.actor_user_id
+         LEFT JOIN users o ON o.id = u.owner_id
          WHERE {where_clause}
          ORDER BY {order}
          LIMIT ?{} OFFSET ?{}",
@@ -392,9 +394,11 @@ pub fn actor_stats(
                 (SELECT t.transport FROM audit_log t
                  WHERE t.project_id = a.project_id
                    AND t.actor_user_id IS a.actor_user_id
-                 GROUP BY t.transport ORDER BY COUNT(*) DESC LIMIT 1) AS top_transport
+                 GROUP BY t.transport ORDER BY COUNT(*) DESC LIMIT 1) AS top_transport,
+                o.username
          FROM audit_log a
          LEFT JOIN users u ON u.id = a.actor_user_id
+         LEFT JOIN users o ON o.id = u.owner_id
          WHERE a.project_id = ?1
          GROUP BY a.actor_user_id
          ORDER BY actions DESC",
@@ -405,6 +409,7 @@ pub fn actor_stats(
             username: row.get(1)?,
             display_name: row.get(2)?,
             is_bot: row.get::<_, i64>(3)? != 0,
+            owner_username: row.get(7)?,
             actions: row.get(4)?,
             last_ts: row.get(5)?,
             top_transport: row.get(6)?,
@@ -422,6 +427,7 @@ fn row_to_activity(row: &rusqlite::Row<'_>) -> Result<Activity, rusqlite::Error>
         actor_username: row.get(3)?,
         actor_display_name: row.get(4)?,
         actor_is_bot: row.get::<_, i64>(5)? != 0,
+        actor_owner_username: row.get(17)?,
         transport: row.get(6)?,
         entity_type: row.get(7)?,
         entity_id: row.get(8)?,
@@ -1100,6 +1106,67 @@ mod tests {
         assert_eq!(stats[1].top_transport, "web");
         assert_eq!(stats[2].actor_user_id, None, "system bucket last");
         assert_eq!(stats[2].top_transport, "system");
+    }
+
+    /// GitHub #122: two people's agents share the display name "Claude Code";
+    /// the feed and the actor rollup carry each one's owner to tell them
+    /// apart, and keep the raw account names as they were.
+    #[test]
+    fn same_named_agents_carry_their_owners() {
+        let (pool, pid) = seeded();
+        let conn = pool.write().unwrap();
+        let issue = queries::create_issue(&conn, &new_issue(pid, "Shared")).unwrap();
+        let mut agents = Vec::new();
+        for owner in ["alice", "bob"] {
+            let owner_id = seed_user(&conn, owner, false);
+            let bot =
+                queries::users::ensure_bot(&conn, owner_id, "claude-code", "Claude Code").unwrap();
+            crate::actor::stamp(
+                &conn,
+                &ActorCtx {
+                    user_id: Some(bot.id),
+                    transport: Transport::Api,
+                },
+            );
+            queries::comments::create_comment(
+                &conn,
+                queries::comments::CommentParent::Issue(issue.id),
+                bot.id,
+                &format!("from {owner}"),
+            )
+            .unwrap();
+            agents.push(bot.id);
+        }
+        drop(conn);
+
+        let feed = issue_feed(&pool, issue.id);
+        for (bot_id, owner, bot_username) in [
+            (agents[0], "alice", "claude-code-alice"),
+            (agents[1], "bob", "claude-code-bob"),
+        ] {
+            let row = feed
+                .iter()
+                .find(|a| a.entity_type == "comment" && a.actor_user_id == Some(bot_id))
+                .expect("agent comment in feed");
+            assert_eq!(row.actor_display_name.as_deref(), Some("Claude Code"));
+            assert_eq!(row.actor_username.as_deref(), Some(bot_username));
+            assert_eq!(row.actor_owner_username.as_deref(), Some(owner));
+        }
+        let system = feed.iter().find(|a| a.actor_user_id.is_none()).unwrap();
+        assert_eq!(
+            system.actor_owner_username, None,
+            "no owner without an agent"
+        );
+
+        let conn = pool.read().unwrap();
+        let stats = actor_stats(&conn, pid).unwrap();
+        let owners: Vec<_> = stats
+            .iter()
+            .filter(|s| s.is_bot)
+            .map(|s| s.owner_username.as_deref())
+            .collect();
+        assert_eq!(owners.len(), 2, "{stats:#?}");
+        assert!(owners.contains(&Some("alice")) && owners.contains(&Some("bob")));
     }
 }
 

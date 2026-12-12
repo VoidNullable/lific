@@ -7,6 +7,7 @@
   import type { AgentActionKind, AgentRecentItem } from "../api";
   import { now } from "../now.svelte";
   import { navLink } from "../navLink";
+  import { ownedName } from "../agentName";
   import { SERIES, recentVerb, shortAgo } from "./activity";
 
   let {
@@ -33,7 +34,7 @@
   </span>
   <span class="min-w-0 flex-1 leading-snug pt-0.5">
     <span class="block text-[0.95rem] text-[var(--aa-text)]">
-      <span class="font-semibold">{item.agent.display_name}</span>
+      <span class="font-semibold">{ownedName(item.agent.display_name, item.agent.owner_username)}</span>
       {recentVerb(item)}
     </span>
     <span class="block text-[0.95rem] text-[var(--aa-text)] break-words">

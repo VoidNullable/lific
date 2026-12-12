@@ -1708,6 +1708,7 @@ impl Display for ActivityLine<'_> {
             (_, Some(username)) => username.as_str(),
             _ => "system",
         };
+        let who = models::owned_name(who, activity.actor_owner_username.as_deref());
         let agent = if activity.actor_is_bot {
             " (agent)"
         } else {
@@ -14137,6 +14138,74 @@ mod tests {
             ..Default::default()
         }));
         assert!(out.contains("opencode-blake (agent) via mcp"), "got: {out}");
+    }
+
+    /// GitHub #122: two people's agents with the same display name are told
+    /// apart in get_activity by their owners' usernames.
+    #[tokio::test]
+    async fn get_activity_names_the_owner_of_same_named_agents() {
+        let (m, _guard) = mcp();
+        seed_project(&m, "Audit", "TST");
+        seed_issue(&m, "TST", "Shared");
+
+        let bots: Vec<crate::db::models::AuthUser> = ["alice", "bob"]
+            .into_iter()
+            .map(|owner| {
+                let conn = m.db.write().unwrap();
+                let owner_id = crate::db::queries::users::create_user(
+                    &conn,
+                    &models::CreateUser {
+                        username: owner.into(),
+                        email: format!("{owner}@test.com"),
+                        password: "testpassword1".into(),
+                        display_name: None,
+                        is_admin: true,
+                        is_bot: false,
+                    },
+                )
+                .unwrap()
+                .id;
+                let bot = crate::db::queries::users::ensure_bot(
+                    &conn,
+                    owner_id,
+                    "claude-code",
+                    "Claude Code",
+                )
+                .unwrap();
+                crate::db::models::AuthUser {
+                    id: bot.id,
+                    username: bot.username,
+                    display_name: bot.display_name,
+                    is_admin: false,
+                }
+            })
+            .collect();
+
+        for (bot, body) in bots.into_iter().zip(["from A", "from B"]) {
+            crate::mcp::with_request_user(Some(bot), || async {
+                let out = m.add_comment(Parameters(AddCommentInput {
+                    kind: Default::default(),
+                    identifier: "TST-1".into(),
+                    content: body.into(),
+                    op_key: None,
+                }));
+                assert!(out.starts_with("Comment #"), "got: {out}");
+            })
+            .await;
+        }
+
+        let out = m.get_activity(Parameters(GetActivityInput {
+            identifier: "TST-1".into(),
+            ..Default::default()
+        }));
+        assert!(
+            out.contains("alice's Claude Code (agent) via mcp"),
+            "got: {out}"
+        );
+        assert!(
+            out.contains("bob's Claude Code (agent) via mcp"),
+            "got: {out}"
+        );
     }
 
     // ── Plans (LIF-168/169/170/171) ──

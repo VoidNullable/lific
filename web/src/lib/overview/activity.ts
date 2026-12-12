@@ -6,6 +6,7 @@
 import type { Activity } from "../api";
 import { assignActivity } from "../issues/assignees";
 import { statusLabel, priorityLabel } from "../issues/grouping";
+import { ownedName } from "../agentName";
 
 export interface ActivityLine {
   /** The newest folded row's id. */
@@ -37,7 +38,10 @@ function time(ts: string): number {
 }
 
 function actorName(a: Activity): string {
-  return a.actor_display_name || a.actor_username || (a.actor_is_bot ? "An agent" : "Lific");
+  return ownedName(
+    a.actor_display_name || a.actor_username || (a.actor_is_bot ? "An agent" : "Lific"),
+    a.actor_owner_username,
+  );
 }
 
 /** What a row is about, so rows about the same thing can fold. Comments,

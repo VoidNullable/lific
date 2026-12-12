@@ -23,6 +23,7 @@
   import { toast } from "../toast/toast.svelte";
   import { describeWait } from "../issues/waits";
   import { projectCodeOf } from "../references";
+  import { ownedName } from "../agentName";
   import LaterMenu from "./LaterMenu.svelte";
   import { REASON_LABEL, isInboxLater, type InboxEntry } from "./inbox";
 
@@ -272,7 +273,7 @@
         {#each comments as c (c.id)}
           <div class="rounded-lg bg-[var(--bg-subtle)] px-3 py-2">
             <div class="flex items-center gap-2 text-caption">
-              <span class="font-medium text-[var(--text)]">{c.author_display_name || c.author}</span>
+              <span class="font-medium text-[var(--text)]">{ownedName(c.author_display_name || c.author, c.author_owner_username)}</span>
               <TimeAgo date={c.created_at.replace(" ", "T")} class="text-micro text-[var(--text-faint)]" />
             </div>
             <div class="pane-body text-body-sm mt-1">

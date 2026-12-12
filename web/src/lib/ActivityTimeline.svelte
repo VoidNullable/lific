@@ -11,6 +11,7 @@
 
   import type { Activity } from "./api";
   import { formatDate } from "./format";
+  import { ownedName } from "./agentName";
   import TimeAgo from "./TimeAgo.svelte";
   import StatusIcon from "./StatusIcon.svelte";
   import PriorityIcon from "./PriorityIcon.svelte";
@@ -41,7 +42,7 @@
   }
 
   function actorName(a: Activity): string {
-    return a.actor_display_name || a.actor_username || "system";
+    return ownedName(a.actor_display_name || a.actor_username || "system", a.actor_owner_username);
   }
 
   /** Long-form fields get the expandable old/new treatment. */

@@ -43,6 +43,7 @@
   import StatusStrip from "../lib/overview/StatusStrip.svelte";
   import WeekBars from "../lib/overview/WeekBars.svelte";
   import { byDay, digest, type ActivityLine } from "../lib/overview/activity";
+  import { ownedName } from "../lib/agentName";
   import OpenTrend from "../lib/home/OpenTrend.svelte";
   import { recordProjectVisit } from "../lib/home/lastVisit";
   import ProjectIcon from "../lib/ProjectIcon.svelte";
@@ -1067,11 +1068,11 @@
             {:else}
               <ul class="flex flex-col gap-1">
                 {#each actors as a (a.actor_user_id ?? -1)}
-                  {@const name = a.display_name || a.username || "Lific"}
+                  {@const name = ownedName(a.display_name || a.username || "Lific", a.owner_username)}
                   <li class="flex items-center gap-3 px-1 py-1.5">
                     {@render actorMark(a.is_bot, a.actor_user_id, a.username, a.display_name)}
                     <span class="w-28 sm:w-36 shrink-0 min-w-0">
-                      <span class="block text-body-sm text-[var(--text)] truncate">{name}</span>
+                      <span class="block text-body-sm text-[var(--text)] truncate" title={name}>{name}</span>
                       <span class="block text-micro text-[var(--text-faint)]"><TimeAgo date={a.last_ts} /></span>
                     </span>
                     <span class="relative flex-1 h-1.5 rounded-full bg-[var(--chart-tile)] overflow-hidden">

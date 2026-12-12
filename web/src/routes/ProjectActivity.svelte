@@ -21,6 +21,7 @@
   import PriorityIcon from "../lib/PriorityIcon.svelte";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
   import { formatDate } from "../lib/format";
+  import { ownedName } from "../lib/agentName";
   import TimeAgo from "../lib/TimeAgo.svelte";
   import {
     ChevronRight, ChevronDown, History, ArrowUpRight,
@@ -179,7 +180,7 @@
   // ── Presentation helpers ─────────────────────────────
 
   function actorName(a: Activity): string {
-    return a.actor_display_name || a.actor_username || "system";
+    return ownedName(a.actor_display_name || a.actor_username || "system", a.actor_owner_username);
   }
 
   function shortValue(v: string | null, max = 60): string {
@@ -245,7 +246,7 @@
   }
 
   function actorStatName(s: ActorStat): string {
-    return s.display_name || s.username || "system";
+    return ownedName(s.display_name || s.username || "system", s.owner_username);
   }
 
   function initials(name: string): string {
@@ -749,7 +750,7 @@
                       ? 'bg-[var(--accent-subtle)] text-[var(--accent)] border border-[var(--accent)]'
                       : 'bg-[var(--accent)] text-[var(--accent-text)]'}"
                   >
-                    {initials(name)}
+                    {initials(s.display_name || s.username || "system")}
                   </span>
                   <div class="flex-1 min-w-0">
                     <div class="flex items-center gap-1.5">

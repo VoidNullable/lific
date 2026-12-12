@@ -1024,6 +1024,8 @@ export interface IssueClaim {
   user_id: number;
   username: string;
   display_name?: string | null;
+  /** The owner's username when an agent holds it, for display. */
+  owner_username?: string | null;
   /** The session holding it. Absent when the whole account holds it. */
   worker?: string;
   /** When this holder first claimed it; re-claims keep it. */
@@ -1416,6 +1418,9 @@ export interface Comment {
   user_id: number;
   author: string;
   author_display_name: string;
+  /** The owner's username when the author is an agent; for display, as
+   *  "alice's Claude Code". Absent for people and from older servers. */
+  author_owner_username?: string | null;
   content: string;
   created_at: string;
   updated_at: string;
@@ -1433,6 +1438,8 @@ export interface Activity {
   actor_username: string | null;
   actor_display_name: string | null;
   actor_is_bot: boolean;
+  /** The owner's username when the actor is an agent, for display. */
+  actor_owner_username?: string | null;
   /** web | mcp | api | cli | system */
   transport: string;
   entity_type: string;
@@ -1479,6 +1486,8 @@ export interface ActorStat {
   username: string | null;
   display_name: string | null;
   is_bot: boolean;
+  /** The owner's username when the actor is an agent, for display. */
+  owner_username?: string | null;
   actions: number;
   last_ts: string;
   top_transport: string;
@@ -2912,7 +2921,7 @@ export interface AgentRecentItem {
   /** RFC 3339 UTC. */
   at: string;
   kind: AgentActionKind;
-  agent: { user_id: number; display_name: string };
+  agent: { user_id: number; display_name: string; owner_username?: string | null };
   entity_type: string;
   identifier: string | null;
   title: string | null;

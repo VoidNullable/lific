@@ -115,6 +115,8 @@ curl -X POST "$LIFIC/api/issues/42/claim" \
   -d '{"minutes":30}'
 ```
 
+If an agent holds a claim, `claim.owner_username` identifies the person who owns that connection. `claim.username` still identifies the agent.
+
 ### POST `/api/issues/{id}/release`
 
 Ends your claim on the issue. **Maintainer.** No body. The worker is the header's, as for a claim. Releasing when no claim is live succeeds; a live claim held by anyone else is `409`. Returns the `Issue`.
@@ -206,7 +208,7 @@ Anyone who can read a project can comment in it: **viewer**. On a workspace page
 
 ### GET `/api/pages/{page_id}/comments`
 
-One page of the comments on an issue or a page. Returns a `Comment` array.
+One page of the comments on an issue or a page. Returns a `Comment` array. A connected agent's comments include `author_owner_username` alongside the agent's `author` and `author_display_name`.
 
 | Parameter | Meaning |
 | --- | --- |

@@ -105,6 +105,17 @@ describe("activity digest", () => {
     expect(lines[1].actor).toBe("Sam");
   });
 
+  test("two people's same-named agents are named with their owners (GitHub #122)", () => {
+    const ts = "2026-11-20 12:00:00";
+    const agent = { actor_is_bot: true, actor_display_name: "Claude Code", entity_type: "comment", action: "create" };
+    const lines = digest([
+      row({ ...agent, ts, actor_user_id: 7, actor_username: "claude-code-bob", actor_owner_username: "bob" }),
+      row({ ...agent, ts, actor_user_id: 6, actor_username: "claude-code-alice", actor_owner_username: "alice" }),
+    ]);
+    expect(lines.map((l) => l.actor)).toEqual(["bob's Claude Code", "alice's Claude Code"]);
+    expect(lines.map((l) => l.source.actor_display_name)).toEqual(["Claude Code", "Claude Code"]);
+  });
+
   test("days that recur in an id-ordered feed get distinct keys", () => {
     const now = new Date("2026-11-20T18:00:00Z");
     const lines = digest([

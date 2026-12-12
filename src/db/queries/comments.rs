@@ -316,15 +316,23 @@ pub(crate) fn update_comment(
     write_comment_content(conn, id, content)
 }
 
+/// GitHub #122: the author's owner's username, for an agent author. Needs
+/// `users u` (the author) and `users o ON o.id = u.owner_id` in the query.
+/// An imported comment names its original author, so it has no owner.
+const AUTHOR_OWNER: &str = "CASE WHEN c.imported_author IS NULL THEN o.username END";
+
 /// Get a single comment by ID (with author info). Parent-agnostic.
 pub fn get_comment(conn: &Connection, id: i64) -> Result<Comment, LificError> {
     conn.query_row(
-        "SELECT c.id, c.issue_id, c.page_id, COALESCE(c.user_id, -1),
+        &format!(
+            "SELECT c.id, c.issue_id, c.page_id, COALESCE(c.user_id, -1),
                 COALESCE(c.imported_author, u.username), COALESCE(c.imported_author, u.display_name),
-                c.content, c.created_at, c.updated_at, c.seq, c.kind
+                c.content, c.created_at, c.updated_at, c.seq, c.kind, {AUTHOR_OWNER}
          FROM comments c
          LEFT JOIN users u ON u.id = c.user_id
-         WHERE c.id = ?1 AND c.deleted_at IS NULL",
+         LEFT JOIN users o ON o.id = u.owner_id
+         WHERE c.id = ?1 AND c.deleted_at IS NULL"
+        ),
         params![id],
         row_to_comment,
     )
@@ -842,6 +850,7 @@ impl CommentQuery {
         let mut tail = format!(
             "FROM comments c
              LEFT JOIN users u ON u.id = c.user_id
+             LEFT JOIN users o ON o.id = u.owner_id
              WHERE {parent_col} = ?1 AND c.deleted_at IS NULL"
         );
         let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(id)];
@@ -974,7 +983,7 @@ impl CommentQuery {
         let sql = format!(
             "SELECT c.id, c.issue_id, c.page_id, COALESCE(c.user_id, -1),
                     COALESCE(c.imported_author, u.username), COALESCE(c.imported_author, u.display_name),
-                    c.content, c.created_at, c.updated_at, c.seq, c.kind {}{limit_clause}",
+                    c.content, c.created_at, c.updated_at, c.seq, c.kind, {AUTHOR_OWNER} {}{limit_clause}",
             self.tail
         );
         let mut bound: Vec<&dyn rusqlite::types::ToSql> =
@@ -1448,6 +1457,7 @@ fn row_to_comment(row: &rusqlite::Row) -> Result<Comment, rusqlite::Error> {
         updated_at: row.get(8)?,
         seq: row.get::<_, Option<i64>>(9)?.unwrap_or(0),
         kind: row.get(10)?,
+        author_owner_username: row.get(11)?,
     })
 }
 
@@ -1511,6 +1521,63 @@ mod tests {
 
         drop(conn);
         (pool, issue.id, page.id, user.id)
+    }
+
+    /// GitHub #122: comments by two people's same-named agents carry each
+    /// owner's username; a person's comment carries none, and the raw author
+    /// and display name are unchanged.
+    #[test]
+    fn same_named_agent_comments_carry_their_owners() {
+        let (pool, issue_id, _, blake) = setup();
+        let conn = pool.write().unwrap();
+        let parent = CommentParent::Issue(issue_id);
+        for owner in ["alice", "bob"] {
+            let owner_id = queries::users::create_user(
+                &conn,
+                &CreateUser {
+                    username: owner.into(),
+                    email: format!("{owner}@test.com"),
+                    password: "testpassword1".into(),
+                    display_name: None,
+                    is_admin: false,
+                    is_bot: false,
+                },
+            )
+            .unwrap()
+            .id;
+            let bot =
+                queries::users::ensure_bot(&conn, owner_id, "claude-code", "Claude Code").unwrap();
+            create_comment(&conn, parent, bot.id, &format!("from {owner}")).unwrap();
+        }
+        let own = create_comment(&conn, parent, blake, "from blake").unwrap();
+        drop(conn);
+
+        let conn = pool.read().unwrap();
+        let comments = list_comments(&conn, parent, None, None).unwrap();
+        let seen: Vec<_> = comments
+            .iter()
+            .map(|c| {
+                (
+                    c.author.as_str(),
+                    c.author_display_name.as_str(),
+                    c.author_owner_username.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("claude-code-alice", "Claude Code", Some("alice")),
+                ("claude-code-bob", "Claude Code", Some("bob")),
+                ("blake", "Blake", None),
+            ]
+        );
+        let single = get_comment(&conn, comments[1].id).unwrap();
+        assert_eq!(single.author_owner_username.as_deref(), Some("bob"));
+        assert_eq!(
+            get_comment(&conn, own.id).unwrap().author_owner_username,
+            None
+        );
     }
 
     #[test]

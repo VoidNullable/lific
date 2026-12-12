@@ -81,6 +81,16 @@ describe("labels", () => {
     expect(claimHolder({ ...claim, display_name: null })).toBe("maintainer");
   });
 
+  test("same-named agents are told apart by their owners (GitHub #122)", () => {
+    const agent = { ...claim, display_name: "Claude Code", worker: undefined };
+    expect(claimHolder({ ...agent, username: "claude-code-alice", owner_username: "alice" })).toBe(
+      "alice's Claude Code",
+    );
+    expect(claimHolder({ ...agent, username: "claude-code-bob", owner_username: "bob" })).toBe(
+      "bob's Claude Code",
+    );
+  });
+
   test("time left rounds up to the minute", () => {
     expect(claimRemaining(claim, at("2026-11-26 12:00:00"))).toBe("15m left");
     expect(claimRemaining(claim, at("2026-11-26 12:14:30"))).toBe("1m left");

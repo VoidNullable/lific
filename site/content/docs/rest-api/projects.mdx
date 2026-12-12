@@ -216,7 +216,7 @@ The project's activity, newest first. **Viewer.** Query: `limit` (default 50, at
 Returns `items` and `has_more`. Each item has:
 
 - `id`, `ts`
-- `actor_user_id`, `actor_username`, `actor_display_name` (null once the account is gone) and `actor_is_bot`
+- `actor_user_id`, `actor_username`, `actor_display_name` (null once the account is gone), `actor_is_bot` and, for a connected agent, `actor_owner_username`
 - `transport`: `web`, `mcp`, `api`, `cli` or `system`
 - `entity_type`, `entity_id`, `entity_label`, and `project_id`, `issue_id`, `page_id` where they apply
 - `action`: such as `create`, `update`, `delete`, `attach`, `detach`, `link` or `unlink`
