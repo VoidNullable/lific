@@ -177,6 +177,10 @@ A tool that already holds a live credential is refused with `400`; disconnect it
 
 Returns `bot` (`id`, `username`, `display_name`), `key` and `tool`. The key is shown only here.
 
+### PATCH `/api/auth/bots/{id}`
+
+Renames the tool. Body: `display_name` (1 to 80 characters). Comments and activity it already wrote show the new name too; its `username`, credentials and history do not change. Yours, or any if you are an administrator. Returns `id`, `username` and `display_name`.
+
 ### POST `/api/auth/bots/{id}/disconnect`
 
 Revokes the tool's API keys and OAuth tokens. The bot account and its history stay. Yours, or any if you are an administrator. Returns `{"disconnected": true}`.

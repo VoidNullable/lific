@@ -566,6 +566,13 @@ export async function createBot(tool: string, display_name?: string) {
   });
 }
 
+export async function renameBot(id: number, display_name: string) {
+  return request<{ id: number; username: string; display_name: string }>(`/auth/bots/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ display_name }),
+  });
+}
+
 export async function disconnectBot(id: number) {
   return request<{ disconnected: boolean }>(`/auth/bots/${id}/disconnect`, {
     method: "POST",

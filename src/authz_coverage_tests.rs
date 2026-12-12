@@ -181,6 +181,7 @@ fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
             ("POST", "/api/auth/bots/{id}/disconnect"),
             Exempt(NOT_PROJECT_SCOPED),
         ),
+        (("PATCH", "/api/auth/bots/{id}"), Exempt(NOT_PROJECT_SCOPED)),
         (
             ("DELETE", "/api/auth/bots/{id}"),
             Exempt(NOT_PROJECT_SCOPED),
