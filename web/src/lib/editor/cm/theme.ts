@@ -146,6 +146,19 @@ export const editorTheme = EditorView.theme({
     borderBottomRightRadius: "6px",
     paddingBottom: "0.35rem !important",
   },
+  ".cm-md-fence": {
+    position: "relative",
+    minHeight: "2.25rem",
+    paddingRight: "2.75rem !important",
+  },
+  ".cm-md-fence .code-copy-btn": {
+    top: "0.25rem",
+    opacity: "1",
+  },
+  ".cm-md-fence .code-copy-btn:focus-visible": {
+    outline: "2px solid var(--accent)",
+    outlineOffset: "1px",
+  },
   ".cm-md-fence-label": {
     float: "right",
     fontFamily: "var(--font-body)",
