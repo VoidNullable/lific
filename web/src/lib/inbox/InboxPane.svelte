@@ -2,6 +2,7 @@
   // The reading pane: the selected inbox issue without leaving the inbox.
   // Why it is here, its waits, the description, the latest comments and a
   // reply box, plus the triage actions. The full view is one click away.
+  import { untrack } from "svelte";
   import {
     ArrowUpRight,
     CircleCheck,
@@ -71,7 +72,7 @@
 
   async function loadComments(id: number, _stamp: string) {
     const mine = ++token;
-    commentsLoading = comments.length === 0 || comments[0]?.issue_id !== id;
+    commentsLoading = untrack(() => comments.length === 0 || comments[0]?.issue_id !== id);
     const res = await listComments(id, null, COMMENTS_SHOWN);
     if (mine !== token) return;
     commentsLoading = false;
