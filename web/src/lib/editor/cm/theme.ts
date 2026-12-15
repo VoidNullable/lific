@@ -129,7 +129,8 @@ export const editorTheme = EditorView.theme({
     fontFamily: "var(--font-mono)",
     fontSize: "0.8125rem",
     lineHeight: "1.55",
-    background: "var(--bg-subtle)",
+    // CodeMirror draws the selection behind each line, so keep the tint translucent.
+    background: "color-mix(in srgb, var(--text) 5%, transparent)",
     borderLeft: "1px solid var(--border)",
     borderRight: "1px solid var(--border)",
     padding: "0 1rem !important",
@@ -145,6 +146,19 @@ export const editorTheme = EditorView.theme({
     borderBottomLeftRadius: "6px",
     borderBottomRightRadius: "6px",
     paddingBottom: "0.35rem !important",
+  },
+  ".cm-md-fence": {
+    position: "relative",
+    minHeight: "2.25rem",
+    paddingRight: "2.75rem !important",
+  },
+  ".cm-md-fence .code-copy-btn": {
+    top: "0.25rem",
+    opacity: "1",
+  },
+  ".cm-md-fence .code-copy-btn:focus-visible": {
+    outline: "2px solid var(--accent)",
+    outlineOffset: "1px",
   },
   ".cm-md-fence-label": {
     float: "right",

@@ -20,6 +20,7 @@ import {
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
+import { copyToClipboard } from "../../clipboard";
 import { IDENTIFIER_RE } from "../../references";
 import { splitImageAlt } from "../../imageSize";
 
@@ -208,6 +209,33 @@ class FenceLabelWidget extends WidgetType {
     span.className = "cm-md-fence-label";
     span.textContent = this.lang;
     return span;
+  }
+}
+
+class FenceCopyWidget extends WidgetType {
+  constructor(
+    readonly from: number,
+    readonly to: number,
+  ) {
+    super();
+  }
+  eq(other: FenceCopyWidget) {
+    return other.from === this.from && other.to === this.to;
+  }
+  toDOM(view: EditorView) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "code-copy-btn";
+    button.title = "Copy code";
+    button.setAttribute("aria-label", "Copy code");
+    button.innerHTML =
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
+    button.addEventListener("mousedown", (e) => e.preventDefault());
+    button.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void copyToClipboard(view.state.sliceDoc(this.from, this.to), "code");
+    });
+    return button;
   }
 }
 
@@ -555,7 +583,10 @@ function build(state: EditorState, isFocused: boolean): DecorationSet {
           for (let n = first.number; n <= last.number; n++) {
             const line = doc.line(n);
             let cls = "cm-md-codeblock";
-            if (n === first.number) cls += " cm-md-codeblock-first";
+            if (n === first.number) {
+              cls += " cm-md-codeblock-first";
+              if (name === "FencedCode") cls += " cm-md-fence";
+            }
             if (n === last.number) cls += " cm-md-codeblock-last";
             b.add(line.from, line.from, lineDeco(cls));
           }
@@ -564,11 +595,21 @@ function build(state: EditorState, isFocused: boolean): DecorationSet {
             const open = marks[0];
             const close = marks.length > 1 ? marks[marks.length - 1] : null;
             if (open) {
-              const openEnd = doc.lineAt(open.from).to;
+              const openEnd = first.to;
               if (active) b.add(open.from, openEnd, syntaxMark);
               else if (lang)
                 b.add(open.from, openEnd, Decoration.replace({ widget: new FenceLabelWidget(lang) }));
               else b.add(open.from, openEnd, hidden);
+
+              // Exclude only the delimiter lines and their adjacent newlines.
+              // Empty and unterminated fences may have no body at all.
+              const to = close ? last.from - 1 : node.to;
+              const from = Math.min(openEnd + 1, to);
+              b.add(
+                openEnd,
+                openEnd,
+                Decoration.widget({ widget: new FenceCopyWidget(from, to), side: 1 }),
+              );
             }
             if (close) b.add(close.from, close.to, active ? syntaxMark : hidden);
           }

@@ -10,6 +10,7 @@
 //   - images render in place and reveal their Markdown under the caret;
 //   - task checkboxes toggle the marker; the slash menu inserts blocks;
 //   - the selection toolbar formats text;
+//   - each code block copies its literal contents without editing the body;
 //   - a phone-width viewport does not overflow.
 //
 // Run:  cd e2e && bun body-editor.ts   (SHOTS=dir saves screenshots)
@@ -311,6 +312,32 @@ try {
   assert.ok(widths.line <= widths.column + 1, `paragraphs wrap at the column: ${JSON.stringify(widths)}`);
   assert.ok(widths.table <= widths.column + 1, `the table fits the column: ${JSON.stringify(widths)}`);
   assert.ok(widths.tableScrolls, "the table scrolls sideways in its own box");
+
+  // ── copy fenced code ───────────────────────────────────
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const text = "  one line  ";
+  const markdown = "See [link](url)\n\n  Use `code` here.";
+  const fences = ["Before", "", "```text", text, "```", "", "```markdown", markdown, "```", "", "After"].join("\n");
+  const saveCount = (await saves(page)).length;
+  await page.evaluate((t) => {
+    // The mounted fixture exposes remote updates on window.
+    const fixture = window as Window & { __remote(text: string, seq: number): void };
+    fixture.__remote(t, 501);
+  }, fences);
+  const copy = page.getByRole("button", { name: "Copy code", exact: true });
+  await copy.nth(1).waitFor();
+  assert.equal(await copy.count(), 2);
+  await copy.first().click();
+  await page.waitForFunction(async (value) => (await navigator.clipboard.readText()) === value, text);
+  await copy.nth(1).press("Enter");
+  await page.waitForFunction(async (value) => (await navigator.clipboard.readText()) === value, markdown);
+  await page.evaluate(() => {
+    // Flush the fixture's editor so a pending autosave cannot escape the assertion.
+    const fixture = window as Window & { __ref(): { flush(): Promise<void> } };
+    return fixture.__ref().flush();
+  });
+  assert.equal(await doc(page), fences);
+  assert.equal((await saves(page)).length, saveCount, "copying does not save");
 
   assert.deepEqual(errors, []);
   console.log("body editor: ok");
