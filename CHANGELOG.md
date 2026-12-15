@@ -1,5 +1,14 @@
 # Changelog
 
+## v3.0.5 (2026-12-15)
+
+Leaving the Inbox open could keep the server busy even when nobody was using it. After upgrading, reload any open Lific tabs to pick up the fix.
+
+### Web UI
+
+- The Inbox reading pane stops requesting comments once they load. New replies still appear automatically. (#125, PR #126 by [@romusz](https://github.com/romusz))
+- In editable issue descriptions, pages and module descriptions, you can see which text you've selected inside a fenced code block. **Copy code** copies the whole block without its fences, language label or surrounding Markdown list and quote markers. (#127, PR #128 by [@romusz](https://github.com/romusz))
+
 ## v3.0.4 (2026-12-12)
 
 When two people connect the same tool, you can now tell whose agent made a change. Lific can also send a signed request to another service when an issue moves to `todo`.

@@ -1810,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "lific"
-version = "3.0.4"
+version = "3.0.5"
 dependencies = [
  "anyhow",
  "argon2",
