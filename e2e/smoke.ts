@@ -23,7 +23,8 @@
  * Everything is owned by this process and torn down in `finally`; nothing
  * outlives the script.
  */
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser, type BrowserContext } from "playwright";
+import { strict as assert } from "node:assert";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { createServer } from "node:net";
@@ -96,6 +97,43 @@ async function waitForServer(url: string, timeoutMs: number): Promise<void> {
     await new Promise((r) => setTimeout(r, 150));
   }
   throw new Error(`server did not answer at ${url} within ${timeoutMs}ms`);
+}
+
+/** A comment response must not trigger another request in the reading pane. */
+async function checkInbox(context: BrowserContext, base: string) {
+  const page = await context.newPage();
+  try {
+    const projects = await (await context.request.get(`${base}/api/projects`)).json();
+    const demo = projects.find((p: { identifier: string }) => p.identifier === "DEMO");
+    const headers = { Origin: base };
+    const created = await context.request.post(`${base}/api/issues`, {
+      headers,
+      data: { project_id: demo.id, title: "Read in the Inbox", status: "active", assignees: ["human"] },
+    });
+    assert.ok(created.ok(), `Inbox issue: ${created.status()}`);
+    const issue = await created.json();
+    const comments = `${base}/api/issues/${issue.id}/comments`;
+    let reads = 0;
+    page.on("request", (req) => {
+      if (req.method() === "GET" && req.url().split("?")[0] === comments) reads++;
+    });
+    await page.goto(`${base}/inbox`);
+    const row = page.getByRole("option").filter({ hasText: issue.title });
+    await row.getByRole("link").first().click();
+    const pane = page.getByTestId("inbox-pane");
+    await pane.getByText("No comments yet.").waitFor();
+    await page.waitForTimeout(400);
+    assert.equal(reads, 1, "an empty thread must settle after one read");
+
+    const posted = await context.request.post(comments, { headers, data: { content: "Inbox realtime reply" } });
+    assert.ok(posted.ok(), `Inbox reply: ${posted.status()}`);
+    await pane.getByText("Inbox realtime reply").waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(400);
+    assert.equal(reads, 2, "the reply should cause just one refresh");
+    console.log("ok   Inbox stops requesting comments while idle and refreshes for a reply");
+  } finally {
+    await page.close();
+  }
 }
 
 async function main(): Promise<number> {
@@ -247,6 +285,7 @@ async function main(): Promise<number> {
     await checkRelationEditing(context, base);
     await checkIssueWaits(context, base, "smoke-operator");
     await checkDecisionComments(context, base);
+    await checkInbox(context, base);
     await checkLoginRedirect(browser, base, "smoke-operator", PASSWORD);
 
     // ---- deep-link back synthesis (LIF-434) ----------------------------
