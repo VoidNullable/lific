@@ -213,14 +213,8 @@ class FenceLabelWidget extends WidgetType {
 }
 
 class FenceCopyWidget extends WidgetType {
-  constructor(
-    readonly from: number,
-    readonly to: number,
-  ) {
-    super();
-  }
-  eq(other: FenceCopyWidget) {
-    return other.from === this.from && other.to === this.to;
+  eq() {
+    return true;
   }
   toDOM(view: EditorView) {
     const button = document.createElement("button");
@@ -233,7 +227,29 @@ class FenceCopyWidget extends WidgetType {
     button.addEventListener("mousedown", (e) => e.preventDefault());
     button.addEventListener("click", (e) => {
       e.stopPropagation();
-      void copyToClipboard(view.state.sliceDoc(this.from, this.to), "code");
+      // The button sits at the end of the opening line. Resolve it on click
+      // so an edit above the fence can't leave stale offsets in the widget.
+      const pos = view.posAtDOM(button);
+      const { state } = view;
+      const tree = ensureSyntaxTree(state, pos, 200) ?? syntaxTree(state);
+      let fence: SyntaxNode | null = tree.resolve(pos, -1);
+      while (fence && fence.name !== "FencedCode") fence = fence.parent;
+      if (!fence) return;
+
+      // CodeText skips list indentation and quote markers, but keeps the
+      // indentation of the code itself and the newlines between its lines.
+      let code = fence.getChildren("CodeText").map((part) => state.sliceDoc(part.from, part.to)).join("");
+      const first = state.doc.lineAt(fence.from);
+      const last = state.doc.lineAt(fence.to);
+      // Lezer represents a single empty line with the closing delimiter's newline.
+      if (code === "\n" && last.number === first.number + 2 && fence.getChildren("CodeMark").length === 2) {
+        code = "";
+      }
+      const indent = fence.from - first.from;
+      if (indent && fence.parent?.name === "Document") {
+        code = code.replace(new RegExp(`^ {1,${indent}}`, "gm"), "");
+      }
+      void copyToClipboard(code, "code");
     });
     return button;
   }
@@ -601,15 +617,7 @@ function build(state: EditorState, isFocused: boolean): DecorationSet {
                 b.add(open.from, openEnd, Decoration.replace({ widget: new FenceLabelWidget(lang) }));
               else b.add(open.from, openEnd, hidden);
 
-              // Exclude only the delimiter lines and their adjacent newlines.
-              // Empty and unterminated fences may have no body at all.
-              const to = close ? last.from - 1 : node.to;
-              const from = Math.min(openEnd + 1, to);
-              b.add(
-                openEnd,
-                openEnd,
-                Decoration.widget({ widget: new FenceCopyWidget(from, to), side: 1 }),
-              );
+              b.add(openEnd, openEnd, Decoration.widget({ widget: new FenceCopyWidget(), side: 1 }));
             }
             if (close) b.add(close.from, close.to, active ? syntaxMark : hidden);
           }

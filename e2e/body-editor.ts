@@ -317,7 +317,16 @@ try {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const text = "  one line  ";
   const markdown = "See [link](url)\n\n  Use `code` here.";
-  const fences = ["Before", "", "```text", text, "```", "", "```markdown", markdown, "```", "", "After"].join("\n");
+  const blocks = [
+    ["```text\n" + text + "\n```", text],
+    ["```markdown\n" + markdown + "\n```", markdown],
+    ["> ```\n> first\n>\n>   more\n> ```", "first\n\n  more"],
+    ["- Steps\n\n  ~~~sh\n  echo hi\n    nested\n  ~~~", "echo hi\n  nested"],
+    ["  ```\n  one\n   two\n\n  ```", "one\n two\n"],
+    ["```\n\n```", ""],
+    ["```text\nstill typing", "still typing"],
+  ];
+  const fences = ["Before", ...blocks.map(([source]) => source)].join("\n\n");
   const saveCount = (await saves(page)).length;
   await page.evaluate((t) => {
     // The mounted fixture exposes remote updates on window.
@@ -325,12 +334,19 @@ try {
     fixture.__remote(t, 501);
   }, fences);
   const copy = page.getByRole("button", { name: "Copy code", exact: true });
-  await copy.nth(1).waitFor();
-  assert.equal(await copy.count(), 2);
-  await copy.first().click();
-  await page.waitForFunction(async (value) => (await navigator.clipboard.readText()) === value, text);
-  await copy.nth(1).press("Enter");
-  await page.waitForFunction(async (value) => (await navigator.clipboard.readText()) === value, markdown);
+  await copy.last().waitFor();
+  assert.equal(await copy.count(), blocks.length);
+  await caretAt(page, fences.indexOf(text));
+  await page.keyboard.press("Shift+ArrowRight");
+  for (const [index, [, expected]] of blocks.entries()) {
+    if (index === 1) await copy.nth(index).press("Enter");
+    else await copy.nth(index).click();
+    await page.waitForFunction(async (value) => (await navigator.clipboard.readText()) === value, expected);
+    if (index === 0) {
+      assert.ok(await page.locator(".cm-content").evaluate((el) => el === document.activeElement));
+      assert.equal(await page.evaluate(() => window.getSelection()?.toString()), " ");
+    }
+  }
   await page.evaluate(() => {
     // Flush the fixture's editor so a pending autosave cannot escape the assertion.
     const fixture = window as Window & { __ref(): { flush(): Promise<void> } };
