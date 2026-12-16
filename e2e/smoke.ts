@@ -37,6 +37,7 @@ import { checkRelationEditing } from "./relation-editing";
 import { checkIssueWaits } from "./issue-waits";
 import { checkDecisionComments } from "./decision-comments";
 import { checkLoginRedirect } from "./login-redirect";
+import { checkIdentifierWidth } from "./identifier-width";
 import { Database } from "bun:sqlite";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -185,6 +186,21 @@ async function main(): Promise<number> {
       ]),
     );
     if (!Number.isInteger(pageOut.id)) throw new Error(`seeded page has no id: ${JSON.stringify(pageOut)}`);
+    // ACME's identifiers run from one digit to four (ACME-1, ACME-312,
+    // ACME-1234) for the identifier-width check; moving the project's issue
+    // number sequence on is cheaper than creating 1,234 issues.
+    cli(config, db, ["project", "create", "--name", "Acme", "--identifier", "ACME", "--json"]);
+    const acmeSequence = new Database(db);
+    const skipTo = (n: number) =>
+      acmeSequence.run(
+        "UPDATE project_number_sequences SET issues = ? WHERE project_id = (SELECT id FROM projects WHERE identifier = 'ACME')",
+        [n],
+      );
+    for (const [title, next] of [["One-digit id", 1], ["Three-digit id", 312], ["Four-digit id", 1234]] as const) {
+      if (next > 1) skipTo(next - 1);
+      cli(config, db, ["issue", "create", "--project", "ACME", "--title", title, "--status", "active", "--json"]);
+    }
+    acmeSequence.close();
     for (const route of ROUTES) route.path = route.path.replace(":smoke-page", String(pageOut.id));
 
     // ---- server --------------------------------------------------------
@@ -276,6 +292,7 @@ async function main(): Promise<number> {
       console.log(`${failures.some((f) => f.startsWith(`${route.path}:`)) ? "FAIL" : "ok  "} ${route.path}`);
     }
 
+    await checkIdentifierWidth(context, base);
     await checkDiscordFeedback(context, base);
 
     // LIF-445: seeds its own PAL project, so it must run after the DEMO
