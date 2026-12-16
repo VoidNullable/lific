@@ -7,6 +7,9 @@
  * identifier. This checks the overview's Work tab and the issue list
  * against the ACME project the smoke seed gives ids of one, three and four
  * digits, and that a list of short ids (DEMO) keeps a narrower column.
+ *
+ * The issue list's label and module columns are fixed too, so they line up
+ * down the list even though only one ACME row has an assignee marker.
  */
 import { strict as assert } from "node:assert";
 import type { BrowserContext, Page } from "playwright";
@@ -47,7 +50,8 @@ function assertWhole(where: string, cells: IdCell[], ids: string[]) {
 export async function checkIdentifierWidth(context: BrowserContext, base: string) {
   const page = await context.newPage();
   try {
-    await page.setViewportSize({ width: 1280, height: 900 });
+    // Wide enough for the issue list to show its label and module columns.
+    await page.setViewportSize({ width: 1600, height: 900 });
 
     // Overview, Work tab ("Needs attention" by default).
     const work = "[data-testid=overview-work] a[data-identifier] span.font-mono";
@@ -61,6 +65,16 @@ export async function checkIdentifierWidth(context: BrowserContext, base: string
     await page.locator(`${row}:text-is("ACME-1234")`).waitFor();
     const acme = await idCells(page, row);
     assertWhole("issue list", acme, ACME_IDS);
+    await page.locator("[data-issue-id] .assignee-marker").first().waitFor();
+    for (const column of ["labels", "module"]) {
+      const lefts = await page
+        .locator(`[data-issue-id] [data-column=${column}]`)
+        .evaluateAll((els) =>
+          els.filter((el) => el.getBoundingClientRect().width > 0).map((el) => Math.round(el.getBoundingClientRect().left)),
+        );
+      assert.equal(lefts.length, ACME_IDS.length, `issue list: ${column} column not shown on every row`);
+      assert.equal(new Set(lefts).size, 1, `issue list: ${column} column starts at ${lefts.join(", ")}px`);
+    }
 
     // A project of short ids keeps a narrower column.
     await page.goto(`${base}/DEMO/issues`);

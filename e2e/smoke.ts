@@ -196,9 +196,14 @@ async function main(): Promise<number> {
         "UPDATE project_number_sequences SET issues = ? WHERE project_id = (SELECT id FROM projects WHERE identifier = 'ACME')",
         [n],
       );
-    for (const [title, next] of [["One-digit id", 1], ["Three-digit id", 312], ["Four-digit id", 1234]] as const) {
+    // ACME-312 is for a person, so only its row carries an assignee marker.
+    for (const [title, next, extra] of [
+      ["One-digit id", 1, []],
+      ["Three-digit id", 312, ["--assign", "human"]],
+      ["Four-digit id", 1234, []],
+    ] as const) {
       if (next > 1) skipTo(next - 1);
-      cli(config, db, ["issue", "create", "--project", "ACME", "--title", title, "--status", "active", "--json"]);
+      cli(config, db, ["issue", "create", "--project", "ACME", "--title", title, "--status", "active", ...extra, "--json"]);
     }
     acmeSequence.close();
     for (const route of ROUTES) route.path = route.path.replace(":smoke-page", String(pageOut.id));
