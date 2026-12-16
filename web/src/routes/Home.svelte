@@ -44,6 +44,7 @@
   import { ensureServerClock, serverNow } from "../lib/serverClock.svelte";
   import { recordHomeVisit } from "../lib/home/lastVisit";
   import { ageLabel, daysSince, heat, importanceScore } from "../lib/issues/importance";
+  import { idColumnWidth } from "../lib/issues/idColumn";
   import {
     Plus,
     Search,
@@ -434,7 +435,7 @@
         <Skeleton variant="bar" class="h-5 w-40 mb-1" />
         {#each [0, 1, 2, 3] as row (row)}
           <div class="flex items-center gap-3">
-            <Skeleton variant="bar" class="h-3 w-16 shrink-0" />
+            <Skeleton variant="bar" class="h-3 w-[8ch] shrink-0 font-mono text-caption" />
             <Skeleton variant="bar" class="h-3 flex-1 max-w-[360px]" />
           </div>
         {/each}
@@ -529,6 +530,7 @@
               <p class="text-[0.95rem] text-[var(--text-muted)]">Nothing is waiting for an agent.</p>
             </div>
           {:else}
+            {@const idWidth = idColumnWidth(agentQueue.slice(0, QUEUE_CAP).map((q) => q.issue.identifier))}
             <ol class="flex flex-col border-t border-[var(--border)]">
               {#each agentQueue.slice(0, QUEUE_CAP) as { issue, score }, rank (issue.id)}
                 {@const idle = daysSince(issue.updated_at)}
@@ -541,7 +543,7 @@
                   >
                     <span class="w-4 shrink-0 text-caption tabular-nums text-[var(--text-faint)] text-right">{rank + 1}</span>
                     <span class="w-14 shrink-0 hidden sm:block"><HeatBar value={heat(score)} /></span>
-                    <span class="text-caption font-mono text-[var(--text-faint)] w-[64px] shrink-0 truncate">
+                    <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap" style:width={idWidth}>
                       {issue.identifier}
                     </span>
                     <span class="text-body-sm text-[var(--text)] truncate flex-1">{issue.title}</span>
@@ -569,6 +571,7 @@
 
           <!-- LIF-525: what workers hold right now, and who. -->
           {#if liveClaims.length > 0}
+            {@const idWidth = idColumnWidth(liveClaims.map((c) => c.identifier))}
             <div class="pt-6" data-testid="claimed-now">
               <div class="flex items-center gap-2 pb-1.5 text-caption font-medium text-[var(--text-muted)]">
                 <Lock size={13} class="shrink-0 text-[var(--text-faint)]" />
@@ -584,7 +587,7 @@
                     onclick={() => navigate(`/${projectIdent(held.project_id) ?? projectCodeOf(held.identifier)}/issues/${held.identifier}`)}
                   >
                     <StatusIcon status={held.status} size={14} />
-                    <span class="text-caption font-mono text-[var(--text-faint)] w-[64px] shrink-0 truncate">
+                    <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap" style:width={idWidth}>
                       {held.identifier}
                     </span>
                     <span class="text-body-sm text-[var(--text)] truncate flex-1">{held.title}</span>
@@ -611,6 +614,7 @@
               {#each attentionGroups as group (group.key)}
                 {@const expanded = attentionExpanded.has(group.key)}
                 {@const shown = expanded ? group.items : group.items.slice(0, ATTENTION_CAP)}
+                {@const idWidth = idColumnWidth(shown.map((i) => i.identifier))}
                 <div data-attention-group={group.key}>
                   <div class="flex items-center gap-2 pb-1.5 text-caption font-medium text-[var(--text-muted)]">
                     <group.icon size={13} class="shrink-0 text-[var(--text-faint)]" />
@@ -626,7 +630,7 @@
                         onclick={() => openIssue(issue)}
                       >
                         <StatusIcon status={issue.status} size={14} />
-                        <span class="text-caption font-mono text-[var(--text-faint)] w-[64px] shrink-0 truncate">
+                        <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap" style:width={idWidth}>
                           {issue.identifier}
                         </span>
                         <span class="text-body-sm text-[var(--text)] truncate flex-1">{issue.title}</span>

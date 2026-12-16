@@ -59,6 +59,7 @@
     onHoverPriorityOption,
     onHoverModuleOption,
     editable = true,
+    idWidth,
   }: {
     issue: Issue;
     idx: number;
@@ -120,6 +121,9 @@
      *  pickers render as static icons (no dropdown). Opening the issue and
      *  peeking still work. */
     editable?: boolean;
+    /** Width of the identifier column, shared by every row of the list so
+     *  the titles line up: the list's longest identifier (`idColumnWidth`). */
+    idWidth: string;
   } = $props();
 
   const mod = $derived(
@@ -148,10 +152,11 @@
           ),
       },
       {
-        // The row's identifier column is a fixed 72px butted against the
-        // title, so a hover-revealed button there would squeeze one or
-        // shove the other on every row the pointer crosses. The menu that
-        // already exists costs no pixels. Toasts rather than flipping a
+        // The row's identifier column is exactly as wide as the list's
+        // longest identifier and butts against the title, so a
+        // hover-revealed button there would squeeze one or shove the
+        // other on every row the pointer crosses. The menu that already
+        // exists costs no pixels. Toasts rather than flipping a
         // checkmark: the menu closes on action.
         label: "Copy identifier",
         icon: Copy,
@@ -280,8 +285,8 @@
     {/if}
   </div>
 
-  <!-- Identifier. Narrower on mobile (the project prefix is implied by
-       context) so the title gets more room.
+  <!-- Identifier. Hidden on mobile so the title gets the room; from sm up
+       it is never truncated: every row takes the list's `idWidth`.
 
        LIF-153: the changed-since-last-visit dot sits in a gutter to its
        left, inside this wrapper rather than as another row-level flex
@@ -303,7 +308,8 @@
         <span class="sr-only">Updated since you last looked</span>
       {/if}
     </span>
-    <button class="hidden sm:block text-caption tabular-nums text-left text-[var(--text-faint)] hover:text-[var(--accent)] cursor-pointer font-mono w-[64px] truncate transition-colors"
+    <button class="hidden sm:block text-caption tabular-nums text-left text-[var(--text-faint)] hover:text-[var(--accent)] cursor-pointer font-mono whitespace-nowrap transition-colors"
+      style:width={idWidth}
       onclick={(e) => {
         if (e.shiftKey || e.ctrlKey || e.metaKey) return;
         e.stopPropagation();

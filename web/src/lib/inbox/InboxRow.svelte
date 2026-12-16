@@ -26,6 +26,7 @@
     paneMode,
     showProject = true,
     today,
+    idWidth,
     onSelect,
     onOpen,
     onToggleCheck,
@@ -46,6 +47,8 @@
     /** Off when the rows are already grouped by project. */
     showProject?: boolean;
     today: string | null;
+    /** The group's identifier column width (`idColumnWidth`), so titles line up. */
+    idWidth: string;
     onSelect: () => void;
     onOpen: (path: string) => void;
     onToggleCheck: (shift: boolean) => void;
@@ -137,7 +140,7 @@
     <span class="shrink-0 flex" title={issue.status[0].toUpperCase() + issue.status.slice(1)}>
       <StatusIcon status={issue.status} size={14} />
     </span>
-    <span class="hidden @md:block text-caption font-mono text-[var(--text-faint)] w-[72px] shrink-0 truncate">
+    <span class="hidden @md:block text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap" style:width={idWidth}>
       {issue.identifier}
     </span>
     <span

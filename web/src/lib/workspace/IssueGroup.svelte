@@ -4,6 +4,7 @@
   import { ChevronRight } from "lucide-svelte";
   import type { Issue } from "../api";
   import WorkspaceIssueRow from "./WorkspaceIssueRow.svelte";
+  import { idColumnWidth } from "../issues/idColumn";
 
   let {
     key,
@@ -32,6 +33,7 @@
   } = $props();
 
   const bodyId = $derived(`workspace-group-${key}`);
+  const idWidth = $derived(idColumnWidth(issues.map((i) => i.identifier)));
 </script>
 
 <section data-group={key}>
@@ -64,6 +66,7 @@
           {issue}
           projectName={projectName(issue)}
           isNew={isNew?.(issue) ?? false}
+          {idWidth}
           {navigate}
         />
       {/each}

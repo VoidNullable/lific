@@ -61,6 +61,7 @@
   } from "../lib/issues/BulkActionBar.svelte";
   import RightSidebar from "../lib/issues/RightSidebar.svelte";
   import IssueRow from "../lib/issues/IssueRow.svelte";
+  import { idColumnWidth } from "../lib/issues/idColumn";
   import Topbar from "../lib/issues/Topbar.svelte";
   import { openPeek, registerPeekSync } from "../lib/issues/peek.svelte"; // LIF-244 / LIF-248
   import {
@@ -561,6 +562,11 @@
         return sortedIssues;
     }
   });
+
+  // Every list row shares one identifier width: the longest identifier the
+  // list can show, collapsed groups included, so expanding one never shifts
+  // the titles.
+  let idWidth = $derived(idColumnWidth(subTabIssues.map((i) => i.identifier)));
 
   // LIF-191: generalized grouping for the list view (logic in
   // lib/issues/grouping.ts). Returns ordered groups for the active
@@ -2260,9 +2266,11 @@
            row skeletons whose container metrics are copied verbatim from
            IssueRow.svelte at compact density (gap-2 sm:gap-3, px-3 sm:px-6,
            py-2.5, border-b border-l-2) — leading size-4 checkbox slot,
-           size-4 status circle, w-[52px] sm:w-[72px] identifier, flex-1
-           title, and the sm+-only w-[60px] trailing time — so nothing
-           snaps when real rows land. -->
+           size-4 status circle, the sm+-only identifier (rows size it to
+           the list's longest id; the bar holds a typical 8ch, like
+           `ACME-123`, in the row's mono caption font), flex-1 title, and
+           the sm+-only w-[60px] trailing time — so nothing snaps when real
+           rows land. -->
       <div>
         {#each [4, 3] as rowCount, gi (gi)}
           <div class="border-b border-[var(--border)] last:border-b-0">
@@ -2292,7 +2300,7 @@
                 <!-- Status icon. -->
                 <Skeleton variant="circle" class="size-4 shrink-0" />
                 <!-- Identifier. -->
-                <Skeleton variant="bar" class="hidden sm:block h-3 w-[64px] shrink-0" />
+                <Skeleton variant="bar" class="hidden sm:block h-3 w-[8ch] shrink-0 font-mono text-caption" />
                 <!-- Title (flexes like the loaded title column). -->
                 <Skeleton variant="bar" class="h-3.5 flex-1 min-w-0 max-w-[420px]" />
                 <!-- Updated time — hidden below sm, w-[60px], like the row. -->
@@ -2555,6 +2563,7 @@
     {idx}
     {isLast}
     editable={canEdit}
+    {idWidth}
     {labels}
     {modules}
     density={view.density}
