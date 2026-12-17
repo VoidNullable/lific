@@ -47,7 +47,7 @@ These routes need no credential at all: `GET /api/health`, `GET /api/instance`, 
 Two cases act as the instance's first administrator:
 
 - An API key that is not bound to any user. The key printed on a fresh server's first start and keys made with `lific key create` without a user are like this. Minting one takes shell access to the server, so Lific trusts it. Audit them with `lific key list`.
-- A request with no credential on an instance running with `[auth] required = false`. A credential that is present but invalid is still refused with `401`, so a broken client configuration shows up as an error.
+- A request with no credential on an instance running with `[auth] required = false`. Use a loopback host or the host named in `public_url`. If you send `Origin`, it must match the same origins as a cookie write, even for `GET`. Other origins, including `null`, get `403`. Native clients can omit `Origin`. An invalid bearer token still gets `401`.
 
 ### Which credentials an endpoint accepts
 

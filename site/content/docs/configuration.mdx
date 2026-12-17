@@ -82,7 +82,7 @@ trash_days = 30
 | `host` | string | `"0.0.0.0"` | The address `lific start` listens on. The default accepts connections from any network the machine is on. |
 | `port` | integer, 0 to 65535 | `3456` | The TCP port `lific start` listens on. |
 | `public_url` | string | unset | The address people and tools use to reach the server, such as `https://lific.example.com`. See below. |
-| `cors_origins` | array of strings | `[]` | Browser origins allowed to call the API from another site. An empty list allows any origin for CORS. A write signed in with the web session cookie must still come from this server's own origin, `public_url`, or an origin listed here. |
+| `cors_origins` | array of strings | `[]` | Browser origins allowed to call the API from another site. An empty list allows none in login-free mode and any origin in password mode. In login-free mode, each site you list can read and change data as the administrator. |
 | `trusted_proxies` | array of strings | `[]` | IP addresses or CIDR ranges of your reverse proxies. Only these may tell Lific the real client address. An invalid entry stops the server from starting. |
 
 `public_url` is the OAuth issuer that MCP clients discover, the base of the links in CLI and MCP output, and the address `lific connect` writes into remote tool configurations. Its host name is added to the hosts the MCP endpoint accepts, which a reverse proxy needs. Its scheme also decides the session cookie: an `https://` URL, or no URL at all, gives a cookie marked `Secure`, and only an explicit `http://` URL turns that off, because browsers discard `Secure` cookies over plain HTTP. One exception needs no setting: a plain-HTTP request to a loopback address (`localhost`, `127.0.0.1`, `::1`) gets the cookie without `Secure`, so a default local install can be signed in to from any browser.
@@ -163,7 +163,9 @@ Set it to `true` if you trust project leads to send requests to services on the 
 | `allow_signup` | boolean | `true` | Whether signup starts out open. Lific copies this into the database the first time it creates the instance settings. After that the database value wins, and administrators change it in instance settings. |
 | `required` | boolean | `true` | Requires a credential on every REST and MCP request. |
 
-With `required = false`, a request that carries no credential is treated as the operator, and the browser signs in as the first administrator automatically. An instance with no accounts shows signup instead, so there is an account to attribute changes to. A request with an invalid credential is still rejected.
+With `required = false`, Lific treats requests without credentials as the operator and signs the browser in as the first administrator. An instance with no accounts shows signup instead. Lific still rejects invalid bearer tokens.
+
+Use a loopback address or the host named in `public_url` for login-free requests. If a request without credentials carries an `Origin` header, it must match the address you called, the origin of `public_url`, or an exact entry in `cors_origins`. Otherwise Lific returns `403`, even on reads. The CLI and native MCP clients can omit `Origin`. [Cookie-authenticated writes](/docs/rest-api#get-a-credential) require it in both modes.
 
 Lific refuses to start with `required = false`, or with browser auto-login turned on, when `server.host` is not a loopback address, or when `server.public_url` is set and does not point at a loopback or private-network address. Public DNS names and URLs that cannot be parsed fail this check. Binding to loopback does not exempt a public URL.
 

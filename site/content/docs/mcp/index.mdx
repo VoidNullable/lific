@@ -73,7 +73,7 @@ Approval binds the grant to a per-tool bot owned by the approving human, and the
 
 ### Other ways in
 
-With `[auth] required = false`, a request that carries no credential runs as the operator. A request that carries an invalid credential is still refused. [Self-hosting](/docs/self-hosting#authentication) explains when Lific refuses to start in that mode.
+With `[auth] required = false`, a request that carries no credential runs as the operator. Native clients can omit `Origin`. To use a browser client on another site, list its exact origin in [`server.cors_origins`](/docs/configuration#server). This gives the site administrator access. Lific still refuses an invalid bearer token. [Self-hosting](/docs/self-hosting#authentication) explains when Lific refuses to start in that mode.
 
 The credential-in-path endpoint was removed in 3.0 and returns `404`. Use `/mcp` with an Authorization header or OAuth; see [Upgrading](/docs/upgrading#v30).
 

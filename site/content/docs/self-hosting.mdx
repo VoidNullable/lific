@@ -128,7 +128,9 @@ trusted_proxies = ["127.0.0.1"]
 - Its scheme decides whether the session cookie is marked `Secure`. An `https://` URL, or none, keeps `Secure` on. An explicit `http://` URL turns it off, because browsers drop `Secure` cookies over plain HTTP and nobody could sign in to the web UI. A plain-HTTP request to `localhost` or another loopback address gets the cookie without `Secure` anyway; an instance reached over plain HTTP on any other address needs `public_url = "http://..."`.
 - Its origin is one the web UI's writes may come from. A change made with the session cookie must carry an `Origin` header naming `public_url`, an entry in `cors_origins`, or the scheme and host the request was sent to, or it gets `403`. Without `public_url`, the proxy must pass the original `Host` header, and `X-Forwarded-Proto` when it terminates TLS, so Lific can recognize the browser's own writes.
 
-`cors_origins = []` allows every browser origin for CORS. It does not let another site write with a signed-in user's cookie: list that site's origin for that. List your origins once a browser page on another site needs to call the API.
+In password mode, `cors_origins = []` allows browser clients on any site to call the API with their own credentials. The cookie rule above still applies.
+
+In login-free mode, leave `cors_origins` empty unless you trust another site to administer the instance. Each origin you list can read private projects and delete them without a password. If you use a private reverse proxy, set `public_url` to the address you open in the browser. Login-free requests accept only loopback hosts and the host named in `public_url`.
 
 The proxy must pass `/api/events/ws` through as a WebSocket, including the `Upgrade` and `Connection` headers, with an idle timeout long enough to hold the connection open. If pages work but changes made in another tab or by an agent never appear until you reload, check this first.
 
