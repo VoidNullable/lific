@@ -1302,6 +1302,23 @@ fn owning_project_ids(
             project_ids.push(pid);
         }
     }
+
+    // Evidence on a milestone check belongs to the milestone's project, so
+    // whoever can read the milestone can open it.
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT m.project_id FROM milestone_check_results r
+         JOIN milestone_checks c ON c.id = r.check_id
+         JOIN milestones m ON m.id = c.milestone_id
+         WHERE r.attachment_id = ?1",
+    )?;
+    let evidence = stmt
+        .query_map([attachment_id], |row| row.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for pid in evidence {
+        if !project_ids.contains(&pid) {
+            project_ids.push(pid);
+        }
+    }
     Ok(project_ids)
 }
 

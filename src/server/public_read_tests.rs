@@ -23,6 +23,7 @@ struct Deployed {
     plan: i64,
     feature: i64,
     milestone: i64,
+    check: i64,
     attachment: i64,
     owner_session: String,
     owner_key: String,
@@ -161,11 +162,17 @@ fn deploy() -> Deployed {
                     issue_ids,
                     plan_ids: vec![],
                     feature_ids: vec![],
+                    checks: vec![CreateMilestoneCheck {
+                        title: "Replay 100 retries".into(),
+                        description: String::new(),
+                        required: true,
+                    }],
                 },
             )
             .unwrap()
         };
-        let milestone_id = milestone(published, "Public milestone", vec![issue.id]).id;
+        let public_milestone = milestone(published, "Public milestone", vec![issue.id]);
+        let (milestone_id, check_id) = (public_milestone.id, public_milestone.checks[0].id);
         milestone(private, "classified milestone", vec![private_issue.id]);
 
         let bytes = b"public attachment bytes".to_vec();
@@ -221,6 +228,7 @@ fn deploy() -> Deployed {
             plan.id,
             feature.id,
             milestone_id,
+            check_id,
             attachment.id,
             owner_session,
             stranger_session,
@@ -251,6 +259,7 @@ fn deploy() -> Deployed {
         plan,
         feature,
         milestone,
+        check,
         attachment,
         owner_session,
         stranger_session,
@@ -267,6 +276,7 @@ fn deploy() -> Deployed {
         plan,
         feature,
         milestone,
+        check,
         attachment,
         owner_session,
         owner_key,
@@ -322,6 +332,7 @@ impl Deployed {
             format!("/api/milestones/{}", self.milestone),
             "/api/milestones/resolve/PUB-MS-1".into(),
             format!("/api/milestones/{}/activity", self.milestone),
+            format!("/api/milestones/{}/checks/{}", self.milestone, self.check),
             format!("/api/modules?project_id={p}"),
             format!("/api/labels?project_id={p}"),
             format!("/api/folders?project_id={p}"),

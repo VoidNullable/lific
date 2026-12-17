@@ -578,6 +578,23 @@ fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
         (("POST", "/api/milestones/{id}/activate"), Gated(Maintainer)),
         (("POST", "/api/milestones/{id}/complete"), Gated(Maintainer)),
         (("POST", "/api/milestones/{id}/cancel"), Gated(Maintainer)),
+        (("POST", "/api/milestones/{id}/checks"), Gated(Maintainer)),
+        (
+            ("GET", "/api/milestones/{id}/checks/{check_id}"),
+            Gated(Read),
+        ),
+        (
+            ("PUT", "/api/milestones/{id}/checks/{check_id}"),
+            Gated(Maintainer),
+        ),
+        (
+            ("DELETE", "/api/milestones/{id}/checks/{check_id}"),
+            Gated(Maintainer),
+        ),
+        (
+            ("POST", "/api/milestones/{id}/checks/{check_id}/results"),
+            Gated(Maintainer),
+        ),
         // ── Search ──
         (("GET", "/api/search"), Filtered),
         // ── Repo → project bindings (LIF-449, design LIF-DOC-27) ──

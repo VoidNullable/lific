@@ -1919,6 +1919,102 @@ pub struct Milestone {
     /// Baseline Issues no longer in scope. Single read only.
     #[serde(default)]
     pub removed: Vec<MilestoneRemovedIssue>,
+    /// Acceptance, kept apart from the work figures.
+    pub check_summary: MilestoneCheckSummary,
+    /// Active, with no required check failed or pending. Completing is still
+    /// an explicit step.
+    pub can_complete: bool,
+    /// Checks in number order, each with its full history. Single read
+    /// only.
+    #[serde(default)]
+    pub checks: Vec<MilestoneCheck>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MilestoneCheckSummary {
+    pub total: i64,
+    pub required: i64,
+    pub passed: i64,
+    pub failed: i64,
+    pub pending: i64,
+    /// Required checks whose result is failed or pending. Any of them keeps
+    /// the Milestone from being completed.
+    pub blocking: i64,
+}
+
+/// One acceptance check. Its result is the latest recorded outcome, or
+/// `pending` before any.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestoneCheck {
+    pub id: i64,
+    pub milestone_id: i64,
+    /// Never reused inside the Milestone.
+    pub number: i64,
+    /// Computed: "{milestone identifier}-C{number}"
+    pub identifier: String,
+    pub title: String,
+    pub description: String,
+    pub required: bool,
+    /// `pending`, `passed` or `failed`.
+    pub result: String,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Every recorded outcome, newest first; the first is the current one.
+    pub history: Vec<MilestoneCheckResult>,
+}
+
+/// One recorded outcome. Never edited or removed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestoneCheckResult {
+    pub id: i64,
+    pub result: String,
+    pub note: String,
+    pub url: Option<String>,
+    /// Attached evidence, readable by anyone who can read the Milestone.
+    /// None when there was none or the file was deleted since.
+    pub attachment: Option<MilestoneEvidenceFile>,
+    /// Username of the verifier, when known.
+    pub verified_by: Option<String>,
+    pub transport: String,
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestoneEvidenceFile {
+    pub id: i64,
+    pub filename: String,
+    pub mime: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateMilestoneCheck {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// Defaults to true: a required check must pass before completion.
+    #[serde(default = "default_true")]
+    pub required: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct UpdateMilestoneCheck {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub required: Option<bool>,
+}
+
+/// Record an outcome with optional evidence. An attachment must already be
+/// part of the Milestone's project (linked from one of its issues, pages or
+/// comments, or evidence there already) or be an unlinked upload of the
+/// verifier's own.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RecordMilestoneCheckResult {
+    /// `pending`, `passed` or `failed`.
+    pub result: String,
+    #[serde(default)]
+    pub note: String,
+    pub url: Option<String>,
+    pub attachment_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2049,6 +2145,8 @@ pub struct CreateMilestone {
     pub plan_ids: Vec<i64>,
     #[serde(default)]
     pub feature_ids: Vec<i64>,
+    #[serde(default)]
+    pub checks: Vec<CreateMilestoneCheck>,
 }
 
 #[derive(Debug, Default, Deserialize)]

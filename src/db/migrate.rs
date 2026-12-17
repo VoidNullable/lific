@@ -396,6 +396,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "milestones",
         include_str!("../../migrations/081_milestones.sql"),
     ),
+    (
+        82,
+        "milestone checks",
+        include_str!("../../migrations/082_milestone_checks.sql"),
+    ),
 ];
 
 /// The migration whose data step runs in Rust: it rewrites stored page
@@ -1144,6 +1149,7 @@ mod tests {
                 issue_ids: vec![],
                 plan_ids: vec![20],
                 feature_ids: vec![30],
+                checks: vec![],
             },
         )
         .unwrap();

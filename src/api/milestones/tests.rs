@@ -379,6 +379,7 @@ async fn reads_follow_project_access_and_writes_need_maintainer() {
                 issue_ids: vec![issue.id],
                 plan_ids: vec![],
                 feature_ids: vec![],
+                checks: vec![],
             },
         )
         .unwrap();
@@ -445,4 +446,219 @@ async fn reads_follow_project_access_and_writes_need_maintainer() {
     };
     let event: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(event["type"], "project.updated");
+}
+
+/// The LIF-527 proof over REST.
+#[tokio::test]
+async fn a_failed_check_holds_a_finished_pilot_open_until_it_passes() {
+    let app = test_app();
+    let (project_id, _) = seed_project(&app).await;
+    let retry = new_issue(&app, project_id, "Retry pays twice").await;
+    let pilot = post(
+        &app,
+        "/api/milestones",
+        json!({
+            "project_id": project_id,
+            "title": "Refunds pilot",
+            "issue_ids": [retry],
+            "checks": [{"title": "Replay 100 retries per store", "description": "One credit per request"}],
+        }),
+    )
+    .await;
+    let id = pilot["id"].as_i64().unwrap();
+    let base = format!("/api/milestones/{id}");
+    let check_id = pilot["checks"][0]["id"].as_i64().unwrap();
+    assert_eq!(pilot["checks"][0]["identifier"], "TST-MS-1-C1");
+    assert_eq!(pilot["checks"][0]["required"], true);
+    assert_eq!(pilot["check_summary"]["blocking"], 1);
+    post(&app, &format!("{base}/activate"), json!({})).await;
+    ok_json(
+        json_put(
+            &app,
+            &format!("/api/issues/{retry}"),
+            json!({"status": "done"}),
+        )
+        .await,
+    )
+    .await;
+
+    let failed = post(
+        &app,
+        &format!("{base}/checks/{check_id}/results"),
+        json!({
+            "result": "failed",
+            "note": "Store 7 got two credits.",
+            "url": "https://ci.example.test/runs/42",
+        }),
+    )
+    .await;
+    assert_eq!(failed["figures"]["open"], 0);
+    assert_eq!(failed["can_complete"], false);
+    let resp = json_post(&app, &format!("{base}/complete"), json!({})).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let message = parse_json(resp).await.to_string();
+    assert!(message.contains("TST-MS-1-C1 (failed)"), "{message}");
+
+    // A fresh read: the failure, its evidence and its verifier.
+    let read = get(&app, &format!("{base}/checks/{check_id}")).await;
+    assert_eq!(read["result"], "failed");
+    assert_eq!(read["history"][0]["note"], "Store 7 got two credits.");
+    assert_eq!(read["history"][0]["url"], "https://ci.example.test/runs/42");
+    assert_eq!(read["history"][0]["verified_by"], "test-admin");
+
+    let resp = json_put(
+        &app,
+        &format!("{base}/checks/{check_id}"),
+        json!({"required": false}),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let resp = json_delete(&app, &format!("{base}/checks/{check_id}")).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let resp = json_post(
+        &app,
+        &format!("{base}/checks/{check_id}/results"),
+        json!({"result": "passed", "url": "ftp://example.test/report"}),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    let passed = post(
+        &app,
+        &format!("{base}/checks/{check_id}/results"),
+        json!({"result": "passed", "note": "One credit at all ten stores."}),
+    )
+    .await;
+    assert_eq!(
+        passed["status"], "active",
+        "passing the last check is not delivery"
+    );
+    assert_eq!(passed["can_complete"], true);
+    let completed = post(&app, &format!("{base}/complete"), json!({})).await;
+    assert_eq!(completed["status"], "completed");
+    assert_eq!(completed["checks"][0]["history"][1]["result"], "failed");
+
+    let resp = json_post(
+        &app,
+        &format!("{base}/checks/{check_id}/results"),
+        json!({"result": "failed"}),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let feed = get(&app, &format!("{base}/activity")).await.to_string();
+    assert!(feed.contains("check C1"), "{feed}");
+}
+
+#[tokio::test]
+async fn check_writes_need_maintainer_and_evidence_follows_the_milestone() {
+    let (db, _admin, _lead, maintainer, viewer, non_member, project_id) = setup_membership_test();
+    let (milestone_id, check_id, upload) = {
+        let conn = db.write().unwrap();
+        let milestone = crate::db::queries::milestones::create_milestone(
+            &conn,
+            &crate::db::models::CreateMilestone {
+                project_id,
+                title: "Pilot".into(),
+                goal: String::new(),
+                start_date: None,
+                target_date: None,
+                issue_ids: vec![],
+                plan_ids: vec![],
+                feature_ids: vec![],
+                checks: vec![crate::db::models::CreateMilestoneCheck {
+                    title: "Replay retries".into(),
+                    description: String::new(),
+                    required: true,
+                }],
+            },
+        )
+        .unwrap();
+        let upload = crate::db::queries::attachments::create_attachment(
+            &conn,
+            &"cd".repeat(32),
+            "report.pdf",
+            "application/pdf",
+            10,
+            Some(maintainer.id),
+        )
+        .unwrap();
+        (milestone.id, milestone.checks[0].id, upload)
+    };
+    let base = format!("/api/milestones/{milestone_id}");
+    let uploaded_by_maintainer = |attachment: &crate::db::models::Attachment| {
+        crate::api::attachments::authorize_read(
+            &db,
+            &Some(crate::resolve_caller::ResolvedIdentity {
+                user: crate::db::models::AuthUser {
+                    id: viewer.id,
+                    username: viewer.username.clone(),
+                    display_name: viewer.display_name.clone(),
+                    is_admin: false,
+                },
+                transport: crate::actor::Transport::Web,
+            }),
+            attachment,
+        )
+    };
+    assert!(
+        uploaded_by_maintainer(&upload).is_err(),
+        "an unlinked upload is private to its uploader"
+    );
+
+    let viewer_app = app_as_user(db.clone(), &viewer);
+    for resp in [
+        json_post(
+            &viewer_app,
+            &format!("{base}/checks"),
+            json!({"title": "No"}),
+        )
+        .await,
+        json_put(
+            &viewer_app,
+            &format!("{base}/checks/{check_id}"),
+            json!({"title": "No"}),
+        )
+        .await,
+        json_delete(&viewer_app, &format!("{base}/checks/{check_id}")).await,
+        json_post(
+            &viewer_app,
+            &format!("{base}/checks/{check_id}/results"),
+            json!({"result": "passed"}),
+        )
+        .await,
+    ] {
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+    let outsider = app_as_user(db.clone(), &non_member);
+    assert_eq!(
+        json_get(&outsider, &format!("{base}/checks/{check_id}"))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let maintainer_app = app_as_user(db.clone(), &maintainer);
+    let recorded = post(
+        &maintainer_app,
+        &format!("{base}/checks/{check_id}/results"),
+        json!({"result": "failed", "note": "see report", "attachment_id": upload.id}),
+    )
+    .await;
+    let evidence = &recorded["checks"][0]["history"][0];
+    assert_eq!(evidence["attachment"]["id"], upload.id);
+    assert_eq!(evidence["verified_by"], maintainer.username.as_str());
+
+    // The viewer reads the milestone, so the viewer can open its evidence.
+    let read = get(&viewer_app, &format!("{base}/checks/{check_id}")).await;
+    assert_eq!(read["history"][0]["attachment"]["filename"], "report.pdf");
+    assert!(uploaded_by_maintainer(&upload).is_ok());
+
+    let added = post(
+        &maintainer_app,
+        &format!("{base}/checks"),
+        json!({"title": "Support sign-off", "required": false}),
+    )
+    .await;
+    assert_eq!(added["checks"][1]["identifier"], "MEM-MS-1-C2");
+    assert_eq!(added["check_summary"]["total"], 2);
 }

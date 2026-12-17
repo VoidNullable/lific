@@ -87,6 +87,7 @@ fn milestone(conn: &Connection, project_id: i64, title: &str, issue_ids: Vec<i64
             issue_ids,
             plan_ids: vec![],
             feature_ids: vec![],
+            checks: vec![],
         },
     )
     .unwrap()
@@ -615,6 +616,7 @@ fn numbers_dates_lists_and_validation() {
             issue_ids: vec![],
             plan_ids: vec![],
             feature_ids: vec![],
+            checks: vec![],
         },
     )
     .unwrap();
@@ -649,6 +651,7 @@ fn numbers_dates_lists_and_validation() {
                 issue_ids: vec![],
                 plan_ids: vec![],
                 feature_ids: vec![],
+                checks: vec![],
             },
         );
         assert!(
@@ -737,6 +740,7 @@ fn numbers_dates_lists_and_validation() {
             issue_ids: vec![foreign.id],
             plan_ids: vec![],
             feature_ids: vec![],
+            checks: vec![],
         },
     );
     assert!(matches!(refused, Err(LificError::BadRequest(_))));

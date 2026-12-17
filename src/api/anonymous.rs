@@ -209,6 +209,7 @@ const ANONYMOUS_READS: &[&str] = &[
     "/api/milestones/{n}",
     "/api/milestones/resolve/{s}",
     "/api/milestones/{n}/activity",
+    "/api/milestones/{n}/checks/{n}",
     "/api/modules",
     "/api/modules/{n}",
     "/api/labels",

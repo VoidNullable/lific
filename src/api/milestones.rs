@@ -265,6 +265,93 @@ pub(super) async fn remove_feature(
     })
 }
 
+/// GET /api/milestones/{id}/checks/{check_id} — one check with every
+/// recorded outcome and its evidence, newest first.
+pub(super) async fn get_check(
+    State(db): State<DbPool>,
+    Extension(identity): Extension<Identity>,
+    Path((id, check_id)): Path<(i64, i64)>,
+) -> Result<Json<MilestoneCheck>, LificError> {
+    let project_id = with_read(&db, |conn| milestones::milestone_project_id(conn, id))?;
+    authz::require_read(&db, &identity, project_id)?;
+    with_read(&db, |conn| {
+        milestones::checks::get_check(conn, id, check_id)
+    })
+    .map(Json)
+}
+
+/// POST /api/milestones/{id}/checks — add a check (required unless
+/// `required: false`).
+pub(super) async fn create_check(
+    State(db): State<DbPool>,
+    Extension(realtime): Extension<RealtimeHub>,
+    Extension(identity): Extension<Identity>,
+    Path(id): Path<i64>,
+    Json(input): Json<CreateMilestoneCheck>,
+) -> Result<Json<Milestone>, LificError> {
+    write_and_read(&db, &identity, &realtime, id, |conn| {
+        milestones::checks::create_check(conn, id, &input).map(|_| true)
+    })
+}
+
+pub(super) async fn update_check(
+    State(db): State<DbPool>,
+    Extension(realtime): Extension<RealtimeHub>,
+    Extension(identity): Extension<Identity>,
+    Path((id, check_id)): Path<(i64, i64)>,
+    Json(input): Json<UpdateMilestoneCheck>,
+) -> Result<Json<Milestone>, LificError> {
+    write_and_read(&db, &identity, &realtime, id, |conn| {
+        milestones::checks::update_check(conn, id, check_id, &input).map(|()| true)
+    })
+}
+
+pub(super) async fn delete_check(
+    State(db): State<DbPool>,
+    Extension(realtime): Extension<RealtimeHub>,
+    Extension(identity): Extension<Identity>,
+    Path((id, check_id)): Path<(i64, i64)>,
+) -> Result<Json<Milestone>, LificError> {
+    write_and_read(&db, &identity, &realtime, id, |conn| {
+        milestones::checks::delete_check(conn, id, check_id).map(|()| true)
+    })
+}
+
+/// POST /api/milestones/{id}/checks/{check_id}/results — record an outcome
+/// with optional evidence; the caller is the verifier. A retry carrying the
+/// same Idempotency-Key gets the first answer back instead of a second row.
+pub(super) async fn record_result(
+    State(db): State<DbPool>,
+    Extension(realtime): Extension<RealtimeHub>,
+    Extension(identity): Extension<Identity>,
+    headers: axum::http::HeaderMap,
+    Path((id, check_id)): Path<(i64, i64)>,
+    Json(input): Json<RecordMilestoneCheckResult>,
+) -> Result<Written<Milestone>, LificError> {
+    let project_id = require_milestone_role(&db, &identity, id)?;
+    let op_key = idempotency::key(
+        &identity,
+        &headers,
+        "rest.record_milestone_check",
+        &serde_json::json!({"milestone_id": id, "check_id": check_id, "input": &input}),
+    )?;
+    let verifier = actor(&identity);
+    let written = db.transaction(|conn| {
+        if let Some(stored) = idempotency::replay(conn, op_key.as_ref())? {
+            return Ok(Written::Replayed(stored));
+        }
+        milestones::checks::record_result(conn, id, check_id, &input, verifier)?;
+        let milestone = milestones::get_milestone(conn, id)?;
+        idempotency::record(conn, op_key.as_ref(), &milestone)?;
+        Ok(Written::Fresh(milestone))
+    })?;
+    let Written::Fresh(milestone) = written else {
+        return Ok(written);
+    };
+    realtime.send(RealtimeEvent::ProjectUpdated { project_id });
+    Ok(Written::Fresh(visible(&db, &identity, milestone)?))
+}
+
 #[derive(Clone, Copy)]
 enum Transition {
     Activate,

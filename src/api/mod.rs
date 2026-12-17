@@ -408,6 +408,20 @@ fn router_impl(
         .route("/api/milestones/{id}/activate", post(milestones::activate))
         .route("/api/milestones/{id}/complete", post(milestones::complete))
         .route("/api/milestones/{id}/cancel", post(milestones::cancel))
+        .route(
+            "/api/milestones/{id}/checks",
+            post(milestones::create_check),
+        )
+        .route(
+            "/api/milestones/{id}/checks/{check_id}",
+            get(milestones::get_check)
+                .put(milestones::update_check)
+                .delete(milestones::delete_check),
+        )
+        .route(
+            "/api/milestones/{id}/checks/{check_id}/results",
+            post(milestones::record_result),
+        )
         // Folders
         .route(
             "/api/folders",

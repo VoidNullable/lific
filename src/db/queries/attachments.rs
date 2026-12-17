@@ -162,6 +162,9 @@ pub fn delete_orphan_attachment(conn: &Connection, id: i64) -> Result<Option<Str
            AND NOT EXISTS (
                SELECT 1 FROM attachment_links WHERE attachment_id = ?1
            )
+           AND NOT EXISTS (
+               SELECT 1 FROM milestone_check_results WHERE attachment_id = ?1
+           )
          RETURNING sha256",
         params![id],
         |row| row.get::<_, String>(0),
@@ -497,7 +500,8 @@ pub struct OrphanAttachment {
 }
 
 /// Find attachments with no links whose `created_at` is older than
-/// `grace_seconds` ago. The grace window keeps a just-uploaded attachment
+/// `grace_seconds` ago. Evidence on a milestone check counts as a use and is
+/// never swept. The grace window keeps a just-uploaded attachment
 /// (linked a moment later, once its markdown is saved) from being swept out
 /// from under an in-progress compose.
 pub fn find_orphans(
@@ -509,6 +513,7 @@ pub fn find_orphans(
          FROM attachments a
          LEFT JOIN attachment_links l ON l.attachment_id = a.id
          WHERE l.attachment_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM milestone_check_results r WHERE r.attachment_id = a.id)
            AND a.created_at < datetime('now', ?1)",
     )?;
     // A negative grace means "collect everything, even brand-new" (used by
@@ -886,6 +891,7 @@ pub fn list_project_orphans(
          LEFT JOIN users u ON u.id = a.uploader_id
          LEFT JOIN attachment_links l ON l.attachment_id = a.id
          WHERE l.attachment_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM milestone_check_results r WHERE r.attachment_id = a.id)
          ORDER BY a.created_at ASC, a.id ASC",
     )?;
     let rows = stmt.query_map(params![project_id], |row| {

@@ -21,6 +21,8 @@ use crate::error::LificError;
 
 use super::{savepoint, unescape_text};
 
+pub mod checks;
+
 const MILESTONE_STATUSES: [&str; 4] = ["planned", "active", "completed", "cancelled"];
 
 /// Resolve "PROJ-MS-7" to a milestone id.
@@ -99,9 +101,24 @@ fn row_to_milestone(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Milestone, Opt
             plans: Vec::new(),
             features: Vec::new(),
             removed: Vec::new(),
+            check_summary: MilestoneCheckSummary::default(),
+            can_complete: false,
+            checks: Vec::new(),
         },
         row.get(13)?,
     ))
+}
+
+/// "PROJ-MS-n" for a milestone id.
+fn milestone_identifier(conn: &Connection, id: i64) -> Result<String, LificError> {
+    conn.query_row(
+        "SELECT p.identifier || '-MS-' || m.sequence
+         FROM milestones m JOIN projects p ON p.id = m.project_id WHERE m.id = ?1",
+        params![id],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| LificError::NotFound(format!("milestone {id} not found")))
 }
 
 /// Fill in the figures: the preserved ones once closed, live ones otherwise.
@@ -123,6 +140,8 @@ fn with_figures(
             milestone.figures = live_figures(conn, milestone.id, milestone.activated_at.is_some())?;
         }
     }
+    milestone.check_summary = checks::summary(conn, milestone.id)?;
+    milestone.can_complete = milestone.status == "active" && milestone.check_summary.blocking == 0;
     Ok(milestone)
 }
 
@@ -206,6 +225,7 @@ fn read_milestone_row(conn: &Connection, id: i64) -> Result<Milestone, LificErro
 pub fn get_milestone(conn: &Connection, id: i64) -> Result<Milestone, LificError> {
     let mut milestone = read_milestone_row(conn, id)?;
     milestone.issues = scope_issues(conn, id)?;
+    milestone.checks = checks::list_checks(conn, id)?;
 
     let mut stmt = conn.prepare_cached(
         "SELECT pl.id, pp.identifier || '-PLAN-' || pl.sequence, pl.title, pl.status,
@@ -690,6 +710,9 @@ pub fn create_milestone(
         for &feature_id in &input.feature_ids {
             add_feature(conn, id, feature_id, &[])?;
         }
+        for check in &input.checks {
+            checks::create_check(conn, id, check)?;
+        }
         Ok(id)
     })?;
     get_milestone(conn, id)
@@ -1124,8 +1147,9 @@ fn close(conn: &Connection, id: i64, status: &str, actor: Option<i64>) -> Result
 }
 
 /// Complete an active milestone. Only an explicit call does this: finishing
-/// the last Issue never does. Open work stays recorded as open in the
-/// preserved figures.
+/// the last Issue or passing the last check never does. Every required
+/// check must have passed. Open work stays recorded as open in the preserved
+/// figures.
 pub fn complete(conn: &Connection, id: i64, actor: Option<i64>) -> Result<(), LificError> {
     savepoint(conn, "complete_milestone", || {
         let state = state(conn, id)?;
@@ -1133,6 +1157,14 @@ pub fn complete(conn: &Connection, id: i64, actor: Option<i64>) -> Result<(), Li
             return Err(LificError::Conflict(format!(
                 "{} is {}; only an active milestone can be completed",
                 state.identifier, state.status
+            )));
+        }
+        let blocking = checks::blocking(conn, id)?;
+        if !blocking.is_empty() {
+            return Err(LificError::Conflict(format!(
+                "{} stays open until every required check passes: {}",
+                state.identifier,
+                blocking.join(", ")
             )));
         }
         close(conn, id, "completed", actor)
