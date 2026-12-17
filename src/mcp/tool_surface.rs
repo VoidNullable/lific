@@ -16,17 +16,25 @@ use rmcp::model::{ExperimentalCapabilities, JsonObject};
 use serde_json::Value;
 
 /// Bump by one whenever [`TOOL_SURFACE_FINGERPRINT`] changes.
-pub(crate) const TOOL_SURFACE_VERSION: u64 = 1;
+pub(crate) const TOOL_SURFACE_VERSION: u64 = 2;
 /// SHA-256 of the canonical `tools/list`; see [`fingerprint`].
 pub(crate) const TOOL_SURFACE_FINGERPRINT: &str =
-    "sha256:62b52d20ff04978c6d0d3eb16e704fb80616232d81081ffbd6ce99e79cb14127";
+    "sha256:7c5c323168909be92645abb7ba2444eb4fe7fa0c0fa2156584fb9ced9b940812";
 /// Every released surface, oldest first. Append one entry per bump, so a
 /// fingerprint cannot change in place without the version moving too.
 #[cfg(test)]
-const TOOL_SURFACE_HISTORY: &[(u64, &str)] = &[(
-    1,
-    "sha256:62b52d20ff04978c6d0d3eb16e704fb80616232d81081ffbd6ce99e79cb14127",
-)];
+const TOOL_SURFACE_HISTORY: &[(u64, &str)] = &[
+    (
+        1,
+        "sha256:62b52d20ff04978c6d0d3eb16e704fb80616232d81081ffbd6ce99e79cb14127",
+    ),
+    // Features and milestones: get_feature, manage_feature, get_milestone
+    // and manage_milestone, plus both types in list_resources and delete.
+    (
+        2,
+        "sha256:7c5c323168909be92645abb7ba2444eb4fe7fa0c0fa2156584fb9ced9b940812",
+    ),
+];
 
 /// The experimental capability key. Reverse-DNS, like the multi-instance
 /// proxy's `dev.lific/instance` provenance key.

@@ -839,6 +839,12 @@ fn mcp_manifest() -> HashMap<&'static str, Classification> {
         ("get_plan", Gated(Read)),
         ("edit_plan_step", Gated(Maintainer)),
         ("update_plan_step", Gated(Maintainer)),
+        // Features and milestones hold only their own project's records, so
+        // the one project gate covers every link, check and result.
+        ("get_feature", Gated(Read)),
+        ("manage_feature", Gated(Maintainer)),
+        ("get_milestone", Gated(Read)),
+        ("manage_milestone", Gated(Maintainer)),
     ])
 }
 

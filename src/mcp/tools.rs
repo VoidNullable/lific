@@ -36,7 +36,7 @@ impl LificMcp {
         // rmcp's thread-local schema cache doesn't retain a copy on each worker.
         // Calls still receive the current handler's database and session state.
         static ROUTER: LazyLock<ToolRouter<LificMcp>> = LazyLock::new(|| {
-            let mut router = LificMcp::tool_router();
+            let mut router = LificMcp::tool_router() + LificMcp::planning_router();
             for route in router.map.values_mut() {
                 let mut schema = serde_json::Value::Object((*route.attr.input_schema).clone());
                 compact_schema(&mut schema, true);
@@ -425,6 +425,9 @@ enum ReferenceKind<'a> {
     Page(&'a str, i64),
     Plan(&'a str, i64),
     Module(&'a str, i64, &'a str),
+    Feature(&'a str),
+    /// A Milestone, or one of its checks: identifier, check number, label.
+    Milestone(&'a str, Option<i64>, &'a str),
     IssueComment(&'a str, i64),
     PageComment(&'a str, i64, i64),
     IssueSearchComment(&'a str, i64),
@@ -481,6 +484,13 @@ impl ReferenceKind<'_> {
                 &context.module_markdown(project, module_id, label),
                 formatter,
             ),
+            Self::Feature(identifier) => {
+                Display::fmt(&context.feature_markdown(identifier), formatter)
+            }
+            Self::Milestone(identifier, check, label) => Display::fmt(
+                &context.milestone_markdown(identifier, check, label),
+                formatter,
+            ),
             Self::IssueComment(identifier, comment_id)
             | Self::IssueSearchComment(identifier, comment_id) => Display::fmt(
                 &context.issue_comment_markdown(identifier, comment_id),
@@ -496,7 +506,7 @@ impl ReferenceKind<'_> {
 
     fn fmt_plain(self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Module(_, _, label) => formatter.write_str(label),
+            Self::Module(_, _, label) | Self::Milestone(_, _, label) => formatter.write_str(label),
             Self::IssueSearchComment(_, _) | Self::PageSearchComment(_, _, _) => {
                 formatter.write_str("[comment]")
             }
@@ -506,7 +516,8 @@ impl ReferenceKind<'_> {
             Self::Issue(identifier)
             | Self::Project(identifier)
             | Self::Page(identifier, _)
-            | Self::Plan(identifier, _) => formatter.write_str(identifier),
+            | Self::Plan(identifier, _)
+            | Self::Feature(identifier) => formatter.write_str(identifier),
         }
     }
 }
@@ -551,6 +562,10 @@ impl Reference<'_> {
             ReferenceKind::Page(identifier, page_id) => context.page_url(identifier, page_id),
             ReferenceKind::Plan(identifier, plan_id) => context.plan_url(identifier, plan_id),
             ReferenceKind::Module(project, module_id, _) => context.module_url(project, module_id),
+            ReferenceKind::Feature(identifier) => context.feature_url(identifier),
+            ReferenceKind::Milestone(identifier, check, _) => {
+                context.milestone_url(identifier, check)
+            }
             ReferenceKind::IssueComment(identifier, comment_id)
             | ReferenceKind::IssueSearchComment(identifier, comment_id) => {
                 context.issue_comment_url(identifier, comment_id)
@@ -1341,7 +1356,15 @@ impl LificMcp {
 /// the binding's. `page` (omission lists every project's pages) and `project`
 /// (the argument is ignored) are absent because omitting `project` already
 /// means something for them.
-const FALLBACK_RESOURCE_TYPES: [&str; 5] = ["issue", "plan", "module", "label", "folder"];
+const FALLBACK_RESOURCE_TYPES: [&str; 7] = [
+    "issue",
+    "plan",
+    "module",
+    "label",
+    "folder",
+    "feature",
+    "milestone",
+];
 
 /// Whether an omitted `project` on `tool` may be filled in from a repository
 /// binding, per the classification table on [`LificMcp::project_or_bound`].
@@ -1373,6 +1396,7 @@ fn canonical_project_identifier(
 mod create_relations;
 mod export_pages;
 mod names;
+mod planning;
 mod roles;
 
 fn resolve_module(conn: &rusqlite::Connection, project_id: i64, name: &str) -> Result<i64, String> {
@@ -1693,6 +1717,15 @@ impl Display for ActivityFieldValue<'_> {
     }
 }
 
+/// What an attach or detach row added or removed: a label everywhere it
+/// already appeared, the linked record's kind for a feature or milestone.
+fn attached_kind(activity: &models::Activity) -> &str {
+    match activity.entity_type.as_str() {
+        "feature" | "milestone" => activity.field.as_deref().unwrap_or("link"),
+        _ => "label",
+    }
+}
+
 struct ActivityLine<'a> {
     conn: &'a rusqlite::Connection,
     activity: &'a models::Activity,
@@ -1762,16 +1795,20 @@ impl Display for ActivityLine<'_> {
                     activity.new_value.as_deref().unwrap_or("(none)")
                 )
             ),
+            // Labels on issues and pages; a feature or milestone attaches an
+            // issue, plan, feature or check and names which in `field`.
             "attach" => write!(
                 formatter,
-                "{} +label {}",
+                "{} +{} {}",
                 label,
+                attached_kind(activity),
                 activity.new_value.as_deref().unwrap_or("?")
             ),
             "detach" => write!(
                 formatter,
-                "{} -label {}",
+                "{} -{} {}",
                 label,
+                attached_kind(activity),
                 activity.old_value.as_deref().unwrap_or("?")
             ),
             "link" => write!(
@@ -2385,7 +2422,7 @@ impl LificMcp {
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Call first when resuming a project, with since='last': the human queue across projects, what changed since your previous briefing, plans and next steps, blocked, workable and active issues, key pages, idle plans and empty modules. About 6,000 characters.",
+        description = "Call first when resuming a project, with since='last': the human queue across projects, what changed since your previous briefing, plans and next steps, active milestones, blocked, workable and active issues, key pages, idle plans and empty modules. About 6,000 characters.",
         output_schema = outputs::schema::<outputs::Briefing>()
     )]
     fn get_briefing(&self, Parameters(input): Parameters<GetBriefingInput>) -> StructuredReply {
@@ -2793,7 +2830,7 @@ No issues found."
         // silently defaulting.
         let comment_mode = get_issue_comment_mode(input.include_comments.as_deref())?;
         let visible = readable_project_ids_mcp(&self.db)?;
-        let (issue, module_name, rels, aliases) = self.read(|conn| {
+        let (issue, module_name, rels, aliases, tracking) = self.read(|conn| {
             let id = queries::resolve_identifier(conn, &input.identifier)?;
             let mut issue = queries::get_issue(conn, id)?;
             // LIF-488: before annotation, so no status of a hidden issue is read.
@@ -2834,7 +2871,11 @@ No issues found."
             };
             // LIF-487: identifiers it had before a move, which still resolve.
             let aliases = queries::issue_move::issue_aliases(conn, issue.id)?;
-            Ok((issue, module_name, rels, aliases))
+            // Features and milestones hold only their own project's issues,
+            // so the read gate below covers them. Most issues have neither,
+            // and their output is unchanged.
+            let tracking = planning::issue_tracking_line(conn, issue.id)?;
+            Ok((issue, module_name, rels, aliases, tracking))
         })?;
         require_read_mcp(&self.db, issue.project_id)?;
         let claimant = issue.claim.as_ref().and_then(|_| self.claimant(None));
@@ -2903,6 +2944,9 @@ No issues found."
                 };
                 writeln!(output, "Claimed by {}{yours}", claim.describe())
             })?;
+            tracking
+                .as_deref()
+                .map_or(Ok(()), |line| writeln!(output, "{line}"))?;
             [
                 ("Blocks: ", rels.blocks.as_slice()),
                 ("Blocked by: ", rels.blocked_by.as_slice()),
@@ -3943,6 +3987,27 @@ No issues found."
                         separator: ", ",
                     }
                 )
+            })?;
+            // Features and milestones hold only their own project's issues.
+            moved.dropped_features.split_first().map_or(Ok(()), |_| {
+                write!(
+                    output,
+                    "\nUnlinked from features of the old project: {}",
+                    JoinedStrings {
+                        values: &moved.dropped_features,
+                        separator: ", ",
+                    }
+                )
+            })?;
+            moved.dropped_milestones.split_first().map_or(Ok(()), |_| {
+                write!(
+                    output,
+                    "\nRemoved from milestones of the old project: {}",
+                    JoinedStrings {
+                        values: &moved.dropped_milestones,
+                        separator: ", ",
+                    }
+                )
             })
         }))
     }
@@ -4755,7 +4820,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Delete an issue, page, plan, project, module, label, or folder."
+        description = "Delete an issue, page, plan, feature, milestone, project, module, label, or folder."
     )]
     fn delete(&self, Parameters(input): Parameters<DeleteInput>) -> String {
         self.delete_inner(input).unwrap_or_else(error_response)
@@ -4850,15 +4915,18 @@ No issues found."
                 self.emit(crate::realtime::RealtimeEvent::ProjectUpdated { project_id: pid });
                 Ok(format!("Deleted {} {reference}", input.resource_type))
             }
+            kind @ ("feature" | "milestone") => {
+                self.delete_feature_or_milestone(kind, &input.identifier)
+            }
             other => Ok(format!(
-                "Unknown type '{other}'. Use issue, page, plan, project, module, label, or folder."
+                "Unknown type '{other}'. Use issue, page, plan, feature, milestone, project, module, label, or folder."
             )),
         }
     }
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List projects, modules, labels, folders, pages, issues, or plans. Most types need project. Project rows show a one-line description, members, your role, and counts per status.",
+        description = "List projects, modules, labels, folders, pages, issues, plans, features, or milestones. Most types need project. Project rows show a one-line description, members, your role, and counts per status.",
         output_schema = outputs::schema::<outputs::ResourceList>()
     )]
     fn list_resources(&self, Parameters(input): Parameters<ListResourcesInput>) -> StructuredReply {
@@ -5330,8 +5398,12 @@ No issues found."
                 });
                 Ok((text, listed(items, None)))
             }
+            kind @ ("feature" | "milestone") => {
+                let (text, items) = self.list_features_or_milestones(kind, &input, log)?;
+                Ok((text, listed(items, None)))
+            }
             other => Ok(empty(format!(
-                "Unknown type '{other}'. Use project, module, label, folder, page, issue, or plan."
+                "Unknown type '{other}'. Use project, module, label, folder, page, issue, plan, feature, or milestone."
             ))),
         }
     }

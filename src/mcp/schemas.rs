@@ -440,7 +440,9 @@ pub struct EditPageInput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteInput {
-    #[schemars(description = "issue, page, plan, project, module, label, or folder")]
+    #[schemars(
+        description = "issue, page, plan, feature, milestone, project, module, label, or folder"
+    )]
     pub resource_type: String,
     #[schemars(description = "ID (LIF-1, LIF-DOC-1, LIF) or module, label, or folder name")]
     pub identifier: String,
@@ -451,7 +453,9 @@ pub struct DeleteInput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListResourcesInput {
-    #[schemars(description = "project, module, label, folder, page, issue, or plan")]
+    #[schemars(
+        description = "project, module, label, folder, page, issue, plan, feature, or milestone"
+    )]
     pub resource_type: String,
     #[schemars(description = "Project ID; needed for most types unless the session is repo-bound")]
     pub project: Option<String>,
@@ -459,7 +463,7 @@ pub struct ListResourcesInput {
     pub folder: Option<String>,
     #[schemars(description = "Label name (issues, pages)")]
     pub label: Option<String>,
-    #[schemars(description = "Page or plan status")]
+    #[schemars(description = "Page, plan, feature, or milestone status")]
     pub status: Option<String>,
     #[schemars(description = "Pages: sort_order (default), title, status, created, or updated")]
     pub order_by: Option<String>,

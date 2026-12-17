@@ -432,14 +432,20 @@ pub(crate) fn issue_link_context_reads() -> usize {
 /// `get_info`. This is unconditional context cost on every session, so the
 /// convention guidance appended after the discovery guidance is kept tight
 /// (imperative, no filler). Extracted as a const so it stays testable.
-const SERVER_INSTRUCTIONS: &str = "Lific is an issue tracker. Open every session with get_briefing(project='X', since='last'). \
-     list_resources(resource_type='project') lists projects. list_issues filters issues; workable=true gives open issues with no open blocker. \
-     search finds text in issues and pages. \
-     When you finish an issue, set status='done'. Keep each issue one self-contained change, filed in one of the project's modules. \
-     For small text changes use edit_issue and edit_page, not full updates. \
-     Use plans (create_plan) for multi-step or multi-session work; a step can mirror an issue. get_plan(plan='X-PLAN-1') gives a plan's full tree. \
-     Use pages for documentation and design notes. \
-     A project can have a conventions page, the rules for working with its issues, pages and plans; get_briefing opens with it, and you follow it when working in that tracker.";
+///
+/// LIF-528: one worked example (a duplicate-refund bug) tells the four
+/// planning records apart: an issue per change, a plan for steps across
+/// sessions, and the optional features and milestones. It appears here once
+/// and nowhere else; briefings report the project's real records instead.
+/// Measured with o200k_base, the unbound string is 157 tokens, down from 183.
+const SERVER_INSTRUCTIONS: &str = "Open every session with get_briefing(project='X', since='last'). Follow the project's conventions page there. \
+     list_resources(resource_type='project') lists projects. list_issues(workable=true) finds available work. search finds issues and pages. \
+     One issue per change (prevent duplicate refunds). Reuse modules for areas (Billing). \
+     Plans organize steps across sessions (save request ID, retry, verify). \
+     Optional: features track lasting capabilities (refunds); milestones track agreed outcomes (pilot: 100 retries, one refund). \
+     Reuse existing records. Set status='done' when finished. create_plan steps can mirror issues. \
+     get_plan(plan='X-PLAN-1') gives a plan's full tree. Use pages for documentation. \
+     Prefer edit_issue and edit_page for small edits.";
 
 /// LIF-452: the one sentence a repository-bound stdio session appends to
 /// [`SERVER_INSTRUCTIONS`]. Kept to a single clause for the same reason the

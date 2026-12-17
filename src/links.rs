@@ -51,6 +51,15 @@ enum ResourcePath<'a> {
         project: &'a str,
         id: i64,
     },
+    Feature {
+        project: &'a str,
+        identifier: &'a str,
+    },
+    Milestone {
+        project: &'a str,
+        identifier: &'a str,
+        check: Option<i64>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -76,6 +85,20 @@ impl Display for ResourceUrl<'_> {
             ResourcePath::Attachment(id) => write!(formatter, "api/attachments/{id}")?,
             ResourcePath::Plan { project, id } => write!(formatter, "{project}/plans/{id}")?,
             ResourcePath::Module { project, id } => write!(formatter, "{project}/modules/{id}")?,
+            ResourcePath::Feature {
+                project,
+                identifier,
+            } => write!(formatter, "{project}/features/{identifier}")?,
+            ResourcePath::Milestone {
+                project,
+                identifier,
+                check,
+            } => {
+                write!(formatter, "{project}/milestones/{identifier}")?;
+                if let Some(number) = check {
+                    write!(formatter, "?check={number}")?;
+                }
+            }
         }
         if let Some(comment_id) = self.comment_id {
             write!(formatter, "#comment-{comment_id}")?;
@@ -275,6 +298,56 @@ impl IssueLinkContext {
     }
 
     #[must_use]
+    pub(crate) fn feature_markdown<'a>(&'a self, identifier: &'a str) -> MarkdownReference<'a> {
+        MarkdownReference {
+            label: LinkLabel::Text(identifier),
+            url: self.feature_url(identifier),
+        }
+    }
+
+    /// `/{PROJECT}/features/{PROJECT}-FEAT-{n}`, the web route of a Feature.
+    #[must_use]
+    pub(crate) fn feature_url<'a>(&'a self, identifier: &'a str) -> Option<ResourceUrl<'a>> {
+        let project = planning_project(identifier, "-FEAT-")?;
+        Some(self.url(ResourcePath::Feature {
+            project,
+            identifier,
+        }))
+    }
+
+    #[must_use]
+    pub(crate) fn milestone_markdown<'a>(
+        &'a self,
+        identifier: &'a str,
+        check: Option<i64>,
+        label: &'a str,
+    ) -> MarkdownReference<'a> {
+        MarkdownReference {
+            label: LinkLabel::Text(label),
+            url: self.milestone_url(identifier, check),
+        }
+    }
+
+    /// `/{PROJECT}/milestones/{PROJECT}-MS-{n}`, opened at check `n` when
+    /// one is given.
+    #[must_use]
+    pub(crate) fn milestone_url<'a>(
+        &'a self,
+        identifier: &'a str,
+        check: Option<i64>,
+    ) -> Option<ResourceUrl<'a>> {
+        let project = planning_project(identifier, "-MS-")?;
+        if check.is_some_and(|number| number <= 0) {
+            return None;
+        }
+        Some(self.url(ResourcePath::Milestone {
+            project,
+            identifier,
+            check,
+        }))
+    }
+
+    #[must_use]
     pub(crate) fn module_markdown<'a>(
         &'a self,
         project: &'a str,
@@ -410,6 +483,16 @@ fn valid_page_identifier(identifier: &str) -> Option<&str> {
     .then_some(project)
 }
 
+/// The project of a `PROJ{infix}n` identifier such as `PAY-FEAT-3` or
+/// `PAY-MS-1`, when the whole identifier is well formed.
+fn planning_project<'a>(identifier: &'a str, infix: &str) -> Option<&'a str> {
+    let (project, sequence) = identifier.split_once(infix)?;
+    (valid_project_identifier(project)
+        && !sequence.is_empty()
+        && sequence.chars().all(|c| c.is_ascii_digit()))
+    .then_some(project)
+}
+
 fn valid_project_identifier(project: &str) -> bool {
     project != "DOC"
         && project.len() <= 5
@@ -457,6 +540,32 @@ mod tests {
                 "expected {hostile} to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn feature_and_milestone_links_use_the_web_routes() {
+        let context = IssueLinkContext::parse("https://tracker.example").unwrap();
+        assert_eq!(
+            context.feature_markdown("PAY-FEAT-3").to_string(),
+            "[PAY-FEAT-3](https://tracker.example/PAY/features/PAY-FEAT-3)"
+        );
+        assert_eq!(
+            context
+                .milestone_markdown("PAY-MS-1", None, "PAY-MS-1")
+                .to_string(),
+            "[PAY-MS-1](https://tracker.example/PAY/milestones/PAY-MS-1)"
+        );
+        assert_eq!(
+            context
+                .milestone_markdown("PAY-MS-1", Some(2), "PAY-MS-1-C2")
+                .to_string(),
+            "[PAY-MS-1-C2](https://tracker.example/PAY/milestones/PAY-MS-1?check=2)"
+        );
+        for malformed in ["PAY-FEAT-", "pay-FEAT-1", "PAY-FEAT-1x", "PAY-1"] {
+            assert_eq!(context.feature_markdown(malformed).to_string(), malformed);
+        }
+        assert!(context.milestone_url("PAY-MS-1", Some(0)).is_none());
+        assert!(context.milestone_url("PAY-PLAN-1", None).is_none());
     }
 
     #[test]

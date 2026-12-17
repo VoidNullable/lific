@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use super::*;
 
 mod human_queue;
+mod planning;
 
 /// The whole response stays under this many characters, notes included.
 pub(super) const BUDGET_CHARS: usize = 6_000;
@@ -433,6 +434,8 @@ impl LificMcp {
         // Pages say whether they changed since the cursor, read by timestamp.
         let since = since.or_else(|| previous.map(|cursor| cursor.briefed_at));
         let plans = self.plans_section(context, project.id, ident)?;
+        // LIF-530: only when the project has an active milestone.
+        let milestones = self.milestones_section(context, project.id, ident)?;
         let blocked = self.blocked_section(context, project.id, ident)?;
         // LIF-484: waits that still hold are named in `blocked`. A date wait
         // whose window has arrived no longer blocks, so without this section
@@ -460,7 +463,7 @@ impl LificMcp {
         let triage = self.triage_section(context, project.id, ident, now)?;
 
         let mut sections: Vec<Section> = [
-            changes, plans, due, blocked, workable, pages, active, stale, triage,
+            changes, plans, milestones, due, blocked, workable, pages, active, stale, triage,
         ]
         .into_iter()
         .flatten()
@@ -669,9 +672,15 @@ impl LificMcp {
             return Ok(None);
         }
         let visible: Option<HashSet<i64>> = visible_project_ids_mcp(&self.db)?;
+        // LIF-530: the feature a plan changes, when it is linked to one.
+        let feature_suffixes = shown
+            .iter()
+            .map(|(plan, _)| self.plan_feature_suffix(plan.id))
+            .collect::<Result<Vec<_>, _>>()?;
         let (lines, items) = shown
             .iter()
-            .map(|(plan, linked_project)| {
+            .enumerate()
+            .map(|(index, (plan, linked_project))| {
                 let reference = plan_reference(context, plan);
                 let mut line = format!(
                     "{} {} ({}/{} done)",
@@ -699,6 +708,7 @@ impl LificMcp {
                     None if plan.step_count > 0 => line.push_str(", all steps done"),
                     None => line.push_str(", no steps yet"),
                 }
+                line.push_str(&feature_suffixes[index]);
                 let plan_item = item(
                     "plan",
                     Some(reference),
@@ -932,15 +942,20 @@ impl LificMcp {
         if issues.is_empty() {
             return Ok(None);
         }
+        // LIF-530: the feature or milestone the work in progress belongs to.
+        let lines = issues
+            .iter()
+            .map(|issue| {
+                let suffix = self.issue_tracking_suffix(issue.id)?;
+                Ok(idle_line(context, issue, now) + &suffix)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         Ok(Some(Section {
             key: "active",
             items: issue_items(context, &issues),
             heading: format!("Active ({})", count(total, total_is_floor)),
             summary: None,
-            lines: issues
-                .iter()
-                .map(|issue| idle_line(context, issue, now))
-                .collect(),
+            lines,
             total,
             total_is_floor,
             more: format!("list_issues(project='{ident}', status='active')"),

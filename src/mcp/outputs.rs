@@ -184,8 +184,10 @@ pub(crate) struct ResourceRow {
 }
 
 // `get_briefing`: the sections in text order, each keyed by a stable name
-// (conventions, human_queue, changes, plans, due, blocked, workable, pages,
-// active, stale, triage) with its full count and the items its lines show.
+// (conventions, human_queue, changes, plans, milestones, due, blocked,
+// workable, pages, active, stale, triage) with its full count and the items
+// its lines show. A project with no active milestone has no milestones
+// section.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct Briefing {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -201,8 +203,9 @@ pub(crate) struct BriefingSection {
     pub(crate) items: Vec<BriefingItem>,
 }
 
-// `kind` is issue, page, plan, module or comment. A comment names the issue
-// or page it is on.
+// `kind` is issue, page, plan, module, comment, milestone or check. A
+// comment names the issue or page it is on; a check is a milestone's
+// acceptance check (PRO-MS-1-C1) with its current result as `status`.
 #[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 #[schemars(inline)]
 pub(crate) struct BriefingItem {
