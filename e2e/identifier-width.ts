@@ -76,6 +76,20 @@ export async function checkIdentifierWidth(context: BrowserContext, base: string
       assert.equal(new Set(lefts).size, 1, `issue list: ${column} column starts at ${lefts.join(", ")}px`);
     }
 
+    // The module column disappears in a narrow list, but M still handles
+    // keyboard input. Its choices must stay visible, even across a resize.
+    const first = page.locator("[data-issue-index='0']");
+    const choice = first.getByRole("button", { name: "No module", exact: true });
+    await page.setViewportSize({ width: 768, height: 900 });
+    assert.ok(await first.locator("[data-column=module]").isHidden());
+    await page.keyboard.press("Home");
+    await page.keyboard.press("m");
+    await choice.waitFor({ state: "visible" });
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await choice.waitFor({ state: "visible" });
+    await page.keyboard.press("Escape");
+    await choice.waitFor({ state: "hidden" });
+
     // A project of short ids keeps a narrower column.
     await page.goto(`${base}/DEMO/issues`);
     await page.locator(`${row}:text-is("DEMO-1")`).waitFor();

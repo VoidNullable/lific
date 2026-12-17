@@ -167,7 +167,7 @@
 </script>
 
 <div
-  class="w-full flex items-center gap-2 sm:gap-3 px-3 sm:px-6 text-left
+  class="relative w-full flex items-center gap-2 sm:gap-3 px-3 sm:px-6 text-left
          {density === 'comfortable' ? 'min-h-[3.75rem] py-2.5' : 'min-h-[2.875rem] py-1.5'}
          {isLast ? '' : 'border-b border-[color-mix(in_srgb,var(--border)_65%,transparent)]'}
          border-l-2 transition-colors duration-100 group
@@ -403,22 +403,31 @@
     {/if}
   </div>
 
-  <!-- LIF-191/245: module — click (or the `m` shortcut on the focused row)
-       to pick in place, mirrors the status/priority pickers. Previously a
-       read-only chip that hid itself when grouped by module (redundant
-       with the group header); now that it's an editable control that hide
-       would also make `m` and the popover invisible mid-group, so it
-       always renders (still hover-revealed when unset, like priority's
-       "none" affordance). -->
-  <!-- LIF-234: for a viewer, only render the module chip when one is set,
-       and as a static (non-clickable) chip — the "Set module" hover
-       affordance is an edit control. -->
-  <!-- A fixed column as wide as the chip can grow, so the priority column
-       after it lines up whatever the module's name; like the labels, shown
-       once the list is wide enough to keep the title readable. -->
-  <div class="relative shrink-0 hidden @2xl:block w-[140px]" data-column="module">
-    {#if !editable}
-      {#if mod}
+  <!-- M opens the picker even when the column is hidden. On narrow lists
+       `contents` lets it anchor to the row without taking space from the title. -->
+  <div class="contents @2xl:block @2xl:relative shrink-0">
+    <div class="hidden @2xl:block w-[140px]" data-column="module">
+      {#if editable}
+        <Tooltip content={moduleOpen ? null : mod ? mod.name : "Set module"}>
+          <button
+            class="max-w-[140px] h-5 flex items-center gap-1 px-1.5 rounded-md text-micro
+                   text-[var(--text-muted)] transition-[opacity,background,color] hover:text-[var(--text)]
+                   hover:bg-[var(--bg-subtle)]
+                   {mod ? '' : 'opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100'}"
+            onclick={(e) => {
+              e.stopPropagation();
+              onToggleModuleDropdown(issue);
+            }}
+          >
+            {#if mod?.emoji}
+              <ProjectIcon value={mod.emoji} size={12} />
+            {:else}
+              <Layers size={11} class="text-[var(--text-faint)]" />
+            {/if}
+            <span class="truncate">{mod ? mod.name : "Module"}</span>
+          </button>
+        </Tooltip>
+      {:else if mod}
         <span class="max-w-[130px] flex items-center gap-1 text-micro text-[var(--text-muted)]">
           {#if mod.emoji}
             <ProjectIcon value={mod.emoji} size={12} />
@@ -428,30 +437,12 @@
           <span class="truncate">{mod.name}</span>
         </span>
       {/if}
-    {:else}
-    <Tooltip content={moduleOpen ? null : mod ? mod.name : "Set module"}>
-      <button
-        class="max-w-[140px] h-5 flex items-center gap-1 px-1.5 rounded-md text-micro
-               text-[var(--text-muted)] transition-[opacity,background,color] hover:text-[var(--text)]
-               hover:bg-[var(--bg-subtle)]
-               {mod ? '' : 'opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100'}"
-        onclick={(e) => {
-          e.stopPropagation();
-          onToggleModuleDropdown(issue);
-        }}
-      >
-        {#if mod?.emoji}
-          <ProjectIcon value={mod.emoji} size={12} />
-        {:else}
-          <Layers size={11} class="text-[var(--text-faint)]" />
-        {/if}
-        <span class="truncate">{mod ? mod.name : "Module"}</span>
-      </button>
-    </Tooltip>
-    {#if moduleOpen}
+    </div>
+    {#if editable && moduleOpen}
       <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
       <div
-        class="popover-in origin-top-left absolute left-0 top-full mt-1.5 z-30 w-[196px] max-h-[260px]
+        class="popover-in absolute top-full @max-2xl:right-3 @2xl:left-0 @2xl:mt-1.5
+               origin-top-right @2xl:origin-top-left z-30 w-[196px] max-h-[260px]
                overflow-y-auto bg-[var(--surface)] border border-[var(--border)]
                rounded-xl shadow-lg p-1"
         onclick={(e) => e.stopPropagation()}
@@ -487,7 +478,6 @@
           </button>
         {/each}
       </div>
-    {/if}
     {/if}
   </div>
 
