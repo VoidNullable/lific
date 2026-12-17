@@ -357,3 +357,46 @@ fn init_here_creates_an_instance_in_an_empty_directory() {
         }
     }
 }
+
+/// `lific tool` prints the tool's text even to a pipe, sends a tool error to
+/// stderr with exit status 1, and prints the MCP result to stdout with --json.
+#[test]
+fn tool_prints_text_to_a_pipe_and_fails_on_a_tool_error() {
+    let tmp = private_tempdir();
+    doctor_command(tmp.path())
+        .args([
+            "--json",
+            "init",
+            "--here",
+            "--no-service",
+            "--auth-mode",
+            "login-free",
+            "--name",
+            "Ada Lovelace",
+        ])
+        .assert()
+        .success();
+    let tool = |args: &[&str]| doctor_command(tmp.path()).arg("tool").args(args).assert();
+
+    let listed = tool(&["list"]).success().stderr(predicate::str::is_empty());
+    let stdout = std::str::from_utf8(&listed.get_output().stdout).unwrap();
+    assert!(stdout.starts_with("add_comment "), "{stdout}");
+
+    tool(&["call", "get_issue", "identifier=NOPE-1"])
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("NOPE-1"));
+
+    let failed = doctor_command(tmp.path())
+        .args(["--json", "tool", "call", "get_issue", "identifier=NOPE-1"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::is_empty());
+    let result: serde_json::Value = serde_json::from_slice(&failed.get_output().stdout).unwrap();
+    assert_eq!(result["isError"], true);
+
+    tool(&["call", "get_issue", "--args", "{"])
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("--args is not valid JSON"));
+}

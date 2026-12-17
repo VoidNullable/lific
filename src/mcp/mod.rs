@@ -479,7 +479,9 @@ pub struct LificMcp {
     bound_project: Option<String>,
     /// LIF-525: this stdio process's worker id, minted at startup and
     /// replaced when a claim passes back an earlier id to resume it. `None`
-    /// on HTTP, where the worker comes from each request's session header.
+    /// on HTTP, where the worker comes from each request's session header,
+    /// and for `lific tool` ([`Self::for_cli`]), whose claims are the
+    /// account's.
     stdio_worker: Option<Arc<std::sync::Mutex<String>>>,
 }
 
@@ -512,8 +514,9 @@ impl LificMcp {
     }
 
     /// LIF-451: point this server at the project the session's repository is
-    /// bound to. Only `lific mcp` (stdio) calls this; every other constructor
-    /// leaves it `None`, which is the pre-binding behavior exactly.
+    /// bound to. Only the stdio servers (`lific mcp`, `lific tool`) call
+    /// this; every other constructor leaves it `None`, which is the
+    /// pre-binding behavior exactly.
     pub fn with_bound_project(mut self, project: Option<String>) -> Self {
         self.bound_project = project;
         self
@@ -536,6 +539,21 @@ impl LificMcp {
         }
     }
 
+    /// The `lific tool` constructor: a stdio server for one CLI call.
+    ///
+    /// The same as [`Self::for_stdio`], except that the process keeps no
+    /// worker id. Every `lific tool` run is a new process, so a per-process
+    /// worker would make each run a stranger to the claim the previous run
+    /// took. Like a stateless HTTP request without `X-Lific-Worker`, its
+    /// claims are tied to the account alone, unless a call passes `worker`
+    /// to act on a claim a `lific mcp` session holds.
+    pub fn for_cli(db: DbPool, auth: Option<StdioAuth>) -> Self {
+        Self {
+            stdio_worker: None,
+            ..Self::for_stdio(db, auth)
+        }
+    }
+
     /// LIF-525: this session's worker id: the HTTP request's session header,
     /// else the stdio process's own id. `None` for a stateless HTTP request
     /// with no session header, whose claims are tied to the account alone.
@@ -551,11 +569,10 @@ impl LificMcp {
             })
     }
 
-    /// LIF-525: whether this server is a stdio process, which keeps a worker
-    /// id of its own and can take over another. Over HTTP the worker is each
-    /// request's header.
-    pub(crate) fn has_own_worker(&self) -> bool {
-        self.stdio_worker.is_some()
+    /// LIF-525: whether this server runs over stdio, where a call may name
+    /// the worker it resumes. Over HTTP the worker is each request's header.
+    pub(crate) fn is_stdio(&self) -> bool {
+        self.transport == McpTransport::Stdio
     }
 
     /// LIF-525: a stdio process takes over the worker id a resumed claim

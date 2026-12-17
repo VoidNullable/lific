@@ -35,7 +35,7 @@ lific --backend http --url https://lific.example.com --api-key "$LIFIC_API_KEY" 
 lific --backend http --url https://lific.example.com --api-key "$LIFIC_API_KEY" issue update APP-42 --status done
 ```
 
-The HTTP backend supports `issue`, `project`, `page`, `export`, `search`, `comment`, `module`, `label`, `folder`, `bind` and `git-hook`. Any other command with `--backend http` is refused.
+The HTTP backend supports `issue`, `project`, `page`, `export`, `search`, `comment`, `module`, `label`, `folder`, `bind`, `git-hook` and `tool`. Any other command with `--backend http` is refused.
 
 The server URL is `--url` or `LIFIC_URL`, then `server.public_url` from the configuration, then the local bind address. The credential is chosen in this order:
 
@@ -181,6 +181,32 @@ Plain `lific mcp` opens the local database. The session acts as the user whose k
 When the working directory is a checkout [bound to a project](/docs/repository-bindings), local and remote sessions use that project whenever a tool call leaves `project` out.
 
 With `--remote`, a create the server lists with an `op_key` parameter gets a key when the agent sent none, and is forwarded once more with that key when the connection drops or times out. See [Retrying a create](/docs/mcp/tools#retrying-a-create-with-op_key).
+
+### tool
+
+Calls any [MCP tool](/docs/mcp/tools) from the command line, so a script or an agent working in a shell can do everything an MCP client can, including what the other commands don't cover, such as plans, attachments, activity and boards.
+
+```shell
+lific tool list
+lific tool describe <NAME>
+lific tool call <NAME> [KEY=VALUE]... [--args <JSON> | --args-file <PATH>]
+```
+
+For example:
+
+```shell
+lific tool call update_issue identifier=APP-42 status=done evidence="Tests pass"
+lific tool call get_activity identifier=APP since=2027-01-31
+lific tool call create_plan --args '{"project":"APP","title":"Release","steps":[{"title":"Freeze"}]}'
+```
+
+`list` prints every tool with its summary. `describe` prints one tool's description and its parameters, required ones first. `call` runs a tool and prints the tool's own text answer, the same text an MCP client gets. Unlike other commands, it prints that text even when standard output is not a terminal; pass `--json` for the full MCP result. A tool error is printed to standard error and exits with status 1; with `--json` the result still goes to standard output, and the exit status is still 1. Files from `get_attachment` are part of the result: `--json` shows their contents, as text or base64.
+
+Arguments are `key=value` pairs, typed by the tool's parameters: numbers and `true`/`false` become numbers and booleans, a list takes `a,b,c` or a JSON array, and `[]` (or nothing after `=`) is an empty list. A value of the wrong type is refused before the call. `--args` takes the arguments as a JSON object, `--args-file` reads one from a file or, with `-`, from standard input, and `key=value` pairs override its keys.
+
+Each call runs through the MCP server, not a second implementation of it: locally the same server `lific mcp` runs, and with `--backend http` the same forwarding `lific mcp --remote` does. Permissions, the [repository binding](/docs/repository-bindings) and argument checks are therefore the same as over MCP. Locally, a `LIFIC_TOKEN` makes the call run as that key's account, as it does for `lific mcp`; without one the call runs as the operator. Over HTTP the call uses the [HTTP backend's credentials](#local-and-http-backends).
+
+Every `lific tool` run is a separate process, so a claim it takes belongs to the account rather than to one session, like a claim taken over HTTP without an `X-Lific-Worker` header: the account's next run holds it too. To renew or release a claim an agent's `lific mcp` session holds, pass that session's `worker`, as a restarted session would.
 
 ### agents-md
 

@@ -3588,7 +3588,7 @@ No issues found."
             // Over HTTP nothing would remember the worker for the next call,
             // so a claim taken here would be hidden from its own holder's
             // reads. The header is the one place that names it.
-            if !self.has_own_worker() && self.session_worker().as_deref() != Some(worker) {
+            if !self.is_stdio() && self.session_worker().as_deref() != Some(worker) {
                 return Err(format!(
                     "over HTTP the worker is the X-Lific-Worker header: send 'X-Lific-Worker: {worker}' on every request to resume that claim, and leave worker out"
                 ));
