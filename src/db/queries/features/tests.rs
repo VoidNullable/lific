@@ -300,10 +300,13 @@ fn links_stay_inside_the_features_project() {
         link_issue(&conn, refunds.id, foreign_issue.id),
         link_plan(&conn, refunds.id, foreign_plan.id),
     ] {
-        assert!(
-            matches!(result, Err(LificError::BadRequest(_))),
-            "{result:?}"
-        );
+        let Err(LificError::BadRequest(message)) = result else {
+            panic!("expected a 400, got {result:?}");
+        };
+        // The caller may not be able to read the other project, so the
+        // refusal names neither it nor the record's number there.
+        assert!(message.contains("another project"), "{message}");
+        assert!(!message.contains("OTH"), "{message}");
     }
     let moved = update_feature(
         &conn,

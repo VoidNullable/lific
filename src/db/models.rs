@@ -2094,7 +2094,7 @@ pub struct MilestoneRemovedIssue {
     pub identifier: String,
     pub title: String,
     pub baseline_status: String,
-    /// Current status, or None when the Issue no longer exists.
+    /// Current status, or None when the Issue has left this project or was purged.
     pub status: Option<String>,
 }
 
@@ -2119,7 +2119,7 @@ pub struct MilestonePlanCandidate {
     /// The first step, in plan order, that points at this Issue.
     pub step_id: i64,
     pub step_title: String,
-    /// False for an Issue in another project or in the trash.
+    /// False for an Issue in the trash. Other projects' Issues are omitted.
     pub eligible: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,

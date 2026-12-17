@@ -3030,7 +3030,7 @@ export interface MilestonePlanCandidate {
   /** The first step, in plan order, that points at this Issue. */
   step_id: number;
   step_title: string;
-  /** False for an Issue in another project or in the trash. */
+  /** False for a trashed Issue. Other projects' Issues are omitted. */
   eligible: boolean;
   reason?: string;
   /** Already in scope by any path. */

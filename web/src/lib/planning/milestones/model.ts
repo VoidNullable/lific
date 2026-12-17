@@ -109,9 +109,11 @@ export function featureNote(f: { chosen_count: number }): string {
     : `${plural(f.chosen_count, "Issue")} chosen`;
 }
 
-/** Why a removed Issue reads the way it does. */
+/** Why a removed Issue reads the way it does. A null status means the
+ *  Issue is gone from this project: deleted for good, or moved to another
+ *  project. The server does not say which, so neither does this. */
 export function removedNote(r: MilestoneRemovedIssue): string {
-  if (r.status === null) return "Deleted, not counted";
+  if (r.status === null) return "No longer in this project, not counted";
   return "Not counted";
 }
 

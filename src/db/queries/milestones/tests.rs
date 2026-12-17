@@ -368,25 +368,17 @@ fn plan_work_is_previewed_and_chosen_explicitly() {
         [
             ("SHOP-1", true, false),
             ("SHOP-2", true, true),
-            ("OTH-1", false, false),
             ("SHOP-3", false, false),
         ]
     );
     assert_eq!(preview.issues[0].step_title, "Save request ID");
-    assert_eq!(
-        preview.issues[2].reason.as_deref(),
-        Some("in another project")
-    );
-    assert_eq!(preview.issues[3].reason.as_deref(), Some("in the trash"));
+    assert_eq!(preview.issues[2].reason.as_deref(), Some("in the trash"));
 
     let unrelated = issue(&conn, f.project, "Unrelated");
-    for (ids, needle) in [
-        (vec![unrelated.id], "not in a step"),
-        (vec![foreign.id], "another project"),
-    ] {
-        let refused = add_plan(&conn, pilot.id, shared.id, Some(&ids));
+    for id in [unrelated.id, foreign.id] {
+        let refused = add_plan(&conn, pilot.id, shared.id, Some(&[id]));
         assert!(
-            matches!(refused, Err(LificError::BadRequest(ref m)) if m.contains(needle)),
+            matches!(refused, Err(LificError::BadRequest(ref m)) if m.contains("not in a step") && !m.contains("OTH-1")),
             "{refused:?}"
         );
     }
@@ -503,6 +495,15 @@ fn moved_trashed_and_purged_issues_leave_scope_but_not_the_baseline() {
     let moved = issue(&conn, f.project, "Moved");
     let trashed = issue(&conn, f.project, "Trashed");
     let purged = issue(&conn, f.project, "Purged");
+    let linked_plan = plan(
+        &conn,
+        f.project,
+        "Pilot plan",
+        vec![
+            step("First", Some(moved.id), vec![]),
+            step("Second", Some(trashed.id), vec![]),
+        ],
+    );
     let pilot = milestone(
         &conn,
         f.project,
@@ -519,6 +520,10 @@ fn moved_trashed_and_purged_issues_leave_scope_but_not_the_baseline() {
     )
     .unwrap();
     assert_eq!(result.dropped_milestones, ["SHOP-MS-1"]);
+    set_status(&conn, moved.id, Status::Active);
+    let preview = plan_preview(&conn, pilot.id, linked_plan.id).unwrap();
+    assert_eq!(preview.issues.len(), 1);
+    assert_eq!(preview.issues[0].id, trashed.id);
 
     queries::delete_issue(&conn, trashed.id).unwrap();
     let hidden = get_milestone(&conn, pilot.id).unwrap();
@@ -538,7 +543,8 @@ fn moved_trashed_and_purged_issues_leave_scope_but_not_the_baseline() {
         .iter()
         .map(|r| (r.identifier.as_str(), r.status.as_deref()))
         .collect();
-    assert_eq!(removed, [("SHOP-1", Some("backlog")), ("SHOP-3", None)]);
+    assert_eq!(removed, [("SHOP-1", None), ("SHOP-3", None)]);
+    assert_eq!(after.removed[0].baseline_status, "backlog");
 }
 
 #[test]

@@ -276,20 +276,20 @@ fn require_issue_in_project(
     project_id: i64,
     issue_id: i64,
 ) -> Result<(), LificError> {
-    let found: Option<(i64, String)> = conn
+    // The other project's identifier stays out of the error: the caller may
+    // have no access to that project.
+    let found: Option<i64> = conn
         .query_row(
-            "SELECT i.project_id, p.identifier || '-' || i.sequence
-             FROM issues i JOIN projects p ON p.id = i.project_id
-             WHERE i.id = ?1 AND i.deleted_at IS NULL",
+            "SELECT project_id FROM issues WHERE id = ?1 AND deleted_at IS NULL",
             params![issue_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .optional()?;
     match found {
-        Some((owner, _)) if owner == project_id => Ok(()),
-        Some((_, identifier)) => Err(LificError::BadRequest(format!(
-            "{identifier} is in another project; a feature links only issues in its own project"
-        ))),
+        Some(owner) if owner == project_id => Ok(()),
+        Some(_) => Err(LificError::BadRequest(
+            "issue is in another project; a feature links only issues in its own project".into(),
+        )),
         None => Err(LificError::NotFound(format!("issue {issue_id} not found"))),
     }
 }
@@ -299,20 +299,18 @@ fn require_plan_in_project(
     project_id: i64,
     plan_id: i64,
 ) -> Result<(), LificError> {
-    let found: Option<(i64, String)> = conn
+    let found: Option<i64> = conn
         .query_row(
-            "SELECT pl.project_id, p.identifier || '-PLAN-' || pl.sequence
-             FROM plans pl JOIN projects p ON p.id = pl.project_id
-             WHERE pl.id = ?1",
+            "SELECT project_id FROM plans WHERE id = ?1",
             params![plan_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .optional()?;
     match found {
-        Some((owner, _)) if owner == project_id => Ok(()),
-        Some((_, identifier)) => Err(LificError::BadRequest(format!(
-            "{identifier} is in another project; a feature links only plans in its own project"
-        ))),
+        Some(owner) if owner == project_id => Ok(()),
+        Some(_) => Err(LificError::BadRequest(
+            "plan is in another project; a feature links only plans in its own project".into(),
+        )),
         None => Err(LificError::NotFound(format!("plan {plan_id} not found"))),
     }
 }

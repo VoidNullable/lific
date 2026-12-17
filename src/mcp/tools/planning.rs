@@ -558,7 +558,7 @@ fn write_milestone(
                 issue.identifier,
                 issue.title,
                 issue.baseline_status,
-                issue.status.as_deref().unwrap_or("deleted")
+                issue.status.as_deref().unwrap_or("outside this project")
             )?;
         }
     }

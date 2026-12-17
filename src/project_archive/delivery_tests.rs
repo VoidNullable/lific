@@ -316,15 +316,11 @@ fn delivery(conn: &Connection, identifier: &str) -> Value {
     value
 }
 
-/// What another instance can know: no local accounts behind activation or
-/// completion, and nothing about an Issue that left the project.
+/// Another instance has no local accounts behind activation or completion.
 fn portable(mut value: Value) -> Value {
     for milestone in value["milestones"].as_array_mut().unwrap() {
         milestone["activated_by"] = Value::Null;
         milestone["closed_by"] = Value::Null;
-        for removed in milestone["removed"].as_array_mut().unwrap() {
-            removed["status"] = Value::Null;
-        }
     }
     value
 }
@@ -365,10 +361,8 @@ fn features_and_milestones_survive_a_round_trip_into_unrelated_ids() {
     assert_eq!(pilot["status"], "completed");
     assert_eq!(pilot["activated_by"], "qa-agent");
     assert_eq!(pilot["removed"].as_array().unwrap().len(), 2);
-    assert!(
-        pilot["removed"][1]["status"].is_string(),
-        "the moved issue still exists elsewhere"
-    );
+    assert_eq!(pilot["removed"][1]["identifier"], "SHOP-5");
+    assert_eq!(pilot["removed"][1]["status"], Value::Null);
 
     let (dest, _dest_dir, dest_store) = tests::fixture();
     clutter(&dest);

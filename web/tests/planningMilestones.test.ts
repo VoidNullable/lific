@@ -153,7 +153,7 @@ describe("baselineRows", () => {
 
   test("removed work is never delivered, even when it is done", () => {
     expect(removedNote({ id: 6, identifier: "PAY-6", title: "", baseline_status: "todo", status: "done" })).toBe("Not counted");
-    expect(removedNote({ id: 6, identifier: "PAY-6", title: "", baseline_status: "todo", status: null })).toBe("Deleted, not counted");
+    expect(removedNote({ id: 6, identifier: "PAY-6", title: "", baseline_status: "todo", status: null })).toBe("No longer in this project, not counted");
   });
 });
 

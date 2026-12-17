@@ -289,12 +289,12 @@ pub fn get_milestone(conn: &Connection, id: i64) -> Result<Milestone, LificError
         "WITH scope AS ({LIVE_SCOPE})
          SELECT b.issue_id, b.identifier, b.title, b.status, i.status
          FROM milestone_baseline b
-         LEFT JOIN issues i ON i.id = b.issue_id
+         LEFT JOIN issues i ON i.id = b.issue_id AND i.project_id = ?2
          WHERE b.milestone_id = ?1 AND b.issue_id NOT IN (SELECT id FROM scope)
          ORDER BY b.identifier"
     ))?;
     milestone.removed = stmt
-        .query_map(params![id], |row| {
+        .query_map(params![id, milestone.project_id], |row| {
             Ok(MilestoneRemovedIssue {
                 id: row.get(0)?,
                 identifier: row.get(1)?,
@@ -599,9 +599,9 @@ fn require_issue_in_project(
             Err(LificError::NotFound(format!("issue {issue_id} not found")))
         }
         Some((owner, identifier, false)) if owner == project_id => Ok(identifier),
-        Some((_, identifier, false)) => Err(LificError::BadRequest(format!(
-            "{identifier} is in another project; a milestone holds only issues in its own project"
-        ))),
+        Some(_) => Err(LificError::BadRequest(
+            "issue is in another project; a milestone holds only issues in its own project".into(),
+        )),
     }
 }
 
@@ -621,9 +621,9 @@ fn require_plan_in_project(
         .optional()?;
     match found {
         Some((owner, identifier)) if owner == project_id => Ok(identifier),
-        Some((_, identifier)) => Err(LificError::BadRequest(format!(
-            "{identifier} is in another project; a milestone links only plans in its own project"
-        ))),
+        Some(_) => Err(LificError::BadRequest(
+            "plan is in another project; a milestone links only plans in its own project".into(),
+        )),
         None => Err(LificError::NotFound(format!("plan {plan_id} not found"))),
     }
 }
@@ -644,9 +644,10 @@ fn require_feature_in_project(
         .optional()?;
     match found {
         Some((owner, identifier)) if owner == project_id => Ok(identifier),
-        Some((_, identifier)) => Err(LificError::BadRequest(format!(
-            "{identifier} is in another project; a milestone links only features in its own project"
-        ))),
+        Some(_) => Err(LificError::BadRequest(
+            "feature is in another project; a milestone links only features in its own project"
+                .into(),
+        )),
         None => Err(LificError::NotFound(format!(
             "feature {feature_id} not found"
         ))),
@@ -808,7 +809,9 @@ pub fn remove_issue(conn: &Connection, milestone_id: i64, issue_id: i64) -> Resu
     Ok(())
 }
 
-/// The Issues a Plan's steps point at, once each, in plan order.
+/// The Plan's local Issues, once each, in plan order. A step may also point
+/// outside the project, including after a move. Neither previews nor write
+/// receipts may describe those Issues under the Milestone's permissions.
 pub fn plan_preview(
     conn: &Connection,
     milestone_id: i64,
@@ -885,9 +888,9 @@ pub fn plan_preview(
     let mut seen = HashSet::new();
     let mut issues = Vec::new();
     let mut issue_stmt = conn.prepare_cached(
-        "SELECT p.identifier || '-' || i.sequence, i.title, i.status, i.project_id,
-                i.deleted_at IS NOT NULL
-         FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?1",
+        "SELECT p.identifier || '-' || i.sequence, i.title, i.status, i.deleted_at IS NOT NULL
+         FROM issues i JOIN projects p ON p.id = i.project_id
+         WHERE i.id = ?1 AND i.project_id = ?2",
     )?;
     for step in ordered {
         let Some(issue_id) = step.issue_id else {
@@ -896,27 +899,20 @@ pub fn plan_preview(
         if !seen.insert(issue_id) {
             continue;
         }
-        let Some((ident, issue_title, issue_status, project_id, trashed)) = issue_stmt
-            .query_row(params![issue_id], |row| {
+        let Some((ident, issue_title, issue_status, trashed)) = issue_stmt
+            .query_row(params![issue_id, state.project_id], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, bool>(4)?,
+                    row.get::<_, bool>(3)?,
                 ))
             })
             .optional()?
         else {
             continue;
         };
-        let reason = if project_id != state.project_id {
-            Some("in another project".to_string())
-        } else if trashed {
-            Some("in the trash".to_string())
-        } else {
-            None
-        };
+        let reason = trashed.then(|| "in the trash".to_string());
         issues.push(MilestonePlanCandidate {
             id: issue_id,
             identifier: ident,

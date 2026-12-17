@@ -451,7 +451,7 @@ Adds work. **Maintainer.** Body: `{"issue_id": 42}`, `{"plan_id": 2}` or `{"feat
 
 ### GET `/api/milestones/{id}/plans/{plan_id}/preview`
 
-The issues a plan's steps point at, in plan order, each with whether it can be added (and why not), whether it is already in scope, and whether it would be chosen. **Viewer.** Not available anonymously.
+The plan's issues in the milestone's project, in step order, each with whether it can be added (and why not), whether it is already in scope, and whether it would be chosen. **Viewer.** Not available anonymously.
 
 ### DELETE `/api/milestones/{id}/issues/{issue_id}`
 
