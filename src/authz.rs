@@ -427,15 +427,23 @@ pub fn readable_project_ids(
     db: &DbPool,
     identity: &Option<ResolvedIdentity>,
 ) -> Result<Option<HashSet<i64>>, LificError> {
+    let conn = db.read()?;
+    readable_project_ids_conn(&conn, identity)
+}
+
+/// Resolve visibility on the writer's snapshot when saving a response for replay.
+pub(crate) fn readable_project_ids_conn(
+    conn: &Connection,
+    identity: &Option<ResolvedIdentity>,
+) -> Result<Option<HashSet<i64>>, LificError> {
     if identity.is_none() {
-        let conn = db.read()?;
-        return Ok(Some(queries::published_project_ids(&conn)?));
+        return Ok(Some(queries::published_project_ids(conn)?));
     }
-    match visible_project_ids(db, identity)? {
+    let effective = effective_user(conn, &user_of(identity));
+    match visible_project_ids_conn(conn, &effective)? {
         None => Ok(None),
         Some(mut ids) => {
-            let conn = db.read()?;
-            ids.extend(queries::published_project_ids(&conn)?);
+            ids.extend(queries::published_project_ids(conn)?);
             Ok(Some(ids))
         }
     }

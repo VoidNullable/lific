@@ -337,7 +337,7 @@ async fn a_retried_transition_replays_with_its_key_and_otherwise_conflicts() {
 #[tokio::test]
 async fn reads_follow_project_access_and_writes_need_maintainer() {
     let (db, _admin, _lead, maintainer, viewer, non_member, project_id) = setup_membership_test();
-    let (milestone_id, issue_id) = {
+    let (milestone_id, issue_id, hidden_id) = {
         let conn = db.write().unwrap();
         let issue = crate::db::queries::create_issue(
             &conn,
@@ -383,7 +383,7 @@ async fn reads_follow_project_access_and_writes_need_maintainer() {
             },
         )
         .unwrap();
-        (milestone.id, issue.id)
+        (milestone.id, issue.id, hidden.id)
     };
     let base = format!("/api/milestones/{milestone_id}");
 
@@ -434,9 +434,14 @@ async fn reads_follow_project_access_and_writes_need_maintainer() {
     let realtime = crate::realtime::RealtimeHub::new();
     let mut events = realtime.subscribe();
     let maintainer_app = app_as_user_with_realtime(db.clone(), &maintainer, realtime);
-    let active = post(&maintainer_app, &format!("{base}/activate"), json!({})).await;
+    let activate = || keyed_post(&format!("{base}/activate"), "private-blocker");
+    let active = ok_json(maintainer_app.clone().oneshot(activate()).await.unwrap()).await;
     assert_eq!(active["status"], "active");
     assert_eq!(active["activated_by"], maintainer.username.as_str());
+    assert_eq!(active["issues"][0]["blocked_by"], json!([]));
+    let retry = maintainer_app.clone().oneshot(activate()).await.unwrap();
+    assert_eq!(retry.headers()["idempotent-replayed"], "true");
+    assert_eq!(ok_json(retry).await, active);
     let event = tokio::time::timeout(std::time::Duration::from_secs(1), events.recv())
         .await
         .unwrap()
@@ -446,6 +451,32 @@ async fn reads_follow_project_access_and_writes_need_maintainer() {
     };
     let event: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(event["type"], "project.updated");
+
+    // A retry must neither reveal a previously hidden blocker nor keep a
+    // readable blocker after the caller loses access to its project.
+    {
+        let conn = db.write().unwrap();
+        crate::db::queries::members::add_member(&conn, hidden_id, maintainer.id, "viewer").unwrap();
+    }
+    assert_eq!(
+        ok_json(maintainer_app.clone().oneshot(activate()).await.unwrap()).await,
+        active
+    );
+    let cancel = || keyed_post(&format!("{base}/cancel"), "visible-blocker");
+    let cancelled = ok_json(maintainer_app.clone().oneshot(cancel()).await.unwrap()).await;
+    assert_eq!(
+        cancelled["issues"][0]["blocked_by"][0]["title"],
+        "Secret blocker"
+    );
+    {
+        let conn = db.write().unwrap();
+        crate::db::queries::members::remove_member(&conn, hidden_id, maintainer.id).unwrap();
+    }
+    let retry = maintainer_app.oneshot(cancel()).await.unwrap();
+    assert_eq!(retry.headers()["idempotent-replayed"], "true");
+    let redacted = ok_json(retry).await;
+    assert_eq!(redacted["issues"][0]["blocked_by"], json!([]));
+    assert_eq!(redacted["figures"], cancelled["figures"]);
 }
 
 /// The LIF-527 proof over REST.

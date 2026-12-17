@@ -17,7 +17,7 @@ use crate::realtime::{RealtimeEvent, RealtimeHub};
 
 use super::idempotency;
 use super::{with_read, with_write};
-use crate::db::queries::op_keys::Written;
+use crate::db::queries::op_keys::{OpKey, Stored, Written};
 
 type Identity = Option<crate::resolve_caller::ResolvedIdentity>;
 
@@ -35,6 +35,14 @@ fn actor(identity: &Identity) -> Option<i64> {
 fn visible(
     db: &DbPool,
     identity: &Identity,
+    milestone: Milestone,
+) -> Result<Milestone, LificError> {
+    with_read(db, |conn| visible_on(conn, identity, milestone))
+}
+
+fn visible_on(
+    conn: &rusqlite::Connection,
+    identity: &Identity,
     mut milestone: Milestone,
 ) -> Result<Milestone, LificError> {
     if milestone
@@ -44,7 +52,7 @@ fn visible(
     {
         return Ok(milestone);
     }
-    if let Some(readable) = authz::readable_project_ids(db, identity)? {
+    if let Some(readable) = authz::readable_project_ids_conn(conn, identity)? {
         for issue in &mut milestone.issues {
             issue
                 .blocked_by
@@ -52,6 +60,39 @@ fn visible(
         }
     }
     Ok(milestone)
+}
+
+/// Cache only the caller's view. A retry must also respect any loss of
+/// access to a blocking project since the original write.
+fn write_once(
+    db: &DbPool,
+    identity: &Identity,
+    realtime: &RealtimeHub,
+    project_id: i64,
+    key: Option<&OpKey>,
+    write: impl FnOnce(&rusqlite::Connection) -> Result<Milestone, LificError>,
+) -> Result<Written<Milestone>, LificError> {
+    let written = db.transaction(|conn| {
+        authz::require_role_conn(conn, identity, project_id, Role::Maintainer)?;
+        if let Some(stored) = idempotency::replay(conn, key)? {
+            let Stored::Result(body) = stored else {
+                return Ok(Written::Replayed(Stored::TooLarge));
+            };
+            let original = serde_json::from_str(&body)
+                .map_err(|e| LificError::Internal(format!("reading stored milestone: {e}")))?;
+            let filtered = visible_on(conn, identity, original)?;
+            let body = serde_json::to_string(&filtered)
+                .map_err(|e| LificError::Internal(format!("replaying milestone: {e}")))?;
+            return Ok(Written::Replayed(Stored::Result(body)));
+        }
+        let milestone = visible_on(conn, identity, write(conn)?)?;
+        idempotency::record(conn, key, &milestone)?;
+        Ok(Written::Fresh(milestone))
+    })?;
+    if matches!(written, Written::Fresh(_)) {
+        realtime.send(RealtimeEvent::ProjectUpdated { project_id });
+    }
+    Ok(written)
 }
 
 pub(super) async fn list_milestones(
@@ -114,23 +155,15 @@ pub(super) async fn create_milestone(
     headers: axum::http::HeaderMap,
     Json(input): Json<CreateMilestone>,
 ) -> Result<Written<Milestone>, LificError> {
-    authz::require_role(&db, &identity, input.project_id, Role::Maintainer)?;
     let op_key = idempotency::key(&identity, &headers, "rest.create_milestone", &input)?;
-    let written = db.transaction(|conn| {
-        if let Some(stored) = idempotency::replay(conn, op_key.as_ref())? {
-            return Ok(Written::Replayed(stored));
-        }
-        let milestone = milestones::create_milestone(conn, &input)?;
-        idempotency::record(conn, op_key.as_ref(), &milestone)?;
-        Ok(Written::Fresh(milestone))
-    })?;
-    let Written::Fresh(milestone) = written else {
-        return Ok(written);
-    };
-    realtime.send(RealtimeEvent::ProjectUpdated {
-        project_id: milestone.project_id,
-    });
-    Ok(Written::Fresh(visible(&db, &identity, milestone)?))
+    write_once(
+        &db,
+        &identity,
+        &realtime,
+        input.project_id,
+        op_key.as_ref(),
+        |conn| milestones::create_milestone(conn, &input),
+    )
 }
 
 pub(super) async fn update_milestone(
@@ -336,20 +369,17 @@ pub(super) async fn record_result(
         &serde_json::json!({"milestone_id": id, "check_id": check_id, "input": &input}),
     )?;
     let verifier = actor(&identity);
-    let written = db.transaction(|conn| {
-        if let Some(stored) = idempotency::replay(conn, op_key.as_ref())? {
-            return Ok(Written::Replayed(stored));
-        }
-        milestones::checks::record_result(conn, id, check_id, &input, verifier)?;
-        let milestone = milestones::get_milestone(conn, id)?;
-        idempotency::record(conn, op_key.as_ref(), &milestone)?;
-        Ok(Written::Fresh(milestone))
-    })?;
-    let Written::Fresh(milestone) = written else {
-        return Ok(written);
-    };
-    realtime.send(RealtimeEvent::ProjectUpdated { project_id });
-    Ok(Written::Fresh(visible(&db, &identity, milestone)?))
+    write_once(
+        &db,
+        &identity,
+        &realtime,
+        project_id,
+        op_key.as_ref(),
+        |conn| {
+            milestones::checks::record_result(conn, id, check_id, &input, verifier)?;
+            milestones::get_milestone(conn, id)
+        },
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -388,24 +418,21 @@ fn transition(
         &serde_json::json!({"milestone_id": id}),
     )?;
     let actor = actor(&identity);
-    let written = db.transaction(|conn| {
-        if let Some(stored) = idempotency::replay(conn, op_key.as_ref())? {
-            return Ok(Written::Replayed(stored));
-        }
-        match transition {
-            Transition::Activate => milestones::activate(conn, id, actor)?,
-            Transition::Complete => milestones::complete(conn, id, actor)?,
-            Transition::Cancel => milestones::cancel(conn, id, actor)?,
-        }
-        let milestone = milestones::get_milestone(conn, id)?;
-        idempotency::record(conn, op_key.as_ref(), &milestone)?;
-        Ok(Written::Fresh(milestone))
-    })?;
-    let Written::Fresh(milestone) = written else {
-        return Ok(written);
-    };
-    realtime.send(RealtimeEvent::ProjectUpdated { project_id });
-    Ok(Written::Fresh(visible(&db, &identity, milestone)?))
+    write_once(
+        &db,
+        &identity,
+        &realtime,
+        project_id,
+        op_key.as_ref(),
+        |conn| {
+            match transition {
+                Transition::Activate => milestones::activate(conn, id, actor)?,
+                Transition::Complete => milestones::complete(conn, id, actor)?,
+                Transition::Cancel => milestones::cancel(conn, id, actor)?,
+            }
+            milestones::get_milestone(conn, id)
+        },
+    )
 }
 
 /// POST /api/milestones/{id}/activate — take the baseline. Planned only.
