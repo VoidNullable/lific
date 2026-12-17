@@ -476,7 +476,8 @@ pub(crate) fn inject_bound_project(message: &Value, bound: Option<&str>) -> Opti
     let name = params.get("name")?.as_str()?;
     let arguments = params.get("arguments")?.as_object()?;
     let resource_type = arguments.get("resource_type").and_then(Value::as_str);
-    if !crate::mcp::tools::project_fallback_applies(name, resource_type) {
+    let action = arguments.get("action").and_then(Value::as_str);
+    if !crate::mcp::tools::project_fallback_applies(name, resource_type, action) {
         return None;
     }
     // An explicit project always wins. `null` is treated as absent: it is what
@@ -1828,6 +1829,140 @@ mod tests {
             )
             .unwrap();
         assert_eq!(issues, 1);
+    }
+
+    #[tokio::test]
+    async fn a_bound_session_fills_in_the_project_only_when_a_feature_or_milestone_is_created() {
+        for (tool, action) in [
+            ("manage_feature", "create"),
+            ("manage_milestone", "create"),
+            ("manage_milestone", " Create "),
+        ] {
+            let forwarder = MockForwarder::replying(OK);
+            run_pump_bound(
+                &format!(
+                    "{}\n",
+                    call(tool, serde_json::json!({ "action": action, "title": "T" }))
+                ),
+                &forwarder,
+                Some("BND"),
+            )
+            .await;
+            assert_eq!(
+                forwarded_arguments(&forwarder)["project"],
+                "BND",
+                "{tool} {action:?}"
+            );
+        }
+
+        for request in [
+            call(
+                "manage_feature",
+                serde_json::json!({ "action": "update", "identifier": "A-FEAT-1", "title": "T" }),
+            ),
+            call(
+                "manage_milestone",
+                serde_json::json!({ "action": "add_check", "identifier": "A-MS-1", "title": "T" }),
+            ),
+            call("manage_milestone", serde_json::json!({ "title": "T" })),
+            call(
+                "manage_milestone",
+                serde_json::json!({ "action": "create", "project": "OTH", "title": "T" }),
+            ),
+        ] {
+            let forwarder = MockForwarder::replying(OK);
+            run_pump_bound(&format!("{request}\n"), &forwarder, Some("BND")).await;
+            assert_eq!(forwarder.received(), vec![request.clone()], "{request}");
+        }
+    }
+
+    /// The text of the tool result on stdout line `index`.
+    fn result_text(output: &[Value], index: usize) -> String {
+        output[index]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no tool text in {}", output[index]))
+            .to_owned()
+    }
+
+    /// Through the real server from a session bound to PRX: a milestone and
+    /// a feature created without `project` land in PRX, and an add_check
+    /// whose reply is lost is retried with the proxy's key and written once.
+    #[tokio::test]
+    async fn remote_stdio_bound_milestone_create_and_lost_add_check_write_once() {
+        struct LosesFirstCheckReply {
+            inner: HttpForwarder,
+            lost: std::sync::atomic::AtomicBool,
+        }
+        impl Forwarder for LosesFirstCheckReply {
+            async fn forward(&self, body: String) -> Result<String, ForwardError> {
+                let reply = self.inner.forward(body.clone()).await;
+                if body.contains("add_check")
+                    && !self.lost.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Err(ForwardError::lost("connection reset after the write"));
+                }
+                reply
+            }
+        }
+
+        let served = server::test_server::serve("Proxy project", "PRX").await;
+        let forwarder = LosesFirstCheckReply {
+            inner: HttpForwarder::new(
+                reqwest::Client::new(),
+                served.endpoint.clone(),
+                Some(served.key.clone()),
+            ),
+            lost: std::sync::atomic::AtomicBool::new(false),
+        };
+        let input = [
+            list_tools(),
+            call(
+                "manage_milestone",
+                serde_json::json!({"action": "create", "title": "Pilot"}),
+            ),
+            call(
+                "manage_feature",
+                serde_json::json!({"action": "create", "title": "Refunds"}),
+            ),
+            call(
+                "manage_milestone",
+                serde_json::json!({"action": "add_check", "identifier": "PRX-MS-1", "title": "Exactly once"}),
+            ),
+        ]
+        .join("\n");
+        let mut stdout = Vec::new();
+        pump(
+            BufReader::new(format!("{input}\n").as_bytes()),
+            &mut stdout,
+            &forwarder,
+            Some("PRX"),
+        )
+        .await
+        .unwrap();
+
+        let output: Vec<Value> = String::from_utf8(stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let created = result_text(&output, 1);
+        assert!(created.contains("PRX-MS-1"), "{created}");
+        let feature = result_text(&output, 2);
+        assert!(feature.contains("PRX-FEAT-1"), "{feature}");
+        let check = result_text(&output, 3);
+        assert!(check.contains("Replayed op_key"), "{check}");
+        assert!(check.contains("Added check PRX-MS-1-C1"), "{check}");
+        let checks: i64 = served
+            .pool
+            .read()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM milestone_checks WHERE title = 'Exactly once'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(checks, 1);
     }
 
     #[test]

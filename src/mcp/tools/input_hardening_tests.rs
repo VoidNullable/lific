@@ -838,8 +838,16 @@ fn the_bound_project_proxy_only_injects_a_declared_parameter() {
     let schemas = LificMcp::new(db).list_tool_schemas();
     let mut checked = 0;
     for (tool, schema) in &schemas {
-        for resource_type in [None, Some("issue"), Some("plan"), Some("module")] {
-            if !project_fallback_applies(tool, resource_type) {
+        for (resource_type, action) in [
+            (None, None),
+            (Some("issue"), None),
+            (Some("plan"), None),
+            (Some("module"), None),
+            (Some("feature"), None),
+            (Some("milestone"), None),
+            (None, Some("create")),
+        ] {
+            if !project_fallback_applies(tool, resource_type, action) {
                 continue;
             }
             checked += 1;

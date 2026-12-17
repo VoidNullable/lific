@@ -1334,7 +1334,10 @@ impl LificMcp {
     /// | `get_board` | resolvable | omission is an error today |
     /// | `create_plan` | resolvable | omission is an error today |
     /// | `get_briefing` | resolvable | omission is an error without a binding |
-    /// | `list_resources` (issue, plan, module, label, folder) | resolvable | omission is an error today |
+    /// | `list_resources` (issue, plan, module, label, folder, feature, milestone) | resolvable | omission is an error today |
+    /// | `manage_feature` (create) | resolvable | omission is an error today |
+    /// | `manage_milestone` (create) | resolvable | omission is an error today |
+    /// | `manage_feature`, `manage_milestone` (any other action) | meaning-preserved | the identifier names the record; `project` is not read |
     /// | `list_resources` (page) | meaning-preserved | omission lists pages across every project |
     /// | `list_resources` (project) | meaning-preserved | `project` is ignored for this type |
     /// | `search` | meaning-preserved | omission searches ALL projects |
@@ -1368,17 +1371,28 @@ const FALLBACK_RESOURCE_TYPES: [&str; 7] = [
 
 /// Whether an omitted `project` on `tool` may be filled in from a repository
 /// binding, per the classification table on [`LificMcp::project_or_bound`].
+/// `resource_type` and `action` are the call's arguments of those names, for
+/// the tools whose classification depends on them.
 ///
 /// That table is the policy; this function is its executable form, so the two
 /// consumers cannot drift. The server applies it per-tool through
 /// `project_or_bound`; the remote stdio proxy ([`crate::cli::mcp_proxy`])
 /// applies it to an outbound `tools/call` before the request leaves the
 /// machine, and has nothing but the tool name and arguments to go on.
-pub(crate) fn project_fallback_applies(tool: &str, resource_type: Option<&str>) -> bool {
+pub(crate) fn project_fallback_applies(
+    tool: &str,
+    resource_type: Option<&str>,
+    action: Option<&str>,
+) -> bool {
     match tool {
         "list_issues" | "create_issue" | "get_board" | "create_plan" | "get_briefing" => true,
         "list_resources" => {
             resource_type.is_some_and(|kind| FALLBACK_RESOURCE_TYPES.contains(&kind))
+        }
+        // Read the action the way the tools do (trimmed, any case), so a
+        // create the server accepts is never sent without its project.
+        "manage_feature" | "manage_milestone" => {
+            action.is_some_and(|action| action.trim().eq_ignore_ascii_case("create"))
         }
         _ => false,
     }
@@ -16262,50 +16276,68 @@ mod tests {
 
     #[test]
     fn the_fallback_classification_matches_the_documented_table() {
-        // Every row of the table on `project_or_bound`, in order.
-        let resolvable: [(&str, Option<&str>); 10] = [
-            ("list_issues", None),
-            ("create_issue", None),
-            ("get_board", None),
-            ("create_plan", None),
-            ("get_briefing", None),
-            ("list_resources", Some("issue")),
-            ("list_resources", Some("plan")),
-            ("list_resources", Some("module")),
-            ("list_resources", Some("label")),
-            ("list_resources", Some("folder")),
+        // Every row of the table on `project_or_bound`, in order:
+        // (tool, resource_type, action).
+        let resolvable: [(&str, Option<&str>, Option<&str>); 16] = [
+            ("list_issues", None, None),
+            ("create_issue", None, None),
+            ("get_board", None, None),
+            ("create_plan", None, None),
+            ("get_briefing", None, None),
+            ("list_resources", Some("issue"), None),
+            ("list_resources", Some("plan"), None),
+            ("list_resources", Some("module"), None),
+            ("list_resources", Some("label"), None),
+            ("list_resources", Some("folder"), None),
+            ("list_resources", Some("feature"), None),
+            ("list_resources", Some("milestone"), None),
+            ("manage_feature", None, Some("create")),
+            ("manage_milestone", None, Some("create")),
+            ("manage_feature", None, Some(" Create ")),
+            ("manage_milestone", None, Some("CREATE")),
         ];
-        for (tool, resource_type) in resolvable {
+        for (tool, resource_type, action) in resolvable {
             assert!(
-                project_fallback_applies(tool, resource_type),
-                "{tool}({resource_type:?}) is resolvable"
+                project_fallback_applies(tool, resource_type, action),
+                "{tool}({resource_type:?}, {action:?}) is resolvable"
             );
         }
 
-        let excluded: [(&str, Option<&str>); 9] = [
-            ("list_resources", Some("page")),
-            ("list_resources", Some("project")),
-            ("list_resources", None),
-            ("search", None),
-            ("create_page", None),
-            ("manage_resource", Some("issue")),
-            ("bulk_update", None),
-            ("delete", Some("issue")),
-            ("get_activity", None),
+        let excluded: [(&str, Option<&str>, Option<&str>); 15] = [
+            ("list_resources", Some("page"), None),
+            ("list_resources", Some("project"), None),
+            ("list_resources", None, None),
+            ("search", None, None),
+            ("create_page", None, None),
+            ("manage_resource", Some("issue"), Some("create")),
+            ("bulk_update", None, None),
+            ("delete", Some("issue"), None),
+            ("get_activity", None, None),
+            ("manage_feature", None, None),
+            ("manage_feature", None, Some("update")),
+            ("manage_feature", None, Some("link")),
+            ("manage_milestone", None, None),
+            ("manage_milestone", None, Some("add_check")),
+            ("manage_milestone", None, Some("activate")),
         ];
-        for (tool, resource_type) in excluded {
+        for (tool, resource_type, action) in excluded {
             assert!(
-                !project_fallback_applies(tool, resource_type),
-                "{tool}({resource_type:?}) must never take the binding"
+                !project_fallback_applies(tool, resource_type, action),
+                "{tool}({resource_type:?}, {action:?}) must never take the binding"
             );
         }
     }
 
     #[test]
     fn an_unknown_tool_never_takes_the_binding() {
-        assert!(!project_fallback_applies("", None));
-        assert!(!project_fallback_applies("list_issues_v2", None));
-        assert!(!project_fallback_applies("LIST_ISSUES", None));
+        assert!(!project_fallback_applies("", None, None));
+        assert!(!project_fallback_applies("list_issues_v2", None, None));
+        assert!(!project_fallback_applies("LIST_ISSUES", None, None));
+        assert!(!project_fallback_applies(
+            "MANAGE_MILESTONE",
+            None,
+            Some("create")
+        ));
     }
 
     #[test]
