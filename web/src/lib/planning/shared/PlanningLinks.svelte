@@ -128,12 +128,17 @@
   }
 
   // An Issue joins a Milestone directly. A Plan first shows which of its
-  // Issues to take (PlanScopeDialog).
+  // Issues to take (PlanScopeDialog), for an existing Milestone and for one
+  // made from the picker alike: a Plan never brings every step's Issue
+  // along unseen.
   let scopeOpen = $state(false);
   let scopeTarget = $state<{ id: number; identifier: string; title: string; status: string } | null>(null);
+  /** The Milestone behind the dialog was created for it just now. */
+  let scopeFresh = $state<{ id: number; route?: string } | null>(null);
 
   async function addToMilestone(record: PickerRecord): Promise<string | null> {
     if (subject.kind === "plan") {
+      scopeFresh = null;
       scopeTarget = record;
       // Let the picker close and hand focus back first, so the dialog
       // returns it to the same "…" button.
@@ -147,8 +152,18 @@
   }
 
   async function createMilestone(name: string): Promise<string | null> {
-    const links = subject.kind === "issue" ? { issue_ids: [subject.id] } : { plan_ids: [subject.id] };
-    const res = await createMilestoneNamed(projectRef, name, links);
+    if (subject.kind === "plan") {
+      // Creation and choosing scope are separate. Closing the preview must
+      // never delete a saved milestone that another editor can now change.
+      const res = await createMilestoneNamed(projectRef, name);
+      if (!res.ok) return res.error;
+      const m = res.data;
+      scopeTarget = { id: m.id, identifier: m.identifier, title: m.title, status: m.status };
+      scopeFresh = { id: m.id, route: res.route };
+      setTimeout(() => (scopeOpen = true), 0);
+      return null;
+    }
+    const res = await createMilestoneNamed(projectRef, name, { issue_ids: [subject.id] });
     if (!res.ok) return res.error;
     changed(`Created ${res.data.identifier} with ${subject.identifier} in scope`, res.route);
     return null;
@@ -156,7 +171,26 @@
 
   function scopeAdded(m: Milestone) {
     markPresent(subject.projectId, "milestone");
+    const fresh = scopeFresh?.id === m.id ? scopeFresh : null;
+    scopeFresh = null;
+    if (fresh) {
+      const n = m.figures.scope;
+      changed(
+        n === 0
+          ? `Created ${m.identifier} with this plan linked and no Issues chosen`
+          : `Created ${m.identifier} with ${n} ${n === 1 ? "Issue" : "Issues"} from this plan`,
+        fresh.route,
+      );
+      return;
+    }
     changed(`${subject.identifier} linked to ${m.title}`);
+  }
+
+  function scopeCancelled() {
+    const fresh = scopeFresh;
+    scopeFresh = null;
+    if (!fresh || !scopeTarget || scopeTarget.id !== fresh.id) return;
+    changed(`Created ${scopeTarget.identifier} without linking this plan`, fresh.route);
   }
 
   async function unlinkFeature(record: LinkedRecord) {
@@ -265,6 +299,8 @@
       milestone={scopeTarget}
       plan={{ id: subject.id, identifier: subject.identifier, title: subject.title }}
       onAdded={scopeAdded}
+      fresh={scopeFresh?.id === scopeTarget.id}
+      onCancel={scopeCancelled}
     />
   {/if}
 {/if}

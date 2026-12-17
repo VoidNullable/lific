@@ -1,7 +1,7 @@
 <script lang="ts">
   // Choosing which of a Plan's Issues a Milestone takes (LIF-507: "show the
   // chosen work when adding a Plan"). Opens on the Plan's step Issues, each
-  // once, in plan order; ineligible ones (another project, in the trash) are
+  // once, in plan order; ineligible ones (in the trash) are
   // shown with the reason and cannot be chosen. Nothing is added until the
   // person confirms, and later steps never join on their own.
   //
@@ -27,12 +27,18 @@
     milestone,
     plan,
     onAdded,
+    fresh = false,
+    onCancel,
   }: {
     open?: boolean;
     milestone: { id: number; identifier: string; title: string; status: string };
     plan: { id: number; identifier: string; title: string };
     /** The whole Milestone after the write. */
     onAdded: (milestone: Milestone) => void;
+    /** The picker has already created this Milestone. Only its scope is undecided. */
+    fresh?: boolean;
+    /** Closed without adding anything (Cancel, Close, Escape, backdrop). */
+    onCancel?: () => void;
   } = $props();
 
   let preview = $state<MilestonePlanPreview | null>(null);
@@ -108,7 +114,9 @@
   }
 
   function close() {
-    if (!saving) open = false;
+    if (saving) return;
+    open = false;
+    onCancel?.();
   }
 
   let confirmLabel = $derived.by(() => {
@@ -152,7 +160,9 @@
           <p class="m-0 mt-1 text-body-sm text-[var(--text-muted)]">
             For <span class="text-[var(--text)]">{milestone.title}</span>
             <span class="font-mono text-caption text-[var(--text-faint)]">{milestone.identifier}</span>.
-            {#if milestone.status === "active"}
+            {#if fresh}
+              Milestone saved. Choose work to include now or link the plan later.
+            {:else if milestone.status === "active"}
               These join the commitment as added work; the starting scope stays as it was.
             {:else}
               Steps added to the plan later never join on their own.
@@ -222,7 +232,7 @@
           class="h-8 px-3 rounded-md text-body-sm font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
           onclick={close}
         >
-          Cancel
+          {fresh ? "Skip for now" : "Cancel"}
         </button>
         <button
           data-confirm

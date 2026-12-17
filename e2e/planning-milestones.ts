@@ -310,6 +310,79 @@ async function main(): Promise<number> {
     await page.locator('[data-milestone-group="closed"] [data-milestone-row="PILOT-MS-1"]').waitFor();
     ok("the index lists it under Closed");
 
+    // ── Activation counts cancelled scope the way the server records it ──
+    const cutA = await issue("Drop the legacy refund form");
+    const cutB = await issue("Translate the refund emails");
+    await api("PUT", `/issues/${cutB.id}`, { status: "cancelled" });
+    const cut = await api("POST", "/milestones", {
+      project_id: pilotProject.id,
+      title: "Refund cleanup",
+      issue_ids: [cutA.id, cutB.id],
+    });
+    await page.goto(`${base}/#/PILOT/milestones/${cut.identifier}`);
+    await page.locator('[data-primary="activate"]').click();
+    const cutConfirm = page.locator("[data-milestone-confirm]");
+    await cutConfirm.waitFor();
+    assert.match(await cutConfirm.innerText(), /starting scope: 2 Issues, including 1 cancelled\./);
+    await cutConfirm.getByRole("button", { name: "Activate" }).click();
+    await page.locator('[data-milestone-status="active"]').waitFor();
+    await page.locator("[data-baseline-toggle]", { hasText: "Starting scope: 2 Issues" }).waitFor();
+    assert.equal((await api("GET", `/milestones/${cut.id}`)).figures.baseline, 2);
+    ok("the activation preview counts a cancelled Issue, as the recorded starting scope does");
+
+    // ── A Milestone made from Plan detail takes only the chosen Issues ──
+    const stepA = await issue("Alert on refunds stuck in pending");
+    const stepB = await issue("Document the refund retry runbook");
+    const harden = await api("POST", "/plans", {
+      project_id: pilotProject.id,
+      title: "Harden refund operations",
+      steps: [
+        { title: "Alerting", issue_id: stepA.id },
+        { title: "Runbook", issue_id: stepB.id },
+      ],
+    });
+    const named = async (title: string) =>
+      ((await api("GET", `/milestones?project_id=${pilotProject.id}`)) as any[]).filter((m) => m.title === title);
+    const createFromPlan = async (name: string) => {
+      await page.goto(`${base}/#/PILOT/plans/${harden.id}`);
+      await page.getByRole("button", { name: "More actions" }).first().click();
+      await page.getByRole("menuitem", { name: "Add to a milestone…" }).click();
+      await page.locator('[data-record-picker="milestone"]').waitFor();
+      await page.keyboard.type(name);
+      await page.locator('[data-record-picker] [role="option"]', { hasText: `Create milestone “${name}”` }).click();
+      const dialog = page.locator("[data-plan-scope-dialog]");
+      await dialog.getByText(stepB.identifier).waitFor();
+      return dialog;
+    };
+
+    // Creating shows the preview first; nothing joins before a choice.
+    let scopeDialog = await createFromPlan("Refund draft");
+    let made = await named("Refund draft");
+    assert.equal(made.length, 1);
+    assert.equal(made[0].figures.scope, 0, "nothing is in scope while the choice is open");
+    assert.equal(made[0].plan_count, 0, "the plan is not linked while the choice is open");
+    await api("PUT", `/milestones/${made[0].id}`, { goal: "A concurrent edit" });
+    await scopeDialog.getByRole("button", { name: "Skip for now" }).click();
+    await scopeDialog.waitFor({ state: "detached" });
+    await page.getByText(`Created ${made[0].identifier} without linking this plan`).waitFor();
+    const kept = await api("GET", `/milestones/${made[0].id}`);
+    assert.equal(kept.goal, "A concurrent edit");
+    assert.equal(kept.plan_count, 0);
+    assert.equal(kept.figures.scope, 0);
+    ok("skipping the plan selection preserves the saved milestone and concurrent edits");
+
+    scopeDialog = await createFromPlan("Refund operations");
+    await scopeDialog.getByRole("checkbox").nth(1).uncheck();
+    await scopeDialog.getByRole("button", { name: "Add 1 Issue" }).click();
+    await scopeDialog.waitFor({ state: "detached" });
+    made = await named("Refund operations");
+    assert.equal(made.length, 1);
+    const chosen = await api("GET", `/milestones/${made[0].id}`);
+    assert.deepEqual(chosen.issues.map((i: any) => i.identifier), [stepA.identifier], "only the chosen Issue joins");
+    assert.equal(chosen.plans.length, 1, "the plan is linked for context");
+    await page.locator('[data-planning-field="milestone"]').getByText("Refund operations").waitFor();
+    ok("confirming takes exactly the Issues left checked");
+
     // ── A viewer reads without write controls ──
     const viewer = await signIn(browser, "vera");
     await viewer.goto(`${base}/#/PILOT/milestones/PILOT-MS-1`);

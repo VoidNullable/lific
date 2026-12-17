@@ -57,7 +57,6 @@
       ...milestone.removed.map((r) => r.identifier),
     ]),
   );
-  let countedNow = $derived(rows.filter((r) => r.counted).length);
 
   // ── Add work ──
   let menuOpen = $state(false);
@@ -209,7 +208,7 @@
   <SectionHeading
     id="ms-scope"
     title="Scope"
-    count={countedNow}
+    count={rows.length}
     note={milestone.issues.length === 0 && milestone.plans.length === 0 && milestone.features.length === 0
       ? undefined
       : started

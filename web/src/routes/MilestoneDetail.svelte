@@ -242,7 +242,7 @@
     confirming = null;
     toast(
       move === "activate"
-        ? `Started ${res.data.identifier} with ${res.data.figures.baseline ?? 0} Issues`
+        ? `Started ${res.data.identifier} with ${res.data.figures.baseline ?? 0} ${res.data.figures.baseline === 1 ? "Issue" : "Issues"}`
         : move === "complete"
           ? `Completed ${res.data.identifier}`
           : `Cancelled ${res.data.identifier}`,
@@ -278,10 +278,15 @@
     const m = milestone;
     if (!m || !confirming) return null;
     if (confirming === "activate") {
-      const issues = m.issues.filter((i) => i.status !== "cancelled").length;
+      // The server copies every Issue in scope to the starting scope,
+      // cancelled ones included, so the count here must match the count
+      // the toast and the aside report afterwards.
+      const issues = m.figures.scope;
+      const cancelled = m.figures.cancelled;
+      const of = cancelled > 0 ? `, including ${cancelled} cancelled` : "";
       return {
         title: `Activate ${m.identifier}?`,
-        body: `This records the starting scope: ${issues} ${issues === 1 ? "Issue" : "Issues"}. From then on, work added or removed shows as a change against it. It is recorded once and can’t be redone.`,
+        body: `This records the starting scope: ${issues} ${issues === 1 ? "Issue" : "Issues"}${of}. From then on, work added or removed shows as a change against it. It is recorded once and can’t be redone.`,
         label: "Activate",
         tone: "primary" as const,
       };
