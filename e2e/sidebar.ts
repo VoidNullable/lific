@@ -236,7 +236,8 @@ class API {
             status: "active", updated_at: stamp, created_at: stamp,
           }];
         } else if (path === "/instance" && method === "GET") data = { web_auto_login: false, auth_mode: "passwords" };
-        else if (["/auth/bots", "/folders"].includes(path) && method === "GET") data = [];
+        // Ordinary projects: no features or milestones, so no sidebar rows for them.
+        else if (["/auth/bots", "/folders", "/features", "/milestones"].includes(path) && method === "GET") data = [];
         else if (path === "/issues/attention" && method === "GET") {
           const issue = (id: number) => ({ id, project_id: 1, identifier: `ONE-${id}`, title: "Needs you", status: "todo", priority: "medium", updated_at: stamp, created_at: stamp, labels: [] });
           data = { assigned: [issue(1)], human: [issue(2)], waiting: [] };
