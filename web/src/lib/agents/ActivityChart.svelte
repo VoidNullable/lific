@@ -26,7 +26,7 @@
   } = $props();
 
   const H = 236;
-  const PAD_L = 34;
+  const TICK_GAP = 10;
   const PAD_R = 4;
   const PAD_T = 8;
   const PAD_B = 28;
@@ -34,7 +34,10 @@
   const LABEL_GAP = 8;
 
   let width = $state(720);
-  let plotW = $derived(Math.max(0, width - PAD_L - PAD_R));
+  // Measure the right-aligned labels together so the widest count fits, even after a font swap.
+  let tickBounds = $state<DOMRectReadOnly>();
+  let padL = $derived(Math.max(34, Math.ceil(tickBounds?.width ?? 0) + TICK_GAP + 2));
+  let plotW = $derived(Math.max(0, width - padL - PAD_R));
 
   let n = $derived(buckets.length);
   let totals = $derived(buckets.map((b) => totalOf(b)));
@@ -47,7 +50,7 @@
   let barW = $derived(Math.max(4, Math.min(72, slot * 0.72)));
 
   function slotCenter(i: number): number {
-    return PAD_L + slot * i + slot / 2;
+    return padL + slot * i + slot / 2;
   }
   function yAt(v: number): number {
     return PAD_T + plotH - (v / axisMax) * plotH;
@@ -72,7 +75,7 @@
   // The widest label at 13px: a weekday ("Wed") or a time ("00:00").
   let labelW = $derived(win === "7d" ? 28 : 38);
   let labels = $derived(
-    new Map(labelLayout(n, PAD_L, slot, width, labelW, LABEL_GAP, win === "24h" ? 8 : 12).map((l) => [l.index, l.x])),
+    new Map(labelLayout(n, padL, slot, width, labelW, LABEL_GAP, win === "24h" ? 8 : 12).map((l) => [l.index, l.x])),
   );
   let hover = $state<number | null>(null);
 
@@ -95,19 +98,21 @@
   <svg width={width} height={H} class="block" role="img" aria-label={summary}>
     {#each ticks as t (t)}
       <line
-        x1={PAD_L}
+        x1={padL}
         x2={width - PAD_R}
         y1={yAt(t) + 0.5}
         y2={yAt(t) + 0.5}
         stroke={t === 0 ? "var(--aa-axis)" : "var(--aa-grid)"}
         stroke-width="1"
       />
-      <text x={PAD_L - 10} y={yAt(t) + 4} text-anchor="end" fill="var(--aa-text-2)" font-size="13">
-        {t}
-      </text>
     {/each}
+    <g bind:contentRect={tickBounds} transform="translate({padL - TICK_GAP}, 0)" text-anchor="end" fill="var(--aa-text-2)" font-size="13">
+      {#each ticks as t (t)}
+        <text y={yAt(t) + 4}>{t}</text>
+      {/each}
+    </g>
 
-    <line x1={PAD_L + 0.5} x2={PAD_L + 0.5} y1={PAD_T} y2={PAD_T + plotH} stroke="var(--aa-axis)" stroke-width="1" />
+    <line x1={padL + 0.5} x2={padL + 0.5} y1={PAD_T} y2={PAD_T + plotH} stroke="var(--aa-axis)" stroke-width="1" />
 
     {#each buckets as b, i (b.start)}
       {#if labels.has(i)}
@@ -120,7 +125,7 @@
     {#if !quiet}
       {#if hover !== null}
         <rect
-          x={PAD_L + slot * hover + 1}
+          x={padL + slot * hover + 1}
           y={PAD_T}
           width={Math.max(0, slot - 2)}
           height={plotH}
@@ -148,12 +153,12 @@
   {#if quiet}
     <div
       class="absolute flex items-center justify-center pointer-events-none"
-      style="left: {PAD_L}px; right: {PAD_R}px; top: {PAD_T}px; height: {plotH}px;"
+      style="left: {padL}px; right: {PAD_R}px; top: {PAD_T}px; height: {plotH}px;"
     >
       <p class="text-[0.9rem] text-[var(--aa-text-2)]">No agent activity in {WINDOW_PHRASE[win]}.</p>
     </div>
   {:else}
-    <div class="absolute flex" style="left: {PAD_L}px; right: {PAD_R}px; top: 0; bottom: 0;">
+    <div class="absolute flex" style="left: {padL}px; right: {PAD_R}px; top: 0; bottom: 0;">
       {#each buckets as b, i (b.start)}
         <div
           class="flex-1 h-full cursor-default"
