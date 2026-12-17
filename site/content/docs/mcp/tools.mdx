@@ -656,7 +656,7 @@ Changes a milestone, its scope or its checks. Takes `maintainer`. Answers with w
 | `activate` | Records the starting scope and time. Only from `planned`. |
 | `complete` | Only from `active`, and refused while a required check's latest result is `failed` or `pending`; the error names them. Never happens on its own. |
 | `cancel` | From `planned` or `active`. |
-| `add_check`, `update_check`, `delete_check` | Manage checks. A check with results cannot be deleted or made optional. |
+| `add_check`, `update_check`, `delete_check` | After a result is recorded, the check keeps its wording and cannot be deleted or made optional. Add a new check for a different criterion. |
 | `record` | Adds a result to a check's history, with your account as the verifier. |
 
 A completed or cancelled milestone keeps its final figures and accepts no further scope, checks or results.

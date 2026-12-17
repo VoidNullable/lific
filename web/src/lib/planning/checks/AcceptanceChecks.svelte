@@ -31,6 +31,7 @@
     orderedChecks,
     recordedAnnouncement,
     sectionNote,
+    type CheckSeed,
     type ResultDraft,
     type RowMode,
   } from "./checksModel";
@@ -61,6 +62,8 @@
   const modes = new SvelteMap<number, RowMode>();
   let drafts = $state<Record<number, ResultDraft>>({});
   let adding = $state(false);
+  // Wording a new check starts from, when it replaces one with results.
+  let seed = $state<CheckSeed | null>(null);
   let arrived = $state<number | null>(null);
   let missing = $state<number | null>(null);
   let announcement = $state("");
@@ -164,8 +167,22 @@
     next?.focus();
   }
 
+  /** A check with results keeps its wording: the different criterion is a
+   *  new check, started from the old wording. */
+  function replace(id: number, from: CheckSeed) {
+    modes.delete(id);
+    seed = from;
+    adding = true;
+  }
+
+  function startAdding() {
+    seed = null;
+    adding = true;
+  }
+
   async function created(m: Milestone, check: { id: number; number: number } | null) {
     adding = false;
+    seed = null;
     onChange(m);
     if (!check) return;
     announcement = `Added ${checkLabel(check)}.`;
@@ -175,6 +192,7 @@
 
   async function cancelAdd() {
     adding = false;
+    seed = null;
     await tick();
     sectionEl?.querySelector<HTMLElement>("[data-add-check]")?.focus();
   }
@@ -191,7 +209,7 @@
     <SectionHeading title="Acceptance" count={checks.length || undefined} note={note ?? undefined} id="acceptance-heading">
       {#snippet action()}
         {#if changeable && !adding}
-          <button type="button" class="add" data-add-check onclick={() => (adding = true)}>
+          <button type="button" class="add" data-add-check onclick={startAdding}>
             <Plus size={14} class="shrink-0" aria-hidden="true" />
             Add a check
           </button>
@@ -221,6 +239,7 @@
               onRecorded={(m) => recorded(check.id, m)}
               onSaved={(m) => saved(check.id, m)}
               onDeleted={(m) => deleted(check.id, m)}
+              onReplace={(from) => replace(check.id, from)}
             />
           {/if}
         {/each}
@@ -229,7 +248,9 @@
 
     {#if adding && changeable}
       <div class="adding">
-        <CheckForm {milestone} onSaved={created} onCancel={cancelAdd} />
+        {#key seed}
+          <CheckForm {milestone} {seed} onSaved={created} onCancel={cancelAdd} />
+        {/key}
       </div>
     {/if}
 

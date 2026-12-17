@@ -57,7 +57,7 @@ From then on the milestone shows what was added and removed since the start, wha
 
 A check is a named outcome to verify, such as *Replay each accepted refund 100 times and find one credit*. Each check has a stable identifier, `APP-MS-1-C2`, a description and a `required` flag, which defaults to on.
 
-Recording a result adds an entry to the check's history: `passed`, `failed` or `pending`, with an optional note, a link and an attached file as evidence, who recorded it, when, and over which transport. History is never edited or removed. A check that has results cannot be deleted or made optional.
+Recording a result adds an entry to the check's history: `passed`, `failed` or `pending`, with an optional note, a link and an attached file as evidence, who recorded it, when, and over which transport. History is never edited or removed. A check that has results cannot be deleted or made optional, and its title and description stay as recorded, so a pass cannot carry over to a different criterion. To verify something different, add a new check.
 
 ### Completing
 

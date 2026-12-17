@@ -1,9 +1,11 @@
 <script lang="ts">
   // Writing or rewording an acceptance check, inline where it lives. A new
   // check is required unless the person says otherwise. A check with results
-  // keeps its history: it can be reworded but stays required and cannot be
-  // deleted, and the form says so instead of offering controls that would
-  // only be refused.
+  // keeps its history: its wording is what those results verified, so the
+  // title and description are shown as recorded, read-only, with a way to
+  // add a new check for a different criterion. It also stays required and
+  // cannot be deleted. The form says so instead of offering controls that
+  // would only be refused.
   //
   // Escape or Cancel discards the edit and puts focus back where it was.
 
@@ -16,29 +18,36 @@
     type MilestoneCheck,
   } from "../../api";
   import { checkLabel } from "../shared/routes";
-  import { canDelete, newestCheck, requiredIsLocked } from "./checksModel";
+  import { canDelete, newestCheck, requiredIsLocked, wordingIsFixed, type CheckSeed } from "./checksModel";
 
   let {
     milestone,
     check = null,
+    seed = null,
     onSaved,
     onDeleted,
+    onReplace,
     onCancel,
   }: {
     milestone: Milestone;
     /** Edit this check; null writes a new one. */
     check?: MilestoneCheck | null;
+    /** A new check's starting wording, when it replaces a fixed one. */
+    seed?: CheckSeed | null;
     /** The whole Milestone after the write, and the check it created. */
     onSaved: (m: Milestone, created: MilestoneCheck | null) => void;
     onDeleted?: (m: Milestone) => void;
+    /** Start a new check from this one's wording. */
+    onReplace?: (seed: CheckSeed) => void;
     onCancel: () => void;
   } = $props();
 
-  // Seeded once from the check; the form edits a copy.
-  const initial = untrack(() => check);
+  // Seeded once from the check (or the seed); the form edits a copy.
+  const initialSeed = untrack(() => (check ? null : seed));
+  const initial = untrack(() => check ?? seed);
   let title = $state(initial?.title ?? "");
   let description = $state(initial?.description ?? "");
-  let required = $state(initial?.required ?? true);
+  let required = $state(untrack(() => check?.required) ?? true);
   let saving = $state(false);
   let confirmingDelete = $state(false);
   let error = $state("");
@@ -46,12 +55,19 @@
 
   let ids = $derived(`check-form-${check?.id ?? "new"}`);
   let locked = $derived(check ? requiredIsLocked(check) : false);
+  let fixed = $derived(check ? wordingIsFixed(check) : false);
+  // A required check with results has nothing left to change here.
+  let readOnly = $derived(fixed && locked);
   let deletable = $derived(check ? canDelete(check) : false);
   let unchanged = $derived(
-    !!check && title.trim() === check.title && description.trim() === check.description.trim() && required === check.required,
+    !!check &&
+      (fixed || (title.trim() === check.title && description.trim() === check.description.trim())) &&
+      required === check.required,
   );
 
-  onMount(() => titleEl?.focus({ preventScroll: true }));
+  // A replacement opens below the list, away from the check it came from,
+  // so it scrolls into view.
+  onMount(() => titleEl?.focus({ preventScroll: !initialSeed }));
 
   async function save(event?: SubmitEvent) {
     event?.preventDefault();
@@ -70,8 +86,8 @@
     error = "";
     const res = check
       ? await updateMilestoneCheck(milestone.id, check.id, {
-          title: name,
-          description: description.trim(),
+          // Recorded wording is never sent back as an edit.
+          ...(fixed ? {} : { title: name, description: description.trim() }),
           ...(locked ? {} : { required }),
         })
       : await createMilestoneCheck(milestone.id, { title: name, description: description.trim(), required });
@@ -81,6 +97,10 @@
       return;
     }
     onSaved(res.data, check ? null : newestCheck(milestone, res.data));
+  }
+
+  function replace() {
+    if (check) onReplace?.({ title: check.title, description: check.description });
   }
 
   async function remove() {
@@ -120,17 +140,37 @@
     placeholder="Replaying each accepted refund 100 times credits once"
     bind:value={title}
     maxlength="300"
+    readonly={fixed}
+    aria-describedby={fixed ? `${ids}-fixed` : undefined}
     aria-invalid={error && !title.trim() ? "true" : undefined}
   />
 
-  <label class="field-label" for="{ids}-description">How to verify it <span class="optional">optional</span></label>
-  <textarea
-    id="{ids}-description"
-    class="input-field description"
-    rows="2"
-    placeholder="Steps, the bar to clear, and where the report goes."
-    bind:value={description}
-  ></textarea>
+  {#if !fixed || description.trim()}
+    <label class="field-label" for="{ids}-description">How to verify it {#if !fixed}<span class="optional">optional</span>{/if}</label>
+    <textarea
+      id="{ids}-description"
+      class="input-field description"
+      rows="2"
+      placeholder={fixed ? "" : "Steps, the bar to clear, and where the report goes."}
+      bind:value={description}
+      readonly={fixed}
+      aria-describedby={fixed ? `${ids}-fixed` : undefined}
+    ></textarea>
+  {/if}
+
+  {#if check && fixed}
+    <div class="wording-note" id="{ids}-fixed">
+      <p>
+        {checkLabel(check)} already has results, so its wording stays as recorded.
+        To verify something different, add a new check.
+      </p>
+      {#if onReplace}
+        <button type="button" class="ghost replace" onclick={replace}>
+          Add a new check
+        </button>
+      {/if}
+    </div>
+  {/if}
 
   <label class="required" class:locked>
     <input type="checkbox" bind:checked={required} disabled={locked} />
@@ -165,10 +205,12 @@
       {/if}
     {/if}
     <span class="spacer"></span>
-    <button type="button" class="ghost" onclick={onCancel} disabled={saving}>Cancel</button>
-    <button type="submit" class="primary" disabled={saving}>
-      {saving ? "Saving…" : check ? "Save" : "Add check"}
-    </button>
+    <button type="button" class="ghost" onclick={onCancel} disabled={saving}>{readOnly ? "Close" : "Cancel"}</button>
+    {#if !readOnly}
+      <button type="submit" class="primary" disabled={saving}>
+        {saving ? "Saving…" : check ? "Save" : "Add check"}
+      </button>
+    {/if}
   </div>
 </form>
 
@@ -211,6 +253,35 @@
     font-size: var(--text-body-sm);
     line-height: 1.5;
     resize: vertical;
+  }
+  .title[readonly],
+  .description[readonly] {
+    color: var(--text-muted);
+    background: var(--bg-subtle);
+    border-style: dashed;
+    cursor: default;
+    resize: none;
+  }
+  .wording-note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.75rem;
+    margin-bottom: 0.25rem;
+    padding: 0.5rem 0.625rem;
+    border-radius: 0.375rem;
+    background: var(--bg-subtle);
+  }
+  .wording-note p {
+    flex: 1 1 16rem;
+    margin: 0;
+    font-size: var(--text-body-sm);
+    line-height: 1.45;
+    color: var(--text-muted);
+  }
+  .ghost.replace {
+    color: var(--text);
+    border: 1px solid var(--border);
   }
   .required {
     display: flex;

@@ -202,41 +202,64 @@ pub fn create_check(
     Ok(conn.last_insert_rowid())
 }
 
-/// Edit a check's text or requirement. A required check with recorded
-/// results stays required, so a failure cannot be edited out of the way.
+/// Edit a check's text or requirement.
+///
+/// Once a check has results its wording is what those results verified,
+/// so the title and description are fixed: rewording a passed check would
+/// carry the pass to a different criterion. Resending the recorded wording
+/// is accepted and changes nothing; a different criterion is a new check.
+/// A required check with recorded results also stays required, so a
+/// failure cannot be edited out of the way.
 pub fn update_check(
     conn: &Connection,
     milestone_id: i64,
     check_id: i64,
     input: &UpdateMilestoneCheck,
 ) -> Result<(), LificError> {
-    let state = open_state(conn, milestone_id)?;
-    require_check(conn, milestone_id, check_id)?;
-    if input.required == Some(false) && has_results(conn, check_id)? {
-        let required: bool = conn.query_row(
-            "SELECT required FROM milestone_checks WHERE id = ?1",
-            params![check_id],
-            |row| row.get(0),
-        )?;
-        if required {
-            return Err(LificError::Conflict(format!(
-                "a check of {} with recorded results stays required",
-                state.identifier
-            )));
-        }
-    }
+    let title = input.title.as_deref().map(validate_title).transpose()?;
+    let description = input.description.as_deref().map(unescape_text);
     super::super::audited_edit(conn, "update_milestone_check", || {
-        if let Some(ref title) = input.title {
-            conn.execute(
-                "UPDATE milestone_checks SET title = ?1 WHERE id = ?2",
-                params![validate_title(title)?, check_id],
+        let state = open_state(conn, milestone_id)?;
+        require_check(conn, milestone_id, check_id)?;
+        let (number, old_title, old_description, required): (i64, String, String, bool) = conn
+            .query_row(
+                "SELECT number, title, description, required FROM milestone_checks WHERE id = ?1",
+                params![check_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )?;
+        let recorded = has_results(conn, check_id)?;
+        let label = format!("{}-C{number}", state.identifier);
+        if recorded {
+            let retitled = title.as_deref().is_some_and(|t| t != old_title);
+            let redescribed = description
+                .as_deref()
+                .is_some_and(|d| d.trim() != old_description.trim());
+            if retitled || redescribed {
+                return Err(LificError::Conflict(format!(
+                    "{label} has recorded results, so its title and description stay as recorded. \
+                     To verify something different, add a new check."
+                )));
+            }
+            if input.required == Some(false) && required {
+                return Err(LificError::Conflict(format!(
+                    "{label} has recorded results, so it stays required"
+                )));
+            }
         }
-        if let Some(ref description) = input.description {
-            conn.execute(
-                "UPDATE milestone_checks SET description = ?1 WHERE id = ?2",
-                params![unescape_text(description), check_id],
-            )?;
+        // With results, the wording matched what is recorded: nothing to write.
+        if !recorded {
+            if let Some(ref title) = title {
+                conn.execute(
+                    "UPDATE milestone_checks SET title = ?1 WHERE id = ?2",
+                    params![title, check_id],
+                )?;
+            }
+            if let Some(ref description) = description {
+                conn.execute(
+                    "UPDATE milestone_checks SET description = ?1 WHERE id = ?2",
+                    params![description, check_id],
+                )?;
+            }
         }
         if let Some(required) = input.required {
             conn.execute(

@@ -318,6 +318,192 @@ fn results_are_permanent_and_checks_cannot_be_edited_out_of_the_way() {
     ));
 }
 
+/// Astra's finding on LIF-527: a pass recorded against "one retry" must not
+/// carry over to "100 retries". The recorded wording is fixed, the pass and
+/// its evidence stay with it, and the stricter bar is a new check that has
+/// to pass on its own before the milestone can be completed.
+#[test]
+fn a_passed_check_cannot_be_reworded_into_a_stricter_one() {
+    let f = fixture();
+    let conn = f.db.write().unwrap();
+    let pilot = create_milestone(
+        &conn,
+        &CreateMilestone {
+            project_id: f.project,
+            title: "Refunds pilot".into(),
+            goal: String::new(),
+            start_date: None,
+            target_date: None,
+            issue_ids: vec![],
+            plan_ids: vec![],
+            feature_ids: vec![],
+            checks: vec![CreateMilestoneCheck {
+                title: "Replay one retry per store".into(),
+                description: "Replay the accepted refund once after losing its reply.".into(),
+                required: true,
+            }],
+        },
+    )
+    .unwrap();
+    activate(&conn, pilot.id, None).unwrap();
+    let one = pilot.checks[0].id;
+    record_result(
+        &conn,
+        pilot.id,
+        one,
+        &RecordMilestoneCheckResult {
+            url: Some("https://ci.example.test/runs/41".into()),
+            ..outcome("passed", "One credit after one replay at every store.")
+        },
+        Some(f.verifier),
+    )
+    .unwrap();
+    assert!(get_milestone(&conn, pilot.id).unwrap().can_complete);
+
+    for reword in [
+        UpdateMilestoneCheck {
+            title: Some("Replay 100 retries per store".into()),
+            ..Default::default()
+        },
+        UpdateMilestoneCheck {
+            description: Some("Replay the accepted refund 100 times.".into()),
+            ..Default::default()
+        },
+        UpdateMilestoneCheck {
+            title: Some("Replay one retry per store".into()),
+            description: Some("Replay the accepted refund 100 times.".into()),
+            required: Some(true),
+        },
+    ] {
+        let refused = update_check(&conn, pilot.id, one, &reword);
+        assert!(
+            matches!(refused, Err(LificError::Conflict(ref m))
+                if m.contains("SHOP-MS-1-C1") && m.contains("add a new check")),
+            "{refused:?}"
+        );
+    }
+
+    // Resending the recorded wording, as a form does, changes nothing.
+    update_check(
+        &conn,
+        pilot.id,
+        one,
+        &UpdateMilestoneCheck {
+            title: Some("  Replay one retry per store ".into()),
+            description: Some("Replay the accepted refund once after losing its reply.\n".into()),
+            required: Some(true),
+        },
+    )
+    .unwrap();
+    let kept = get_check(&conn, pilot.id, one).unwrap();
+    assert_eq!(kept.title, "Replay one retry per store");
+    assert_eq!(
+        kept.description,
+        "Replay the accepted refund once after losing its reply."
+    );
+    assert_eq!(kept.result, "passed");
+    assert_eq!(kept.history.len(), 1);
+    assert_eq!(
+        kept.history[0].note,
+        "One credit after one replay at every store."
+    );
+    assert_eq!(
+        kept.history[0].url.as_deref(),
+        Some("https://ci.example.test/runs/41")
+    );
+    let audited: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE entity_type = 'milestone'
+               AND field IN ('check C1 title', 'check C1 description')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(audited, 0, "a refused or unchanged edit leaves no trace");
+
+    // The stricter bar is a new check, and it blocks until it passes.
+    let hundred = create_check(
+        &conn,
+        pilot.id,
+        &check("Replay 100 retries per store", true),
+    )
+    .unwrap();
+    let blocked = complete(&conn, pilot.id, None);
+    assert!(
+        matches!(blocked, Err(LificError::Conflict(ref m)) if m.contains("SHOP-MS-1-C2 (pending)")),
+        "{blocked:?}"
+    );
+    record_result(
+        &conn,
+        pilot.id,
+        hundred,
+        &outcome("passed", "One credit per request after 100 replays."),
+        Some(f.verifier),
+    )
+    .unwrap();
+    complete(&conn, pilot.id, None).unwrap();
+
+    let done = get_milestone(&conn, pilot.id).unwrap();
+    assert_eq!(done.status, "completed");
+    let titles: Vec<(&str, &str, usize)> = done
+        .checks
+        .iter()
+        .map(|c| (c.title.as_str(), c.result.as_str(), c.history.len()))
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            ("Replay one retry per store", "passed", 1),
+            ("Replay 100 retries per store", "passed", 1),
+        ]
+    );
+}
+
+#[test]
+fn a_check_without_results_can_still_be_reworded() {
+    let f = fixture();
+    let conn = f.db.write().unwrap();
+    let pilot = pilot(&conn, f.project, vec![]);
+    let unused = pilot.checks[1].id;
+    update_check(
+        &conn,
+        pilot.id,
+        unused,
+        &UpdateMilestoneCheck {
+            title: Some("Keep the replay report".into()),
+            description: Some("Attach it to the milestone.".into()),
+            required: Some(true),
+        },
+    )
+    .unwrap();
+    let edited = get_check(&conn, pilot.id, unused).unwrap();
+    assert_eq!(edited.title, "Keep the replay report");
+    assert_eq!(edited.description, "Attach it to the milestone.");
+    assert!(edited.required);
+
+    // An optional check with results can still become required.
+    let optional = create_check(&conn, pilot.id, &check("Support sign-off", false)).unwrap();
+    record_result(
+        &conn,
+        pilot.id,
+        optional,
+        &outcome("failed", ""),
+        Some(f.verifier),
+    )
+    .unwrap();
+    update_check(
+        &conn,
+        pilot.id,
+        optional,
+        &UpdateMilestoneCheck {
+            required: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(get_check(&conn, pilot.id, optional).unwrap().required);
+}
+
 #[test]
 fn closed_milestones_take_no_more_check_changes() {
     let f = fixture();

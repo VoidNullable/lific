@@ -23,6 +23,8 @@
  *   - passing every required check completes nothing: the Milestone stays
  *     active until someone completes it, and then the results are final;
  *   - checks are added, reworded (Escape discards) and deleted in place;
+ *   - a check with results keeps its recorded wording: the form shows it
+ *     read-only and offers a new check, and the server refuses a reword;
  *   - the section fits a 390px phone.
  *
  * Run:  cd e2e && bun planning-checks.ts
@@ -392,6 +394,43 @@ async function main(): Promise<number> {
     const afterDelete = await ok(blake, "GET", `/milestones/${pilot.id}`);
     assert.deepEqual(afterDelete.checks.map((c: any) => c.number), [1, 2, 3]);
     console.log("ok   Escape discards a reworded check; a new check is added, focused and deleted in place");
+
+    // ── A check with results keeps its wording ─────────────────────
+    // C2 passed. Rewording it would carry that pass to a different
+    // criterion, so the form shows the recorded wording read-only and
+    // offers a new check instead.
+    await head(page, 2).click();
+    await row(page, 2).locator('[data-action="edit"]').click();
+    const fixedForm = row(page, 2).locator('[data-check-form="2"]');
+    await fixedForm.waitFor();
+    await shot(page, "wording-fixed");
+    const fixedTitle = fixedForm.locator("input:not([type=checkbox])");
+    assert.equal(await fixedTitle.getAttribute("readonly"), "", "the recorded title is read-only");
+    assert.equal(await fixedForm.locator("textarea").getAttribute("readonly"), "", "and so is the description");
+    assert.equal(await fixedTitle.inputValue(), "Retain the replay test report");
+    const fixedText = (await fixedForm.innerText()).replace(/\s+/g, " ");
+    assert.ok(fixedText.includes("C2 already has results, so its wording stays as recorded."), fixedText);
+    assert.ok(fixedText.includes("It already has results, so it stays required."), fixedText);
+    assert.equal(await fixedForm.locator("button[type=submit]").count(), 0, "nothing to save");
+    await fixedForm.getByRole("button", { name: "Add a new check" }).click();
+    const replacement = page.locator('[data-check-form="new"]');
+    await replacement.waitFor();
+    assert.equal(await replacement.locator("input:not([type=checkbox])").inputValue(), "Retain the replay test report", "the new check starts from C2's wording");
+    assert.equal(await replacement.locator("textarea").inputValue(), "Keep the replay report with the Milestone.");
+    await shot(page, "wording-fixed-new-check");
+    await page.keyboard.press("Escape");
+    await replacement.waitFor({ state: "detached" });
+    const rewordC2 = await call(blake, "PUT", `/milestones/${pilot.id}/checks/${c2.id}`, { title: "Retain any report" });
+    assert.equal(rewordC2.status, 409, "the server refuses to reword a check with results");
+    assert.match(JSON.stringify(rewordC2.body), /add a new check/i);
+    await ok(blake, "PUT", `/milestones/${pilot.id}/checks/${c2.id}`, {
+      title: "Retain the replay test report",
+      description: "Keep the replay report with the Milestone.",
+    });
+    const keptC2 = (await ok(blake, "GET", `/milestones/${pilot.id}`)).checks.find((c: any) => c.number === 2);
+    assert.equal(keptC2.title, "Retain the replay test report");
+    assert.equal(keptC2.history.length, 1, "the pass is kept");
+    console.log("ok   a check with results keeps its wording; the form offers a new check and the server refuses a reword");
 
     // ── Recording the pass, through a lost reply ───────────────────
     await head(page, 1).scrollIntoViewIfNeeded();

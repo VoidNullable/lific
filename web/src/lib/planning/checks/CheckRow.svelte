@@ -20,6 +20,7 @@
     currentRecord,
     earlierRecords,
     rowMeta,
+    type CheckSeed,
     type ResultDraft,
     type RowMode,
   } from "./checksModel";
@@ -38,6 +39,7 @@
     onRecorded,
     onSaved,
     onDeleted,
+    onReplace,
   }: {
     milestone: Milestone;
     project: string;
@@ -54,6 +56,8 @@
     onRecorded: (m: Milestone) => void;
     onSaved: (m: Milestone) => void;
     onDeleted: (m: Milestone) => void;
+    /** Start a new check from this one's recorded wording. */
+    onReplace: (seed: CheckSeed) => void;
   } = $props();
 
   let rowEl = $state<HTMLLIElement | null>(null);
@@ -149,7 +153,7 @@
       <div class="body-clip">
         <div class="body">
           {#if mode === "edit"}
-            <CheckForm {milestone} {check} onSaved={saved} onDeleted={onDeleted} onCancel={cancelEdit} />
+            <CheckForm {milestone} {check} onSaved={saved} onDeleted={onDeleted} {onReplace} onCancel={cancelEdit} />
           {:else}
             {#if check.description.trim()}
               <div class="definition">

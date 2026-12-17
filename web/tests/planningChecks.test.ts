@@ -20,6 +20,7 @@ import {
   sectionNote,
   submitLabel,
   urlProblem,
+  wordingIsFixed,
 } from "../src/lib/planning/checks/checksModel";
 
 const NOW = new Date(2026, 11, 17, 12, 0);
@@ -172,6 +173,13 @@ describe("editing a check", () => {
     expect(requiredIsLocked(failed)).toBe(true);
     expect(requiredIsLocked(check(4))).toBe(false);
     expect(requiredIsLocked(check(4, { required: false, history: [result()] }))).toBe(false);
+  });
+
+  test("any result fixes the wording, so a pass cannot move to a different criterion", () => {
+    expect(wordingIsFixed(passed)).toBe(true);
+    expect(wordingIsFixed(failed)).toBe(true);
+    expect(wordingIsFixed(check(4, { required: false, history: [result({ result: "pending" })] }))).toBe(true);
+    expect(wordingIsFixed(check(4))).toBe(false);
   });
 
   test("the created check is the new one", () => {

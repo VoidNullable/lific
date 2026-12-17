@@ -479,7 +479,7 @@ One check with its history. **Viewer.**
 
 ### PUT `/api/milestones/{id}/checks/{check_id}`
 
-Changes `title`, `description` or `required`. **Maintainer.** A check with results cannot be made optional.
+Changes `title`, `description` or `required`. **Maintainer.** Once a check has results, changing its wording or making a required check optional returns `409`. Add a new check to verify a different criterion.
 
 ### DELETE `/api/milestones/{id}/checks/{check_id}`
 

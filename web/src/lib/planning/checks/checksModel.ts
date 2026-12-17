@@ -156,6 +156,20 @@ export function requiredIsLocked(check: MilestoneCheck): boolean {
   return check.required && check.history.length > 0;
 }
 
+/** Once a check has results, its title and description are what those
+ *  results verified: rewording would carry a pass to a different
+ *  criterion. A different criterion is a new check. */
+export function wordingIsFixed(check: MilestoneCheck): boolean {
+  return check.history.length > 0;
+}
+
+/** What a new check starts from when it replaces one whose wording is
+ *  fixed: the recorded wording, to adjust. */
+export interface CheckSeed {
+  title: string;
+  description: string;
+}
+
 /** The absolute link to a check, as Copy link puts it on the clipboard. */
 export function checkUrl(
   location: { origin: string; pathname: string },
