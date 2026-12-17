@@ -41,6 +41,7 @@ pub(super) fn row_order(table: &str) -> &'static str {
     match table {
         "feature_issues" => "feature_id, issue_id",
         "feature_plans" => "feature_id, plan_id",
+        "feature_attachments" => "feature_id, attachment_id",
         "milestone_issues" => "milestone_id, issue_id, source, source_id",
         "milestone_plans" => "milestone_id, plan_id",
         "milestone_features" => "milestone_id, feature_id",
@@ -101,6 +102,16 @@ pub(super) fn evidence_attachments(m: &Manifest) -> Result<BTreeSet<i64>> {
     Ok(ids)
 }
 
+/// Attachments a Feature keeps. Like evidence, they belong to the archive
+/// even when no issue, page or comment links them.
+pub(super) fn feature_attachments(m: &Manifest) -> Result<BTreeSet<i64>> {
+    let s = spec("feature_attachments")?;
+    m.rows("feature_attachments")
+        .iter()
+        .map(|row| number(s.get(row, "attachment_id")))
+        .collect()
+}
+
 fn one_of(value: &Value, allowed: &[&str], what: &str) -> Result<()> {
     if allowed.contains(&text(value)?) {
         Ok(())
@@ -135,6 +146,7 @@ fn validate_pairs(m: &Manifest) -> Result<()> {
     for (table, left, right) in [
         ("feature_issues", "feature_id", "issue_id"),
         ("feature_plans", "feature_id", "plan_id"),
+        ("feature_attachments", "feature_id", "attachment_id"),
         ("milestone_plans", "milestone_id", "plan_id"),
         ("milestone_features", "milestone_id", "feature_id"),
     ] {

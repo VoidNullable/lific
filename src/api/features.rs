@@ -20,6 +20,12 @@ use crate::db::queries::op_keys::Written;
 
 type Identity = Option<crate::resolve_caller::ResolvedIdentity>;
 
+/// The caller a description's attachments are kept for.
+fn attachment_actor(identity: &Identity) -> Result<AttachmentActor, LificError> {
+    let user = super::require_user(identity)?;
+    Ok(AttachmentActor::Authenticated(CommentActor::from(&user)))
+}
+
 fn require_feature_role(db: &DbPool, identity: &Identity, id: i64) -> Result<i64, LificError> {
     let project_id = with_read(db, |conn| features::feature_project_id(conn, id))?;
     authz::require_role(db, identity, project_id, Role::Maintainer)?;
@@ -73,12 +79,18 @@ pub(super) async fn create_feature(
     Json(input): Json<CreateFeature>,
 ) -> Result<Written<Feature>, LificError> {
     authz::require_role(&db, &identity, input.project_id, Role::Maintainer)?;
+    let actor = attachment_actor(&identity)?;
     let op_key = idempotency::key(&identity, &headers, "rest.create_feature", &input)?;
     let written = db.transaction(|conn| {
+        // Re-check on the connection that keeps the description's
+        // attachments, so the role deciding what may be kept cannot go stale
+        // between the check and the write (the issue and page routes do the
+        // same).
+        authz::require_role_conn(conn, &identity, input.project_id, Role::Maintainer)?;
         if let Some(stored) = idempotency::replay(conn, op_key.as_ref())? {
             return Ok(Written::Replayed(stored));
         }
-        let feature = features::create_feature(conn, &input)?;
+        let feature = features::create_feature_as(conn, &input, actor)?;
         idempotency::record(conn, op_key.as_ref(), &feature)?;
         Ok(Written::Fresh(feature))
     })?;
@@ -105,7 +117,16 @@ pub(super) async fn update_feature(
     Json(input): Json<UpdateFeature>,
 ) -> Result<Json<Feature>, LificError> {
     let project_id = require_feature_role(&db, &identity, id)?;
-    let feature = with_write(&db, |conn| features::update_feature(conn, id, &input))?;
+    let actor = attachment_actor(&identity)?;
+    let feature = db.transaction(|conn| {
+        authz::require_role_conn(
+            conn,
+            &identity,
+            features::feature_project_id(conn, id)?,
+            Role::Maintainer,
+        )?;
+        features::update_feature_as(conn, id, &input, actor)
+    })?;
     realtime.send(RealtimeEvent::ProjectUpdated { project_id });
     Ok(Json(feature))
 }

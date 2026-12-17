@@ -303,8 +303,8 @@ fn validate_url(url: &str) -> Result<(), LificError> {
 
 /// Evidence must stay readable to exactly the Milestone's readers. A file
 /// qualifies when it is already part of the project (linked from a live
-/// issue, page or comment there, or evidence there already), or when it is
-/// the verifier's own upload that is not part of anything yet.
+/// issue, page, comment or Feature there, or evidence there already), or
+/// when it is the verifier's own upload that is not part of anything yet.
 fn require_evidence_attachment(
     conn: &Connection,
     project_id: i64,
@@ -335,8 +335,12 @@ fn require_evidence_attachment(
             OR EXISTS (SELECT 1 FROM milestone_check_results r
                        JOIN milestone_checks mc ON mc.id = r.check_id
                        JOIN milestones m ON m.id = mc.milestone_id
-                       WHERE r.attachment_id = ?1 AND m.project_id = ?2),
+                       WHERE r.attachment_id = ?1 AND m.project_id = ?2)
+            OR EXISTS (SELECT 1 FROM feature_attachments fa
+                       JOIN features f ON f.id = fa.feature_id
+                       WHERE fa.attachment_id = ?1 AND f.project_id = ?2),
             EXISTS (SELECT 1 FROM attachment_links WHERE attachment_id = ?1)
+            OR EXISTS (SELECT 1 FROM feature_attachments WHERE attachment_id = ?1)
             OR EXISTS (SELECT 1 FROM milestone_check_results WHERE attachment_id = ?1)",
         params![attachment_id, project_id],
         |row| Ok((row.get(0)?, row.get(1)?)),

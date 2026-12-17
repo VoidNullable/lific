@@ -315,8 +315,23 @@ fn require_plan_in_project(
     }
 }
 
-/// Create a feature and its initial links atomically.
+/// Create a feature and its initial links atomically, with no caller to keep
+/// attachments for. A description that uses an existing attachment is
+/// refused; see [`create_feature_as`]. Test fixtures only: every transport
+/// names its caller.
+#[cfg(test)]
 pub fn create_feature(conn: &Connection, input: &CreateFeature) -> Result<Feature, LificError> {
+    create_feature_as(conn, input, AttachmentActor::Unattributed)
+}
+
+/// Create a feature and its initial links atomically. The attachments its
+/// description uses are kept on behalf of `actor`, in the same savepoint
+/// (`attachments::sync_feature_links`), so the orphan sweep never takes them.
+pub fn create_feature_as(
+    conn: &Connection,
+    input: &CreateFeature,
+    actor: AttachmentActor,
+) -> Result<Feature, LificError> {
     let title = validate_title(&input.title)?;
     let id = savepoint(conn, "create_feature", || {
         super::get_project(conn, input.project_id)?;
@@ -340,6 +355,12 @@ pub fn create_feature(conn: &Connection, input: &CreateFeature) -> Result<Featur
             ],
         )?;
         let id = conn.last_insert_rowid();
+        let description: String = conn.query_row(
+            "SELECT description FROM features WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        super::attachments::sync_feature_links(conn, id, input.project_id, &description, actor)?;
         for &issue_id in &input.issue_ids {
             link_issue(conn, id, issue_id)?;
         }
@@ -351,10 +372,26 @@ pub fn create_feature(conn: &Connection, input: &CreateFeature) -> Result<Featur
     get_feature(conn, id)
 }
 
+/// Update a feature with no caller to keep attachments for. A new description
+/// that adds an existing attachment is refused; see [`update_feature_as`].
+/// Test fixtures only: every transport names its caller.
+#[cfg(test)]
 pub fn update_feature(
     conn: &Connection,
     id: i64,
     input: &UpdateFeature,
+) -> Result<Feature, LificError> {
+    update_feature_as(conn, id, input, AttachmentActor::Unattributed)
+}
+
+/// Update a feature. With an attributed `actor`, the stored description is
+/// re-scanned and the attachments it uses are kept, in the same savepoint as
+/// the edit, exactly as an issue or page save reconciles its links.
+pub fn update_feature_as(
+    conn: &Connection,
+    id: i64,
+    input: &UpdateFeature,
+    actor: AttachmentActor,
 ) -> Result<Feature, LificError> {
     let project_id = feature_project_id(conn, id)?;
     super::audited_edit(conn, "update_feature", || {
@@ -385,6 +422,16 @@ pub fn update_feature(
                 "UPDATE features SET module_id = ?1 WHERE id = ?2",
                 params![module_id, id],
             )?;
+        }
+        // An unattributed write reconciles only a description it sets, so a
+        // title or status change never trips over an older reference.
+        if input.description.is_some() || !matches!(actor, AttachmentActor::Unattributed) {
+            let description: String = conn.query_row(
+                "SELECT description FROM features WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )?;
+            super::attachments::sync_feature_links(conn, id, project_id, &description, actor)?;
         }
         Ok(())
     })?;
@@ -482,3 +529,6 @@ pub(crate) fn drop_issue_links(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod attachment_tests;

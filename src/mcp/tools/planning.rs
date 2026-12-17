@@ -966,6 +966,7 @@ impl LificMcp {
                 return Ok(replayed);
             }
             let written = self.transaction(|conn| {
+                let actor = sync_link_actor_conn(conn, Some(pid), models::Role::Maintainer)?;
                 if let Some(stored) = queries::op_keys::replay_opt(conn, op_key.as_ref())? {
                     return Ok(Written::Replayed(stored));
                 }
@@ -973,7 +974,7 @@ impl LificMcp {
                     Some(name) if !name.is_empty() => Some(names::module_id(conn, pid, name)?),
                     _ => None,
                 };
-                let feature = features::create_feature(
+                let feature = features::create_feature_as(
                     conn,
                     &models::CreateFeature {
                         project_id: pid,
@@ -989,6 +990,7 @@ impl LificMcp {
                             .map(|(id, _)| id)
                             .collect(),
                     },
+                    actor,
                 )?;
                 let rendered = render(&format!("Created {}", feature.identifier), &feature);
                 queries::op_keys::record_opt(conn, op_key.as_ref(), || Ok(rendered.clone()))?;
@@ -1044,7 +1046,11 @@ impl LificMcp {
                         "Nothing to update: pass title, description, status or module.".into(),
                     );
                 }
-                let feature = self.write(|conn| features::update_feature(conn, id, &update))?;
+                let feature = self.transaction(|conn| {
+                    let actor =
+                        sync_link_actor_conn(conn, Some(project_id), models::Role::Maintainer)?;
+                    features::update_feature_as(conn, id, &update, actor)
+                })?;
                 (format!("Updated {identifier}"), feature, Vec::new())
             }
             "link" | "unlink" => {

@@ -337,12 +337,20 @@ const SPECS: &[Spec] = &[
         columns: "attachment_id,entity_type,entity_id,created_at",
         scope: "(entity_type = 'issue' AND entity_id IN (SELECT id FROM issues WHERE project_id = ?1)) OR (entity_type = 'page' AND entity_id IN (SELECT id FROM pages WHERE project_id = ?1)) OR (entity_type = 'comment' AND entity_id IN (SELECT c.id FROM comments c LEFT JOIN issues i ON i.id = c.issue_id LEFT JOIN pages p ON p.id = c.page_id WHERE i.project_id = ?1 OR p.project_id = ?1))",
     },
+    // The files a Feature's description uses (migration 083). Archives
+    // written before it lack the table; see `OPTIONAL_TABLES`.
+    Spec {
+        name: "feature_attachments",
+        columns: "feature_id,attachment_id,created_at",
+        scope: "feature_id IN (SELECT id FROM features WHERE project_id = ?1)",
+    },
     Spec {
         name: "attachments",
         columns: "id,sha256,filename,mime,size_bytes,created_at,width,height,alt_text,imported_author",
         // Check evidence can be an upload nothing links to, so it is in
-        // scope through the check result that names it.
-        scope: "id IN (SELECT attachment_id FROM attachment_links WHERE (entity_type = 'issue' AND entity_id IN (SELECT id FROM issues WHERE project_id = ?1)) OR (entity_type = 'page' AND entity_id IN (SELECT id FROM pages WHERE project_id = ?1)) OR (entity_type = 'comment' AND entity_id IN (SELECT c.id FROM comments c LEFT JOIN issues i ON i.id = c.issue_id LEFT JOIN pages p ON p.id = c.page_id WHERE i.project_id = ?1 OR p.project_id = ?1))) OR id IN (SELECT r.attachment_id FROM milestone_check_results r JOIN milestone_checks c ON c.id = r.check_id JOIN milestones m ON m.id = c.milestone_id WHERE m.project_id = ?1)",
+        // scope through the check result that names it. A file a Feature
+        // keeps is in scope through that Feature.
+        scope: "id IN (SELECT attachment_id FROM attachment_links WHERE (entity_type = 'issue' AND entity_id IN (SELECT id FROM issues WHERE project_id = ?1)) OR (entity_type = 'page' AND entity_id IN (SELECT id FROM pages WHERE project_id = ?1)) OR (entity_type = 'comment' AND entity_id IN (SELECT c.id FROM comments c LEFT JOIN issues i ON i.id = c.issue_id LEFT JOIN pages p ON p.id = c.page_id WHERE i.project_id = ?1 OR p.project_id = ?1))) OR id IN (SELECT r.attachment_id FROM milestone_check_results r JOIN milestone_checks c ON c.id = r.check_id JOIN milestones m ON m.id = c.milestone_id WHERE m.project_id = ?1) OR id IN (SELECT fa.attachment_id FROM feature_attachments fa JOIN features f ON f.id = fa.feature_id WHERE f.project_id = ?1)",
     },
     Spec {
         name: "audit_log",
@@ -1282,6 +1290,7 @@ const OPTIONAL_TABLES: &[&str] = &[
     "milestone_baseline",
     "milestone_checks",
     "milestone_check_results",
+    "feature_attachments",
 ];
 
 fn backfill_optional_tables(m: &mut Manifest) {
@@ -1702,6 +1711,7 @@ fn validate_manifest(m: &Manifest) -> Result<()> {
         .map(|r| number(&r[0]))
         .collect::<Result<_>>()?;
     linked.extend(delivery::evidence_attachments(m)?);
+    linked.extend(delivery::feature_attachments(m)?);
     if linked.len() != maps["attachments"].len() {
         return Err(invalid("unlinked attachment metadata"));
     }
@@ -2328,6 +2338,9 @@ mod tests;
 
 #[cfg(test)]
 mod delivery_tests;
+
+#[cfg(test)]
+mod feature_attachment_tests;
 
 #[cfg(test)]
 mod comment_kind_tests;

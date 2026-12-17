@@ -401,6 +401,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "milestone checks",
         include_str!("../../migrations/082_milestone_checks.sql"),
     ),
+    (
+        83,
+        "feature attachments",
+        include_str!("../../migrations/083_feature_attachments.sql"),
+    ),
 ];
 
 /// The migration whose data step runs in Rust: it rewrites stored page

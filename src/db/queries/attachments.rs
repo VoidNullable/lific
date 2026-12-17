@@ -165,6 +165,9 @@ pub fn delete_orphan_attachment(conn: &Connection, id: i64) -> Result<Option<Str
            AND NOT EXISTS (
                SELECT 1 FROM milestone_check_results WHERE attachment_id = ?1
            )
+           AND NOT EXISTS (
+               SELECT 1 FROM feature_attachments WHERE attachment_id = ?1
+           )
          RETURNING sha256",
         params![id],
         |row| row.get::<_, String>(0),
@@ -252,18 +255,28 @@ pub fn links_for(
 /// (one attachment can be linked into several entities in the same project).
 /// Comment links resolve through the comment's parent issue or page, matching
 /// how `attachment_allowed_for_project` scopes an attachment to a project.
+/// Files kept by one of the project's Features count too.
 pub fn list_for_project(conn: &Connection, project_id: i64) -> Result<Vec<Attachment>, LificError> {
     let columns = prefixed_attachment_columns("a");
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT DISTINCT {columns}
+        "SELECT {columns}
          FROM attachments a
-         JOIN attachment_links l ON l.attachment_id = a.id
-         LEFT JOIN issues i ON l.entity_type = 'issue' AND i.id = l.entity_id AND i.deleted_at IS NULL
-         LEFT JOIN pages p ON l.entity_type = 'page' AND p.id = l.entity_id AND p.deleted_at IS NULL
-         LEFT JOIN comments c ON l.entity_type = 'comment' AND c.id = l.entity_id AND c.deleted_at IS NULL
-         LEFT JOIN issues ci ON ci.id = c.issue_id AND ci.deleted_at IS NULL
-         LEFT JOIN pages cp ON cp.id = c.page_id AND cp.deleted_at IS NULL
-         WHERE ?1 IN (i.project_id, p.project_id, ci.project_id, cp.project_id)
+         WHERE EXISTS (
+             SELECT 1
+             FROM attachment_links l
+             LEFT JOIN issues i ON l.entity_type = 'issue' AND i.id = l.entity_id AND i.deleted_at IS NULL
+             LEFT JOIN pages p ON l.entity_type = 'page' AND p.id = l.entity_id AND p.deleted_at IS NULL
+             LEFT JOIN comments c ON l.entity_type = 'comment' AND c.id = l.entity_id AND c.deleted_at IS NULL
+             LEFT JOIN issues ci ON ci.id = c.issue_id AND ci.deleted_at IS NULL
+             LEFT JOIN pages cp ON cp.id = c.page_id AND cp.deleted_at IS NULL
+             WHERE l.attachment_id = a.id
+               AND ?1 IN (i.project_id, p.project_id, ci.project_id, cp.project_id)
+         )
+         OR EXISTS (
+             SELECT 1 FROM feature_attachments fa
+             JOIN features f ON f.id = fa.feature_id
+             WHERE fa.attachment_id = a.id AND f.project_id = ?1
+         )
          ORDER BY a.id"
     ))?;
     let rows = stmt.query_map(params![project_id], row_to_attachment)?;
@@ -389,7 +402,8 @@ fn unlink_all(
 /// An authenticated caller may introduce an attachment only when they uploaded
 /// it, they are an administrator, or it is already linked to another entity in
 /// the same project. That is what stops a user who can edit one document from
-/// guessing another user's unlinked attachment id and importing it.
+/// guessing another user's unlinked attachment id and importing it. A file one
+/// of the project's Features keeps counts as linked in that project.
 ///
 /// A trusted local operator (the direct-SQL CLI) is past every gate the moment
 /// they can open the database file, so the check collapses to "does the row
@@ -455,6 +469,11 @@ fn admissible_ids(
                           cp.project_id
                       )
                 )
+                OR EXISTS (
+                    SELECT 1 FROM feature_attachments fa
+                    JOIN features f ON f.id = fa.feature_id
+                    WHERE fa.attachment_id = a.id AND f.project_id = ?{project}
+                )
             )",
         ids = super::placeholders(n),
         is_admin = n + 1,
@@ -500,8 +519,8 @@ pub struct OrphanAttachment {
 }
 
 /// Find attachments with no links whose `created_at` is older than
-/// `grace_seconds` ago. Evidence on a milestone check counts as a use and is
-/// never swept. The grace window keeps a just-uploaded attachment
+/// `grace_seconds` ago. Evidence on a milestone check and a file a Feature
+/// keeps both count as a use and are never swept. The grace window keeps a just-uploaded attachment
 /// (linked a moment later, once its markdown is saved) from being swept out
 /// from under an in-progress compose.
 pub fn find_orphans(
@@ -514,6 +533,7 @@ pub fn find_orphans(
          LEFT JOIN attachment_links l ON l.attachment_id = a.id
          WHERE l.attachment_id IS NULL
            AND NOT EXISTS (SELECT 1 FROM milestone_check_results r WHERE r.attachment_id = a.id)
+           AND NOT EXISTS (SELECT 1 FROM feature_attachments fa WHERE fa.attachment_id = a.id)
            AND a.created_at < datetime('now', ?1)",
     )?;
     // A negative grace means "collect everything, even brand-new" (used by
@@ -892,6 +912,7 @@ pub fn list_project_orphans(
          LEFT JOIN attachment_links l ON l.attachment_id = a.id
          WHERE l.attachment_id IS NULL
            AND NOT EXISTS (SELECT 1 FROM milestone_check_results r WHERE r.attachment_id = a.id)
+           AND NOT EXISTS (SELECT 1 FROM feature_attachments fa WHERE fa.attachment_id = a.id)
          ORDER BY a.created_at ASC, a.id ASC",
     )?;
     let rows = stmt.query_map(params![project_id], |row| {
@@ -1214,6 +1235,113 @@ pub fn sync_links(
     }
     let ids = parse_referenced_ids(markdown);
     sync_entity_links(conn, entity, entity_id, &ids, actor, project_id)
+}
+
+// ── Feature attachments (migration 083) ──────────────────────
+
+/// Reconcile the files a Feature keeps with the `/api/attachments/{id}`
+/// references in its description.
+///
+/// A Feature keeps its files in `feature_attachments` rather than
+/// `attachment_links`, but the rules are the ones [`sync_links`] applies to an
+/// issue or page: a reference the text no longer makes is dropped, and a new
+/// reference is kept only when [`admissible_ids`] lets this actor introduce
+/// it. A reference to a file the actor may not introduce, or to no file at
+/// all, is left in the text and kept by nothing.
+///
+/// An unattributed write has no actor to check, so it cannot keep anything.
+/// Unlike an issue or page, which leave their links alone then, a Feature
+/// refuses an unattributed write that adds a reference to an existing file it
+/// does not keep yet: saving it would report success while the orphan sweep
+/// deleted the file a day later.
+pub fn sync_feature_links(
+    conn: &Connection,
+    feature_id: i64,
+    project_id: i64,
+    markdown: &str,
+    actor: AttachmentActor,
+) -> Result<(), LificError> {
+    let referenced_ids = parse_referenced_ids(markdown);
+    if referenced_ids.len() > MAX_BODY_REFERENCES {
+        return Err(LificError::BadRequest(format!(
+            "this feature references more than {MAX_BODY_REFERENCES} distinct attachments; \
+             reduce them before saving"
+        )));
+    }
+    let referenced: HashSet<i64> = referenced_ids.iter().copied().collect();
+
+    let mut stmt =
+        conn.prepare_cached("SELECT attachment_id FROM feature_attachments WHERE feature_id = ?1")?;
+    let current: HashSet<i64> = stmt
+        .query_map(params![feature_id], |row| row.get(0))?
+        .collect::<Result<HashSet<_>, _>>()?;
+    drop(stmt);
+
+    let missing: Vec<i64> = referenced_ids
+        .iter()
+        .copied()
+        .filter(|id| !current.contains(id))
+        .collect();
+
+    if matches!(actor, AttachmentActor::Unattributed) {
+        // "Does the row exist" is exactly what the trusted-local policy asks.
+        let existing = admissible_ids(conn, &missing, AttachmentActor::TrustedLocal, None)?;
+        let mut unkept: Vec<i64> = missing
+            .iter()
+            .copied()
+            .filter(|id| existing.contains(id))
+            .collect();
+        if unkept.is_empty() {
+            return Ok(());
+        }
+        unkept.sort_unstable();
+        let ids = unkept
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(LificError::BadRequest(format!(
+            "this write cannot keep attachments for a feature, so it would lose attachment {ids}; \
+             save the description as a signed-in user"
+        )));
+    }
+
+    let stale: Vec<i64> = current.difference(&referenced).copied().collect();
+    if !stale.is_empty() {
+        let sql = format!(
+            "DELETE FROM feature_attachments WHERE feature_id = ? AND attachment_id IN ({})",
+            super::placeholders(stale.len())
+        );
+        let mut values = vec![Value::Integer(feature_id)];
+        values.extend(stale.iter().map(|id| Value::Integer(*id)));
+        conn.execute(&sql, rusqlite::params_from_iter(values))?;
+    }
+
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let admissible = admissible_ids(conn, &missing, actor, Some(project_id))?;
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO feature_attachments (feature_id, attachment_id) VALUES (?1, ?2)
+         ON CONFLICT(feature_id, attachment_id) DO NOTHING",
+    )?;
+    for id in missing.iter().filter(|id| admissible.contains(id)) {
+        insert.execute(params![feature_id, id])?;
+    }
+    Ok(())
+}
+
+/// Every project whose Features keep this attachment.
+pub fn feature_project_ids(conn: &Connection, attachment_id: i64) -> Result<Vec<i64>, LificError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT f.project_id
+         FROM feature_attachments fa
+         JOIN features f ON f.id = fa.feature_id
+         WHERE fa.attachment_id = ?1
+         ORDER BY f.project_id",
+    )?;
+    let rows = stmt.query_map(params![attachment_id], |row| row.get(0))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
 }
 
 #[cfg(test)]

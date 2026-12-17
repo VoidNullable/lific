@@ -1253,13 +1253,21 @@ fn linked_attachment_events(
             events.push(event);
         }
     }
+    // A Feature's page refreshes with its project.
+    for project_id in q::feature_project_ids(conn, attachment_id)? {
+        let event = RealtimeEvent::ProjectUpdated { project_id };
+        if !events.contains(&event) {
+            events.push(event);
+        }
+    }
     Ok(events)
 }
 
 // ── Authorization helpers ────────────────────────────────────
 
 /// Resolve every distinct project id an attachment is linked into (via its
-/// issue/page/comment links). Empty when the attachment is unlinked.
+/// issue/page/comment links, check evidence, or a Feature that keeps it).
+/// Empty when the attachment is unlinked.
 fn owning_project_ids(
     conn: &rusqlite::Connection,
     attachment_id: i64,
@@ -1314,7 +1322,9 @@ fn owning_project_ids(
     let evidence = stmt
         .query_map([attachment_id], |row| row.get::<_, i64>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    for pid in evidence {
+    // A file a Feature's description uses belongs to the Feature's project.
+    let kept = q::feature_project_ids(conn, attachment_id)?;
+    for pid in evidence.into_iter().chain(kept) {
         if !project_ids.contains(&pid) {
             project_ids.push(pid);
         }
@@ -2799,6 +2809,9 @@ mod api_tests {
 }
 
 // ── LIF-418: media, thumbnails, alt text, links, previews ────
+#[cfg(test)]
+mod feature_tests;
+
 #[cfg(test)]
 mod media_tests {
     use super::api_tests::upload;

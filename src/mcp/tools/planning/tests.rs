@@ -143,6 +143,56 @@ fn line<'a>(text: &'a str, prefix: &str) -> &'a str {
 // ── LIF-506 ──────────────────────────────────────────────────
 
 #[test]
+fn feature_edits_keep_only_the_callers_current_attachments() {
+    let (m, _admin, _lead, maintainer, viewer, _outsider, project, _guard) = setup_membership_mcp();
+    let upload = |user| {
+        queries::attachments::create_attachment(
+            &m.db.write().unwrap(),
+            &"ef".repeat(32),
+            "notes.txt",
+            "text/plain",
+            17,
+            Some(user),
+        )
+        .unwrap()
+        .id
+    };
+    let first = upload(maintainer.id);
+    let second = upload(maintainer.id);
+    let other = upload(viewer.id);
+    let linked = |id| queries::attachments::feature_project_ids(&m.db.read().unwrap(), id).unwrap();
+    as_user(&maintainer, || {
+        ok(feature(
+            &m,
+            ManageFeatureInput {
+                action: "create".into(),
+                project: Some("MEM".into()),
+                title: Some("Refunds".into()),
+                description: Some(format!("[notes](/api/attachments/{first})")),
+                ..Default::default()
+            },
+        ))
+    });
+    assert_eq!(linked(first), [project]);
+    as_user(&maintainer, || {
+        ok(feature(
+            &m,
+            ManageFeatureInput {
+                action: "update".into(),
+                identifier: Some("MEM-FEAT-1".into()),
+                description: Some(format!(
+                    "[new](/api/attachments/{second}) [unowned](/api/attachments/{other})"
+                )),
+                ..Default::default()
+            },
+        ))
+    });
+    assert!(linked(first).is_empty());
+    assert_eq!(linked(second), [project]);
+    assert!(linked(other).is_empty());
+}
+
+#[test]
 fn a_feature_keeps_its_plans_and_linked_work_across_plans_without_moving_issues() {
     let (m, _guard) = mcp();
     seed_project(&m, "Shop", "SHOP");
