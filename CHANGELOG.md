@@ -1,5 +1,25 @@
 # Changelog
 
+## v3.1.0 (2026-12-17)
+
+**If you use login-free mode (`[auth] required = false`), upgrade and restart Lific now.** A website you visited could read private data or permanently delete projects through your browser, even when Lific listened only on `127.0.0.1`. Password mode was not affected by this flaw.
+
+### Security
+
+Login-free instances now refuse requests from untrusted browser origins before granting administrator access or issuing an automatic session. An empty `cors_origins` list grants no cross-origin access in this mode. Thanks to the person who reported this privately.
+
+### Upgrading
+
+- If you can't upgrade right away, stop the login-free server until you can. There is no database migration from 3.0.5.
+- Leave `[server] cors_origins` empty unless you trust another site to administer the instance. Review existing entries: each listed site can read and change your data. The built-in web UI, CLI and native MCP clients need no entry.
+- If you use a private reverse proxy for a login-free instance, set `public_url` to the address you open in your browser. Lific accepts login-free requests addressed to loopback or the host named in `public_url`.
+
+### Web UI
+
+- Long issue identifiers now appear in full, and the label and module columns line up across rows. (#129, PR #130 by [@solar0x](https://github.com/solar0x))
+- Pressing `M` on a narrow issue list opens the module picker beside the focused row, even when the module column is hidden.
+- The Agent activity chart leaves enough room for its widest count.
+
 ## v3.0.5 (2026-12-15)
 
 Leaving the Inbox open could keep the server busy even when nobody was using it. After upgrading, reload any open Lific tabs to pick up the fix.
