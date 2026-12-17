@@ -16,6 +16,7 @@
     listProjectActivity,
     listProjectMembers,
     listProjectRelations,
+    listMilestones,
     getIssueCounts,
     getHomeOverview,
     getInsights,
@@ -42,6 +43,8 @@
   import ProjectTopbar from "../lib/overview/ProjectTopbar.svelte";
   import StatusStrip from "../lib/overview/StatusStrip.svelte";
   import WeekBars from "../lib/overview/WeekBars.svelte";
+  import DeliveryBand from "../lib/overview/DeliveryBand.svelte";
+  import { DeliveryState } from "../lib/overview/deliveryState.svelte";
   import { byDay, digest, type ActivityLine } from "../lib/overview/activity";
   import { ownedName } from "../lib/agentName";
   import OpenTrend from "../lib/home/OpenTrend.svelte";
@@ -139,7 +142,7 @@
     }
     const since = visitSince === null ? null : new Date(visitSince).toISOString();
 
-    const [countsRes, issuesRes, labelsRes, modulesRes, plansRes, pagesRes, actRes, membersRes, overviewRes, insightsRes, relationsRes] =
+    const [countsRes, issuesRes, labelsRes, modulesRes, plansRes, pagesRes, actRes, membersRes, overviewRes, insightsRes, relationsRes, milestonesRes] =
       await Promise.all([
         getIssueCounts(found.id),
         listIssues({ project_id: found.id, limit: 1000 }),
@@ -154,9 +157,15 @@
         signedOut ? Promise.resolve(NO_ACCOUNT) : getHomeOverview(since, found.id),
         getInsights(found.id, 12),
         listProjectRelations(found.id),
+        // LIF-515: only an active Milestone earns the delivery band.
+        listMilestones({ project_id: found.id, status: "active", limit: 50 }),
       ]);
     // A slow load for a project the user already left must not paint over
     // the one they are looking at now.
+    if (ident !== projectIdentifier) return;
+    // The band's Milestone is read before the first paint, so it never
+    // pushes the page down after it appears.
+    await delivery.sync(found.id, milestonesRes.ok ? milestonesRes.data : null);
     if (ident !== projectIdentifier) return;
     project = found;
     if (countsRes.ok) counts = countsRes.data;
@@ -184,6 +193,9 @@
         (typeof event.project_id === "number" && event.project_id === project?.id),
     }),
   );
+
+  /** The delivery band's Milestones (LIF-515); empty for most projects. */
+  const delivery = new DeliveryState();
 
   const canManage = $derived(projectRole.canManage);
   // LIF-583: read once; App remounts the routes when this changes.
@@ -708,6 +720,8 @@
           </div>
         {/if}
       </header>
+
+      <DeliveryBand {delivery} project={projectIdentifier} {navigate} />
 
       {#if total === 0}
         <!-- ── EMPTY PROJECT ────────────────────────────────── -->
