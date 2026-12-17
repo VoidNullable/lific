@@ -189,6 +189,8 @@ fn project_archive_bounds_each_number_mark_with_room_for_future_allocations() {
         issues: MAX_NUMBER_HIGH_WATER,
         pages: MAX_NUMBER_HIGH_WATER,
         plans: MAX_NUMBER_HIGH_WATER,
+        features: MAX_NUMBER_HIGH_WATER,
+        milestones: MAX_NUMBER_HIGH_WATER,
     });
     validate_manifest(&manifest).unwrap();
     for value in [MAX_NUMBER_HIGH_WATER + 1, i64::MAX] {

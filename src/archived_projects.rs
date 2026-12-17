@@ -64,7 +64,41 @@ struct Restore {
     is_public: bool,
     members: Vec<Member>,
     authors: Vec<Author>,
+    /// Absent from projects archived before Milestones existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    accounts: Vec<Account>,
+    /// Milestone references to records outside the project (an Issue moved
+    /// away, a deleted Plan or Feature). The portable format keeps them as
+    /// gone; on this instance their IDs were never reused, so they go back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    retained: Vec<Retained>,
 }
+
+/// One reference [`project_archive`] imports as a negated ID. `source` is
+/// `None` for a baseline Issue, otherwise the scope path's source kind.
+#[derive(Debug, Serialize, Deserialize)]
+struct Retained {
+    milestone_id: i64,
+    source: Option<String>,
+    id: i64,
+}
+
+/// One account ID a row held in a column the portable format leaves out.
+#[derive(Debug, Serialize, Deserialize)]
+struct Account {
+    table: String,
+    column: String,
+    id: i64,
+    user_id: i64,
+}
+
+/// Columns that name a local account without a foreign key, so the ID stays
+/// meaningful (as history) even after the account is gone.
+const ACCOUNTS: &[(&str, &str)] = &[
+    ("milestones", "activated_by"),
+    ("milestones", "closed_by"),
+    ("milestone_check_results", "verified_by"),
+];
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Member {
@@ -245,11 +279,56 @@ fn collect_restore(conn: &Connection, project_id: i64) -> Result<Restore> {
             authors.push(row?);
         }
     }
+    let mut accounts = Vec::new();
+    for &(table, column) in ACCOUNTS {
+        let scope = project_archive::table_scope(table)?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, {column} FROM {table} WHERE ({scope}) AND {column} IS NOT NULL"
+        ))?;
+        let rows = stmt.query_map([project_id], |r| {
+            Ok(Account {
+                table: table.to_string(),
+                column: column.to_string(),
+                id: r.get(0)?,
+                user_id: r.get(1)?,
+            })
+        })?;
+        for row in rows {
+            accounts.push(row?);
+        }
+    }
+    let mut retained = Vec::new();
+    let mut stmt = conn.prepare(
+        "SELECT b.milestone_id, NULL, b.issue_id FROM milestone_baseline b
+           JOIN milestones m ON m.id = b.milestone_id
+          WHERE m.project_id = ?1 AND b.issue_id > 0
+            AND b.issue_id NOT IN (SELECT id FROM issues WHERE project_id = ?1)
+         UNION ALL
+         SELECT DISTINCT mi.milestone_id, mi.source, mi.source_id FROM milestone_issues mi
+           JOIN milestones m ON m.id = mi.milestone_id
+          WHERE m.project_id = ?1 AND mi.source_id > 0
+            AND ((mi.source = 'plan'
+                  AND mi.source_id NOT IN (SELECT id FROM plans WHERE project_id = ?1))
+              OR (mi.source = 'feature'
+                  AND mi.source_id NOT IN (SELECT id FROM features WHERE project_id = ?1)))",
+    )?;
+    let rows = stmt.query_map([project_id], |r| {
+        Ok(Retained {
+            milestone_id: r.get(0)?,
+            source: r.get(1)?,
+            id: r.get(2)?,
+        })
+    })?;
+    for row in rows {
+        retained.push(row?);
+    }
     Ok(Restore {
         lead_user_id,
         is_public,
         members,
         authors,
+        accounts,
+        retained,
     })
 }
 
@@ -299,6 +378,39 @@ fn restore_authors(conn: &Connection, ids: &ImportedIds<'_>, restore: &Restore) 
                 params![user_id, id],
             )?;
         }
+    }
+    for account in &restore.accounts {
+        let Some(&(table, column)) = ACCOUNTS
+            .iter()
+            .find(|(t, c)| *t == account.table && *c == account.column)
+        else {
+            continue;
+        };
+        let Some(id) = ids.get(table, account.id) else {
+            continue;
+        };
+        // Like history rows, these keep the ID even if the account is gone.
+        conn.execute(
+            &format!("UPDATE {table} SET {column} = ?1 WHERE id = ?2"),
+            params![account.user_id, id],
+        )?;
+    }
+    for reference in &restore.retained {
+        let Some(milestone) = ids.get("milestones", reference.milestone_id) else {
+            continue;
+        };
+        match reference.source.as_deref() {
+            None => conn.execute(
+                "UPDATE milestone_baseline SET issue_id = ?1
+                  WHERE milestone_id = ?2 AND issue_id = -?1",
+                params![reference.id, milestone],
+            )?,
+            Some(source) => conn.execute(
+                "UPDATE milestone_issues SET source_id = ?1
+                  WHERE milestone_id = ?2 AND source = ?3 AND source_id = -?1",
+                params![reference.id, milestone, source],
+            )?,
+        };
     }
     Ok(())
 }
