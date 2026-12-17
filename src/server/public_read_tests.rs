@@ -22,6 +22,7 @@ struct Deployed {
     page: i64,
     plan: i64,
     feature: i64,
+    milestone: i64,
     attachment: i64,
     owner_session: String,
     owner_key: String,
@@ -148,6 +149,24 @@ fn deploy() -> Deployed {
             },
         )
         .unwrap();
+        let milestone = |project_id: i64, title: &str, issue_ids: Vec<i64>| {
+            db::queries::milestones::create_milestone(
+                &conn,
+                &CreateMilestone {
+                    project_id,
+                    title: title.into(),
+                    goal: String::new(),
+                    start_date: None,
+                    target_date: None,
+                    issue_ids,
+                    plan_ids: vec![],
+                    feature_ids: vec![],
+                },
+            )
+            .unwrap()
+        };
+        let milestone_id = milestone(published, "Public milestone", vec![issue.id]).id;
+        milestone(private, "classified milestone", vec![private_issue.id]);
 
         let bytes = b"public attachment bytes".to_vec();
         let sha = store.write(&bytes).unwrap();
@@ -201,6 +220,7 @@ fn deploy() -> Deployed {
             page.id,
             plan.id,
             feature.id,
+            milestone_id,
             attachment.id,
             owner_session,
             stranger_session,
@@ -230,6 +250,7 @@ fn deploy() -> Deployed {
         page,
         plan,
         feature,
+        milestone,
         attachment,
         owner_session,
         stranger_session,
@@ -245,6 +266,7 @@ fn deploy() -> Deployed {
         page,
         plan,
         feature,
+        milestone,
         attachment,
         owner_session,
         owner_key,
@@ -296,6 +318,10 @@ impl Deployed {
             format!("/api/features/{}", self.feature),
             "/api/features/resolve/PUB-FEAT-1".into(),
             format!("/api/features/{}/activity", self.feature),
+            format!("/api/milestones?project_id={p}"),
+            format!("/api/milestones/{}", self.milestone),
+            "/api/milestones/resolve/PUB-MS-1".into(),
+            format!("/api/milestones/{}/activity", self.milestone),
             format!("/api/modules?project_id={p}"),
             format!("/api/labels?project_id={p}"),
             format!("/api/folders?project_id={p}"),
@@ -380,6 +406,7 @@ async fn a_visitor_sees_only_published_projects_in_listings() {
         "/api/pages".to_string(),
         "/api/plans".to_string(),
         "/api/features".to_string(),
+        "/api/milestones".to_string(),
         "/api/search?query=classified".to_string(),
         "/api/search?query=issue".to_string(),
     ] {

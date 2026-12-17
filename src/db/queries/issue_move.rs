@@ -47,6 +47,10 @@ pub struct MovedIssue {
     /// only issues in its own project, so the move removes those links.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dropped_features: Vec<String>,
+    /// Milestones of the old project that held the issue. A Milestone holds
+    /// only issues in its own project, so the move takes it out of scope.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dropped_milestones: Vec<String>,
 }
 
 /// Reserve an issue number inside the create or move savepoint. The stored
@@ -168,6 +172,7 @@ pub fn move_issue(
         // and then nobody could release the claim; a move ends it.
         super::claims::end(conn, issue_id)?;
         let dropped_features = super::features::drop_issue_links(conn, issue_id)?;
+        let dropped_milestones = super::milestones::drop_issue_paths(conn, issue_id)?;
 
         // The alias takes its seq before the issue's update stamps a newer
         // one, so the old project's tombstone sorts before the new project's
@@ -193,6 +198,7 @@ pub fn move_issue(
             dropped_module,
             dropped_assignees,
             dropped_features,
+            dropped_milestones,
         })
     })
 }

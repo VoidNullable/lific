@@ -38,6 +38,9 @@ fn require_scope_viewer(
         ActivityScope::Feature(id) => Some(with_read(db, |conn| {
             crate::db::queries::features::feature_project_id(conn, id)
         })?),
+        ActivityScope::Milestone(id) => Some(with_read(db, |conn| {
+            crate::db::queries::milestones::milestone_project_id(conn, id)
+        })?),
         ActivityScope::Project(id) => Some(id),
     };
     authz::require_read_or_workspace(db, identity, project_id)
@@ -111,6 +114,19 @@ pub(super) async fn feature_activity(
     Query(q): Query<ActivityQuery>,
 ) -> Result<Json<ActivityFeed>, LificError> {
     let scope = ActivityScope::Feature(id);
+    require_scope_viewer(&db, &identity, &scope)?;
+    read_feed(&db, &identity, scope, &q)
+}
+
+/// GET /api/milestones/{id}/activity — the milestone's edits, the Issues,
+/// Plans and Features that entered or left it, and its status changes.
+pub(super) async fn milestone_activity(
+    State(db): State<DbPool>,
+    Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
+    Path(id): Path<i64>,
+    Query(q): Query<ActivityQuery>,
+) -> Result<Json<ActivityFeed>, LificError> {
+    let scope = ActivityScope::Milestone(id);
     require_scope_viewer(&db, &identity, &scope)?;
     read_feed(&db, &identity, scope, &q)
 }

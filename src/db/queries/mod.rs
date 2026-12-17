@@ -14,6 +14,7 @@ pub(crate) mod insights;
 pub(crate) mod issue_move;
 mod issues;
 pub(crate) mod members;
+pub(crate) mod milestones;
 pub(crate) mod number_sequences;
 pub(crate) mod op_keys;
 pub(crate) mod page_meta;

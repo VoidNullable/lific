@@ -26,6 +26,8 @@ pub enum ActivityScope {
     Plan(i64),
     /// A feature's edits and its Issue and Plan links.
     Feature(i64),
+    /// A milestone's edits, scope changes, activation and close.
+    Milestone(i64),
 }
 
 /// Activity caps lower than the shared 500: the feed is a rolling audit tail,
@@ -332,6 +334,10 @@ pub fn list_activity_for(
         ActivityScope::Feature(id) => {
             sp.push(Box::new(id));
             "a.entity_type = 'feature' AND a.entity_id = ?1".into()
+        }
+        ActivityScope::Milestone(id) => {
+            sp.push(Box::new(id));
+            "a.entity_type = 'milestone' AND a.entity_id = ?1".into()
         }
     };
 

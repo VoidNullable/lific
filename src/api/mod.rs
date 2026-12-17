@@ -24,6 +24,7 @@ pub(crate) mod idempotency;
 mod insights;
 mod issues;
 mod members;
+mod milestones;
 mod page_meta;
 mod pages;
 mod plans;
@@ -363,6 +364,50 @@ fn router_impl(
             "/api/features/{id}/plans/{plan_id}",
             delete(features::unlink_plan),
         )
+        // Milestones
+        .route(
+            "/api/milestones",
+            get(milestones::list_milestones).post(milestones::create_milestone),
+        )
+        .route(
+            "/api/milestones/{id}",
+            get(milestones::get_milestone)
+                .put(milestones::update_milestone)
+                .delete(milestones::delete_milestone),
+        )
+        .route(
+            "/api/milestones/resolve/{identifier}",
+            get(milestones::resolve_milestone),
+        )
+        .route(
+            "/api/milestones/{id}/activity",
+            get(activity::milestone_activity),
+        )
+        .route("/api/milestones/{id}/issues", post(milestones::add_issue))
+        .route(
+            "/api/milestones/{id}/issues/{issue_id}",
+            delete(milestones::remove_issue),
+        )
+        .route("/api/milestones/{id}/plans", post(milestones::add_plan))
+        .route(
+            "/api/milestones/{id}/plans/{plan_id}",
+            delete(milestones::remove_plan),
+        )
+        .route(
+            "/api/milestones/{id}/plans/{plan_id}/preview",
+            get(milestones::plan_preview),
+        )
+        .route(
+            "/api/milestones/{id}/features",
+            post(milestones::add_feature),
+        )
+        .route(
+            "/api/milestones/{id}/features/{feature_id}",
+            delete(milestones::remove_feature),
+        )
+        .route("/api/milestones/{id}/activate", post(milestones::activate))
+        .route("/api/milestones/{id}/complete", post(milestones::complete))
+        .route("/api/milestones/{id}/cancel", post(milestones::cancel))
         // Folders
         .route(
             "/api/folders",

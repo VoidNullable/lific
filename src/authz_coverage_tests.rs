@@ -546,6 +546,38 @@ fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
             ("DELETE", "/api/features/{id}/plans/{plan_id}"),
             Gated(Maintainer),
         ),
+        // ── Milestones ──
+        // A milestone holds only issues, plans and features of its own
+        // project, so its project's gate is the only one a write needs.
+        (("GET", "/api/milestones"), Filtered),
+        (("POST", "/api/milestones"), Gated(Maintainer)),
+        (("GET", "/api/milestones/{id}"), Gated(Read)),
+        (("PUT", "/api/milestones/{id}"), Gated(Maintainer)),
+        (("DELETE", "/api/milestones/{id}"), Gated(Maintainer)),
+        (("GET", "/api/milestones/resolve/{identifier}"), Gated(Read)),
+        (("GET", "/api/milestones/{id}/activity"), Gated(Read)),
+        (("POST", "/api/milestones/{id}/issues"), Gated(Maintainer)),
+        (
+            ("DELETE", "/api/milestones/{id}/issues/{issue_id}"),
+            Gated(Maintainer),
+        ),
+        (("POST", "/api/milestones/{id}/plans"), Gated(Maintainer)),
+        (
+            ("DELETE", "/api/milestones/{id}/plans/{plan_id}"),
+            Gated(Maintainer),
+        ),
+        (
+            ("GET", "/api/milestones/{id}/plans/{plan_id}/preview"),
+            Gated(Read),
+        ),
+        (("POST", "/api/milestones/{id}/features"), Gated(Maintainer)),
+        (
+            ("DELETE", "/api/milestones/{id}/features/{feature_id}"),
+            Gated(Maintainer),
+        ),
+        (("POST", "/api/milestones/{id}/activate"), Gated(Maintainer)),
+        (("POST", "/api/milestones/{id}/complete"), Gated(Maintainer)),
+        (("POST", "/api/milestones/{id}/cancel"), Gated(Maintainer)),
         // ── Search ──
         (("GET", "/api/search"), Filtered),
         // ── Repo → project bindings (LIF-449, design LIF-DOC-27) ──
