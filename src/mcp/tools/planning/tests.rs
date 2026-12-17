@@ -658,6 +658,114 @@ fn transitions_replay_with_an_op_key_instead_of_conflicting() {
     assert!(get_milestone(&m, "KEY-MS-2").contains("not found"));
 }
 
+fn check_count(m: &LificMcp) -> i64 {
+    m.read(|conn| {
+        Ok(
+            conn.query_row("SELECT COUNT(*) FROM milestone_checks", [], |row| {
+                row.get(0)
+            })?,
+        )
+    })
+    .unwrap()
+}
+
+fn add_check(m: &LificMcp, identifier: &str, title: &str, op_key: &str) -> String {
+    milestone(
+        m,
+        "add_check",
+        identifier,
+        ManageMilestoneInput {
+            title: Some(title.into()),
+            op_key: Some(op_key.into()),
+            ..Default::default()
+        },
+    )
+}
+
+/// The remote proxy keys every `manage_milestone` call and retries one whose
+/// reply was lost, so a check added twice under one key must be written once.
+#[test]
+fn a_retried_add_check_replays_and_a_changed_one_under_the_same_key_is_refused() {
+    let (m, _guard) = mcp();
+    seed_project(&m, "Keys", "KEY");
+    ok(milestone(
+        &m,
+        "create",
+        "",
+        ManageMilestoneInput {
+            project: Some("KEY".into()),
+            title: Some("Goal".into()),
+            ..Default::default()
+        },
+    ));
+
+    let first = ok(add_check(&m, "KEY-MS-1", "Replay works", "check-1"));
+    assert!(first.starts_with("Added check KEY-MS-1-C1"), "{first}");
+    let second = ok(add_check(&m, "KEY-MS-1", "Replay works", "check-1"));
+    assert!(second.starts_with("Replayed op_key"), "{second}");
+    assert!(
+        second.ends_with(&first),
+        "the first answer comes back: {second}"
+    );
+    assert_eq!(check_count(&m), 1);
+
+    let refused = err(add_check(&m, "KEY-MS-1", "Something else", "check-1"));
+    assert!(refused.contains("different request"), "{refused}");
+    assert_eq!(check_count(&m), 1, "a refused key writes nothing");
+
+    // A key belongs to one operation: reusing it to activate is refused too.
+    let reused = err(milestone(
+        &m,
+        "activate",
+        "KEY-MS-1",
+        ManageMilestoneInput {
+            op_key: Some("check-1".into()),
+            ..Default::default()
+        },
+    ));
+    assert!(reused.contains("different request"), "{reused}");
+
+    let next = ok(add_check(&m, "KEY-MS-1", "Something else", "check-2"));
+    assert!(next.starts_with("Added check KEY-MS-1-C2"), "{next}");
+    assert_eq!(check_count(&m), 2);
+}
+
+/// A replay needs the role a fresh add_check would. A maintainer removed
+/// since the first call gets the refusal, and nobody else's key replays.
+#[test]
+fn a_retried_add_check_rechecks_the_role_before_replaying() {
+    let (m, admin, _lead, maintainer, viewer, _outsider, project, _guard) = setup_membership_mcp();
+    as_user(&admin, || {
+        ok(milestone(
+            &m,
+            "create",
+            "",
+            ManageMilestoneInput {
+                project: Some("MEM".into()),
+                title: Some("Pilot".into()),
+                ..Default::default()
+            },
+        ))
+    });
+    let first = as_user(&maintainer, || {
+        ok(add_check(&m, "MEM-MS-1", "Secret check", "check"))
+    });
+    assert!(first.starts_with("Added check MEM-MS-1-C1"), "{first}");
+
+    let viewer_try = as_user(&viewer, || {
+        err(add_check(&m, "MEM-MS-1", "Secret check", "check"))
+    });
+    assert!(viewer_try.contains("Forbidden"), "{viewer_try}");
+
+    queries::members::remove_member(&m.db.write().unwrap(), project, maintainer.id).unwrap();
+    let retried = as_user(&maintainer, || {
+        err(add_check(&m, "MEM-MS-1", "Secret check", "check"))
+    });
+    assert!(!retried.contains("Replayed op_key"), "{retried}");
+    assert!(!retried.contains("Secret check"), "{retried}");
+    assert_eq!(check_count(&m), 1);
+}
+
 // ── LIF-527 ──────────────────────────────────────────────────
 
 #[test]

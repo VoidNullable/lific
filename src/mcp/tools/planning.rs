@@ -1196,6 +1196,7 @@ impl LificMcp {
                     "complete" => "mcp.complete_milestone",
                     "cancel" => "mcp.cancel_milestone",
                     "record" => "mcp.record_milestone_check",
+                    "add_check" => "mcp.add_milestone_check",
                     _ => "",
                 };
                 (Some((id, identifier)), (pid, operation))
@@ -1208,8 +1209,11 @@ impl LificMcp {
         };
         let (project_id, operation) = operation;
         require_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
-        // Creates, status moves and results honor op_key: a retry after a
-        // lost reply gets the first answer instead of a second row or a 409.
+        // Creates (the milestone's and a check's), status moves and results
+        // honor op_key: a retry after a lost reply gets the first answer
+        // instead of a second row or a 409. The remote proxy keys every call
+        // to this tool and retries a lost one, so an unkeyed create here
+        // would be written twice.
         let op_key = if operation.is_empty() {
             None
         } else {
