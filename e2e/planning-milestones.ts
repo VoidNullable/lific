@@ -1,0 +1,356 @@
+#!/usr/bin/env bun
+// Milestones in the web UI, end to end (LIF-507 scope and starting baseline,
+// LIF-527 acceptance kept apart from closing the work).
+//
+// Self-terminating: starts a lific binary on a free port with a throwaway
+// database, seeds ordinary Issues and a Plan through the REST API, then
+// drives the real pages in Chromium:
+//
+//   - an ordinary project gets a calm empty index, no setup;
+//   - a planned pilot of ordinary Issues is made from the index and filled
+//     through "Add work"; work started before activation records no baseline;
+//   - Activate records the starting scope; an Issue added and one removed
+//     afterwards show as changes, and the removed one is never delivered;
+//   - a shared Plan that reaches an Issue already in scope counts it once,
+//     and a step added to the Plan later leaves the commitment alone;
+//   - with every Issue closed and the replay check failed, the page says not
+//     ready, Complete stays locked and leads to the failed check's evidence;
+//   - passing the check completes nothing; the explicit Complete does, and
+//     the final figures are frozen;
+//   - a viewer reads the same page without any write control.
+//
+// Usage: LIFIC_BIN=<debug lific built with this web/dist> bun planning-milestones.ts
+import { strict as assert } from "node:assert";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium, type Browser, type Page } from "playwright";
+
+const BIN = process.env.LIFIC_BIN ?? resolve(import.meta.dir, "../target/debug/lific");
+const PW = "milestone-e2e-password-2026";
+const UA = "Mozilla/5.0 (X11; Linux x86_64) Chrome/130.0 Safari/537.36";
+
+function cli(config: string, db: string, args: string[]) {
+  execFileSync(BIN, ["--config", config, "--db", db, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+}
+
+function freePort(): Promise<number> {
+  return new Promise((res, rej) => {
+    const srv = createServer();
+    srv.listen(0, "127.0.0.1", () => {
+      const a = srv.address();
+      if (a && typeof a === "object") srv.close(() => res(a.port));
+      else srv.close(() => rej(new Error("no port")));
+    });
+  });
+}
+
+let base = "";
+const cookies: Record<string, string> = {};
+
+async function login(who: string): Promise<string> {
+  const res = await fetch(`${base}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: base, "User-Agent": UA },
+    body: JSON.stringify({ identity: who, password: PW }),
+  });
+  const cookie = res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  if (!res.ok || !cookie) throw new Error(`login ${who}: ${res.status}`);
+  return cookie;
+}
+
+async function api(method: string, path: string, body?: unknown): Promise<any> {
+  const res = await fetch(`${base}/api${path}`, {
+    method,
+    headers: { Cookie: cookies.blake, Origin: base, "User-Agent": UA, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${text}`);
+  return text ? JSON.parse(text) : null;
+}
+
+async function signIn(browser: Browser, who: string, phone = false): Promise<Page> {
+  const ctx = await browser.newContext(
+    phone
+      ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, reducedMotion: "reduce" }
+      : { viewport: { width: 1440, height: 1000 }, reducedMotion: "reduce" },
+  );
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(15_000);
+  page.on("pageerror", (e) => pageErrors.push(`${who}: ${e.message}`));
+  await page.goto(`${base}/login`);
+  await page.fill("#login-identity", who);
+  await page.fill("#login-password", PW);
+  await page.click("button[type=submit]");
+  await page.waitForURL((u) => !u.href.includes("login"));
+  return page;
+}
+
+const pageErrors: string[] = [];
+const ok = (msg: string) => console.log(`ok   ${msg}`);
+
+async function scopeIdentifiers(page: Page): Promise<string[]> {
+  return page.locator("[data-scope-issue]").evaluateAll((els) => els.map((e) => e.getAttribute("data-scope-issue")!));
+}
+
+async function addIssueFromPicker(page: Page, identifier: string) {
+  await page.locator("[data-add-work]").click();
+  await page.getByRole("menuitem", { name: /An Issue/ }).click();
+  const input = page.getByPlaceholder(/Search PILOT issues/);
+  await input.waitFor();
+  await input.fill(identifier);
+  await page.locator('[data-idx="0"]', { hasText: identifier }).waitFor();
+  await page.keyboard.press("Enter");
+  await page.locator(`[data-scope-issue="${identifier}"]`).waitFor();
+}
+
+async function main(): Promise<number> {
+  const dir = mkdtempSync(join(tmpdir(), "lific-ms-e2e-"));
+  const config = join(dir, "lific.toml");
+  const db = join(dir, "lific.db");
+  let server: ChildProcess | null = null;
+  let browser: Browser | null = null;
+  const deadline = setTimeout(() => {
+    console.error("planning-milestones: deadline exceeded");
+    server?.kill("SIGKILL");
+    process.exit(1);
+  }, 300_000);
+  try {
+    cli(config, db, ["init", "--no-service", "--json", "--name", "Blake", "--auth-mode", "passwords", "--password", PW]);
+    cli(config, db, ["user", "create", "--username", "vera", "--email", "vera@example.com", "--password", PW]);
+    cli(config, db, ["project", "create", "--name", "Refund pilot", "--identifier", "PILOT", "--json"]);
+    cli(config, db, ["project", "create", "--name", "Plain", "--identifier", "PLAIN", "--json"]);
+    cli(config, db, ["member", "add", "--project", "PILOT", "--user", "vera", "--role", "viewer"]);
+    const port = await freePort();
+    base = `http://127.0.0.1:${port}`;
+    server = spawn(BIN, ["--config", config, "--db", db, "start", "--port", String(port), "--host", "127.0.0.1"], {
+      stdio: "ignore",
+    });
+    for (let i = 0; ; i++) {
+      try {
+        if ((await fetch(`${base}/`)).ok) break;
+      } catch {}
+      if (i > 200) throw new Error("server did not start");
+      await Bun.sleep(150);
+    }
+    cookies.blake = await login("blake");
+
+    // ── Seed: ordinary Issues and a Plan, nothing else ──
+    const projects = await api("GET", "/projects");
+    const pilotProject = projects.find((p: any) => p.identifier === "PILOT");
+    const issue = async (title: string) =>
+      api("POST", "/issues", { project_id: pilotProject.id, title, status: "todo", priority: "medium" });
+    const reqid = await issue("Save the refund request ID before calling the provider");
+    const retry = await issue("Retrying a refund after a timeout can pay twice");
+    const ratelimit = await issue("Rate limit the refunds endpoint per store");
+    const button = await issue("Refund button stays enabled after the first click");
+    const ledger = await issue("Simulate a lost provider reply and check the ledger");
+    const plan = await api("POST", "/plans", {
+      project_id: pilotProject.id,
+      title: "Make refund retries safe",
+      steps: [
+        { title: "Reuse the request ID after a timeout", issue_id: retry.id },
+        { title: "Simulate a lost reply", issue_id: ledger.id },
+      ],
+    });
+
+    browser = await chromium.launch(
+      process.env.PLAYWRIGHT_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH } : {},
+    );
+    const page = await signIn(browser, "blake");
+
+    // ── An ordinary project: no setup, no prompt ──
+    await page.goto(`${base}/#/PLAIN/milestones`);
+    await page.locator("[data-milestones-empty]").waitFor();
+    assert.equal(await page.locator("[data-milestone-row]").count(), 0);
+    ok("an ordinary project shows a calm empty index with no setup");
+
+    // ── Create the pilot from a name ──
+    await page.goto(`${base}/#/PILOT/milestones`);
+    // An empty index offers creation once, in its empty state (the topbar
+    // button appears once a milestone exists); C does the same.
+    assert.equal(await page.locator("[data-new-milestone]").count(), 0, "no duplicate create action on an empty index");
+    await page.locator("[data-milestones-empty]").getByRole("button", { name: "New milestone" }).click();
+    await page.getByLabel("Milestone name").fill("Refunds pilot");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/\/milestones\/PILOT-MS-1/);
+    await page.locator('[data-milestone-status="planned"]').waitFor();
+    await page.locator('[data-milestone-readiness][data-verdict="not-started"]').waitFor();
+    assert.equal(await page.locator("[data-planning-instrument]").count(), 0, "no line before activation");
+    ok("a milestone is created from its name and starts planned, with no line");
+
+    // ── Explicit membership: ordinary Issues through Add work ──
+    for (const i of [reqid, retry, ratelimit]) await addIssueFromPicker(page, i.identifier);
+    // Work starts before activation: still no starting scope.
+    await api("PUT", `/issues/${reqid.id}`, { status: "active" });
+    await page.reload();
+    await page.locator(`[data-scope-issue="${reqid.identifier}"]`).waitFor();
+    assert.equal(await page.locator('[data-field="started"]').count(), 0, "no baseline before activation");
+    assert.equal(await page.locator('[data-milestone-readiness][data-verdict="not-started"]').count(), 1);
+    ok("work started before activation records no starting scope");
+
+    // ── Activate: the starting scope is recorded once ──
+    await page.locator('[data-primary="activate"]').click();
+    const confirm = page.locator("[data-milestone-confirm]");
+    await confirm.waitFor();
+    assert.match(await confirm.innerText(), /3 Issues/);
+    await confirm.getByRole("button", { name: "Activate" }).click();
+    await page.locator('[data-milestone-status="active"]').waitFor();
+    await page.locator("[data-baseline-toggle]", { hasText: "Starting scope: 3 Issues" }).waitFor();
+    ok("Activate confirms the starting scope and records it");
+
+    // ── Change the scope after the start ──
+    await addIssueFromPicker(page, button.identifier);
+    await page
+      .locator(`[data-scope-issue="${button.identifier}"]`)
+      .getByText(/^Added /)
+      .waitFor();
+    await api("PUT", `/issues/${ratelimit.id}`, { status: "done" });
+    await page.reload();
+    const row = page.locator(`[data-scope-issue="${ratelimit.identifier}"]`);
+    await row.hover();
+    await row.getByRole("button", { name: `Remove ${ratelimit.identifier} from this milestone` }).click();
+    const removed = page.locator("[data-scope-removed]");
+    await removed.getByText("Not counted").waitFor();
+    assert.ok((await removed.innerText()).includes(ratelimit.identifier));
+    await page.locator("[data-baseline-toggle]").click();
+    const baseline = page.locator("#ms-baseline");
+    for (const i of [reqid, retry, ratelimit]) await baseline.getByText(i.identifier, { exact: true }).waitFor();
+    assert.equal(await baseline.getByText(button.identifier, { exact: true }).count(), 0, "added work is not in the baseline");
+    let ms = await api("GET", "/milestones/resolve/PILOT-MS-1");
+    assert.deepEqual(
+      { baseline: ms.figures.baseline, added: ms.figures.added, removed: ms.figures.removed, delivered: ms.figures.delivered },
+      { baseline: 3, added: 1, removed: 1, delivered: 0 },
+    );
+    ok("an added Issue is marked added, a removed done Issue is not delivered, the starting scope is intact");
+
+    // ── A shared Plan reaches an Issue already in scope: counted once ──
+    await page.locator("[data-add-work]").click();
+    await page.getByRole("menuitem", { name: /Plan/ }).click();
+    await page.locator('[data-record-picker] [role="option"]').first().waitFor();
+    await page.keyboard.type("refund retries");
+    await page.locator('[data-record-picker] [role="option"]', { hasText: plan.identifier }).waitFor();
+    await page.keyboard.press("Enter");
+    const dialog = page.locator("[data-plan-scope-dialog]");
+    await dialog.getByText("Already in scope, counted once").waitFor();
+    await dialog.locator("[data-confirm]:not([disabled])").click();
+    await dialog.waitFor({ state: "detached" });
+    await page
+      .locator(`[data-scope-issue="${retry.identifier}"]`)
+      .getByText(`Also in ${plan.identifier}, counted once`)
+      .waitFor();
+    await page.locator(`[data-scope-plan="${plan.identifier}"]`).waitFor();
+    const ids = await scopeIdentifiers(page);
+    assert.equal(ids.filter((i) => i === retry.identifier).length, 1, "the shared Issue is one row");
+    assert.equal(new Set(ids).size, ids.length);
+    ok("a shared Plan's Issue already in scope is shown and counted once");
+
+    // An exploratory step added to the Plan later leaves the commitment alone.
+    const before = (await api("GET", "/milestones/resolve/PILOT-MS-1")).figures.scope;
+    const extra = await issue("Explore provider webhooks for refunds");
+    await api("POST", `/plans/${plan.id}/steps`, { title: "Explore webhooks", issue_id: extra.id });
+    await page.reload();
+    await page.locator(`[data-scope-plan="${plan.identifier}"]`).waitFor();
+    assert.equal(await page.locator(`[data-scope-issue="${extra.identifier}"]`).count(), 0);
+    assert.equal((await api("GET", "/milestones/resolve/PILOT-MS-1")).figures.scope, before);
+    ok("a step added to the Plan later does not join the committed scope");
+
+    // ── Acceptance: closed work is not a verified outcome ──
+    ms = await api("POST", `/milestones/${ms.id}/checks`, {
+      title: "Replay each accepted refund 100 times",
+      description: "For each pilot store, replay the same accepted refund 100 times after losing its response. One credit per original request.",
+    });
+    const c1 = ms.checks[0];
+    for (const i of [reqid, retry, button, ledger]) await api("PUT", `/issues/${i.id}`, { status: "done" });
+    await api("POST", `/milestones/${ms.id}/checks/${c1.id}/results`, {
+      result: "failed",
+      note: "Store 7 received two credits on replay 63 of 100.",
+      url: "https://ci.example.com/pilot/63",
+    });
+    await page.reload();
+    await page.locator('[data-milestone-readiness][data-verdict="blocked"]').waitFor();
+    const caption = await page.locator("[data-planning-instrument]").innerText();
+    assert.match(caption, /4 of 4/, "all work delivered");
+    const locked = page.locator('[data-primary="complete-locked"]');
+    assert.equal(await locked.getAttribute("aria-disabled"), "true");
+    assert.match((await page.locator("#ms-lock-reason").textContent()) ?? "", /C1 failed/);
+    // aria-disabled, not disabled: it still answers a click by showing why.
+    await locked.click({ force: true });
+    await page.waitForURL(/check=1/);
+    await page.getByText("Store 7 received two credits on replay 63 of 100.").first().waitFor();
+    ok("every Issue closed with C1 failed: not ready, Complete locked, and it leads to the evidence");
+
+    // A fresh session reads the same failure.
+    const fresh = await signIn(browser, "blake");
+    await fresh.goto(`${base}/#/PILOT/milestones/PILOT-MS-1`);
+    await fresh.locator("[data-evidence-link]").click();
+    await fresh.waitForURL(/check=1/);
+    await fresh.getByText("Store 7 received two credits on replay 63 of 100.").first().waitFor();
+    await fresh.context().close();
+    ok("a fresh session follows the evidence link to the failed check");
+
+    // Passing the check completes nothing by itself.
+    await api("POST", `/milestones/${ms.id}/checks/${c1.id}/results`, { result: "passed", note: "100 of 100 replays, one credit each." });
+    await page.goto(`${base}/#/PILOT/milestones/PILOT-MS-1`);
+    await page.locator('[data-milestone-readiness][data-verdict="ready"]').waitFor();
+    await page.locator('[data-milestone-status="active"]').waitFor();
+    assert.equal((await api("GET", "/milestones/resolve/PILOT-MS-1")).status, "active");
+    await page.locator('[data-primary="complete"]').click();
+    await page.locator("[data-milestone-confirm]").getByRole("button", { name: "Complete milestone" }).click();
+    await page.locator('[data-milestone-status="completed"]').waitFor();
+    await page.locator('[data-field="closed"]').getByText(/Final: 4 of 4 delivered/).waitFor();
+    assert.equal(await page.locator("[data-add-work]").count(), 0, "a closed milestone takes no new work");
+    ok("passing the check leaves it active; the explicit Complete closes it with frozen figures");
+
+    // The index shows it closed, with its record.
+    await page.goto(`${base}/#/PILOT/milestones`);
+    await page.locator('[data-milestone-group="closed"] [data-milestone-row="PILOT-MS-1"]').waitFor();
+    ok("the index lists it under Closed");
+
+    // ── A viewer reads without write controls ──
+    const viewer = await signIn(browser, "vera");
+    await viewer.goto(`${base}/#/PILOT/milestones/PILOT-MS-1`);
+    await viewer.locator("[data-milestone-scope]").waitFor();
+    assert.equal(await viewer.locator("[data-add-work]").count(), 0);
+    assert.equal(await viewer.locator("[data-primary]").count(), 0);
+    assert.equal(await viewer.getByRole("button", { name: /^Remove / }).count(), 0);
+    await viewer.goto(`${base}/#/PILOT/milestones`);
+    await viewer.locator("[data-milestone-row]").first().waitFor();
+    assert.equal(await viewer.locator("[data-new-milestone]").count(), 0);
+    ok("a viewer sees no primary, no Add work, no remove and no New milestone");
+
+    // ── Phone: rows are full-width touch targets ──
+    const phone = await signIn(browser, "blake", true);
+    await phone.goto(`${base}/#/PILOT/milestones/PILOT-MS-1`);
+    await phone.locator("[data-scope-issue]").first().waitFor();
+    const heights = await phone
+      .locator("[data-scope-issue] a")
+      .evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height));
+    assert.ok(heights.every((h) => h >= 40), `phone rows at least 40px: ${heights.join(", ")}`);
+    const overflow = await phone.evaluate(() => {
+      const el = document.querySelector<HTMLElement>("[data-milestone-detail]")!;
+      return el.scrollWidth - el.clientWidth;
+    });
+    assert.ok(overflow <= 1, `no sideways scroll on a phone (${overflow}px)`);
+    ok("on a phone scope rows are at least 40px tall and nothing scrolls sideways");
+
+    if (pageErrors.length) throw new Error(`page errors: ${pageErrors.join("; ")}`);
+    return 0;
+  } catch (err) {
+    console.error(err);
+    return 1;
+  } finally {
+    clearTimeout(deadline);
+    await browser?.close().catch(() => {});
+    if (server && server.exitCode === null) {
+      server.kill("SIGTERM");
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+process.exit(await main());

@@ -260,6 +260,10 @@ in
             bun run archives
             bun run status-move
             bun run public
+            bun run planning-features
+            bun run planning-milestones
+            bun run planning-checks
+            bun run planning-overview
           '';
           after = [
             "lific:debug-build"
