@@ -32,6 +32,9 @@ export interface PaletteAction {
   keys?: string[];
   run?: () => void;
   children?: () => PaletteActionChild[];
+  /** Left out of the empty palette's list; still found by typing. For
+   *  on-demand actions that would only crowd a project not using them. */
+  onlyWhenTyped?: boolean;
   prompt?: {
     placeholder?: string;
     initial?: string;

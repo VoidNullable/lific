@@ -62,6 +62,8 @@
     LogIn,
   } from "lucide-svelte";
   import { signInRoute } from "./signedOut";
+  import { ensurePresence, inUse } from "./planning/shared/presence.svelte";
+  import { FeatureMark, MilestoneMark } from "./planning/shared/marks";
   import type { AuthUser, Project, ProjectGroup } from "./api";
   import { NEW_GROUP } from "./projectGroups";
   import { keyOf, newFolderSlot, type FolderNode, type TreeNode } from "./sidebarTree";
@@ -564,7 +566,7 @@
 
   // Destination rows for a project's pane, in the same order the docked
   // sidebar lists them so muscle memory survives the switch between devices.
-  const destinations: { slug: string; label: string; icon: typeof List }[] = [
+  const baseDestinations: { slug: string; label: string; icon: typeof List }[] = [
     { slug: "overview", label: "Overview", icon: LayoutDashboard },
     { slug: "issues", label: "Issues", icon: List },
     { slug: "board", label: "Board", icon: LayoutGrid },
@@ -577,6 +579,20 @@
     { slug: "activity", label: "Activity", icon: History },
     { slug: "insights", label: "Insights", icon: TrendingUp },
   ];
+
+  // 4.0: Features and Milestones follow Plans once the project has one.
+  $effect(() => {
+    if (viewProject) void ensurePresence(viewProject.id);
+  });
+  let destinations = $derived.by(() => {
+    const id = viewProject?.id;
+    const planning = [
+      ...(inUse(id, "feature") ? [{ slug: "features", label: "Features", icon: FeatureMark }] : []),
+      ...(inUse(id, "milestone") ? [{ slug: "milestones", label: "Milestones", icon: MilestoneMark }] : []),
+    ];
+    const at = baseDestinations.findIndex((d) => d.slug === "plans") + 1;
+    return [...baseDestinations.slice(0, at), ...planning, ...baseDestinations.slice(at)];
+  });
 </script>
 
 <svelte:window onkeydown={onKeydown} onfocusin={onFocusin} />

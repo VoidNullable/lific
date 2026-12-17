@@ -29,6 +29,8 @@
     listFolders,
     listPages,
     listPlans,
+    listFeatures,
+    listMilestones,
     createPage,
     getPage,
     resolveIssue,
@@ -42,6 +44,12 @@
   } from "./api";
   import { fuzzyMatch } from "./fuzzy";
   import { mobileNavState } from "./mobileNavState.svelte";
+  // 4.0: Features and Milestones, found by name and made on demand.
+  import { featureRoute, featuresRoute, milestoneRoute, milestonesRoute } from "./planning/shared/routes";
+  import { createFeatureNamed, createMilestoneNamed } from "./planning/shared/create";
+  import { FeatureMark, MilestoneMark } from "./planning/shared/marks";
+  import { planningInUse } from "./planning/shared/presence.svelte";
+  import { projectRole } from "./projectRole.svelte";
   import {
     CURRENT_PROJECT_REF_SCORE,
     EXACT_REF_SCORE,
@@ -293,8 +301,17 @@
     modules: Array<Module & { projectIdent: string }>;
     folders: Array<Folder & { projectIdent: string }>;
     plans: Array<Plan & { projectIdent: string }>;
+    /** Features and open Milestones of every visible project: one
+     *  cross-project read each, whatever the project count. */
+    planning: Array<{
+      kind: "feature" | "milestone";
+      id: number;
+      identifier: string;
+      title: string;
+      projectIdent: string;
+    }>;
   };
-  let catalog = $state<Catalog>({ projects: [], modules: [], folders: [], plans: [] });
+  let catalog = $state<Catalog>({ projects: [], modules: [], folders: [], plans: [], planning: [] });
   let catalogAt = 0;
   let projectsAt = 0;
   const CATALOG_TTL = 60_000;
@@ -311,7 +328,7 @@
         if (!response.ok) return null;
         const projectsChanged = projectCatalogChanged(catalog.projects, response.data);
         catalog = projectsChanged
-          ? { projects: response.data, modules: [], folders: [], plans: [] }
+          ? { projects: response.data, modules: [], folders: [], plans: [], planning: [] }
           : { ...catalog, projects: response.data };
         if (projectsChanged) {
           catalogAt = 0;
@@ -338,6 +355,8 @@
       const modules: Catalog["modules"] = [];
       const folders: Catalog["folders"] = [];
       const plans: Catalog["plans"] = [];
+      const identOf = new Map(projects.map((p) => [p.id, p.identifier]));
+      const planningLoad = Promise.all([listFeatures({ limit: 500 }), listMilestones({ limit: 500 })]);
       // Bound the fanout: three requests per project, four projects per batch.
       for (let start = 0; start < projects.length; start += 4) {
         if (!open || generation !== catalogGeneration) return;
@@ -363,8 +382,22 @@
           })));
         }
       }
+      const [features, milestones] = await planningLoad;
+      const planning: Catalog["planning"] = [
+        ...(features.ok ? features.data.filter((f) => f.status !== "archived").map((f) => ({ ...f, kind: "feature" as const })) : []),
+        ...(milestones.ok
+          ? milestones.data
+              .filter((m) => m.status === "planned" || m.status === "active")
+              .map((m) => ({ ...m, kind: "milestone" as const }))
+          : []),
+      ].flatMap((r) => {
+        const projectIdent = identOf.get(r.project_id);
+        return projectIdent
+          ? [{ kind: r.kind, id: r.id, identifier: r.identifier, title: r.title, projectIdent }]
+          : [];
+      });
       if (generation !== catalogGeneration) return;
-      catalog = { projects, modules, folders, plans };
+      catalog = { projects, modules, folders, plans, planning };
       catalogAt = Date.now();
       // A scoped empty query lists catalog rows (projects, plans), so it too
       // needs a refresh once the catalog lands.
@@ -383,7 +416,7 @@
   // ── Results ──────────────────────────────────────────
 
   type PaletteResult = {
-    kind: "issue" | "page" | "plan" | "project" | "module" | "folder";
+    kind: "issue" | "page" | "plan" | "feature" | "milestone" | "project" | "module" | "folder";
     title: string;
     identifier?: string;
     /** Owning project's name, shown as the row's muted right column. */
@@ -448,12 +481,14 @@
   }
 
   const GROUP_ORDER: PaletteResult["kind"][] = [
-    "issue", "page", "plan", "project", "module", "folder",
+    "issue", "page", "plan", "feature", "milestone", "project", "module", "folder",
   ];
   const GROUP_LABEL: Record<PaletteResult["kind"], string> = {
     issue: "Issues",
     page: "Pages",
     plan: "Plans",
+    feature: "Features",
+    milestone: "Milestones",
     project: "Projects",
     module: "Modules",
     folder: "Folders",
@@ -514,6 +549,7 @@
           run: () => navigate(`/${p.identifier}/overview`),
         })),
       },
+      ...planningActions(here, projectChildren),
       {
         id: "new-project",
         title: "New project",
@@ -534,6 +570,68 @@
     ];
   });
 
+  /** Features and Milestones on demand (4.0): always reachable here, even
+   *  in a project that has neither, without adding to its navigation. New
+   *  ones start from a name; the rest is set on the record's page. */
+  function planningActions(
+    here: Project | null,
+    projectChildren: (go: (p: Project) => void) => () => PaletteActionChild[],
+  ): PaletteAction[] {
+    if (!here) {
+      return [
+        { id: "go-features", title: "Go to Features…", onlyWhenTyped: true, children: projectChildren((p) => navigate(featuresRoute(p.identifier))) },
+        { id: "go-milestones", title: "Go to Milestones…", onlyWhenTyped: true, children: projectChildren((p) => navigate(milestonesRoute(p.identifier))) },
+      ];
+    }
+    // A project that uses neither keeps today's empty palette: the actions
+    // appear once you type "feature" or "milestone".
+    const quiet = !planningInUse(here.id);
+    // The role store describes the active project once loaded; until then
+    // it fails open like every other gate, and the server still decides.
+    const canEdit = projectRole.projectId !== here.id || projectRole.canEdit;
+    return [
+      ...(canEdit
+        ? [
+            {
+              id: "new-feature",
+              title: "New feature…",
+              hint: here.name,
+              onlyWhenTyped: true,
+              prompt: {
+                placeholder: `Name a feature in ${here.name}, e.g. Refunds`,
+                submit: (title: string) => void createPlanningIn("feature", here, title),
+              },
+            },
+            {
+              id: "new-milestone",
+              title: "New milestone…",
+              hint: here.name,
+              onlyWhenTyped: true,
+              prompt: {
+                placeholder: `Name a milestone in ${here.name}, e.g. Refunds pilot`,
+                submit: (title: string) => void createPlanningIn("milestone", here, title),
+              },
+            },
+          ]
+        : []),
+      { id: "go-features", title: "Go to Features", hint: here.name, onlyWhenTyped: quiet, run: () => navigate(featuresRoute(here.identifier)) },
+      { id: "go-milestones", title: "Go to Milestones", hint: here.name, onlyWhenTyped: quiet, run: () => navigate(milestonesRoute(here.identifier)) },
+    ];
+  }
+
+  async function createPlanningIn(kind: "feature" | "milestone", project: Project, title: string) {
+    if (!title.trim()) return;
+    const res = kind === "feature"
+      ? await createFeatureNamed(project, title)
+      : await createMilestoneNamed(project, title);
+    if (!res.ok) {
+      toast(`Couldn't create the ${kind}: ${res.error}`, { kind: "error" });
+      return;
+    }
+    catalogAt = 0;
+    if (res.route) navigate(res.route);
+  }
+
   async function createPageIn(project: Project, title: string) {
     const res = await createPage({ project_id: project.id, title });
     if (!res.ok) {
@@ -550,6 +648,10 @@
     "switch-project": ArrowLeftRight,
     "new-project": FolderPlus,
     "open-conventions": ScrollText,
+    "new-feature": FeatureMark,
+    "new-milestone": MilestoneMark,
+    "go-features": FeatureMark,
+    "go-milestones": MilestoneMark,
     "item-open": CornerDownLeft,
     "item-new-tab": ExternalLink,
     "item-copy-link": Link,
@@ -569,7 +671,7 @@
       return [] as PaletteAction[];
     }
     const q = query.trim();
-    if (!q) return allActions;
+    if (!q) return allActions.filter((a) => !a.onlyWhenTyped);
     // A reference is navigation. Actions list above results, so letting
     // one fuzzy-match "34" would bury the issue it names.
     if (parseRefQuery(q)) return [] as PaletteAction[];
@@ -825,6 +927,22 @@
           project: projectName(plan.projectIdent),
           route: `/${plan.projectIdent}/plans/${plan.id}`,
           score: m.score,
+        });
+      }
+    }
+    for (const r of catalog.planning) {
+      const m = fuzzyMatch(q, r.title);
+      const exact = r.identifier.toLowerCase() === q.trim().toLowerCase();
+      if (exact || (m && m.score >= 0.3)) {
+        hits.push({
+          kind: r.kind,
+          title: r.title,
+          identifier: r.identifier,
+          project: projectName(r.projectIdent),
+          route: r.kind === "feature"
+            ? featureRoute(r.projectIdent, r.identifier)
+            : milestoneRoute(r.projectIdent, r.identifier),
+          score: exact ? EXACT_REF_SCORE : m!.score,
         });
       }
     }
@@ -1533,6 +1651,8 @@
     issue: "Issue",
     page: "Page",
     plan: "Plan",
+    feature: "Feature",
+    milestone: "Milestone",
     project: "Project",
     module: "Module",
     folder: "Folder",
@@ -1859,6 +1979,10 @@
           <FileText size={14} />
         {:else if r.kind === "plan"}
           <ListChecks size={14} />
+        {:else if r.kind === "feature"}
+          <FeatureMark size={14} />
+        {:else if r.kind === "milestone"}
+          <MilestoneMark size={14} />
         {:else if r.kind === "module"}
           <Layers size={14} />
         {:else if r.kind === "folder"}

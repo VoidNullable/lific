@@ -43,6 +43,9 @@
   import { onDestroy, setContext, untrack, tick } from "svelte";
   import { Ellipsis, ArrowUp, ArrowDown, Inbox, UserCheck, Bot, Settings2, LogIn } from "lucide-svelte";
   import { ScrollText } from "lucide-svelte"; // LIF-524: the Conventions tab
+  // 4.0: Features and Milestones rows appear once a project has one.
+  import { ensurePresence, inUse } from "./planning/shared/presence.svelte";
+  import { FeatureMark, MilestoneMark } from "./planning/shared/marks";
   import { peekState } from "./issues/peek.svelte";
   import PeekPanel from "./issues/PeekPanel.svelte"; // LIF-248: hoisted here so it's available on every route
   import PagePeekPanel from "./pages/PagePeekPanel.svelte"; // pages sibling of PeekPanel, same reasoning
@@ -536,11 +539,23 @@
     ["insights", "Insights", TrendingUp],
   ] as const;
 
+  /** The project's views, with Features and Milestones after Plans once
+   *  the project has one. */
+  function viewsFor(project: Project) {
+    const planning = [
+      ...(inUse(project.id, "feature") ? [["features", "Features", FeatureMark] as const] : []),
+      ...(inUse(project.id, "milestone") ? [["milestones", "Milestones", MilestoneMark] as const] : []),
+    ];
+    const at = projectViews.findIndex(([slug]) => slug === "plans") + 1;
+    return [...projectViews.slice(0, at), ...planning, ...projectViews.slice(at)];
+  }
+
   function openRailProjectMenu(e: MouseEvent, project: Project) {
     e.stopPropagation();
     const trigger = e.currentTarget as HTMLElement;
     const rect = trigger.getBoundingClientRect();
-    openContextMenu(rect.right + 6, rect.top, projectViews.map(([slug, label, icon]) => {
+    void ensurePresence(project.id);
+    openContextMenu(rect.right + 6, rect.top, viewsFor(project).map(([slug, label, icon]) => {
       const path = `/${project.identifier}/${slug}`;
       return { label, icon, href: `#${path}`, action: () => navigate(path) };
     }), trigger);
@@ -1158,6 +1173,14 @@
     if (!next.delete(project.id)) next.add(project.id);
     expandedProjects = next;
   }
+  // An open sub-nav learns whether its project uses Features or Milestones
+  // (once per session; the store refreshes on realtime changes).
+  $effect(() => {
+    for (const id of expandedProjects) void ensurePresence(id);
+  });
+  $effect(() => {
+    if (activeRecentProjectId !== null) void ensurePresence(activeRecentProjectId);
+  });
 
   // ── Mobile header context (LIF-349) ─────────────────────────
   // The phone header states where you are rather than repeating the
@@ -1193,6 +1216,8 @@
       conventions: "Conventions",
       files: "Files",
       plans: "Plans",
+      features: "Features",
+      milestones: "Milestones",
       activity: "Activity",
       insights: "Insights",
     };
@@ -1437,6 +1462,12 @@
                 {@render subItem(`/${project.identifier}/pages`, "Pages", FileText)}
                 {@render subItem(`/${project.identifier}/conventions`, "Conventions", ScrollText)}
                 {@render subItem(`/${project.identifier}/plans`, "Plans", ListChecks)}
+                {#if inUse(project.id, "feature")}
+                  {@render subItem(`/${project.identifier}/features`, "Features", FeatureMark)}
+                {/if}
+                {#if inUse(project.id, "milestone")}
+                  {@render subItem(`/${project.identifier}/milestones`, "Milestones", MilestoneMark)}
+                {/if}
                 <!-- Daily views above the rule, reference views below it. -->
                 <hr class="sidebar-subnav-rule" />
                 {@render subItem(`/${project.identifier}/graph`, "Graph", Waypoints)}

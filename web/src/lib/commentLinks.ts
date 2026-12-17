@@ -1,7 +1,7 @@
 const COMMENT_ANCHOR = /^#comment-([1-9]\d*)$/;
 const COMMENT_TARGET = /^comment-([1-9]\d*)$/;
 const RESOURCE_PATH =
-  /^(.*)(\/[A-Za-z][A-Za-z0-9_-]*\/(?:overview|issues\/[A-Za-z][A-Za-z0-9_-]*-\d+|pages\/\d+|plans\/\d+|modules\/\d+))\/?$/i;
+  /^(.*)(\/[A-Za-z][A-Za-z0-9_-]*\/(?:overview|issues\/[A-Za-z][A-Za-z0-9_-]*-\d+|pages\/\d+|plans\/\d+|modules\/\d+|features\/[A-Za-z0-9_-]+|milestones\/[A-Za-z0-9_-]+))\/?$/i;
 
 export function splitResourcePath(
   pathname: string,

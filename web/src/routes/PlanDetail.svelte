@@ -20,6 +20,9 @@
   import { getContext } from "svelte";
   import { pageTitle, PAGE_TITLE_CONTEXT } from "../lib/pageTitle";
   import DocumentDetail from "../lib/DocumentDetail.svelte";
+  import PlanningLinks from "../lib/planning/shared/PlanningLinks.svelte";
+  import { linkMenuItems } from "../lib/planning/shared/links";
+  import type { PlanningKind } from "../lib/planning/shared/routes";
   import IssuePickerModal from "../lib/IssuePickerModal.svelte";
   import Markdown from "../lib/Markdown.svelte";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
@@ -349,6 +352,9 @@
   }
 
   let progress = $derived(plan && plan.step_count > 0 ? plan.done_count / plan.step_count : 0);
+
+  // 4.0: which Feature or Milestone picker the "…" menu opened.
+  let planningPicking = $state<PlanningKind | null>(null);
 </script>
 
 <DocumentDetail
@@ -379,6 +385,7 @@
   deleteNoun="plan"
   deleteLabel={plan?.identifier ?? ""}
   onDelete={removePlan}
+  menuItems={linkMenuItems((kind) => (planningPicking = kind))}
   {activity}
   {bodyContent}
   {sidebar}
@@ -635,6 +642,16 @@
           {/if}
         </div>
       </div>
+
+      <!-- 4.0: only when linked; the "…" menu links on demand. -->
+      <PlanningLinks
+        subject={{ kind: "plan", id: plan.id, identifier: plan.identifier, projectId: plan.project_id, title: plan.title }}
+        project={projectIdentifier}
+        {navigate}
+        editable={canEdit}
+        bind:picking={planningPicking}
+        onChange={() => void refreshActivity()}
+      />
 
       <div class="border-t border-[var(--border)] -mx-5 px-5 py-0 my-1"></div>
 

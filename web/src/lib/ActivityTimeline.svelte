@@ -18,14 +18,19 @@
   import { History, ChevronDown } from "lucide-svelte";
   import { assignActivity } from "./issues/assignees";
   import { fieldLabel, parseStoredDiff, STORED_DIFF_FIELD } from "./linediff";
+  import { isPlanningActivity, planningActivityText } from "./planning/shared/activity";
 
   let {
     items,
     /** How many entries show before the "Show all" expander. */
     initialCount = 6,
+    /** The Feature or Milestone whose own feed this is: its rows leave out
+     *  their own identifier ("marked C1 failed", not "... on PAY-MS-1"). */
+    self,
   }: {
     items: Activity[];
     initialCount?: number;
+    self?: string;
   } = $props();
 
   let expanded = $state(false);
@@ -191,8 +196,30 @@
             {/if}
 
             <!-- Verb + values -->
+            {#if isPlanningActivity(a)}
+              <!-- Feature and Milestone rows name both sides, so they read
+                   right in the record's feed and in a linked Issue's. -->
+              {@const planning = planningActivityText(a)!}
+              {planning.verb}
+              {#if planning.value}
+                <span class="{/\s/.test(planning.value) ? '' : 'font-mono text-caption'} text-[var(--text)]">{planning.value}</span>
+              {/if}
+              {#if self && planning.target === self}
+                {#if !planning.value}this {a.entity_type}{/if}
+              {:else}
+              {#if planning.joiner}{planning.joiner}{/if}
+              {#if planning.target && planning.targetRoute}
+                <a href={`#${planning.targetRoute}`} class="font-mono text-caption text-[var(--accent)] hover:underline">{planning.target}</a>
+              {:else if planning.target}
+                <span class="font-mono text-caption text-[var(--text)]">{planning.target}</span>
+              {/if}
+              {/if}
+            {:else}
             {verb(a)}
-            {#if titleValue(a)}
+            {/if}
+            {#if isPlanningActivity(a)}
+              <!-- phrased above -->
+            {:else if titleValue(a)}
               <span class="text-[var(--text-faint)] italic">“{shortValue(titleValue(a), 60)}”</span>
             {:else if a.action === "update" && a.field === "done"}
               <!-- verb already reads "completed/reopened a step" -->

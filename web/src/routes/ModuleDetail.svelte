@@ -44,6 +44,7 @@
   } from "lucide-svelte";
   import { getContext } from "svelte";
   import { pageTitle, PAGE_TITLE_CONTEXT } from "../lib/pageTitle";
+  import ModuleFeatures from "../lib/planning/shared/ModuleFeatures.svelte";
 
   // LIF-226: metadata sidebar is an off-canvas panel below md, toggled from
   // the topbar; statically docked at md+.
@@ -689,6 +690,9 @@
               {/if}
             </div>
           </div>
+
+          <!-- 4.0: Features that call this Module home, only when any. -->
+          <ModuleFeatures projectId={mod.project_id} moduleId={mod.id} project={projectIdentifier} {navigate} />
 
           <div class="border-t border-[var(--border)] -mx-5 my-4"></div>
 

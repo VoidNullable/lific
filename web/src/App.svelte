@@ -19,6 +19,11 @@
   import ModuleDetail from "./routes/ModuleDetail.svelte";
   import PlanList from "./routes/PlanList.svelte";
   import PlanDetail from "./routes/PlanDetail.svelte";
+  import FeatureList from "./routes/FeatureList.svelte";
+  import FeatureDetail from "./routes/FeatureDetail.svelte";
+  import MilestoneList from "./routes/MilestoneList.svelte";
+  import MilestoneDetail from "./routes/MilestoneDetail.svelte";
+  import { checkFromQuery, routeIdentifier } from "./lib/planning/shared/routes";
   import ProjectActivity from "./routes/ProjectActivity.svelte";
   import Insights from "./routes/Insights.svelte";
   import DependencyGraph from "./routes/DependencyGraph.svelte";
@@ -191,6 +196,10 @@
         return `/${p.project}/modules`;
       case "plan-detail":
         return `/${p.project}/plans`;
+      case "feature-detail":
+        return `/${p.project}/features`;
+      case "milestone-detail":
+        return `/${p.project}/milestones`;
       default:
         return null;
     }
@@ -624,6 +633,17 @@
     | { type: "app"; page: "module-detail"; project: string; moduleId: number }
     | { type: "app"; page: "plans"; project: string }
     | { type: "app"; page: "plan-detail"; project: string; planId: number }
+    | { type: "app"; page: "features"; project: string }
+    | { type: "app"; page: "feature-detail"; project: string; identifier: string }
+    | { type: "app"; page: "milestones"; project: string }
+    | {
+        type: "app";
+        page: "milestone-detail";
+        project: string;
+        identifier: string;
+        /** `?check=2` opens that check in place. */
+        checkNumber: number | null;
+      }
     | { type: "app"; page: "activity"; project: string }
     | { type: "app"; page: "insights"; project: string }
     | { type: "loading" }
@@ -784,6 +804,31 @@
         project: planDetailMatch[1],
         planId: parseInt(planDetailMatch[2]),
       };
+    }
+
+    // Project-scoped Features and Milestones (4.0). Both optional: the routes
+    // always resolve, and navigation shows them once a project has one.
+    // Detail links carry the full identifier (`/PAY/milestones/PAY-MS-1`);
+    // a bare number is accepted as an alias. `?check=N` opens a check.
+    const planningListMatch = r.match(/^\/([A-Za-z][A-Za-z0-9_-]*)\/(features|milestones)$/i);
+    if (planningListMatch) {
+      return {
+        type: "app",
+        page: planningListMatch[2].toLowerCase() as "features" | "milestones",
+        project: planningListMatch[1],
+      };
+    }
+    const planningDetailMatch = r.match(
+      /^\/([A-Za-z][A-Za-z0-9_-]*)\/(features|milestones)\/([A-Za-z0-9_-]+)$/i,
+    );
+    if (planningDetailMatch) {
+      const [, project, section, segment] = planningDetailMatch;
+      const isFeature = section.toLowerCase() === "features";
+      const identifier = routeIdentifier(project, isFeature ? "feature" : "milestone", segment);
+      if (!identifier) return { type: "not-found" };
+      return isFeature
+        ? { type: "app", page: "feature-detail", project, identifier }
+        : { type: "app", page: "milestone-detail", project, identifier, checkNumber: checkFromQuery(query) };
     }
 
     // Project-scoped: /{IDENTIFIER}/activity (audit log feed — LIF-158)
@@ -1012,6 +1057,19 @@
       <PlanList {navigate} projectIdentifier={parsed.project} />
     {:else if parsed.page === "plan-detail"}
       <PlanDetail {navigate} projectIdentifier={parsed.project} planId={parsed.planId} />
+    {:else if parsed.page === "features"}
+      <FeatureList {navigate} projectIdentifier={parsed.project} />
+    {:else if parsed.page === "feature-detail"}
+      <FeatureDetail {navigate} projectIdentifier={parsed.project} featureIdentifier={parsed.identifier} />
+    {:else if parsed.page === "milestones"}
+      <MilestoneList {navigate} projectIdentifier={parsed.project} />
+    {:else if parsed.page === "milestone-detail"}
+      <MilestoneDetail
+        {navigate}
+        projectIdentifier={parsed.project}
+        milestoneIdentifier={parsed.identifier}
+        checkNumber={parsed.checkNumber}
+      />
     {:else if parsed.page === "activity"}
       <ProjectActivity {navigate} projectIdentifier={parsed.project} />
     {:else if parsed.page === "insights"}

@@ -59,6 +59,10 @@
   import { getContext } from "svelte";
   import { pageTitle, PAGE_TITLE_CONTEXT } from "../lib/pageTitle";
   import { isSignedOut } from "../lib/signedOut"; // LIF-583
+  import PlanningLinks from "../lib/planning/shared/PlanningLinks.svelte";
+  import { linkMenuItems, NO_LINKS, type PlanningLinkState } from "../lib/planning/shared/links";
+  import { FeatureMark, MilestoneMark } from "../lib/planning/shared/marks";
+  import type { PlanningKind } from "../lib/planning/shared/routes";
 
   let {
     navigate,
@@ -154,6 +158,15 @@
   // LIF-488: "Move to project", from the menu or the palette.
   let moveOpen = $state(false);
   const canMove = $derived(editable && !isSignedOut());
+
+  // 4.0: Feature and Milestone links. Aside fields only when linked; the
+  // "…" menu links on demand.
+  let planningPicking = $state<PlanningKind | null>(null);
+  let planningLinks = $state<PlanningLinkState>(NO_LINKS);
+  const menuItems = $derived([
+    ...(canMove ? [{ label: "Move to project…", icon: FolderInput, run: () => (moveOpen = true) }] : []),
+    ...(isSignedOut() ? [] : linkMenuItems((kind) => (planningPicking = kind))),
+  ]);
 
   $effect(() => {
     const id = issueIdentifier;
@@ -622,7 +635,7 @@
   deleteLabel={issue?.identifier ?? ""}
   deleteUndoable
   onDelete={handleDelete}
-  menuItems={canMove ? [{ label: "Move to project…", icon: FolderInput, run: () => (moveOpen = true) }] : []}
+  {menuItems}
   comments={thread.comments}
   onNewComment={(c, kind) => thread.create(c, kind)}
   decisionsOnly={thread.decisionsOnly}
@@ -688,6 +701,12 @@
         {#if issue.labels.length}
           <span class="strip-chip"><Tag size={12} />{issue.labels.length}</span>
         {/if}
+        {#each planningLinks.features.slice(0, 1) as feature (feature.id)}
+          <span class="strip-chip"><FeatureMark size={12} />{feature.title}{planningLinks.features.length > 1 ? ` +${planningLinks.features.length - 1}` : ""}</span>
+        {/each}
+        {#each planningLinks.milestones.slice(0, 1) as milestone (milestone.id)}
+          <span class="strip-chip"><MilestoneMark size={12} />{milestone.title}{planningLinks.milestones.length > 1 ? ` +${planningLinks.milestones.length - 1}` : ""}</span>
+        {/each}
       </button>
     {/if}
   {/snippet}
@@ -756,6 +775,16 @@
               {#if openMenu === "module"}{@render menuPanel(moduleOptions)}{/if}
             </div>
           </div>
+
+          <PlanningLinks
+            subject={{ kind: "issue", id: issue.id, identifier: issue.identifier, projectId: issue.project_id, title: issue.title }}
+            project={projectIdentifier}
+            {navigate}
+            editable={editable && !isSignedOut()}
+            bind:picking={planningPicking}
+            bind:links={planningLinks}
+            onChange={() => void refreshActivity()}
+          />
 
           <!-- LIF-147: who must do it. -->
           <AssigneeField {issue} {editable} onApply={setAssignees} onOpen={() => (openMenu = null)} />

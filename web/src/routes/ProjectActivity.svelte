@@ -39,6 +39,8 @@
     type DiffRow,
   } from "../lib/linediff";
   import { getContext } from "svelte";
+  import { isPlanningActivity, planningActivityText } from "../lib/planning/shared/activity";
+  import { FeatureMark, MilestoneMark } from "../lib/planning/shared/marks";
 
   const PAGE_SIZE = 50;
 
@@ -191,6 +193,11 @@
   }
 
   function verb(a: Activity): string {
+    // Feature and Milestone rows: "linked PAY-1 to" + the record's label.
+    const planning = planningActivityText(a);
+    if (planning) {
+      return [planning.verb, planning.value, planning.joiner].filter(Boolean).join(" ");
+    }
     switch (a.action) {
       case "create":
         return a.entity_type === "comment" ? "commented on" : `created ${a.entity_type}`;
@@ -221,6 +228,9 @@
         return `/${projectIdentifier}/pages/${a.entity_id}`;
       case "module":
         return `/${projectIdentifier}/modules/${a.entity_id}`;
+      case "feature":
+      case "milestone":
+        return planningActivityText(a)?.targetRoute ?? null;
       case "comment":
         if (a.issue_id !== null && a.entity_label) {
           return `/${projectIdentifier}/issues/${a.entity_label}`;
@@ -310,6 +320,10 @@
     <Tag {size} class="shrink-0 text-[var(--text-faint)]" />
   {:else if type === "folder"}
     <FolderClosed {size} class="shrink-0 text-[var(--text-faint)]" />
+  {:else if type === "feature"}
+    <FeatureMark {size} class="shrink-0 text-[var(--text-faint)]" />
+  {:else if type === "milestone"}
+    <MilestoneMark {size} class="shrink-0 text-[var(--text-faint)]" />
   {:else}
     <Box {size} class="shrink-0 text-[var(--text-faint)]" />
   {/if}
@@ -503,7 +517,9 @@
                       {/if}
 
                       <!-- Inline value summary -->
-                      {#if a.action === "update" && a.field === "status"}
+                      {#if isPlanningActivity(a)}
+                        <!-- Feature and Milestone rows are phrased whole by verb(). -->
+                      {:else if a.action === "update" && a.field === "status"}
                         <span class="inline-flex items-center gap-1 align-middle mx-0.5">
                           <StatusIcon status={a.old_value ?? ""} size={12} />
                         </span>

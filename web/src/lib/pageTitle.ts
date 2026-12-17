@@ -68,6 +68,8 @@ const SECTION_LABELS: Record<string, string> = {
   files: "Files",
   conventions: "Conventions",
   plans: "Plans",
+  features: "Features",
+  milestones: "Milestones",
   modules: "Modules",
   activity: "Activity",
   insights: "Insights",
@@ -113,6 +115,9 @@ export function routePageTitle(p: RouteTitleInput): string {
       return pageTitle("Module", project);
     case "plan-detail":
       return pageTitle("Plan", project);
+    case "feature-detail":
+    case "milestone-detail":
+      return pageTitle(p.identifier, project);
     default: {
       const label = p.page ? SECTION_LABELS[p.page] : undefined;
       return label ? pageTitle(label, project) : pageTitle();
