@@ -46,6 +46,7 @@
   import { shortcutsSuppressed } from "../lib/shortcuts";
   import { updateIssueWithUndo } from "../lib/issues/state.svelte";
   import { TERMINAL_STATUSES } from "../lib/issues/grouping";
+  import { idColumnWidth } from "../lib/issues/idColumn";
   import { projectCodeOf } from "../lib/references";
   import InboxRow from "../lib/inbox/InboxRow.svelte";
   import InboxPane from "../lib/inbox/InboxPane.svelte";
@@ -744,6 +745,7 @@
                   </h2>
                 {/if}
                 {#if !isCollapsed}
+                  {@const idWidth = idColumnWidth(g.entries.map((e) => e.issue.identifier))}
                   <div class="mt-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] overflow-visible">
                     {#each g.entries as entry (entry.issue.id)}
                       <InboxRow
@@ -756,6 +758,7 @@
                         {paneMode}
                         showProject={view.group !== "project"}
                         {today}
+                        {idWidth}
                         onSelect={() => (activeId = entry.issue.id)}
                         onOpen={() => open(entry)}
                         onToggleCheck={(shift) => toggleCheck(entry.issue.id, shift)}

@@ -14,6 +14,7 @@
     issue,
     projectName,
     isNew = false,
+    idWidth,
     navigate,
   }: {
     issue: Issue;
@@ -21,6 +22,8 @@
     projectName?: string;
     /** Updated since the previous visit: draws the accent dot. */
     isNew?: boolean;
+    /** The group's identifier column width (`idColumnWidth`), so titles line up. */
+    idWidth: string;
     navigate: (path: string) => void;
   } = $props();
 
@@ -61,7 +64,7 @@
   <span class="shrink-0 flex" title={issue.status[0].toUpperCase() + issue.status.slice(1)}>
     <StatusIcon status={issue.status} size={14} />
   </span>
-  <span class="text-caption font-mono text-[var(--text-faint)] w-[52px] sm:w-[72px] shrink-0 truncate">
+  <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap" style:width={idWidth}>
     {issue.identifier}
   </span>
   <span class="text-body-sm text-[var(--text)] truncate flex-1 min-w-0">{issue.title}</span>

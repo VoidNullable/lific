@@ -34,6 +34,7 @@
   import Skeleton from "../lib/Skeleton.svelte";
   import { formatDate } from "../lib/format";
   import { peekState } from "../lib/issues/peek.svelte"; // LIF-248
+  import { idColumnWidth } from "../lib/issues/idColumn";
   import { contextMenuState } from "../lib/contextMenuState.svelte"; // LIF-248
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
   import { toast } from "../lib/toast/toast.svelte"; // LIF-284
@@ -392,7 +393,7 @@
               {#each Array(5) as _, i (i)}
                 <div class="flex items-center gap-3 px-2 py-2">
                   <Skeleton variant="circle" class="size-3.5" />
-                  <Skeleton variant="bar" class="h-3 w-[60px] shrink-0" />
+                  <Skeleton variant="bar" class="h-3 w-[8ch] shrink-0 font-mono text-caption" />
                   <Skeleton variant="bar" class="h-3.5 flex-1 max-w-[360px]" />
                 </div>
               {/each}
@@ -577,6 +578,7 @@
                 {/if}
               </div>
             {:else}
+              {@const idWidth = idColumnWidth(issues.map((i) => i.identifier))}
               <div class="flex flex-col -mx-2">
                 {#each [...issues].sort((a, b) => {
                   // Group by lifecycle status (backlog → todo → active → done → cancelled),
@@ -594,7 +596,7 @@
                     onclick={() => navigate(`/${projectIdentifier}/issues/${issue.identifier}`)}
                   >
                     <StatusIcon status={issue.status} size={14} />
-                    <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 tabular-nums w-[60px]">
+                    <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 tabular-nums whitespace-nowrap" style:width={idWidth}>
                       {issue.identifier}
                     </span>
                     <span class="text-body text-[var(--text)] truncate flex-1">

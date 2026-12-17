@@ -59,6 +59,7 @@
     onHoverPriorityOption,
     onHoverModuleOption,
     editable = true,
+    idWidth,
   }: {
     issue: Issue;
     idx: number;
@@ -120,6 +121,9 @@
      *  pickers render as static icons (no dropdown). Opening the issue and
      *  peeking still work. */
     editable?: boolean;
+    /** Width of the identifier column, shared by every row of the list so
+     *  the titles line up: the list's longest identifier (`idColumnWidth`). */
+    idWidth: string;
   } = $props();
 
   const mod = $derived(
@@ -148,10 +152,11 @@
           ),
       },
       {
-        // The row's identifier column is a fixed 72px butted against the
-        // title, so a hover-revealed button there would squeeze one or
-        // shove the other on every row the pointer crosses. The menu that
-        // already exists costs no pixels. Toasts rather than flipping a
+        // The row's identifier column is exactly as wide as the list's
+        // longest identifier and butts against the title, so a
+        // hover-revealed button there would squeeze one or shove the
+        // other on every row the pointer crosses. The menu that already
+        // exists costs no pixels. Toasts rather than flipping a
         // checkmark: the menu closes on action.
         label: "Copy identifier",
         icon: Copy,
@@ -280,8 +285,8 @@
     {/if}
   </div>
 
-  <!-- Identifier. Narrower on mobile (the project prefix is implied by
-       context) so the title gets more room.
+  <!-- Identifier. Hidden on mobile so the title gets the room; from sm up
+       it is never truncated: every row takes the list's `idWidth`.
 
        LIF-153: the changed-since-last-visit dot sits in a gutter to its
        left, inside this wrapper rather than as another row-level flex
@@ -303,7 +308,8 @@
         <span class="sr-only">Updated since you last looked</span>
       {/if}
     </span>
-    <button class="hidden sm:block text-caption tabular-nums text-left text-[var(--text-faint)] hover:text-[var(--accent)] cursor-pointer font-mono w-[64px] truncate transition-colors"
+    <button class="hidden sm:block text-caption tabular-nums text-left text-[var(--text-faint)] hover:text-[var(--accent)] cursor-pointer font-mono whitespace-nowrap transition-colors"
+      style:width={idWidth}
       onclick={(e) => {
         if (e.shiftKey || e.ctrlKey || e.metaKey) return;
         e.stopPropagation();
@@ -318,21 +324,34 @@
        vertically to stack the two lines while the outer row stays
        items-center, so icons remain aligned to the title column as a whole. -->
   <div class="flex-1 min-w-0 flex flex-col gap-0.5">
-    <button
-      onclick={(e) => {
-        if (e.shiftKey || e.ctrlKey || e.metaKey) return;
-        e.stopPropagation();
-        onOpen(issue);
-      }}
-      class="text-body text-left self-start max-w-full cursor-pointer truncate
-             max-sm:whitespace-normal max-sm:line-clamp-2 max-sm:leading-snug
-             hover:underline underline-offset-[3px] decoration-[var(--text-faint)]
-             {issue.status === 'done' || issue.status === 'cancelled'
-        ? 'line-through decoration-[var(--text-faint)] text-[var(--text-muted)]'
-        : 'text-[var(--text)]'}"
-    >
-      {issue.title}
-    </button>
+    <!-- The wait chip and assignee marker follow the title rather than the
+         row's fixed label and module columns: only some rows have them, so
+         in front of those columns they would push them out of line. -->
+    <div class="flex items-center gap-2 min-w-0">
+      <button
+        onclick={(e) => {
+          if (e.shiftKey || e.ctrlKey || e.metaKey) return;
+          e.stopPropagation();
+          onOpen(issue);
+        }}
+        class="text-body text-left min-w-0 cursor-pointer truncate
+               max-sm:whitespace-normal max-sm:line-clamp-2 max-sm:leading-snug
+               hover:underline underline-offset-[3px] decoration-[var(--text-faint)]
+               {issue.status === 'done' || issue.status === 'cancelled'
+          ? 'line-through decoration-[var(--text-faint)] text-[var(--text-muted)]'
+          : 'text-[var(--text)]'}"
+      >
+        {issue.title}
+      </button>
+
+      <!-- LIF-485: who or when this issue waits on. Shown at every width:
+           unlike labels, an overdue wait is something to act on. -->
+      <WaitChip waits={issue.waits} />
+
+      <!-- LIF-147: who must do it, when a person must. Small and fixed-width,
+           so it stays at every width like the wait chip. -->
+      <AssigneeMarker {issue} />
+    </div>
     <!-- Phones: the identifier and module move under the title, which gets
          the whole width and two lines instead of a sliver of one. -->
     <span class="sm:hidden flex items-center gap-1.5 min-w-0 text-micro text-[var(--text-faint)]">
@@ -358,37 +377,31 @@
     {/if}
   </div>
 
-  <!-- LIF-485: who or when this issue waits on. Shown at every width:
-       unlike labels, an overdue wait is something to act on. -->
-  <WaitChip waits={issue.waits} />
-
-  <!-- LIF-147: who must do it, when a person must. Small and fixed-width,
-       so it stays at every width like the wait chip. -->
-  <AssigneeMarker {issue} />
-
-  <!-- Labels. Hidden below sm — secondary metadata that would otherwise
-       crush the title on a phone (LIF-229). -->
-  {#if issue.labels.length > 0}
-    <div class="hidden md:flex items-center gap-1 shrink-0">
-      {#each issue.labels.slice(0, 2) as lbl}
-        {@const labelObj = labels.find((l) => l.name === lbl)}
-        {@const c = labelObj ? safeLabelColor(labelObj.color) : "var(--text-faint)"}
-        <span
-          class="inline-flex items-center gap-1.5 h-5 pl-1.5 pr-2 rounded-full
-                 text-micro font-medium text-[var(--text-muted)]"
-          style="background: color-mix(in srgb, {c} 13%, transparent)"
-        >
-          <span class="size-1.5 rounded-full shrink-0" style="background: {c}"></span>
-          {lbl}
-        </span>
-      {/each}
-      {#if issue.labels.length > 2}
-        <span class="text-micro text-[var(--text-faint)]">
-          +{issue.labels.length - 2}
-        </span>
-      {/if}
-    </div>
-  {/if}
+  <!-- Labels. A fixed-width column, reserved on rows without labels too, so
+       the label and module columns line up down the list; a long label
+       name truncates inside its chip. Shown only when the list (its
+       @container) leaves the title room beside it: secondary metadata that
+       would otherwise crush the title (LIF-229). -->
+  <div class="hidden @4xl:flex w-[11.5rem] items-center gap-1 shrink-0 overflow-hidden" data-column="labels">
+    {#each issue.labels.slice(0, 2) as lbl}
+      {@const labelObj = labels.find((l) => l.name === lbl)}
+      {@const c = labelObj ? safeLabelColor(labelObj.color) : "var(--text-faint)"}
+      <span
+        class="inline-flex items-center gap-1.5 h-5 pl-1.5 pr-2 rounded-full min-w-0 max-w-[5rem]
+               text-micro font-medium text-[var(--text-muted)]"
+        style="background: color-mix(in srgb, {c} 13%, transparent)"
+        title={lbl}
+      >
+        <span class="size-1.5 rounded-full shrink-0" style="background: {c}"></span>
+        <span class="truncate">{lbl}</span>
+      </span>
+    {/each}
+    {#if issue.labels.length > 2}
+      <span class="shrink-0 text-micro text-[var(--text-faint)]">
+        +{issue.labels.length - 2}
+      </span>
+    {/if}
+  </div>
 
   <!-- LIF-191/245: module — click (or the `m` shortcut on the focused row)
        to pick in place, mirrors the status/priority pickers. Previously a
@@ -400,7 +413,10 @@
   <!-- LIF-234: for a viewer, only render the module chip when one is set,
        and as a static (non-clickable) chip — the "Set module" hover
        affordance is an edit control. -->
-  <div class="relative shrink-0 hidden sm:block">
+  <!-- A fixed column as wide as the chip can grow, so the priority column
+       after it lines up whatever the module's name; like the labels, shown
+       once the list is wide enough to keep the title readable. -->
+  <div class="relative shrink-0 hidden @2xl:block w-[140px]" data-column="module">
     {#if !editable}
       {#if mod}
         <span class="max-w-[130px] flex items-center gap-1 text-micro text-[var(--text-muted)]">

@@ -60,6 +60,7 @@
   import Skeleton from "../lib/Skeleton.svelte";
   import Mascot from "../lib/Mascot.svelte";
   import { ageLabel, daysSince, importanceScore } from "../lib/issues/importance";
+  import { idColumnWidth } from "../lib/issues/idColumn";
   import { ASSIGNEE_FILTER_HUMAN } from "../lib/issues/assignees";
   import { loadListState, saveListState, type PersistedListState } from "../lib/issues/persistence";
   import { saveSubTab } from "../lib/subtab";
@@ -549,7 +550,7 @@
         <Skeleton variant="bar" class="h-6 w-48 mb-1" />
         {#each [0, 1, 2, 3, 4] as row (row)}
           <div class="flex items-center gap-3">
-            <Skeleton variant="bar" class="h-3 w-16 shrink-0" />
+            <Skeleton variant="bar" class="h-3 w-[8ch] shrink-0 font-mono text-caption" />
             <Skeleton variant="bar" class="h-3 flex-1 max-w-[420px]" />
           </div>
         {/each}
@@ -796,6 +797,7 @@
               </div>
             {:else}
               {@const shown = workExpanded ? workRows.slice(0, WORK_MAX) : workRows.slice(0, WORK_CAP)}
+              {@const idWidth = idColumnWidth(shown.map((s) => s.issue.identifier))}
               <ol class="flex flex-col">
                 {#each shown as { issue, hold }, rank (issue.id)}
                   {@const idle = daysSince(issue.updated_at)}
@@ -809,7 +811,7 @@
                     >
                       <span class="w-5 shrink-0 text-caption tabular-nums text-[var(--text-faint)] text-right">{rank + 1}</span>
                       <StatusIcon status={issue.status} size={14} />
-                      <span class="text-caption font-mono text-[var(--text-faint)] w-[8ch] shrink-0 truncate">{issue.identifier}</span>
+                      <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap" style:width={idWidth}>{issue.identifier}</span>
                       <span class="flex-1 min-w-0">
                         <span class="block text-body-sm text-[var(--text)] truncate">{issue.title}</span>
                         {#if workTab === "blocked"}
