@@ -78,13 +78,14 @@ The imported project is private, even if the source was published. To publish it
 - Attached files that are linked to exported content.
 - Waits on a person or a date, with their notes. A wait on a person names that person by username and is bound to the destination account with the same username; when no active account has that name, the wait is left out and listed in the report. Date waits transfer as written.
 - Assignments. Named people travel by username and bind to the destination's active human account with the same name. A name with no such account is listed in the report, and an issue left with nobody named is marked for any person instead, so it never drops into the agents' pool.
+- Features and milestones, with their links, each milestone's starting scope and final figures, and its acceptance checks with every result and evidence file. Who activated, closed or verified something is not tied to a destination account; each result keeps the name of whoever recorded it. A link to an issue, plan or feature that no longer exists still reads as it did.
 - The project's change history and status history. The version history `get_page(since_seq)` reads from does not transfer; an imported page starts its history at its next edit.
 
-Issue, page and plan numbers, timestamps, ordering, statuses and issue import sources are kept. Internal database IDs are assigned fresh on the destination, and every link between exported records is updated to match.
+Issue, page, plan, feature, milestone and check numbers, timestamps, ordering, statuses and issue import sources are kept. Internal database IDs are assigned fresh on the destination, and every link between exported records is updated to match.
 
 Archives also keep the highest number assigned to each kind of item, including numbers whose items have been permanently deleted. New items on the destination continue above those numbers. Archives made before Lific 3.0 seed these counters from the rows they contain.
 
-Project archives exported by Lific 3.0 use format 3 and require Lific 3.0 or later to import. Format 1 and 2 archives still import into 3.0.
+Project archives exported by Lific 3.0 use format 3 and require Lific 3.0 or later to import. Format 1 and 2 archives still import into 3.0. An archive exported by a Lific that has features and milestones is refused by earlier versions, even when the project has none. Archives from earlier versions import with no features or milestones.
 
 Archive number counters cannot exceed 1,000,000,000. Larger values are rejected so an imported counter cannot exhaust the range available for new items.
 

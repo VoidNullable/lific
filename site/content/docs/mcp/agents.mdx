@@ -7,7 +7,7 @@ This page is for the agent making the calls. It assumes a working connection; [M
 
 ## Name things by identifier
 
-Projects, issues, pages and plans are named by readable identifiers. Comments, plan steps and attachments are named by number.
+Projects, issues, pages, plans, features and milestones are named by readable identifiers. Comments, plan steps and attachments are named by number.
 
 | Thing | Shape | Example |
 | --- | --- | --- |
@@ -16,6 +16,9 @@ Projects, issues, pages and plans are named by readable identifiers. Comments, p
 | Project page | Project identifier, `-DOC-`, a number | `APP-DOC-3` |
 | Workspace page | `DOC-`, a number | `DOC-3` |
 | Plan | Project identifier, `-PLAN-`, a number | `APP-PLAN-2` |
+| Feature | Project identifier, `-FEAT-`, a number | `APP-FEAT-3` |
+| Milestone | Project identifier, `-MS-`, a number | `APP-MS-1` |
+| Acceptance check | Milestone identifier, `-C`, a number | `APP-MS-1-C2` |
 | Comment | A number, returned by `add_comment` and shown by `list_comments` | `128` |
 | Plan step | A number, shown by `get_plan` as `#18` | `18` |
 | Attachment | A number, returned by `upload_attachment` | `12` |
@@ -82,7 +85,7 @@ By default the last write wins. `update_issue` and `update_page` accept `expecte
 
 ## Retry a create without filing it twice
 
-A create can succeed on the server while its reply is lost. `create_issue`, `add_comment`, `create_page` and `create_plan` take an `op_key`, any unique string: retry with the same one and you get the first result back, marked as a replay, with nothing written twice. Keys last 24 hours. `lific mcp --remote` adds one to every create for you. See [Retrying a create](/docs/mcp/tools#retrying-a-create-with-op_key).
+A create can succeed on the server while its reply is lost. `create_issue`, `add_comment`, `create_page` and `create_plan` take an `op_key`, any unique string, and so do `manage_feature` and `manage_milestone` for the writes a retry could repeat: retry with the same one and you get the first result back, marked as a replay, with nothing written twice. Keys last 24 hours. `lific mcp --remote` adds one to every create for you. See [Retrying a create](/docs/mcp/tools#retrying-a-create-with-op_key).
 
 ## Read long pages a piece at a time
 
@@ -99,6 +102,19 @@ A plan is a nested step tree stored in the project, so multi-session work does n
 On resume, `get_briefing` lists active plans with their next step. For the whole tree, or a plan that is not active, use `list_resources(resource_type='plan', project='APP')`, then `get_plan(plan='APP-PLAN-2')`. The tree shows each step's `#id`, whether it is done and its linked issue. Those ids are what `edit_plan_step` and `update_plan_step` take.
 
 `update_plan_step` answers with a short receipt of what changed and the plan's progress. Pass `echo_tree=true` for the whole tree, or call `get_plan`. See [Plans](/docs/concepts/plans).
+
+## Use features and milestones only when they answer the question
+
+Features and milestones are optional, and most requests need neither. [The worked example](/docs/concepts#a-worked-example) follows one refund bug from a single issue to a pilot milestone and shows the question each record answers. In short:
+
+- A one-off fix is one issue. File it without asking the user to classify it, and do not create a feature for a button or a milestone for the next session.
+- Work that spans sessions gets a plan.
+- "What do we support for partial refunds?" is a question for an existing feature: `list_resources(resource_type='feature', project='APP')`, then `get_feature`. Reading it creates nothing.
+- Record a milestone only when the user or the project's conventions establish a delivery commitment. Making a plan is not one, and a plan's growth never widens a milestone: adding a plan to a milestone takes the issues its steps point at then, or only those you `choose`.
+
+Search for an existing feature or milestone before creating one. When a project has an active milestone, `get_briefing` lists it with the required checks that keep it open, their latest result and evidence, and its blocked work. A project without one gets no such section.
+
+Record a check result with its evidence: `manage_milestone(action='record', identifier='APP-MS-1', check='C1', result='failed', note='Store 7 got two credits', url='https://ci.example/run/812')`, or pass `attachment_id` from `upload_attachment`. Closing every issue or passing every check never completes a milestone; `manage_milestone(action='complete')` does, and only once no required check is failed or pending. See [Features and milestones](/docs/concepts/features-and-milestones).
 
 ## Attach files without base64
 
@@ -142,7 +158,8 @@ If the client launched `lific mcp` or `lific mcp --remote` inside a checkout bou
 | Tool | Applies |
 | --- | --- |
 | `list_issues`, `create_issue`, `get_board`, `create_plan`, `get_briefing` | Always |
-| `list_resources` | For `resource_type` `issue`, `plan`, `module`, `label` or `folder` |
+| `manage_feature`, `manage_milestone` | For `action='create'` |
+| `list_resources` | For `resource_type` `issue`, `plan`, `feature`, `milestone`, `module`, `label` or `folder` |
 
 An explicit `project` always wins. The binding never changes what a call means: `search` still covers every project you can see, `create_page` without `project` still creates a workspace page, and `list_resources` for pages still lists every project's pages. `bulk_update` and `delete` never take it, because a destructive call should name its target. A binding grants no permissions.
 

@@ -1,0 +1,82 @@
+---
+title: Features and milestones
+description: Two optional records. A feature describes a lasting capability and the work that changed it; a milestone tracks an agreed delivery goal with a fixed starting scope and acceptance checks.
+---
+
+Features and milestones are optional. A project can file, work and close every issue and run every plan without either, and nothing in Lific asks you to create one. Use them when a question comes up that issues and plans cannot answer on their own. The [worked example](/docs/concepts#a-worked-example) shows when each one earns its place.
+
+- A **feature** answers "what can people do today, and which work changed it?" It outlives the plans and issues linked to it.
+- A **milestone** answers "what did we agree to deliver, and is it ready?" It holds an explicit set of issues, records where it started, and stays open until its required checks pass and someone completes it.
+
+Neither is a container. An issue keeps its module and its place in the flat issue list when it is linked to a feature or added to a milestone, and a plan stays a plan.
+
+## Features
+
+| Field | What it holds |
+| --- | --- |
+| `identifier` | `APP-FEAT-3`, numbered within the project. |
+| `title` | Required. The capability's name, such as *Refunds*. |
+| `description` | What it does today, in Markdown. |
+| home module | Optional. The module the capability mainly lives in. Deleting the module clears it. |
+| `status` | `active` or `archived`. |
+| linked issues and plans | Any issues and plans of the same project. |
+
+A feature links issues and plans directly, and the two kinds of link are independent. Linking a plan never links the plan's issues, so one plan can change several features without assigning all its work to each of them. A plan stays linked after it finishes or is archived, so the feature keeps the history of every plan that changed it. A linked issue keeps its own module, which can differ from the feature's home module.
+
+Links stay inside the project. Moving an issue to another project drops its feature links, and the move reports which ones. An issue in the trash disappears from its features and comes back when it is restored. Deleting a plan or an issue removes only the link.
+
+## Milestones
+
+| Field | What it holds |
+| --- | --- |
+| `identifier` | `APP-MS-1`, numbered within the project. |
+| `title` | Required. |
+| `goal` | The agreed outcome, in Markdown. |
+| `status` | `planned`, `active`, `completed` or `cancelled`. New milestones start `planned`. |
+| `start_date`, `target_date` | Optional dates. They inform; they never start, finish or change anything. |
+| scope | The issues the milestone covers, and the plans and features they were chosen through. |
+| checks | Acceptance checks, each with a result and its evidence. |
+
+### Scope
+
+A milestone's scope is a set of issues from its own project, and you add them explicitly:
+
+- **Directly**, one issue at a time.
+- **Through a plan.** Adding a plan adds the issues its steps point at when you add it, or only the ones you choose. Steps added to the plan later do not join the milestone, so a growing plan never expands the commitment on its own.
+- **Through a feature.** Adding a feature adds only the issues you name. It never pulls in the feature's backlog.
+
+An issue reached through several paths is counted once. Removing a plan or feature removes the issues that came only through it.
+
+### Activation and the starting scope
+
+Activating a milestone records its scope at that moment, with each issue's status, and the time. That starting scope is written once and never changes. Before activation there is none, even if work has started.
+
+From then on the milestone shows what was added and removed since the start, what was delivered, cancelled or is still open, and which open issues are blocked by another issue. Removed work is never counted as delivered, even if it was finished before it was removed.
+
+### Acceptance checks
+
+A check is a named outcome to verify, such as *Replay each accepted refund 100 times and find one credit*. Each check has a stable identifier, `APP-MS-1-C2`, a description and a `required` flag, which defaults to on.
+
+Recording a result adds an entry to the check's history: `passed`, `failed` or `pending`, with an optional note, a link and an attached file as evidence, who recorded it, when, and over which transport. History is never edited or removed. A check that has results cannot be deleted or made optional.
+
+### Completing
+
+Status moves one way: `planned` to `active` or `cancelled`, and `active` to `completed` or `cancelled`.
+
+Completing is always an explicit step. Closing the last issue does not complete a milestone, and neither does passing the last check. While any required check's latest result is `failed` or `pending`, completing is refused and the refusal names those checks. A milestone can be completed with work still open; the open count stays in its figures.
+
+At completion or cancellation the figures are frozen. Reopening an issue later does not change them, and a closed milestone accepts no new scope, checks or results.
+
+## Who can change them
+
+Reading a feature or milestone takes `viewer` on its project; in a [published project](/docs/public-projects), anyone can read them. Creating, linking, activating, completing, recording results and deleting take `maintainer`. Evidence files must be linked within the project or be the recorder's own upload. A blocker in a project the reader cannot see is counted but not named.
+
+## Deleting
+
+Features and milestones are deleted immediately, with no trash. Deleting one removes its links and, for a milestone, its starting scope and checks. The issues and plans themselves are not affected. Their numbers are never handed out again.
+
+## Where they appear
+
+In the web UI, a project's sidebar lists **Features** and **Milestones** once the project has one. Before that, create them from the command palette, or link an issue or plan from the **…** menu on its page. Issue and plan pages show a feature or milestone field only when a link exists. With an active milestone, the project overview shows its progress and outstanding checks; without one, the overview is unchanged.
+
+Agents use [`get_feature`, `manage_feature`, `get_milestone` and `manage_milestone`](/docs/mcp/tools#features-and-milestones), and `get_briefing` reports active milestones only when a project has one. The [REST API](/docs/rest-api/work#features) has the same operations.

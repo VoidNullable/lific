@@ -26,6 +26,8 @@ These answer `GET` with no credential. Every other route, and every other method
 | `/api/pages`, `/api/pages/{id}`, `/api/pages/resolve/{identifier}` | Pages in published projects. Workspace pages are never included. |
 | `/api/pages/{id}/comments`, `/activity` | Comments and history. |
 | `/api/plans`, `/api/plans/{id}`, `/api/plans/resolve/{identifier}`, `/api/plans/{id}/activity` | Plans and their history. |
+| `/api/features`, `/api/features/{id}`, `/api/features/resolve/{identifier}`, `/api/features/{id}/activity` | Features and their history. |
+| `/api/milestones`, `/api/milestones/{id}`, `/api/milestones/resolve/{identifier}`, `/api/milestones/{id}/activity`, `/api/milestones/{id}/checks/{check_id}` | Milestones, their checks with results and evidence, and their history. |
 | `/api/modules`, `/api/modules/{id}`, `/api/labels`, `/api/folders` | The project's structure. |
 | `/api/attachments?entity_type=&entity_id=` | Files on an issue, page or comment. |
 | `/api/attachments/{id}`, `/thumbnail`, `/preview`, `/links` | A file, its thumbnail or preview, and where it is used. |

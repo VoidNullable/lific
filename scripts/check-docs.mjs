@@ -71,9 +71,20 @@ function checkLocalLinks() {
 // releases page, crates.io, and `lific --version` all answer it authoritatively
 // and stay correct on their own. Do not reintroduce a version-parity check.
 
-const mcpSource = read(join(root, "src", "mcp", "tools.rs"));
+// Tools live in src/mcp/tools.rs and in routers under src/mcp/tools/.
+function rustFiles(directory) {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return rustFiles(path);
+    return entry.name.endsWith(".rs") ? [path] : [];
+  });
+}
+const mcpSources = [join(root, "src", "mcp", "tools.rs"), ...rustFiles(join(root, "src", "mcp", "tools"))];
 const mcpDocs = read(join(docsRoot, "mcp", "tools.mdx"));
-const sourceToolCount = (mcpSource.match(/^\s*#\[tool\(/gm) ?? []).length;
+const sourceToolCount = mcpSources.reduce(
+  (count, file) => count + (read(file).match(/^\s*#\[tool\(/gm) ?? []).length,
+  0,
+);
 const docsToolCount = Number(mcpDocs.match(/Lific exposes (\d+) MCP tools/)?.[1]);
 if (!Number.isInteger(docsToolCount) || sourceToolCount !== docsToolCount) {
   errors.push(`MCP tool count drift: source=${sourceToolCount}, docs=${docsToolCount}`);

@@ -3,7 +3,7 @@ title: MCP tools
 description: Every MCP tool Lific exposes, with each parameter, its default and its limits.
 ---
 
-Lific exposes 32 MCP tools. This page lists every parameter each one accepts, as published in its input schema. "Yes" in the Required column means the call fails without it; everything else can be omitted. [MCP](/docs/mcp) covers transports, errors and paging, and [Working with Lific as an agent](/docs/mcp/agents) covers how the tools fit together.
+Lific exposes 36 MCP tools. This page lists every parameter each one accepts, as published in its input schema. "Yes" in the Required column means the call fails without it; everything else can be omitted. [MCP](/docs/mcp) covers transports, errors and paging, and [Working with Lific as an agent](/docs/mcp/agents) covers how the tools fit together.
 
 Arguments are checked against the schema before a tool runs. A missing required parameter, a value of the wrong type, or a parameter the tool does not declare is rejected as a failed tool result (`isError: true`), and the tool never runs. Unknown parameters are refused on every tool, so a misspelled optional parameter cannot be dropped while the tool answers a different question. The message names the unknown key, suggests the closest valid name when one is close, and lists the valid ones:
 
@@ -23,7 +23,7 @@ Those names also match regardless of case, so `backend` finds `Backend`. An exac
 Error: Not found: module 'Frontend' not found in project; valid modules: 'Backend', 'Docs', 'Web UI'
 ```
 
-When MCP is reached over HTTP and the server knows its public origin, the output renders issue, project, page, plan, module and comment references as Markdown links to the web UI. A comment link carries an anchor that scrolls its thread to that comment. Configure [`server.public_url`](/docs/configuration) for a deployment behind a proxy; without it, a direct request's `Host` is used only when it is on the allowlist. Local stdio has no external hostname, so references stay plain identifiers.
+When MCP is reached over HTTP and the server knows its public origin, the output renders issue, project, page, plan, module, feature, milestone and comment references as Markdown links to the web UI. A comment link carries an anchor that scrolls its thread to that comment, and an acceptance check links to its milestone opened at that check. Configure [`server.public_url`](/docs/configuration) for a deployment behind a proxy; without it, a direct request's `Host` is used only when it is on the allowlist. Local stdio has no external hostname, so references stay plain identifiers.
 
 ## Tool annotations
 
@@ -31,16 +31,16 @@ Every tool carries MCP annotations, so a client can decide which calls to run wi
 
 | Annotation | Tools |
 | --- | --- |
-| `readOnlyHint: true` | `export`, `get_activity`, `get_attachment`, `get_board`, `get_briefing`, `get_issue`, `get_page`, `get_plan`, `list_attachments`, `list_comments`, `list_issues`, `list_resources`, `search` |
+| `readOnlyHint: true` | `export`, `get_activity`, `get_attachment`, `get_board`, `get_briefing`, `get_feature`, `get_issue`, `get_milestone`, `get_page`, `get_plan`, `list_attachments`, `list_comments`, `list_issues`, `list_resources`, `search` |
 | `destructiveHint: false` (additive writes) | `add_comment`, `create_issue`, `create_page`, `create_plan`, `link_issues`, `upload_attachment` |
-| `destructiveHint: true` | every other tool, including `delete`, the `edit_*` and `update_*` tools, `bulk_update`, `manage_resource`, `move_issue` and `unlink_issues` |
+| `destructiveHint: true` | every other tool, including `delete`, the `edit_*` and `update_*` tools, `bulk_update`, `manage_feature`, `manage_milestone`, `manage_resource`, `move_issue` and `unlink_issues` |
 | `idempotentHint: true` | `bulk_update`, `delete`, `delete_comment`, `link_issues`, `unlink_issues` |
 
 `get_briefing(since='last')` stores where you left off, and every read is counted on the Agent activity page; neither changes your issues or pages, so the reads stay read-only.
 
 ## Retrying a create with `op_key`
 
-A create can commit on the server while its reply is lost to a client timeout, and calling again would file a duplicate. `create_issue` (single and batch), `add_comment`, `create_page` and `create_plan` take an optional `op_key`: any unique string, at most 255 bytes. Send the same `op_key` when you retry:
+A create can commit on the server while its reply is lost to a client timeout, and calling again would file a duplicate. `create_issue` (single and batch), `add_comment`, `create_page` and `create_plan` take an optional `op_key`: any unique string, at most 255 bytes. So does `manage_feature` for `create`, and `manage_milestone` for `create`, `activate`, `complete`, `cancel` and `record`; on other actions it is ignored. Send the same `op_key` when you retry:
 
 - The same key and the same arguments return the first call's result, starting with `Replayed op_key "...": this call already ran, so nothing new was written.` A batch replays as a whole. The similar-issues hint is not repeated.
 - The same key with different arguments, or on a different tool, is refused with `Error: Conflict: op_key "..." was already used for a different request` and writes nothing.
@@ -53,7 +53,7 @@ The key is recorded in the same transaction as the write, so it exists exactly w
 
 ## Structured results
 
-`list_issues`, `search`, `list_resources` and `get_briefing` declare an `outputSchema` and return `structuredContent` alongside their text, so a client that calls tools from code can read fields instead of parsing lines. The text is the same as without it. `list_issues` returns `issues` with each row's identifier, title, status and priority. `search` returns `results` with each hit's type, id, identifier and title; a comment or attachment hit carries the identifier of the issue or page it belongs to. `list_resources` returns the `resource_type` and its `items`: projects, modules, labels and folders by `name`, issues, pages and plans by `title`, with ids, identifiers and status where they have them. `get_briefing` returns the `project` and its `sections` in order, each with a stable `section` key (`conventions`, `human_queue`, `changes`, `plans`, `due`, `blocked`, `workable`, `pages`, `active`, `stale`, `triage`), its full `total`, and the `items` its lines show. A row carries a `url` when its text renders a link, and a paged list carries `next_offset` when more results follow. Empty answers return empty arrays; a failed call returns only its `Error:` text.
+`list_issues`, `search`, `list_resources` and `get_briefing` declare an `outputSchema` and return `structuredContent` alongside their text, so a client that calls tools from code can read fields instead of parsing lines. The text is the same as without it. `list_issues` returns `issues` with each row's identifier, title, status and priority. `search` returns `results` with each hit's type, id, identifier and title; a comment or attachment hit carries the identifier of the issue or page it belongs to. `list_resources` returns the `resource_type` and its `items`: projects, modules, labels and folders by `name`, issues, pages, plans, features and milestones by `title`, with ids, identifiers and status where they have them. `get_briefing` returns the `project` and its `sections` in order, each with a stable `section` key (`conventions`, `human_queue`, `changes`, `plans`, `milestones`, `due`, `blocked`, `workable`, `pages`, `active`, `stale`, `triage`), its full `total`, and the `items` its lines show. A row carries a `url` when its text renders a link, and a paged list carries `next_offset` when more results follow. Empty answers return empty arrays; a failed call returns only its `Error:` text.
 
 ## Tool surface version
 
@@ -81,7 +81,8 @@ In a session [bound to a repository](/docs/repository-bindings), an omitted `pro
 | Tool | When the binding applies |
 | --- | --- |
 | `list_issues`, `create_issue`, `get_board`, `create_plan`, `get_briefing` | Always. |
-| `list_resources` | For `resource_type` `issue`, `plan`, `module`, `label` or `folder`. |
+| `manage_feature`, `manage_milestone` | For `action='create'`. |
+| `list_resources` | For `resource_type` `issue`, `plan`, `feature`, `milestone`, `module`, `label` or `folder`. |
 
 On an unbound session these calls fail with `project required (this session has no repository binding)`. An explicit `project` always wins. `search`, `create_page`, `manage_resource`, `bulk_update`, `delete`, and `list_resources` for pages and projects never read the binding, because omitting `project` already means something there or the call is destructive.
 
@@ -153,7 +154,7 @@ With `members`, the listing matches the web home page's "My active issues": `act
 
 ### `get_issue`
 
-Returns one issue, or up to 50: title, status, priority, module, `seq`, labels, checklist progress, who must do it, relations, waits, description and a window of its comments.
+Returns one issue, or up to 50: title, status, priority, module, `seq`, labels, checklist progress, who must do it, relations, waits, description and a window of its comments. An issue linked to a feature or in a milestone's scope adds one line naming them; other issues show nothing extra.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -258,7 +259,7 @@ Moves an issue to another project. Needs maintainer rights on both projects.
 | `project` | `string` | Yes | Target project identifier. Never taken from a binding. |
 | `module` | `string` | No | Module in the target project. Omitted: a module with the same name as the current one is kept, otherwise the module is cleared. |
 
-The issue takes the next number in the target project, and its old identifier keeps resolving: `get_issue`, links and `search` all find the issue by either. Comments, relations, waits, history, attachments and plan steps stay attached. Labels are matched by name in the target project. The response starts with `Moved APP-12 to OPS-4:`, and names any label the target has no label of that name for, a module it cleared, and any assignee who cannot see the target project and was unassigned. A claim on the issue ends with the move. `get_issue` lists the identifiers an issue had before under `Formerly:`. Moving an issue to the project it is already in is an error.
+The issue takes the next number in the target project, and its old identifier keeps resolving: `get_issue`, links and `search` all find the issue by either. Comments, relations, waits, history, attachments and plan steps stay attached. Labels are matched by name in the target project. The response starts with `Moved APP-12 to OPS-4:`, and names any label the target has no label of that name for, a module it cleared, and any assignee who cannot see the target project and was unassigned. A claim on the issue ends with the move. [Features and milestones](/docs/concepts/features-and-milestones) hold only their own project's issues, so the move drops the issue from them and the response names each one. `get_issue` lists the identifiers an issue had before under `Formerly:`. Moving an issue to the project it is already in is an error.
 
 ### `bulk_update`
 
@@ -352,15 +353,15 @@ Clear one kind per call: `user` and `from` together are an error, as is a `sourc
 
 ### `list_resources`
 
-Lists projects, modules, labels, folders, pages, issues or plans. It is the discovery call: start a session with `resource_type='project'`.
+Lists projects, modules, labels, folders, pages, issues, plans, features or milestones. It is the discovery call: start a session with `resource_type='project'`.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `resource_type` | `string` | Yes | `project`, `module`, `label`, `folder`, `page`, `issue` or `plan`. |
-| `project` | `string` | No | Required for `issue`, `plan`, `module`, `label` and `folder` unless the session has a binding. Optional for `page`, where omitting it lists pages from every project you can see. For `project`, lists only that project; you need `viewer` on it. |
+| `resource_type` | `string` | Yes | `project`, `module`, `label`, `folder`, `page`, `issue`, `plan`, `feature` or `milestone`. |
+| `project` | `string` | No | Required for `issue`, `plan`, `feature`, `milestone`, `module`, `label` and `folder` unless the session has a binding. Optional for `page`, where omitting it lists pages from every project you can see. For `project`, lists only that project; you need `viewer` on it. |
 | `folder` | `string` | No | Pages only: folder name. Needs `project`. |
 | `label` | `string` | No | Pages only: label name. |
-| `status` | `string` | No | Pages: `draft`, `active`, `complete` or `archived`. Plans: `active`, `done` or `archived`. |
+| `status` | `string` | No | Pages: `draft`, `active`, `complete` or `archived`. Plans: `active`, `done` or `archived`. Features: `active` or `archived`. Milestones: `planned`, `active`, `completed` or `cancelled`. |
 | `order_by` | `string` | No | Pages only: `sort_order` (default), `title`, `status`, `created` or `updated`. |
 | `order` | `string` | No | Pages only: `asc` (default) or `desc`. |
 | `limit` | `integer` | No | Issues and pages default to 100, plans to 50; all cap at 500. Ignored for projects, modules, labels and folders. |
@@ -422,8 +423,8 @@ Deletes one resource.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `resource_type` | `string` | Yes | `issue`, `page`, `plan`, `project`, `module`, `label` or `folder`. |
-| `identifier` | `string` | Yes | `APP-1` for an issue, `APP-DOC-1` or `DOC-1` for a page, `APP-PLAN-2` for a plan, `APP` for a project, or the name of a module, label or folder. |
+| `resource_type` | `string` | Yes | `issue`, `page`, `plan`, `feature`, `milestone`, `project`, `module`, `label` or `folder`. |
+| `identifier` | `string` | Yes | `APP-1` for an issue, `APP-DOC-1` or `DOC-1` for a page, `APP-PLAN-2` for a plan, `APP-FEAT-3` for a feature, `APP-MS-1` for a milestone, `APP` for a project, or the name of a module, label or folder. |
 | `project` | `string` | Depends | Required when deleting a module, label or folder, since those are found by name within a project. |
 
 A deleted issue goes to the [trash](/docs/concepts/issues#deleting-and-restoring) with its comments. Deleting a project takes `lead`. An unrecognized `resource_type` returns a line naming the accepted values.
@@ -582,6 +583,84 @@ Changes a plan, or one step in it. Without `step_id` the call targets the plan; 
 
 By default the response is a receipt: what changed, then the plan's status and how many steps are done. Several step changes can go in one call.
 
+## Features and milestones
+
+Both are optional; nothing else needs them. See [Features and milestones](/docs/concepts/features-and-milestones) for the rules, and [Working with Lific as an agent](/docs/mcp/agents#use-features-and-milestones-only-when-they-answer-the-question) for when to use them. List them with `list_resources(resource_type='feature')` or `'milestone'`, and delete them with `delete`.
+
+### `get_feature`
+
+Returns one feature: status, home module, issue and plan counts, the milestones that include it, its description, then its linked issues (status, priority, title and each issue's own module) and plans (status and step progress), newest plan first. Takes `viewer`.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `identifier` | `string` | Yes | Feature identifier, e.g. `APP-FEAT-3`. |
+
+### `manage_feature`
+
+Creates, updates, links or unlinks a feature. Takes `maintainer`. Answers with the feature as `get_feature` shows it, without its milestones.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | `string` | Yes | `create`, `update`, `link` or `unlink`. |
+| `identifier` | `string` | Unless creating | Feature identifier. |
+| `project` | `string` | On create | Project identifier. Falls back to the repository binding. |
+| `title` | `string` | On create | The capability's name. |
+| `description` | `string` | No | What it does today, in Markdown. |
+| `module` | `string` | No | Home module name. `""` clears it. Linked issues keep their own modules. |
+| `status` | `string` | No | `active` or `archived`. |
+| `issues` | `string[]` | No | Issue identifiers to link on `create` or `link`, or to unlink on `unlink`. |
+| `plans` | `string[]` | No | Plan identifiers, the same way. Linking a plan links none of its issues. |
+| `op_key` | `string` | No | Retry key for `create`. See [Retrying a create](#retrying-a-create-with-op_key). |
+
+Issues and plans must belong to the feature's project. Linking something already linked changes nothing; unlinking something that is not linked is an error.
+
+### `get_milestone`
+
+Returns one milestone: status, dates, goal, figures (in scope, done, open, blocked, cancelled, and since activation the starting count, added, removed and delivered), acceptance summary, then each check with its latest result and evidence, the issues in scope with the paths that brought each one in and their blockers, work removed since activation, and its plans and features. Takes `viewer`.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `identifier` | `string` | Yes | Milestone identifier, e.g. `APP-MS-1`, or a check, e.g. `APP-MS-1-C2`, for that check's full result history. |
+| `plan` | `string` | No | A plan identifier. Adds a preview of the issues its steps point at, in plan order, marking any that are already in scope or cannot be added and why. |
+
+### `manage_milestone`
+
+Changes a milestone, its scope or its checks. Takes `maintainer`. Answers with what changed and the milestone's summary.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | `string` | Yes | See the table below. |
+| `identifier` | `string` | Unless creating | Milestone identifier. |
+| `project` | `string` | On create | Project identifier. Falls back to the repository binding. |
+| `title` | `string` | Depends | The milestone's title on `create` and `update`; the check's on `add_check` and `update_check`. |
+| `goal` | `string` | No | The agreed outcome. |
+| `description` | `string` | No | A check's description: how to verify it. |
+| `start_date`, `target_date` | `string` | No | `YYYY-MM-DD`. `""` clears. Dates are informational only. |
+| `issues` | `string[]` | No | Issue identifiers to add or remove directly. |
+| `plans` | `string[]` | No | Plan identifiers to add or remove. Adding one brings the issues its steps point at now. |
+| `features` | `string[]` | No | Feature identifiers to add or remove. Adding one brings none of its issues. |
+| `choose` | `string[]` | No | With exactly one plan or feature to add: only these of its issues. |
+| `check` | `string` | Depends | A check, `C1` or `APP-MS-1-C1`, for `update_check`, `delete_check` and `record`. |
+| `required` | `boolean` | No | Whether a check must pass before completing. Default `true`. |
+| `result` | `string` | On record | `passed`, `failed` or `pending`. |
+| `note` | `string` | No | On record: what was observed, in Markdown. |
+| `url` | `string` | No | On record: an `http` or `https` link to the evidence, at most 2,048 characters. |
+| `attachment_id` | `integer` | No | On record: a file from [`upload_attachment`](#upload_attachment) as evidence, linked in the project or uploaded by you. |
+| `op_key` | `string` | No | Retry key for `create`, `activate`, `complete`, `cancel` and `record`. |
+
+| Action | What it does |
+| --- | --- |
+| `create` | A planned milestone with `title`, and optionally `goal`, dates and initial `issues`, `plans` and `features`. |
+| `update` | Changes `title`, `goal` or the dates. |
+| `add`, `remove` | Adds or removes `issues`, `plans` and `features`. Removing a plan or feature also removes the issues that came only through it. |
+| `activate` | Records the starting scope and time. Only from `planned`. |
+| `complete` | Only from `active`, and refused while a required check's latest result is `failed` or `pending`; the error names them. Never happens on its own. |
+| `cancel` | From `planned` or `active`. |
+| `add_check`, `update_check`, `delete_check` | Manage checks. A check with results cannot be deleted or made optional. |
+| `record` | Adds a result to a check's history, with your account as the verifier. |
+
+A completed or cancelled milestone keeps its final figures and accepts no further scope, checks or results.
+
 ## Comments
 
 ### `add_comment`
@@ -657,12 +736,13 @@ Sections follow in this order, and a section with nothing to report is left out:
 | Conventions | The project's [conventions page](/docs/concepts/pages#conventions-page), when it has text and is turned on, with its headings moved one level down. Up to 4,000 characters, cut at a line break, then how much was shown and the `get_page` call that reads the rest. This section does not count against the 6,000-character budget. A project that has never had a conventions page gets a one-line reminder in the header instead, naming the `manage_resource` call that creates one or turns the reminder off. |
 | Human queue | Open issues assigned to a person (`human` or named people) in every project you can view, not only this one. Ranked by how many open issues each blocks, then due date (undated last), then age, oldest first. Each line shows who it is for, how many it blocks, its due date, the day it was opened, and other queue items with the same title as possible duplicates. Counts stop at 500. |
 | Since your last briefing, or since the date | Only with `since`. Counts of issues created, closed (`done` or `cancelled`) and otherwise moved, pages edited, and comments added, then the most recent of each kind with who made it (`by @name`; system writes name no one). A comment shows its first line. Status changes are net per issue, so an issue moved and moved back is not listed. Changes to deleted issues, pages and comments are left out. When nothing changed, the header says so instead. |
-| Active plans | Each with its progress and the next open step: the first unfinished step in tree order, descending into its first unfinished child. When that step mirrors an issue in a project you cannot view, the issue is not named. |
+| Active plans | Each with its progress and the next open step: the first unfinished step in tree order, descending into its first unfinished child. When that step mirrors an issue in a project you cannot view, the issue is not named. A plan linked to a feature names it. |
+| Active milestones | Only when the project has an active [milestone](/docs/concepts/features-and-milestones#milestones). Up to 3, each with delivered and open work, changes since activation, the state of its plans, its target date, and what keeps it open. Below each, up to 3 required checks that have not passed, failed first, with the latest result, who recorded it, its note and its evidence (a link, or the `get_attachment` call for a file), then up to 3 blocked issues in its scope. A blocker in a project you cannot view is counted, not named. |
 | Due to check | Open issues with a date wait whose window has arrived, most overdue first, each with its wait line. These no longer block, so this is where the follow-up surfaces; clear the wait with `unlink_issues` when it is done. |
 | Blocked | Open issues with an unresolved blocker or a wait still holding, each naming its blocking issues and their status, and its holding waits (`waiting on @ada-lovelace (note)`, `waiting until 2026-09-28..29`). A blocker in a project you cannot view is counted, not named. |
 | Workable, not yet active | Issues ready to start, highest priority first, leaving out any another worker has claimed. Active issues have their own section. |
 | Key pages, or recently updated pages | Identifier, title, `seq`, size in characters, and whether the page changed since the cursor (or when it was last updated). Page bodies are never included. A page that does not exist and one you cannot view both read `not found`. The recently updated list leaves out the conventions page; name it in `pages` to have it listed. |
-| Active | Active issues touched or claimed within the stale threshold, highest priority first, each with how long it has been idle (`idle 2d`, `idle 5h`, `idle <1h`). |
+| Active | Active issues touched or claimed within the stale threshold, highest priority first, each with how long it has been idle (`idle 2d`, `idle 5h`, `idle <1h`). An issue linked to an active feature, or in a planned or active milestone, names it. |
 | Stale active | Active issues nobody has touched or claimed for the instance's stale threshold (default 3 days), each with its idle age. An active issue says work is in progress; these are ones whose sessions likely ended. Resume one, or move it back to `todo`. `list_issues(stale=true)` lists them all. The server moves any left alone for 14 days (`stale_active_reset_days`) back to `todo` itself, with a comment. |
 | Needs triage | Active plans with no activity for 30 days or more (the plan itself, or any step created or edited), longest idle first, with progress and the date of the last activity; then active modules with no open issue, by name, each with how many closed issues it holds. Nothing here is changed for you: finish, archive or close each, or plan its next work. |
 

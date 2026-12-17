@@ -164,6 +164,16 @@ Use **link** on a step to attach an issue. The two stay in step: ticking the ste
 
 Plans keep an activity history but have no comments. The web UI cannot reorder or move steps; use the CLI, API or MCP for that.
 
+## Features and milestones
+
+[Features and milestones](/docs/concepts/features-and-milestones) are optional, and a project that uses neither looks the same as before. Create the first one from the command palette (type `feature` or `milestone`), or open the **…** menu on an issue or plan page and choose **Link to a feature…** or **Add to a milestone…**. Once a project has one, **Features** and **Milestones** appear in its sidebar after **Plans**, and issue and plan pages show the link in their sidebar.
+
+A feature's page holds its statement of what it does today, its home module, every plan linked to it (finished ones included), and its open and closed work. Link plans and issues from there, and unlink with Undo.
+
+A milestone's page shows its goal, a delivery line of the work in scope, and its acceptance checks. **Add work** adds an issue, a plan (choosing which of its issues to include) or a feature (choosing issues explicitly). **Activate** records the starting scope; after that, added and removed work is marked. Open a check to see its latest result, note, link and file, record a new result, or read earlier ones. While a required check has failed or is pending, **Complete** is locked and leads to that check. A link to a milestone with `?check=2` opens that check.
+
+With an active milestone, the project **Overview** shows it under the header: its goal and target, delivery, blocked work and outstanding checks, each linking to its evidence. With several, tabs switch between them.
+
 ## Files and attachments
 
 Attach a file wherever you can write: drag it onto the editor or comment box, paste it, or use the attach button. Each upload shows as a chip while it runs. A failed upload shows the server's reason and a **Retry** button.
