@@ -77,7 +77,7 @@ export function ForAgents() {
           ))}
         </ul>
         <Body className="mt-8">
-          32 tools in 7,862 tokens of context. <Cmd>lific connect</Cmd> sets
+          36 tools in 8,941 tokens of context. <Cmd>lific connect</Cmd> sets
           them up in 11 AI clients.
         </Body>
       </Reveal>

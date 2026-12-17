@@ -121,7 +121,7 @@ Put project rules on the [Conventions page](https://lific.dev/docs/concepts/page
 | Attach files | `upload_attachment` · `get_attachment` · `list_attachments` |
 | Manage the project | `list_resources` · `manage_resource` · `delete` · `export` |
 
-The 3.0.3 `tools/list` definitions take 7,862 tokens as compact JSON with tiktoken’s `o200k_base` encoding.
+The 36 `tools/list` definitions take 8,941 tokens as compact JSON with tiktoken’s `o200k_base` encoding.
 
 [Parameters and examples](https://lific.dev/docs/mcp/tools) · [Agent guide](https://lific.dev/docs/mcp/agents)
 
