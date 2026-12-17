@@ -15,6 +15,9 @@
  *      names C1 with the failure note, and its Evidence link opens the check
  *      on the Milestone. Back returns to the Overview with the pilot still
  *      selected.
+ *   D. A scope Issue blocked only from a project the reader can't open:
+ *      the aside counts it as blocked without naming the blocker, and
+ *      never says nothing is blocking.
  *
  * Desktop (1440x1000) and phone (390x844, touch) in light, plus dark
  * desktop, with screenshots of each state.
@@ -86,10 +89,10 @@ async function api(page: Page, method: string, path: string, body?: unknown): Pr
   );
 }
 
-async function signIn(context: BrowserContext, base: string): Promise<Page> {
+async function signIn(context: BrowserContext, base: string, who = "ada"): Promise<Page> {
   const page = await context.newPage();
   await page.goto(`${base}/login`, { waitUntil: "load" });
-  await page.fill("#login-identity", "ada");
+  await page.fill("#login-identity", who);
   await page.fill("#login-password", PASSWORD);
   await page.click("button[type=submit]");
   await page.waitForURL((url) => !url.href.includes("login"), { timeout: 15_000 });
@@ -356,6 +359,50 @@ async function run(browser: Browser, base: string, errors: string[]) {
   await shot(mobile, "c-pilot-failed.phone.light", true);
   console.log("ok   phone: band fits, tabs switch by touch");
 
+  // ── D. A blocker in a project the reader can't open ─────────────
+  // The visible blocker resolves; a private one holds PAY-5 instead.
+  await api(page, "PUT", `/issues/${I[6].id}`, { status: "done" });
+  const projects = await api(page, "GET", "/projects");
+  const sec = projects.find((p: { identifier: string }) => p.identifier === "SEC");
+  const secret = await api(page, "POST", "/issues", { project_id: sec.id, title: "Rotate the acquirer signing key" });
+  await api(page, "POST", "/issues/link", { source: secret.identifier, target: I[4].identifier, relation_type: "blocks" });
+  const taxRead = await api(page, "GET", `/milestones/${tax.id}`);
+  assert.equal(taxRead.figures.blocked, 1, "the tax milestone counts one blocked Issue");
+
+  // The admin reads every project and sees the blocker by name.
+  await openOverview(page, base);
+  await band(page).waitFor();
+  await band(page).locator("[role=tab]").filter({ hasText: tax.title }).click();
+  await waitText(page, () => goal(page), tax.goal, "the tax milestone on the admin's Overview");
+  await band(page).getByTestId("delivery-outstanding").getByText(secret.identifier).waitFor();
+
+  const readers: [string, Page][] = [];
+  const viewerDesktop = await browser.newContext({ viewport: { width: 1440, height: 1000 }, colorScheme: "light", reducedMotion: "reduce", timezoneId: "America/Chicago" });
+  const viewerPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: "light", reducedMotion: "reduce", timezoneId: "America/Chicago" });
+  readers.push(["desktop", await signIn(viewerDesktop, base, "vic")], ["phone", await signIn(viewerPhone, base, "vic")]);
+  for (const [where, p] of readers) {
+    p.setDefaultTimeout(10_000);
+    p.on("pageerror", (err) => errors.push(`viewer ${where}: ${err}`));
+    await openOverview(p, base);
+    await band(p).waitFor();
+    assert.equal(await selectedTab(p), tax.title, `viewer ${where}: starts at the soonest target`);
+    const aside = band(p).getByTestId("delivery-outstanding");
+    const row = aside.getByTestId("delivery-unseen-blocked");
+    await row.waitFor();
+    const rowText = await row.innerText();
+    assert.ok(/1 Issue is blocked/.test(rowText) && /project you can’t open/.test(rowText),
+      `viewer ${where}: the private blocker is counted (saw: ${rowText})`);
+    const asideText = await aside.innerText();
+    assert.ok(!asideText.includes(secret.identifier) && !asideText.includes(secret.title) && !asideText.includes("SEC"),
+      `viewer ${where}: the private blocker is never named (saw: ${asideText})`);
+    assert.ok(!/No check or blocker/.test(asideText), `viewer ${where}: never says nothing is blocking`);
+    if (where === "phone") await noSideways(p, "viewer phone, private blocker");
+    await shot(p, `d-private-blocker.${where}.light`);
+  }
+  await viewerDesktop.close();
+  await viewerPhone.close();
+  console.log("ok   D: a private blocker is counted, never named, on desktop and phone");
+
   await desktop.close();
   await phone.close();
 }
@@ -393,6 +440,10 @@ async function main(): Promise<number> {
     cli(config, db, ["init", "--no-service", "--json", "--name", "Overview Admin", "--auth-mode", "passwords", "--password", PASSWORD]);
     cli(config, db, ["user", "create", "--username", "ada", "--email", "ada@example.test", "--password", PASSWORD, "--admin"]);
     cli(config, db, ["project", "create", "--name", "Payments", "--identifier", PROJ, "--json"]);
+    cli(config, db, ["project", "create", "--name", "Security", "--identifier", "SEC", "--json"]);
+    // A viewer of PAY who cannot open SEC.
+    cli(config, db, ["user", "create", "--username", "vic", "--email", "vic@example.test", "--password", PASSWORD, "--json"]);
+    cli(config, db, ["member", "add", "--project", PROJ, "--user", "vic", "--role", "viewer", "--json"]);
 
     const port = await freePort();
     const base = `http://127.0.0.1:${port}`;

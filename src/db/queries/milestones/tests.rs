@@ -481,6 +481,11 @@ fn existing_blockers_are_listed_and_counted() {
         ["SHOP-1"]
     );
 
+    set_status(&conn, blocker.id, Status::Cancelled);
+    let cancelled = get_milestone(&conn, pilot.id).unwrap();
+    assert_eq!(cancelled.figures.blocked, 1);
+    assert_eq!(cancelled.issues[0].blocked_by[0].status, "cancelled");
+
     set_status(&conn, blocker.id, Status::Done);
     let clear = get_milestone(&conn, pilot.id).unwrap();
     assert_eq!(clear.figures.blocked, 0);

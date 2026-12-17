@@ -6,6 +6,8 @@ import {
   quietLine,
   saveDeliveryChoice,
   targetLine,
+  unseenBlocked,
+  unseenBlockedRow,
 } from "../src/lib/overview/delivery";
 
 const store = new Map<string, string>();
@@ -87,11 +89,43 @@ describe("quietLine", () => {
     );
   });
 
+  test("never says no blocker while the figures count one", () => {
+    const line = quietLine({ figures: { ...figures, delivered: 0, open: 2, blocked: 1 }, check_summary: summary });
+    expect(line).toBe("No check is holding it. 1 of 2 open Issues is blocked.");
+    expect(line).not.toContain("blocker is holding");
+  });
+
   test("all closed with passed checks", () => {
     expect(quietLine({ figures, check_summary: summary })).toBe("Nothing outstanding. Every required check passed.");
     expect(quietLine({ figures, check_summary: { ...summary, required: 0 } })).toBe(
       "Nothing outstanding. Every Issue is closed.",
     );
+  });
+});
+
+describe("unseenBlocked", () => {
+  const blocker = { id: 90, project_id: 2, identifier: "SEC-1", title: "Secret", status: "todo" };
+  const issue = (id: number, status: string, blocked_by: (typeof blocker)[] = []) =>
+    ({ id, status, blocked_by }) as never;
+  const figures = { baseline: 3, scope: 3, added: 0, removed: 0, delivered: 0, baseline_delivered: 0, cancelled: 0, open: 3, blocked: 1 };
+
+  test("counts a blocked Issue whose only blocker was left out of the read", () => {
+    expect(unseenBlocked({ figures, issues: [issue(1, "todo"), issue(2, "todo"), issue(3, "todo")] })).toBe(1);
+  });
+
+  test("is zero when every blocked Issue shows its blocker", () => {
+    expect(unseenBlocked({ figures, issues: [issue(1, "todo", [blocker]), issue(2, "todo"), issue(3, "todo")] })).toBe(0);
+  });
+
+  test("ignores blockers on closed Issues and list payloads without rows", () => {
+    const both = { ...figures, blocked: 2 };
+    expect(unseenBlocked({ figures: both, issues: [issue(1, "todo", [blocker]), issue(2, "done", [blocker]), issue(3, "todo")] })).toBe(1);
+    expect(unseenBlocked({ figures, issues: [] })).toBe(0);
+  });
+
+  test("the row names no private record", () => {
+    expect(unseenBlockedRow(1)).toEqual({ title: "1 Issue is blocked", detail: "Its blocker is in a project you can’t open." });
+    expect(unseenBlockedRow(2).title).toBe("2 Issues are blocked");
   });
 });
 

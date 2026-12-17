@@ -83,7 +83,29 @@ export function targetLine(
   };
 }
 
-// ── When nothing is outstanding ─────────────────────────────
+// ── Blockers the reader cannot open ─────────────────────────
+
+/**
+ * Open scope Issues the server counts as blocked (`figures.blocked`) whose
+ * blockers were all left out of the read because they live in projects
+ * this reader cannot open. The count is already in the figures; only the
+ * blockers' names are private, so the band says how many without naming
+ * any. Zero for a list payload, which carries no scope rows to compare.
+ */
+export function unseenBlocked(m: Pick<Milestone, "figures" | "issues">): number {
+  if (m.issues.length === 0) return 0;
+  const seen = m.issues.filter(
+    (i) => i.status !== "done" && i.status !== "cancelled" && i.blocked_by.length > 0,
+  ).length;
+  return Math.max(0, m.figures.blocked - seen);
+}
+
+/** The aside's row for blockers the reader cannot open. */
+export function unseenBlockedRow(count: number): { title: string; detail: string } {
+  return count === 1
+    ? { title: "1 Issue is blocked", detail: "Its blocker is in a project you can’t open." }
+    : { title: `${count} Issues are blocked`, detail: "Their blockers are in projects you can’t open." };
+}
 
 /**
  * The aside's line when no required check is failed or pending and no
@@ -94,6 +116,12 @@ export function targetLine(
 export function quietLine(m: Pick<Milestone, "figures" | "check_summary">): string {
   const open = m.figures.open;
   if (m.figures.scope === 0) return "Nothing is in scope yet.";
+  const blocked = m.figures.blocked;
+  if (blocked > 0) {
+    // The record says something is blocked even when no blocker row could
+    // be shown: never claim otherwise.
+    return `No check is holding it. ${blocked} of ${open} open ${open === 1 ? "Issue" : "Issues"} ${blocked === 1 ? "is" : "are"} blocked.`;
+  }
   if (open > 0) {
     return `No check or blocker is holding it. ${open} ${open === 1 ? "Issue is" : "Issues are"} still open.`;
   }

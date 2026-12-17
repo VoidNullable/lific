@@ -4,12 +4,13 @@
   // alone never sees it. The goal, the work line and the acceptance gate
   // read together in the main column; the aside names what is holding the
   // Milestone (a failed or pending required check, then an open scope Issue
-  // with an unresolved Issue blocker) and links into the evidence.
+  // with an unresolved Issue blocker, counted without names when the blocker
+  // is in a project the reader can't open) and links into the evidence.
   //
   // It sits in the same two-column geometry as the Work and Trend split
   // below it, so its hairline continues theirs.
 
-  import { ArrowRight, Circle, CircleX } from "lucide-svelte";
+  import { ArrowRight, Circle, CircleX, Lock } from "lucide-svelte";
   import type { Milestone } from "../api";
   import { navLink } from "../navLink";
   import StatusIcon from "../StatusIcon.svelte";
@@ -17,7 +18,14 @@
   import { MilestoneMark } from "../planning/shared/marks";
   import { outstanding, shortDay } from "../planning/shared/milestoneModel";
   import { checkLabel, milestoneRoute } from "../planning/shared/routes";
-  import { noteExcerpt, OUTSTANDING_CAP, quietLine, targetLine } from "./delivery";
+  import {
+    noteExcerpt,
+    OUTSTANDING_CAP,
+    quietLine,
+    targetLine,
+    unseenBlocked,
+    unseenBlockedRow,
+  } from "./delivery";
   import type { DeliveryState } from "./deliveryState.svelte";
 
   let {
@@ -41,6 +49,11 @@
   const route = $derived(selected ? milestoneRoute(project, selected.identifier) : "");
   const dates = $derived(shown ? targetLine(shown) : null);
   const items = $derived(shown ? outstanding(shown, project) : []);
+  /** Blocked scope Issues whose blockers this reader may not open: counted,
+   *  never named. Always listed, since the Milestone page can't show them
+   *  either. */
+  const unseen = $derived(shown ? unseenBlocked(shown) : 0);
+  const listed = $derived(items.slice(0, unseen > 0 ? OUTSTANDING_CAP - 1 : OUTSTANDING_CAP));
 
   let tabEls = $state<HTMLButtonElement[]>([]);
 
@@ -150,11 +163,11 @@
         <h3 class="dv-label">Outstanding</h3>
       </div>
       {#if shown}
-        {#if items.length === 0}
+        {#if items.length === 0 && unseen === 0}
           <p class="text-body-sm text-[var(--text-muted)] pt-1">{quietLine(shown)}</p>
         {:else}
           <ul class="flex flex-col border-t border-[var(--border)]" class:dim={delivery.switching}>
-            {#each items.slice(0, OUTSTANDING_CAP) as item (item.kind === "check" ? `c${item.check.id}` : `b${item.issue.id}-${item.blocker.id}`)}
+            {#each listed as item (item.kind === "check" ? `c${item.check.id}` : `b${item.issue.id}-${item.blocker.id}`)}
               <li class="border-b border-[var(--border)]">
                 {#if item.kind === "check"}
                   {@const latest = item.check.history[0]}
@@ -219,10 +232,23 @@
                 {/if}
               </li>
             {/each}
+            {#if unseen > 0}
+              {@const row = unseenBlockedRow(unseen)}
+              <li class="border-b border-[var(--border)]" data-testid="delivery-unseen-blocked">
+                <div class="dv-row">
+                  <span class="dv-glyph"><Lock size={13} class="text-[var(--text-faint)]" aria-hidden="true" /></span>
+                  <span class="dv-id" aria-hidden="true"></span>
+                  <span class="min-w-0">
+                    <span class="block text-body-sm text-[var(--text)]">{row.title}</span>
+                    <span class="dv-sub">{row.detail}</span>
+                  </span>
+                </div>
+              </li>
+            {/if}
           </ul>
-          {#if items.length > OUTSTANDING_CAP}
+          {#if items.length > listed.length}
             <a href="#{route}" use:navLink={navigate} class="dv-open mt-2.5">
-              {items.length - OUTSTANDING_CAP} more on {shown.identifier} <ArrowRight size={12} aria-hidden="true" />
+              {items.length - listed.length} more on {shown.identifier} <ArrowRight size={12} aria-hidden="true" />
             </a>
           {/if}
         {/if}

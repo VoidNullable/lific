@@ -155,12 +155,12 @@ const LIVE_SCOPE: &str = "SELECT DISTINCT i.id, i.status
           AND i.deleted_at IS NULL AND i.project_id = m.project_id
          WHERE mi.milestone_id = ?1";
 
-/// An open Issue has an open blocker through the existing `blocks` relation.
+/// Match the Issue queue: cancelling a prerequisite does not satisfy it.
 const HAS_OPEN_BLOCKER: &str = "EXISTS (
             SELECT 1 FROM issue_relations r
             JOIN issues b ON b.id = r.source_id AND b.deleted_at IS NULL
             WHERE r.target_id = s.id AND r.relation_type = 'blocks'
-              AND b.status NOT IN ('done', 'cancelled'))";
+              AND b.status != 'done')";
 
 fn live_figures(
     conn: &Connection,
@@ -380,7 +380,7 @@ fn scope_issues(conn: &Connection, id: i64) -> Result<Vec<MilestoneIssue>, Lific
          FROM issue_relations r
          JOIN issues b ON b.id = r.source_id AND b.deleted_at IS NULL
          JOIN projects bp ON bp.id = b.project_id
-         WHERE r.relation_type = 'blocks' AND b.status NOT IN ('done', 'cancelled')
+         WHERE r.relation_type = 'blocks' AND b.status != 'done'
            AND r.target_id IN (SELECT issue_id FROM milestone_issues WHERE milestone_id = ?1)
          ORDER BY bp.identifier, b.sequence",
     )?;
