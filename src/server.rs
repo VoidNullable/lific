@@ -454,8 +454,8 @@ pub(crate) fn build_app_with_store(
             auth_state,
             auth_middleware_wrapper,
         ))
-        // Outside the auth middleware so its cookie origin check can read it.
-        .layer(axum::Extension(auth::CookieOrigins(
+        // Both cookie writes and login-free requests use this allowlist.
+        .layer(axum::Extension(auth::BrowserOrigins(
             cfg.server.cors_origins.clone().into(),
         )))
         // LIF-583: outside the auth middleware so it can hand a credential-less
@@ -516,7 +516,7 @@ pub(crate) fn build_app_with_store(
             // This is the only CORS layer. Keeping it outside the merged router
             // gives REST, MCP, OAuth, and fallback routes one
             // equivalent policy boundary instead of wrapping every API route.
-            .layer(build_global_cors(&cfg.server.cors_origins))
+            .layer(build_global_cors(cfg))
             .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)) // 2 MB
             // Gzip/brotli compression for text responses. The embedded
             // frontend ships a ~1 MB JS bundle that was previously served
@@ -761,9 +761,9 @@ fn print_initial_key(key: &str) {
 
 /// Build the top-level CORS layer applied to the entire app.
 ///
-/// When `cors_origins` is empty, allows any origin (suitable for a local-first
-/// tool exposed via Tailscale Funnel where the auth layer is the real gate).
-/// Otherwise, allows only the listed origins.
+/// Browser MCP clients can discover a password-protected server from any
+/// origin by default. In login-free mode a request without credentials is
+/// privileged, so cross-origin access always requires an explicit grant.
 ///
 /// Methods, request headers, and exposed response headers are all configured
 /// for the union of REST + MCP needs. Notably we accept the MCP transport
@@ -771,7 +771,12 @@ fn print_initial_key(key: &str) {
 /// `mcp-method`, `mcp-name`) and
 /// expose `mcp-session-id` and `www-authenticate` so MCP clients can read
 /// the session id back and so 401 responses surface the resource metadata.
-fn build_global_cors(cors_origins: &[String]) -> CorsLayer {
+fn build_global_cors(cfg: &Config) -> CorsLayer {
+    let cors_origins = &cfg.server.cors_origins;
+    if !cfg.auth.required && cors_origins.is_empty() {
+        return CorsLayer::new();
+    }
+
     let layer = CorsLayer::new()
         .allow_methods([
             Method::GET,
@@ -811,8 +816,11 @@ fn build_global_cors(cors_origins: &[String]) -> CorsLayer {
     if cors_origins.is_empty() {
         layer.allow_origin(Any)
     } else {
-        let origins: Vec<HeaderValue> =
-            cors_origins.iter().filter_map(|o| o.parse().ok()).collect();
+        let origins: Vec<HeaderValue> = cors_origins
+            .iter()
+            .filter(|o| cfg.auth.required || o.as_str() != "null")
+            .filter_map(|o| o.parse().ok())
+            .collect();
         assert!(
             !origins.contains(&HeaderValue::from_static("*")),
             "Wildcard origin (`*`) cannot be passed to configured cors_origins"
@@ -845,13 +853,17 @@ fn mcp_issue_link_context(
     )
 }
 
-/// Wrapper that skips auth for /api/health
+/// Public routes skip credential validation, but auto-login can still
+/// create an administrator session, so retain the login-free browser gate.
 async fn auth_middleware_wrapper(
     state: axum::extract::State<auth::AuthState>,
     request: Request<Body>,
     next: middleware::Next,
 ) -> axum::response::Response {
     if skips_auth_middleware(request.uri().path()) {
+        if let Err(error) = state.check_login_free_request(&request) {
+            return error.into_response();
+        }
         return next.run(request).await;
     }
     auth::require_api_key(state, request, next).await
@@ -1002,6 +1014,13 @@ mod cors_tests {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
+    fn password_cors(origins: &[String]) -> CorsLayer {
+        let mut cfg = Config::default();
+        cfg.auth.required = true;
+        cfg.server.cors_origins = origins.to_vec();
+        build_global_cors(&cfg)
+    }
+
     #[test]
     fn websocket_path_skips_header_auth_middleware() {
         assert!(skips_auth_middleware("/api/events/ws"));
@@ -1021,7 +1040,7 @@ mod cors_tests {
                 (StatusCode::OK, "ok").into_response()
             }),
         );
-        inner.layer(build_global_cors(origins))
+        inner.layer(password_cors(origins))
     }
 
     /// REST responses use the same top-level CORS policy as MCP responses.
@@ -1045,7 +1064,7 @@ mod cors_tests {
                 response
             }),
         );
-        inner.layer(build_global_cors(origins))
+        inner.layer(password_cors(origins))
     }
 
     /// A browser MCP client (Claude Web) issues a CORS preflight before the
@@ -1084,7 +1103,7 @@ mod cors_tests {
                 .get("access-control-allow-origin")
                 .and_then(|v| v.to_str().ok()),
             Some("*"),
-            "empty cors_origins should allow any origin"
+            "password mode allows browser MCP discovery by default"
         );
 
         let allow_methods = headers
@@ -1173,7 +1192,7 @@ mod cors_tests {
     #[test]
     #[should_panic(expected = "Wildcard origin (`*`)")]
     fn configured_wildcard_origin_keeps_rejection() {
-        let _ = build_global_cors(&["*".to_string()]);
+        let _ = password_cors(&["*".to_string()]);
     }
 
     /// MCP responses must expose the session id header so the client can
@@ -1485,6 +1504,9 @@ mod frontend_security_headers_tests {
 mod public_read_tests;
 
 #[cfg(test)]
+mod login_free_tests;
+
+#[cfg(test)]
 mod authenticated_mcp_tests {
     use super::*;
     use http_body_util::BodyExt;
@@ -1520,7 +1542,7 @@ mod authenticated_mcp_tests {
         }
     }
 
-    fn initialize_body() -> Body {
+    pub(super) fn initialize_body() -> Body {
         let body = serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,

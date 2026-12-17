@@ -328,7 +328,8 @@ pub struct ServerConfig {
     pub port: u16,
     /// Public URL for OAuth discovery (e.g. https://your-server.example.com/lific)
     pub public_url: Option<String>,
-    /// Allowed CORS origins. If empty, allows all origins (not recommended for production).
+    /// Allowed CORS origins. Empty grants no cross-origin access in login-free
+    /// mode and allows any origin when authentication is required.
     /// Example: ["https://your-app.example.com"]
     pub cors_origins: Vec<String>,
     /// IP addresses or CIDR ranges allowed to supply client-IP proxy headers.
@@ -1097,7 +1098,7 @@ enabled = false
         let d = Config::default();
         assert_eq!(d.server.host, "0.0.0.0");
         assert!(d.auth.allow_signup);
-        assert!(d.server.cors_origins.is_empty()); // empty == allow any origin
+        assert!(d.auth.required && d.server.cors_origins.is_empty()); // allows browser MCP discovery
     }
 
     #[test]

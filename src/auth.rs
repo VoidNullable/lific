@@ -1,7 +1,7 @@
 use axum::{
     body::Body,
     extract::State,
-    http::{HeaderMap, Method, Request, StatusCode},
+    http::{HeaderMap, Method, Request, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -599,12 +599,19 @@ fn session_cookie_token(headers: &HeaderMap) -> Option<String> {
 }
 
 /// `[server] cors_origins`, layered as a request extension outside the auth
-/// middleware so the cookie origin check below can read it. A router built
+/// middleware for cookie writes and login-free requests. A router built
 /// without it (most unit tests) still checks against `public_url` and the
 /// request's own origin, so a missing layer narrows the allowlist rather than
 /// opening it.
 #[derive(Clone, Debug, Default)]
-pub struct CookieOrigins(pub std::sync::Arc<[String]>);
+pub struct BrowserOrigins(pub std::sync::Arc<[String]>);
+
+fn extra_origins(request: &Request<Body>) -> &[String] {
+    request
+        .extensions()
+        .get::<BrowserOrigins>()
+        .map_or(&[], |origins| &origins.0)
+}
 
 /// Methods that can change state. Everything except these reads is subject to
 /// the origin check when the session cookie is the credential.
@@ -630,24 +637,70 @@ fn url_origin(url: &str) -> Option<String> {
     })
 }
 
-/// CSRF defence for cookie-authenticated writes.
-///
-/// A browser attaches the `lific_token` cookie to any request aimed at this
-/// host, including a form another site submits. `SameSite=Lax` already keeps
-/// it off cross-site POSTs in current browsers; this is the second, explicit
-/// check. A state-changing request authenticated by the cookie must carry an
-/// `Origin` header naming this server: its `public_url`, an entry in
-/// `cors_origins`, or the same scheme and host the request was addressed to.
-/// A missing or `null` Origin is refused, because every browser that sends the
-/// cookie on a write also sends Origin. Bearer-authenticated requests never
-/// reach this: an attacker's page cannot attach someone else's header.
-fn cookie_write_origin_allowed(headers: &HeaderMap, public_url: &str, extra: &[String]) -> bool {
-    if headers.get(axum::http::header::ORIGIN).is_none() {
+/// Require a single, non-opaque browser origin. Cookie writes always need
+/// one. Login-free clients that send one must pass the same check, even on
+/// reads. A Bearer header is an explicit credential, not ambient authority.
+fn browser_origin_allowed(headers: &HeaderMap, public_url: &str, extra: &[String]) -> bool {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let Some(origin) = origins.next().and_then(|value| value.to_str().ok()) else {
+        return false;
+    };
+    if origins.next().is_some() || origin.is_empty() || origin == "null" {
         return false;
     }
-    let mut allowed: Vec<String> = extra.to_vec();
-    allowed.extend(url_origin(public_url));
-    crate::api::websocket_origin_allowed(headers, &allowed)
+    crate::api::websocket_origin_allowed(headers, extra)
+        || url_origin(public_url).as_deref() == Some(origin)
+}
+
+impl AuthState {
+    /// Check the destination independently of Origin. A browser can reach a
+    /// loopback listener under a foreign DNS name and omit Origin entirely
+    /// on a same-origin GET. Only trust loopback and the configured proxy.
+    fn login_free_host_allowed(&self, host: &str) -> bool {
+        crate::config::is_localhost_host(host.trim_matches(['[', ']']))
+            || self.public_url.parse::<axum::http::Uri>().is_ok_and(|uri| {
+                uri.host()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(host))
+            })
+    }
+
+    /// CORS controls what a page can read, not whether a request runs.
+    /// Apply this before resolving the operator or minting a browser session.
+    pub(crate) fn check_login_free_request(
+        &self,
+        request: &Request<Body>,
+    ) -> Result<(), crate::error::LificError> {
+        if self.required {
+            return Ok(());
+        }
+        let headers = request.headers();
+        if request
+            .uri()
+            .host()
+            .is_some_and(|host| !self.login_free_host_allowed(host))
+            || headers.get_all(header::HOST).iter().any(|value| {
+                value
+                    .to_str()
+                    .ok()
+                    .and_then(crate::links::parse_http_authority)
+                    .is_none_or(|authority| !self.login_free_host_allowed(authority.host()))
+            })
+        {
+            return Err(crate::error::LificError::Forbidden(
+                "host not allowed in login-free mode".into(),
+            ));
+        }
+        // Native REST and MCP clients and same-origin browser reads commonly
+        // omit Origin. A present but invalid header must never count as absent.
+        if headers.contains_key(header::ORIGIN)
+            && !browser_origin_allowed(headers, &self.public_url, extra_origins(request))
+        {
+            return Err(crate::error::LificError::Forbidden(
+                "cross-origin request refused in login-free mode".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// LIF-403: which kind of credential authenticated the current request.
@@ -827,6 +880,9 @@ pub async fn require_api_key(
     );
 
     let Some(token) = token else {
+        if let Err(error) = auth.check_login_free_request(&request) {
+            return error.into_response();
+        }
         // The web app's credential is the HttpOnly `lific_token` cookie set at
         // sign-in, so no script on the page can read the session. A request
         // with no Bearer header presents it here and is resolved
@@ -847,20 +903,19 @@ pub async fn require_api_key(
                 crate::db::queries::users::validate_session(&conn, &cookie_token)
             };
             if let Ok(u) = user {
-                if is_state_changing(request.method()) {
-                    let extra = request
-                        .extensions()
-                        .get::<CookieOrigins>()
-                        .map(|origins| origins.0.clone())
-                        .unwrap_or_default();
-                    if !cookie_write_origin_allowed(request.headers(), &auth.public_url, &extra) {
-                        return crate::error::LificError::Forbidden(
-                            "cross-origin request refused: a write signed in with the browser \
-                             session must come from this server's own pages"
-                                .into(),
-                        )
-                        .into_response();
-                    }
+                if is_state_changing(request.method())
+                    && !browser_origin_allowed(
+                        request.headers(),
+                        &auth.public_url,
+                        extra_origins(&request),
+                    )
+                {
+                    return crate::error::LificError::Forbidden(
+                        "cross-origin request refused: a write signed in with the browser \
+                         session must come from this server's own pages"
+                            .into(),
+                    )
+                    .into_response();
                 }
                 let auth_user = crate::db::models::AuthUser {
                     id: u.id,
@@ -3779,12 +3834,12 @@ mod tests {
             headers
         };
 
-        assert!(cookie_write_origin_allowed(
+        assert!(browser_origin_allowed(
             &proxied(Some("https://community.lific.dev")),
             public,
             &extra
         ));
-        assert!(cookie_write_origin_allowed(
+        assert!(browser_origin_allowed(
             &proxied(Some("https://lific-community.fly.dev")),
             public,
             &extra
@@ -3797,7 +3852,7 @@ mod tests {
             Some("https://community.lific.dev.evil.example"),
         ] {
             assert!(
-                !cookie_write_origin_allowed(&proxied(refused), public, &extra),
+                !browser_origin_allowed(&proxied(refused), public, &extra),
                 "{refused:?} must be refused"
             );
         }
@@ -3808,12 +3863,12 @@ mod tests {
     #[test]
     fn a_cookie_write_from_the_servers_own_page_is_allowed_without_public_url() {
         let issuer = "http://127.0.0.1:3456";
-        assert!(cookie_write_origin_allowed(
+        assert!(browser_origin_allowed(
             &origin_headers(Some("http://localhost:3456"), "localhost:3456"),
             issuer,
             &[]
         ));
-        assert!(!cookie_write_origin_allowed(
+        assert!(!browser_origin_allowed(
             &origin_headers(Some("http://localhost:5173"), "localhost:3456"),
             issuer,
             &[]

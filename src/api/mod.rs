@@ -709,31 +709,27 @@ fn websocket_request_scheme(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn websocket_same_origin(origin: &str, host: &str, request_scheme: Option<&str>) -> bool {
-    let Some(request_scheme) = request_scheme else {
+    // Origin is a scheme and authority only. Parsing a full URL here would
+    // silently discard user information, paths and queries before comparing.
+    let Some((scheme, authority)) = origin.split_once("://") else {
         return false;
     };
-    let origin = origin.parse::<axum::http::Uri>().ok();
-    let host = host.parse::<axum::http::uri::Authority>().ok();
-
-    match (
-        origin.as_ref().and_then(axum::http::Uri::scheme_str),
-        origin.as_ref().and_then(axum::http::Uri::authority),
-        host.as_ref(),
-    ) {
-        (Some(scheme), Some(origin_authority), Some(host_authority))
-            if scheme.eq_ignore_ascii_case(request_scheme) =>
-        {
-            websocket_default_port(scheme).is_some_and(|default_port| {
-                let origin_port = origin_authority.port_u16().unwrap_or(default_port);
-                let host_port = host_authority.port_u16().unwrap_or(default_port);
-                origin_authority
-                    .host()
-                    .eq_ignore_ascii_case(host_authority.host())
-                    && origin_port == host_port
-            })
-        }
-        _ => false,
-    }
+    let (Some(default_port), Some(origin), Some(host)) = (
+        websocket_default_port(scheme),
+        crate::links::parse_http_authority(authority),
+        crate::links::parse_http_authority(host),
+    ) else {
+        return false;
+    };
+    // port_u16() also returns None for an invalid port. Only an omitted
+    // port means the scheme's default.
+    let port = |a: &axum::http::uri::Authority| {
+        a.port_u16()
+            .or_else(|| (a.as_str() == a.host()).then_some(default_port))
+    };
+    request_scheme.is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+        && origin.host().eq_ignore_ascii_case(host.host())
+        && port(&origin).is_some_and(|p| Some(p) == port(&host))
 }
 
 fn websocket_default_port(scheme: &str) -> Option<u16> {
