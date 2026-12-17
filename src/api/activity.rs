@@ -35,6 +35,9 @@ fn require_scope_viewer(
         ActivityScope::Plan(id) => {
             Some(with_read(db, |conn| crate::db::queries::plans::get_plan(conn, id))?.project_id)
         }
+        ActivityScope::Feature(id) => Some(with_read(db, |conn| {
+            crate::db::queries::features::feature_project_id(conn, id)
+        })?),
         ActivityScope::Project(id) => Some(id),
     };
     authz::require_read_or_workspace(db, identity, project_id)
@@ -95,6 +98,19 @@ pub(super) async fn plan_activity(
     Query(q): Query<ActivityQuery>,
 ) -> Result<Json<ActivityFeed>, LificError> {
     let scope = ActivityScope::Plan(id);
+    require_scope_viewer(&db, &identity, &scope)?;
+    read_feed(&db, &identity, scope, &q)
+}
+
+/// GET /api/features/{id}/activity — the feature's edits plus every Issue
+/// and Plan it linked or unlinked.
+pub(super) async fn feature_activity(
+    State(db): State<DbPool>,
+    Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
+    Path(id): Path<i64>,
+    Query(q): Query<ActivityQuery>,
+) -> Result<Json<ActivityFeed>, LificError> {
+    let scope = ActivityScope::Feature(id);
     require_scope_viewer(&db, &identity, &scope)?;
     read_feed(&db, &identity, scope, &q)
 }

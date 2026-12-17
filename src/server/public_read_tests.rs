@@ -21,6 +21,7 @@ struct Deployed {
     private_issue: i64,
     page: i64,
     plan: i64,
+    feature: i64,
     attachment: i64,
     owner_session: String,
     owner_key: String,
@@ -123,6 +124,30 @@ fn deploy() -> Deployed {
             .unwrap(),
         )
         .unwrap();
+        let feature = db::queries::features::create_feature(
+            &conn,
+            &CreateFeature {
+                project_id: published,
+                title: "Public feature".into(),
+                description: String::new(),
+                module_id: None,
+                issue_ids: vec![issue.id],
+                plan_ids: vec![plan.id],
+            },
+        )
+        .unwrap();
+        db::queries::features::create_feature(
+            &conn,
+            &CreateFeature {
+                project_id: private,
+                title: "classified feature".into(),
+                description: String::new(),
+                module_id: None,
+                issue_ids: vec![private_issue.id],
+                plan_ids: vec![],
+            },
+        )
+        .unwrap();
 
         let bytes = b"public attachment bytes".to_vec();
         let sha = store.write(&bytes).unwrap();
@@ -175,6 +200,7 @@ fn deploy() -> Deployed {
             private_issue.id,
             page.id,
             plan.id,
+            feature.id,
             attachment.id,
             owner_session,
             stranger_session,
@@ -203,6 +229,7 @@ fn deploy() -> Deployed {
         private_issue,
         page,
         plan,
+        feature,
         attachment,
         owner_session,
         stranger_session,
@@ -217,6 +244,7 @@ fn deploy() -> Deployed {
         private_issue,
         page,
         plan,
+        feature,
         attachment,
         owner_session,
         owner_key,
@@ -264,6 +292,10 @@ impl Deployed {
             format!("/api/plans/{n}"),
             "/api/plans/resolve/PUB-PLAN-1".into(),
             format!("/api/plans/{n}/activity"),
+            format!("/api/features?project_id={p}"),
+            format!("/api/features/{}", self.feature),
+            "/api/features/resolve/PUB-FEAT-1".into(),
+            format!("/api/features/{}/activity", self.feature),
             format!("/api/modules?project_id={p}"),
             format!("/api/labels?project_id={p}"),
             format!("/api/folders?project_id={p}"),
@@ -347,6 +379,7 @@ async fn a_visitor_sees_only_published_projects_in_listings() {
         "/api/issues".to_string(),
         "/api/pages".to_string(),
         "/api/plans".to_string(),
+        "/api/features".to_string(),
         "/api/search?query=classified".to_string(),
         "/api/search?query=issue".to_string(),
     ] {

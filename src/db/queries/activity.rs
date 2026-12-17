@@ -24,6 +24,8 @@ pub enum ActivityScope {
     /// PROJ-PLAN-n identifier (stored as their `entity_label`), so the feed
     /// includes step history even after a step row is deleted.
     Plan(i64),
+    /// A feature's edits and its Issue and Plan links.
+    Feature(i64),
 }
 
 /// Activity caps lower than the shared 500: the feed is a rolling audit tail,
@@ -326,6 +328,10 @@ pub fn list_activity_for(
             "((a.entity_type = 'plan' AND a.entity_id = ?1) \
               OR (a.entity_type = 'plan_step' AND a.entity_label = ?2))"
                 .into()
+        }
+        ActivityScope::Feature(id) => {
+            sp.push(Box::new(id));
+            "a.entity_type = 'feature' AND a.entity_id = ?1".into()
         }
     };
 

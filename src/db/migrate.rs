@@ -386,6 +386,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "webhook subscriptions and deliveries",
         include_str!("../../migrations/079_webhooks.sql"),
     ),
+    (
+        80,
+        "features",
+        include_str!("../../migrations/080_features.sql"),
+    ),
 ];
 
 /// The migration whose data step runs in Rust: it rewrites stored page
@@ -940,6 +945,103 @@ mod tests {
         assert_eq!(next(&conn, Some(2), Entity::Issue).unwrap(), 1);
         run(&conn).unwrap();
         assert_eq!(next(&conn, Some(1), Entity::Issue).unwrap(), 10);
+    }
+
+    #[test]
+    fn features_upgrade_adds_nothing_to_existing_work() {
+        use crate::db::models::*;
+        use crate::db::queries;
+
+        let conn = migrated_up_to(80);
+        conn.execute_batch(
+            "INSERT INTO projects(id, name, identifier) VALUES (1, 'Shop', 'SHOP');
+             INSERT INTO modules(id, project_id, name) VALUES (5, 1, 'Billing');
+             INSERT INTO issues(id, project_id, sequence, title, module_id, status, sort_order)
+             VALUES (10, 1, 1, 'Retry pays twice', 5, 'todo', 2.0),
+                    (11, 1, 2, 'Blocker', NULL, 'active', 1.0);
+             INSERT INTO issue_relations(source_id, target_id, relation_type) VALUES (11, 10, 'blocks');
+             INSERT INTO plans(id, project_id, sequence, title) VALUES (20, 1, 1, 'Safe retries');
+             INSERT INTO plan_steps(plan_id, title, issue_id) VALUES (20, 'Reuse the ID', 10);",
+        )
+        .unwrap();
+        let snapshot = |conn: &Connection| -> Vec<String> {
+            conn.prepare(
+                "SELECT 'issue ' || id || ' ' || title || ' ' || status || ' ' || COALESCE(module_id, '-')
+                        || ' ' || sort_order || ' ' || updated_at FROM issues
+                 UNION ALL SELECT 'plan ' || id || ' ' || status || ' ' || updated_at FROM plans
+                 UNION ALL SELECT 'step ' || id || ' ' || issue_id || ' ' || done FROM plan_steps
+                 UNION ALL SELECT 'rel ' || source_id || ' ' || target_id || ' ' || relation_type FROM issue_relations
+                 ORDER BY 1",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+        };
+        let before = snapshot(&conn);
+
+        run(&conn).expect("features migration");
+
+        assert_eq!(snapshot(&conn), before);
+        let features: i64 = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM features) + (SELECT count(*) FROM feature_issues)
+                      + (SELECT count(*) FROM feature_plans)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(features, 0, "an upgrade seeds no features");
+        let marks: (i64, i64, i64) = conn
+            .query_row(
+                "SELECT issues, plans, features FROM project_number_sequences WHERE project_id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(marks, (2, 1, 0));
+        assert!(!has_fk_violations(&conn).unwrap());
+
+        // The ordinary workflow after the upgrade: file and close an issue.
+        let filed = queries::create_issue(
+            &conn,
+            &CreateIssue {
+                project_id: 1,
+                title: "One-off fix".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(filed.identifier, "SHOP-3");
+        let closed = queries::update_issue(
+            &conn,
+            filed.id,
+            &UpdateIssue {
+                status: Some(Status::Done),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(closed.status, Status::Done);
+        assert_eq!(
+            queries::get_issue(&conn, 10).unwrap().blocked_by,
+            ["SHOP-2"]
+        );
+
+        let feature = queries::features::create_feature(
+            &conn,
+            &CreateFeature {
+                project_id: 1,
+                title: "Refunds".into(),
+                description: String::new(),
+                module_id: Some(5),
+                issue_ids: vec![10],
+                plan_ids: vec![20],
+            },
+        )
+        .unwrap();
+        assert_eq!(feature.identifier, "SHOP-FEAT-1");
     }
 
     #[test]

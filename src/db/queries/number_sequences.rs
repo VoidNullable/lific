@@ -7,6 +7,7 @@ pub(crate) enum Entity {
     Issue,
     Page,
     Plan,
+    Feature,
 }
 
 impl Entity {
@@ -15,6 +16,7 @@ impl Entity {
             Self::Issue => "issues",
             Self::Page => "pages",
             Self::Plan => "plans",
+            Self::Feature => "features",
         }
     }
 }

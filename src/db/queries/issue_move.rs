@@ -9,8 +9,9 @@
 //! Labels and modules belong to a project, so they cannot follow by id. A
 //! label is kept when the new project has one of the same name; a module is
 //! taken from the caller, or kept by name, or cleared. Named assignees who
-//! cannot see the new project are unassigned. Everything dropped is reported
-//! back rather than lost silently.
+//! cannot see the new project are unassigned. Feature links are removed,
+//! since a Feature links only issues in its own project. Everything dropped
+//! is reported back rather than lost silently.
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -42,6 +43,10 @@ pub struct MovedIssue {
     /// Assignees who cannot see the target project.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dropped_assignees: Vec<String>,
+    /// Features of the old project that linked the issue. A Feature links
+    /// only issues in its own project, so the move removes those links.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dropped_features: Vec<String>,
 }
 
 /// Reserve an issue number inside the create or move savepoint. The stored
@@ -162,6 +167,7 @@ pub fn move_issue(
         // LIF-525: the holder may have no write role in the target project,
         // and then nobody could release the claim; a move ends it.
         super::claims::end(conn, issue_id)?;
+        let dropped_features = super::features::drop_issue_links(conn, issue_id)?;
 
         // The alias takes its seq before the issue's update stamps a newer
         // one, so the old project's tombstone sorts before the new project's
@@ -186,6 +192,7 @@ pub fn move_issue(
             dropped_labels,
             dropped_module,
             dropped_assignees,
+            dropped_features,
         })
     })
 }

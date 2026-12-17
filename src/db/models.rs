@@ -1742,6 +1742,108 @@ pub struct ListPlansQuery {
     pub before_id: Option<i64>,
 }
 
+// ── Features ─────────────────────────────────────────────────
+//
+// An optional, durable record of what a capability does today and which work
+// changed it. It belongs to one project, may name a home Module, and links
+// Issues and Plans of that project explicitly. Nothing requires one.
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Feature {
+    pub id: i64,
+    pub project_id: i64,
+    pub sequence: i64,
+    /// Computed: "{project.identifier}-FEAT-{sequence}"
+    pub identifier: String,
+    /// Home Module, when one was chosen.
+    pub module_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_name: Option<String>,
+    pub title: String,
+    pub description: String,
+    /// `active` or `archived`.
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Linked Issues that are not in the trash.
+    pub issue_count: i64,
+    /// Linked Issues that are neither done nor cancelled.
+    pub open_issue_count: i64,
+    pub plan_count: i64,
+    /// Directly linked Issues, in the project's issue order. Populated on a
+    /// single read; empty in list views.
+    #[serde(default)]
+    pub issues: Vec<FeatureIssue>,
+    /// Directly linked Plans, newest Plan first. Populated on a single read;
+    /// empty in list views.
+    #[serde(default)]
+    pub plans: Vec<FeaturePlan>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeatureIssue {
+    pub id: i64,
+    pub identifier: String,
+    pub title: String,
+    pub status: String,
+    pub priority: String,
+    /// The Issue's own Module, which a Feature link never changes.
+    pub module_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_name: Option<String>,
+    pub linked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeaturePlan {
+    pub id: i64,
+    pub identifier: String,
+    pub title: String,
+    pub status: String,
+    pub step_count: i64,
+    pub done_count: i64,
+    pub linked_at: String,
+}
+
+/// Create a Feature, optionally linking Issues and Plans of the same project
+/// in the same write.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CreateFeature {
+    pub project_id: i64,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub module_id: Option<i64>,
+    #[serde(default)]
+    pub issue_ids: Vec<i64>,
+    #[serde(default)]
+    pub plan_ids: Vec<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct UpdateFeature {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    /// Tristate home Module: absent = unchanged, null = none, id = set.
+    #[serde(default, deserialize_with = "crate::db::models::deserialize_nullable")]
+    pub module_id: Option<Option<i64>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ListFeaturesQuery {
+    pub project_id: Option<i64>,
+    /// Features whose home Module is this one.
+    pub module_id: Option<i64>,
+    /// Features that link this Issue directly.
+    pub issue_id: Option<i64>,
+    /// Features that link this Plan directly.
+    pub plan_id: Option<i64>,
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
 // ── Saved views (LIF-242) ────────────────────────────────────
 //
 // Named filter/group/sort presets per project, personal to each user (no

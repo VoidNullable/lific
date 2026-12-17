@@ -526,6 +526,26 @@ fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
             ("DELETE", "/api/plans/{plan_id}/steps/{step_id}"),
             Gated(Maintainer),
         ),
+        // ── Features ──
+        // A feature links only issues and plans of its own project, so its
+        // project's gate is the only one a link needs.
+        (("GET", "/api/features"), Filtered),
+        (("POST", "/api/features"), Gated(Maintainer)),
+        (("GET", "/api/features/{id}"), Gated(Read)),
+        (("PUT", "/api/features/{id}"), Gated(Maintainer)),
+        (("DELETE", "/api/features/{id}"), Gated(Maintainer)),
+        (("GET", "/api/features/resolve/{identifier}"), Gated(Read)),
+        (("GET", "/api/features/{id}/activity"), Gated(Read)),
+        (("POST", "/api/features/{id}/issues"), Gated(Maintainer)),
+        (
+            ("DELETE", "/api/features/{id}/issues/{issue_id}"),
+            Gated(Maintainer),
+        ),
+        (("POST", "/api/features/{id}/plans"), Gated(Maintainer)),
+        (
+            ("DELETE", "/api/features/{id}/plans/{plan_id}"),
+            Gated(Maintainer),
+        ),
         // ── Search ──
         (("GET", "/api/search"), Filtered),
         // ── Repo → project bindings (LIF-449, design LIF-DOC-27) ──

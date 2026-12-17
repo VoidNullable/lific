@@ -7,6 +7,7 @@ pub(crate) mod briefing;
 pub(crate) mod changes;
 pub(crate) mod claims;
 pub(crate) mod comments;
+pub(crate) mod features;
 pub(crate) mod home;
 pub(crate) mod human_queue;
 pub(crate) mod insights;

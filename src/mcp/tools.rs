@@ -2297,6 +2297,7 @@ impl LificMcp {
             queries::activity::ActivityScope::Page(id) => ("page", id),
             queries::activity::ActivityScope::Project(id) => ("project", id),
             queries::activity::ActivityScope::Plan(id) => ("plan", id),
+            queries::activity::ActivityScope::Feature(id) => ("feature", id),
         };
         log.entity(
             project_id,
