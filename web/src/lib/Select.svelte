@@ -94,18 +94,27 @@
     open = false;
   }
 
+  // A tap can leave focus on the trigger, an option or the surrounding
+  // dialog. The open menu owns Escape before its enclosing sheet does.
+  $effect(() => {
+    if (!open) return;
+    function escape(e: KeyboardEvent) {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      open = false;
+      triggerEl?.focus({ preventScroll: true });
+    }
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  });
+
   function handleKeydown(e: KeyboardEvent) {
     if (!open) {
       if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
         e.preventDefault();
         open = true;
       }
-      return;
-    }
-
-    if (e.key === "Escape") {
-      open = false;
-      triggerEl?.focus();
       return;
     }
 

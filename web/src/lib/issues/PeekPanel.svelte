@@ -58,6 +58,7 @@
   import { formatDate } from "../format";
   import { motionReduced } from "../theme";
   import { fly, fade } from "svelte/transition";
+  import { tick } from "svelte";
   import { X, ArrowUpRight, MessageSquare, Layers } from "lucide-svelte";
 
   let {
@@ -250,11 +251,56 @@
     return motionReduced() ? { duration: 0 } : { duration: 180 };
   }
 
+  // Keyboard focus: the panel takes focus when it opens, so Tab starts
+  // inside the preview instead of on the page behind the scrim, and goes
+  // back to whatever opened it (a row, a card, a chip) when it closes.
+  let opener: HTMLElement | null = null;
+  $effect(() => {
+    if (!peekState.open) return;
+    const active = document.activeElement;
+    opener = active instanceof HTMLElement && active !== document.body ? active : null;
+    tick().then(() => {
+      if (sheetEl && !sheetEl.contains(document.activeElement)) sheetEl.focus({ preventScroll: true });
+    });
+    return () => {
+      const el = opener;
+      opener = null;
+      const now = document.activeElement;
+      const focusLeftWithPanel = !now || now === document.body || (sheetEl?.contains(now) ?? false);
+      if (el?.isConnected && focusLeftWithPanel) el.focus({ preventScroll: true });
+    };
+  });
+
+  function trapTab(e: KeyboardEvent) {
+    if (!sheetEl) return;
+    const items = [
+      ...sheetEl.querySelectorAll<HTMLElement>(
+        "button:not([disabled]), [href], input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])",
+      ),
+    ].filter((el) => el.offsetParent !== null);
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const now = document.activeElement;
+    if (e.shiftKey && (now === first || now === sheetEl)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && now === last) {
+      e.preventDefault();
+      first.focus();
+    } else if (!sheetEl.contains(now)) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
   function handleKeydown(e: KeyboardEvent) {
     if (!peekState.open) return;
     if (e.key === "Escape") {
       e.preventDefault();
       closePeek();
+    } else if (e.key === "Tab") {
+      trapTab(e);
     }
   }
 </script>
@@ -277,7 +323,7 @@
   ></div>
 
   <div
-    class="fixed z-[95] flex flex-col bg-[var(--surface)] shadow-2xl
+    class="fixed z-[95] flex flex-col bg-[var(--surface)] shadow-2xl outline-none
            inset-x-0 bottom-0 h-[85dvh] rounded-t-xl border-t border-[var(--border)]
            pb-[env(safe-area-inset-bottom)]
            md:inset-y-0 md:right-0 md:left-auto md:bottom-auto
@@ -286,6 +332,7 @@
     bind:this={sheetEl}
     in:fly={panelInParams()}
     out:fly={panelOutParams()}
+    tabindex="-1"
     role="dialog"
     aria-modal="true"
     aria-label={issue ? `${issue.identifier} preview` : "Issue preview"}
@@ -334,7 +381,8 @@
       {/if}
       <div class="flex-1"></div>
       <button
-        class="size-7 flex items-center justify-center rounded-md
+        class="size-7 pointer-coarse:size-10 pointer-coarse:-mr-1.5 shrink-0
+               flex items-center justify-center rounded-md
                text-[var(--text-faint)] hover:text-[var(--text)]
                hover:bg-[var(--bg-subtle)] transition-colors"
         aria-label="Close preview"
@@ -376,7 +424,16 @@
       {:else if error}
         <div class="flex flex-col items-center gap-2 py-16 text-center">
           <p class="text-body-sm text-[var(--text-muted)]">Couldn't load this issue.</p>
-          <p class="text-caption text-[var(--text-faint)]">{error}</p>
+          <p class="text-caption text-[var(--text-faint)] break-words max-w-full">{error}</p>
+          {#if peekState.identifier}
+            <button
+              class="mt-2 text-body-sm text-[var(--text-muted)] border border-[var(--border)]
+                     px-3 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
+              onclick={() => peekState.identifier && loadIssue(peekState.identifier)}
+            >
+              Try again
+            </button>
+          {/if}
         </div>
       {:else if issue}
         <InlineTitle value={issue.title} {editable} size="md" onSave={saveTitle} />
@@ -503,7 +560,7 @@
             {#each issue.labels as lbl}
               {@const labelObj = labels.find((l) => l.name === lbl)}
               <span
-                class="text-caption font-medium px-2 py-0.5 rounded-full border"
+                class="max-w-full break-words text-caption font-medium px-2 py-0.5 rounded-full border"
                 style={labelObj
                   ? `color: ${safeLabelColor(labelObj.color)}; border-color: ${safeLabelColor(labelObj.color)}40; background: ${safeLabelColor(labelObj.color)}10;`
                   : "border-color: var(--border);"}
@@ -543,9 +600,13 @@
         <!-- Description — rendered, read-only (hover cards on any
              auto-linked identifiers come free from Markdown.svelte). -->
         {#if issue.description}
-          <Markdown content={issue.description} />
+          <div class="min-w-0 break-words">
+            <Markdown content={issue.description} />
+          </div>
         {:else}
-          <p class="text-body-sm text-[var(--text-faint)] italic">No description</p>
+          <p class="text-body-sm text-[var(--text-faint)] italic">
+            {editable ? "No description yet. Open the full view to write one." : "No description"}
+          </p>
         {/if}
 
         <p class="text-caption text-[var(--text-faint)] mt-4">
