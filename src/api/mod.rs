@@ -474,6 +474,11 @@ fn router_impl(
             "/api/projects/{id}/issue-counts",
             get(projects::issue_counts),
         )
+        // Exact Planning menu totals, archived included (LIF-573).
+        .route(
+            "/api/projects/{id}/planning-counts",
+            get(projects::planning_counts),
+        )
         // GitHub import (LIF-264) — lead-gated. dry_run in the body drives the
         // preview step.
         .route(

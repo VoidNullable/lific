@@ -305,6 +305,7 @@ impl Deployed {
             format!("/api/projects/{p}/changes"),
             format!("/api/projects/{p}/board"),
             format!("/api/projects/{p}/issue-counts"),
+            format!("/api/projects/{p}/planning-counts"),
             format!("/api/projects/{p}/relations"),
             format!("/api/projects/{p}/activity"),
             format!("/api/projects/{p}/activity/actors"),
@@ -446,6 +447,10 @@ async fn an_unpublished_project_reads_like_a_missing_one() {
         (
             format!("/api/projects/{}/pages/meta", d.private),
             "/api/projects/987654/pages/meta".to_string(),
+        ),
+        (
+            format!("/api/projects/{}/planning-counts", d.private),
+            "/api/projects/987654/planning-counts".to_string(),
         ),
         (
             format!("/api/issues/{}", d.private_issue),
@@ -606,6 +611,47 @@ async fn a_visitor_reads_page_meta_like_the_index() {
     let index = anonymous(&d.app, "GET", &format!("/api/projects/{}/index", d.private)).await;
     assert_eq!(meta.status(), index.status());
     assert_eq!(meta.status(), StatusCode::NOT_FOUND);
+}
+
+/// Planning counts answer a visitor, a signed-in stranger and a Viewer with
+/// the published project's own totals, never the private project's.
+#[tokio::test]
+async fn planning_counts_read_like_the_rest_of_a_published_project() {
+    let d = deploy();
+    let uri = format!("/api/projects/{}/planning-counts", d.published);
+    let expected = serde_json::json!({
+        "plans": 1,
+        "modules": 0,
+        "features": 1,
+        "milestones": 1,
+    });
+    let visitor = anonymous(&d.app, "GET", &uri).await;
+    assert_eq!(visitor.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&body_string(visitor).await).unwrap();
+    assert_eq!(body, expected);
+    for token in [&d.stranger_session, &d.reader_session, &d.owner_key] {
+        let response = bearer(&d.app, token, "GET", &uri).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+        assert_eq!(body, expected);
+    }
+
+    let private = format!("/api/projects/{}/planning-counts", d.private);
+    for token in [&d.stranger_session, &d.reader_session] {
+        let response = bearer(&d.app, token, "GET", &private).await;
+        assert!(
+            matches!(
+                response.status(),
+                StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+            ),
+            "{}",
+            response.status()
+        );
+    }
+    let owner = bearer(&d.app, &d.owner_key, "GET", &private).await;
+    assert_eq!(owner.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&body_string(owner).await).unwrap();
+    assert_eq!(body["plans"], 1);
 }
 
 /// Nothing a visitor can fetch carries an email address, a session token or

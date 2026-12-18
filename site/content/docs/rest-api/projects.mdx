@@ -188,9 +188,13 @@ The project's issues grouped into columns. **Viewer.** Query: `group_by`, which 
 
 Issue counts by status: `backlog`, `todo`, `active`, `done`, `cancelled` and `total`. **Viewer.** Issues in the trash are not counted.
 
+### GET `/api/projects/{id}/planning-counts`
+
+Returns `plans`, `modules`, `features` and `milestones` as counts for the whole project. **Viewer.** Each count includes all statuses, even completed or archived records. An empty project returns four zeros.
+
 ### GET `/api/projects/{id}/insights`
 
-Charts for the project's insights tab. **Viewer.** Query: `weeks` (default 12, clamped to 1 through 52).
+Charts for Insights, available from the project overview. **Viewer.** Query: `weeks` (default 12, clamped to 1 through 52).
 
 Returns:
 

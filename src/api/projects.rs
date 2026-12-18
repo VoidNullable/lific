@@ -269,6 +269,21 @@ pub(super) async fn issue_counts(
     .map(Json)
 }
 
+/// Exact plan, module, feature and milestone totals for the navigation's
+/// Planning menu, every status included. Read-gated like `issue_counts`, so a
+/// published project answers anonymous callers and a private one does not.
+pub(super) async fn planning_counts(
+    State(db): State<DbPool>,
+    Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
+    Path(project_id): Path<i64>,
+) -> Result<Json<crate::db::queries::PlanningCounts>, LificError> {
+    with_read(&db, |conn| {
+        authz::require_read_conn(conn, &identity, project_id)?;
+        crate::db::queries::count_planning_items(conn, project_id)
+    })
+    .map(Json)
+}
+
 #[derive(serde::Deserialize)]
 pub(super) struct BoardQuery {
     #[serde(default = "default_group_by")]
@@ -729,6 +744,116 @@ mod tests {
         assert_eq!(counts["done"], 1);
         assert_eq!(counts["cancelled"], 0);
         assert_eq!(counts["total"], 4);
+    }
+
+    /// Seeds `project_id` with 3 plans (one done, one archived), 501 modules
+    /// (one cancelled), 2 features (one archived) and 2 milestones (one
+    /// cancelled). The modules exceed every list endpoint's 500-row cap.
+    fn seed_planning_items(db: &DbPool, project_id: i64) {
+        let conn = db.write().unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO plans (project_id, sequence, title, status) VALUES
+                ({project_id}, 1, 'Active plan', 'active'),
+                ({project_id}, 2, 'Done plan', 'done'),
+                ({project_id}, 3, 'Archived plan', 'archived');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 501)
+             INSERT INTO modules (project_id, name, status)
+                SELECT {project_id}, 'Module ' || i,
+                       CASE WHEN i = 1 THEN 'cancelled' ELSE 'active' END FROM n;
+             INSERT INTO features (project_id, sequence, title, status) VALUES
+                ({project_id}, 1, 'Live feature', 'active'),
+                ({project_id}, 2, 'Archived feature', 'archived');
+             INSERT INTO milestones (project_id, sequence, title, status, closed_at, final_figures)
+             VALUES
+                ({project_id}, 1, 'Planned milestone', 'planned', NULL, NULL),
+                ({project_id}, 2, 'Cancelled milestone', 'cancelled', datetime('now'), '{{}}');"
+        ))
+        .unwrap();
+    }
+
+    fn planning_counts_uri(project_id: i64) -> String {
+        format!("/api/projects/{project_id}/planning-counts")
+    }
+
+    #[tokio::test]
+    async fn planning_counts_are_exact_past_the_list_cap_and_include_archived() {
+        let (db, admin, lead, maintainer, viewer, _non_member, project_id) =
+            setup_membership_test();
+        seed_planning_items(&db, project_id);
+
+        for user in [&admin, &lead, &maintainer, &viewer] {
+            let resp = json_get(
+                &app_as_user(db.clone(), user),
+                &planning_counts_uri(project_id),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK, "{}", user.username);
+            assert_eq!(
+                parse_json(resp).await,
+                serde_json::json!({
+                    "plans": 3,
+                    "modules": 501,
+                    "features": 2,
+                    "milestones": 2,
+                }),
+                "{}",
+                user.username
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn planning_counts_of_an_empty_project_are_zero_not_missing() {
+        let (db, _admin, lead, _regular, project_id) = setup_lead_test();
+        let resp = json_get(&app_as_user(db, &lead), &planning_counts_uri(project_id)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            parse_json(resp).await,
+            serde_json::json!({ "plans": 0, "modules": 0, "features": 0, "milestones": 0 })
+        );
+    }
+
+    #[tokio::test]
+    async fn planning_counts_stay_private_to_members_of_an_unpublished_project() {
+        let (db, admin, _lead, _maintainer, _viewer, non_member, project_id) =
+            setup_membership_test();
+        seed_planning_items(&db, project_id);
+
+        let resp = json_get(
+            &app_as_user(db.clone(), &non_member),
+            &planning_counts_uri(project_id),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert!(
+            !parse_json(resp).await.to_string().contains("501"),
+            "a refusal must not carry the counts"
+        );
+
+        // Counts never mix projects: another project reports its own zeros.
+        let other = {
+            let conn = db.write().unwrap();
+            crate::db::queries::create_project(
+                &conn,
+                &CreateProject {
+                    name: "Other".into(),
+                    identifier: "OTH".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .id
+        };
+        let resp = json_get(
+            &app_as_user(db.clone(), &admin),
+            &planning_counts_uri(other),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(parse_json(resp).await["modules"], 0);
+
+        let resp = json_get(&app_as_user(db, &admin), &planning_counts_uri(987_654)).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

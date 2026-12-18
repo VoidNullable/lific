@@ -359,6 +359,7 @@ fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
         ),
         (("GET", "/api/projects/{id}/board"), Gated(Read)),
         (("GET", "/api/projects/{id}/issue-counts"), Gated(Read)),
+        (("GET", "/api/projects/{id}/planning-counts"), Gated(Read)),
         // Dependency graph edges (LIF-363).
         (("GET", "/api/projects/{id}/relations"), Gated(Read)),
         (("POST", "/api/projects/{id}/import/github"), Gated(Lead)),

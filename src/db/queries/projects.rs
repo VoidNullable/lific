@@ -175,6 +175,46 @@ pub fn get_project(conn: &Connection, id: i64) -> Result<Project, LificError> {
     })
 }
 
+/// Exact totals for a project's four planning directories, every status
+/// included (archived, done, cancelled), for the navigation's Planning menu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PlanningCounts {
+    pub plans: i64,
+    pub modules: i64,
+    pub features: i64,
+    pub milestones: i64,
+}
+
+/// One statement of four indexed `COUNT(*)` subqueries, no row limit, so the
+/// answer never undercounts the way a capped list would. A project that does
+/// not exist yields no row and answers `NotFound`.
+pub fn count_planning_items(
+    conn: &Connection,
+    project_id: i64,
+) -> Result<PlanningCounts, LificError> {
+    conn.prepare_cached(
+        "SELECT (SELECT COUNT(*) FROM plans WHERE project_id = p.id),
+                (SELECT COUNT(*) FROM modules WHERE project_id = p.id),
+                (SELECT COUNT(*) FROM features WHERE project_id = p.id),
+                (SELECT COUNT(*) FROM milestones WHERE project_id = p.id)
+         FROM projects p WHERE p.id = ?1",
+    )?
+    .query_row(params![project_id], |row| {
+        Ok(PlanningCounts {
+            plans: row.get(0)?,
+            modules: row.get(1)?,
+            features: row.get(2)?,
+            milestones: row.get(3)?,
+        })
+    })
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => {
+            LificError::NotFound(format!("project {project_id} not found"))
+        }
+        _ => e.into(),
+    })
+}
+
 /// Validate a project identifier (LIF-134).
 ///
 /// Identifiers are woven into issue (`LIF-42`) and page (`LIF-DOC-1`)

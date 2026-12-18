@@ -1161,6 +1161,18 @@ export async function getIssueCounts(projectId: number) {
   return request<IssueStatusCounts>(`/projects/${projectId}/issue-counts`);
 }
 
+/** All statuses, including completed or archived planning records. */
+export interface PlanningCounts {
+  plans: number;
+  modules: number;
+  features: number;
+  milestones: number;
+}
+
+export async function getPlanningCounts(projectId: number) {
+  return request<PlanningCounts>(`/projects/${projectId}/planning-counts`);
+}
+
 export interface CreateIssueInput {
   project_id: number;
   title: string;
