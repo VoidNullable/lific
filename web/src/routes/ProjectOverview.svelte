@@ -8,16 +8,13 @@
   // the Settings tab (ProjectSettings.svelte).
   import {
     listProjects,
-    listIssues,
+    getOverviewIndex,
     listLabels,
     listModules,
     listPlans,
-    listPages,
     listProjectActivity,
     listProjectMembers,
-    listProjectRelations,
     listMilestones,
-    getIssueCounts,
     getHomeOverview,
     getInsights,
     downloadProjectExport,
@@ -25,15 +22,12 @@
     type Activity,
     type HomeOverview,
     type InsightsPayload,
-    type Issue,
-    type IssueStatusCounts,
+    type OverviewIndex,
     type Label,
     type Module,
-    type Page,
     type Plan,
     type Project,
     type ProjectMember,
-    type ProjectRelation,
   } from "../lib/api";
   import { getContext } from "svelte";
   import {
@@ -62,13 +56,13 @@
   import ErrorState from "../lib/ErrorState.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
   import Mascot from "../lib/Mascot.svelte";
-  import { ageLabel, daysSince, importanceScore } from "../lib/issues/importance";
+  import { ageLabel, daysSince } from "../lib/issues/importance";
+  import type { IssueRow } from "../lib/sync/types";
   import { idColumnWidth } from "../lib/issues/idColumn";
   import { ASSIGNEE_FILTER_HUMAN } from "../lib/issues/assignees";
   import { loadListState, saveListState, type PersistedListState } from "../lib/issues/persistence";
   import { saveSubTab } from "../lib/subtab";
   import { STATUS_UNRESOLVED } from "../lib/issues/grouping";
-  import { localDay, waitState } from "../lib/issues/waits";
   import { safeLabelColor } from "../lib/labelColors";
   import { navLink } from "../lib/navLink";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte";
@@ -99,15 +93,15 @@
   let loading = $state(true);
   let error = $state("");
 
-  let counts = $state<IssueStatusCounts | null>(null);
-  let issues = $state<Issue[]>([]);
+  let index = $state.raw<OverviewIndex | null>(null);
+  const counts = $derived(index?.counts);
+  const issues = $derived(index?.issues ?? []);
+  const pages = $derived([...(index?.pages ?? [])].sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id));
   let labels = $state<Label[]>([]);
   let modules = $state<Module[]>([]);
   let plans = $state<Plan[]>([]);
-  let pages = $state<Page[]>([]);
   let activity = $state<Activity[]>([]);
   let members = $state<ProjectMember[]>([]);
-  let relations = $state<ProjectRelation[]>([]);
   let overview = $state<HomeOverview | null>(null);
   let insights = $state<InsightsPayload | null>(null);
   /** When this visit to the project is measured from (null: first visit). */
@@ -120,66 +114,75 @@
 
   const NO_ACCOUNT = { ok: false as const, error: "Sign in to see this.", status: 401 };
 
+  let loadId = 0;
   async function load(ident: string, initial = true) {
+    const request = ++loadId;
+    function fail(message: string) {
+      error = message;
+      loading = false;
+    }
     if (initial) {
       loading = true;
       error = "";
+      project = null;
+      index = null;
     }
     const projRes = await listProjects();
-    if (!projRes.ok) {
-      if (initial) { error = projRes.error; loading = false; }
-      return;
-    }
+    if (request !== loadId || ident !== projectIdentifier) return;
+    if (!projRes.ok) return fail(projRes.error);
     const found = projRes.data.find((p) => p.identifier === ident);
-    if (!found) {
-      if (initial) { error = `Project ${ident} not found`; loading = false; }
-      return;
-    }
-    if (ident !== projectIdentifier) return;
+    if (!found) return fail(`Project ${ident} not found`);
     if (initial) {
       loadProjectRole(found.id);
       visitSince = recordProjectVisit(found.id);
     }
     const since = visitSince === null ? null : new Date(visitSince).toISOString();
 
-    const [countsRes, issuesRes, labelsRes, modulesRes, plansRes, pagesRes, actRes, membersRes, overviewRes, insightsRes, relationsRes, milestonesRes] =
+    const [indexRes, labelsRes, modulesRes, plansRes, actRes, membersRes, overviewRes, insightsRes, milestonesRes] =
       await Promise.all([
-        getIssueCounts(found.id),
-        listIssues({ project_id: found.id, limit: 1000 }),
+        getOverviewIndex(found.id),
         listLabels(found.id),
         listModules(found.id),
         listPlans(found.id, "active"),
-        listPages(found.id, undefined, undefined, undefined, { order_by: "updated", order: "desc" }),
         listProjectActivity(found.id, 60),
         // LIF-583: the member list and the per-reader digest need an
         // account; a signed-out reader's overview goes without them.
         signedOut ? Promise.resolve(NO_ACCOUNT) : listProjectMembers(found.id),
         signedOut ? Promise.resolve(NO_ACCOUNT) : getHomeOverview(since, found.id),
         getInsights(found.id, 12),
-        listProjectRelations(found.id),
         // LIF-515: only an active Milestone earns the delivery band.
         listMilestones({ project_id: found.id, status: "active", limit: 50 }),
       ]);
     // A slow load for a project the user already left must not paint over
     // the one they are looking at now.
-    if (ident !== projectIdentifier) return;
+    if (request !== loadId || ident !== projectIdentifier) return;
+    if (!indexRes.ok) return fail(indexRes.error);
+    if (!labelsRes.ok) return fail(labelsRes.error);
+    if (!modulesRes.ok) return fail(modulesRes.error);
+    if (!plansRes.ok) return fail(plansRes.error);
+    if (!actRes.ok) return fail(actRes.error);
+    if (!insightsRes.ok) return fail(insightsRes.error);
+    if (!overviewRes.ok && !signedOut) return fail(overviewRes.error);
+    const snapshot = indexRes.data;
+    if (!snapshot.work || !snapshot.relations || snapshot.counts?.total !== snapshot.issues.length ||
+        snapshot.issues.some((i) => OPEN.has(i.status) && !snapshot.work[i.id])) {
+      return fail("The server returned an incomplete project overview.");
+    }
     // The band's Milestone is read before the first paint, so it never
     // pushes the page down after it appears.
     await delivery.sync(found.id, milestonesRes.ok ? milestonesRes.data : null);
-    if (ident !== projectIdentifier) return;
+    if (request !== loadId || ident !== projectIdentifier) return;
+    error = "";
     project = found;
-    if (countsRes.ok) counts = countsRes.data;
-    if (issuesRes.ok) issues = issuesRes.data;
-    if (labelsRes.ok) labels = labelsRes.data;
-    if (modulesRes.ok) modules = modulesRes.data;
-    if (plansRes.ok) plans = plansRes.data;
-    if (pagesRes.ok) pages = pagesRes.data;
-    if (actRes.ok) activity = actRes.data.items;
+    index = snapshot;
+    labels = labelsRes.data;
+    modules = modulesRes.data;
+    plans = plansRes.data;
+    activity = actRes.data.items;
     members = membersRes.ok ? membersRes.data : [];
     overview = overviewRes.ok ? overviewRes.data : null;
-    insights = insightsRes.ok ? insightsRes.data : null;
-    relations = relationsRes.ok ? relationsRes.data : [];
-    if (initial) loading = false;
+    insights = insightsRes.data;
+    loading = false;
   }
 
   $effect(() =>
@@ -235,27 +238,20 @@
   const OPEN = new Set(["backlog", "todo", "active"]);
   const openIssues = $derived(issues.filter((i) => OPEN.has(i.status)));
   const byId = $derived(new Map(issues.map((i) => [i.id, i])));
-  /** Blockers of each issue, by the blocked issue's id. Only edges inside
-   *  the project: the list endpoint doesn't carry relations. */
+  /** Only name local blockers. The server knows whether an issue is held
+   *  even when a dependency's other endpoint is outside this project. */
   const blockersOf = $derived.by(() => {
-    const m = new Map<number, number[]>();
-    for (const r of relations) {
+    const m = new Map<number, IssueRow[]>();
+    for (const r of index?.relations ?? []) {
       if (r.relation_type !== "blocks") continue;
-      m.set(r.target_id, [...(m.get(r.target_id) ?? []), r.source_id]);
+      const blocker = byId.get(r.source_id);
+      if (!blocker || blocker.status === "done") continue;
+      const list = m.get(r.target_id) ?? [];
+      list.push(blocker);
+      m.set(r.target_id, list);
     }
     return m;
   });
-  const today = localDay();
-
-  /** Why an open issue cannot move: an open blocker or a wait that holds.
-   *  A blocker holds until it is done, as on the server. */
-  function holdOf(issue: Issue): { blockers: Issue[]; waiting: boolean } {
-    const blockers = (blockersOf.get(issue.id) ?? [])
-      .map((id) => byId.get(id))
-      .filter((b): b is Issue => !!b && b.status !== "done");
-    const waiting = (issue.waits ?? []).some((w) => waitState(w, today) === "holding");
-    return { blockers, waiting };
-  }
 
   type WorkTab = "attention" | "progress" | "ready" | "person" | "blocked";
   let workTab = $state<WorkTab>("attention");
@@ -263,19 +259,17 @@
   const WORK_CAP = 8;
 
   const work = $derived.by(() => {
-    const now = Date.now();
     const scored = openIssues
-      .map((issue) => ({ issue, score: importanceScore(issue, now), hold: holdOf(issue) }))
-      .sort((a, b) => b.score - a.score);
-    const held = (h: { blockers: Issue[]; waiting: boolean }) => h.blockers.length > 0 || h.waiting;
+      .map((issue) => ({ issue, hold: index!.work[issue.id], blockers: blockersOf.get(issue.id) ?? [] }))
+      .sort((a, b) => b.hold.score - a.hold.score || a.issue.id - b.issue.id);
     return {
       attention: scored,
       progress: scored
         .filter((s) => s.issue.status === "active")
         .sort((a, b) => a.issue.updated_at.localeCompare(b.issue.updated_at)),
-      ready: scored.filter((s) => !s.issue.needs_human && s.issue.status !== "active" && !held(s.hold)),
+      ready: scored.filter((s) => s.hold.ready),
       person: scored.filter((s) => !!s.issue.needs_human),
-      blocked: scored.filter((s) => held(s.hold)),
+      blocked: scored.filter((s) => s.hold.blocked),
     };
   });
 
@@ -335,11 +329,11 @@
   const moduleRows = $derived.by(() => {
     const tally = new Map<number, { total: number; done: number; open: number; active: number }>();
     for (const i of issues) {
-      if (i.module_id === null || i.status === "cancelled") continue;
+      if (i.module_id === null) continue;
       const t = tally.get(i.module_id) ?? { total: 0, done: 0, open: 0, active: 0 };
       t.total++;
       if (i.status === "done") t.done++;
-      else t.open++;
+      else if (OPEN.has(i.status)) t.open++;
       if (i.status === "active") t.active++;
       tally.set(i.module_id, t);
     }
@@ -567,7 +561,7 @@
           </div>
         {/each}
       </div>
-    {:else if !project}
+    {:else if error || !project}
       <ErrorState title="Couldn't load this project" message={error}>
         <button
           class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
@@ -813,7 +807,7 @@
               {@const shown = workExpanded ? workRows.slice(0, WORK_MAX) : workRows.slice(0, WORK_CAP)}
               {@const idWidth = idColumnWidth(shown.map((s) => s.issue.identifier))}
               <ol class="flex flex-col">
-                {#each shown as { issue, hold }, rank (issue.id)}
+                {#each shown as { issue, hold, blockers }, rank (issue.id)}
                   {@const idle = daysSince(issue.updated_at)}
                   <li>
                     <a
@@ -830,10 +824,12 @@
                         <span class="block text-body-sm text-[var(--text)] truncate">{issue.title}</span>
                         {#if workTab === "blocked"}
                           <span class="block text-caption text-[var(--text-muted)] truncate">
-                            {#if hold.blockers.length > 0}
-                              Blocked by {hold.blockers.map((b) => b.identifier).join(", ")}{hold.waiting ? ", and waiting" : ""}
-                            {:else}
+                            {#if blockers.length > 0}
+                              Blocked by {blockers.map((b) => b.identifier).join(", ")}{hold.waiting ? ", and waiting" : ""}
+                            {:else if hold.waiting}
                               Waiting
+                            {:else}
+                              Blocked
                             {/if}
                           </span>
                         {/if}

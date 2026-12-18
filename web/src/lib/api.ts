@@ -3386,6 +3386,18 @@ export async function getProjectIndex(projectId: number) {
   return request<IndexSnapshot>(`/projects/${projectId}/index`);
 }
 
+/** Point-in-time additions to the index. Never persist these in sync
+ *  storage: a lease may expire without a change to the issue row. */
+export type GraphIndex = IndexSnapshot & { relations: ProjectRelation[] };
+export type OverviewIndex = GraphIndex & {
+  counts: IssueStatusCounts;
+  work: Record<number, { blocked: boolean; waiting: boolean; claimed: boolean; ready: boolean; score: number }>;
+};
+
+export async function getOverviewIndex(projectId: number) {
+  return request<OverviewIndex>(`/projects/${projectId}/index?view=overview`);
+}
+
 /** Everything that changed above `since`, ascending by seq, tombstones
  *  included. Loop while `has_more`, feeding back the returned cursor. */
 export async function getProjectChanges(

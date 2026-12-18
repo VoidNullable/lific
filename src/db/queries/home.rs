@@ -97,9 +97,13 @@ fn days_since(now: NaiveDateTime, timestamp: &str) -> i64 {
 
 /// The team queue never recommends someone's live claim, including the
 /// reader's own. A claim alone does not make the issue blocked.
-pub(super) fn team_holds_sql() -> String {
+fn team_work_sql() -> String {
     format!(
-        "{}, {}, {}",
+        "SELECT i.project_id, i.priority, i.status, i.created_at,
+                EXISTS (SELECT 1 FROM issue_assignees a WHERE a.issue_id = i.id),
+                {}, {}, {}, i.id, i.updated_at, p.identifier, i.sequence, i.title
+           FROM issues i JOIN projects p ON p.id = i.project_id
+          WHERE i.deleted_at IS NULL AND i.status NOT IN ('done', 'cancelled')",
         super::issues::HAS_BLOCKER,
         super::issues::holding_wait_sql("?1"),
         super::claims::held_by_other_sql("i", "?2", None)
@@ -114,19 +118,60 @@ pub struct TeamHolds {
 }
 
 impl TeamHolds {
-    pub(super) fn read(row: &rusqlite::Row, offset: usize) -> rusqlite::Result<Self> {
-        let blocker: bool = row.get(offset)?;
-        let waiting = row.get(offset + 1)?;
+    fn read(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        let blocker: bool = row.get(5)?;
+        let waiting = row.get(6)?;
         Ok(Self {
             blocked: blocker || waiting,
             waiting,
-            claimed: row.get(offset + 2)?,
+            claimed: row.get(7)?,
         })
     }
 
-    pub(super) fn ready(&self, status: &str, needs_human: bool) -> bool {
+    fn ready(&self, status: &str, needs_human: bool) -> bool {
         matches!(status, "todo" | "backlog") && !needs_human && !self.blocked && !self.claimed
     }
+}
+
+#[derive(Debug, Serialize)]
+pub struct WorkState {
+    #[serde(flatten)]
+    pub holds: TeamHolds,
+    pub ready: bool,
+    pub score: f64,
+}
+
+/// Eligibility may depend on a private blocker. Only return the state of
+/// the local target; visible endpoints come from list_project_relations.
+pub fn project_work(
+    conn: &Connection,
+    project_id: i64,
+) -> Result<HashMap<i64, WorkState>, LificError> {
+    let now = super::claims::now();
+    let mut stmt = conn.prepare_cached(&format!("{} AND i.project_id = ?3", team_work_sql()))?;
+    let rows = stmt.query_map(
+        params![
+            super::waits::today_text(),
+            now.format("%Y-%m-%d %H:%M:%S").to_string(),
+            project_id
+        ],
+        |row| {
+            let priority: String = row.get(1)?;
+            let status: String = row.get(2)?;
+            let age = days_since(now, &row.get::<_, String>(3)?);
+            let idle = days_since(now, &row.get::<_, String>(9)?);
+            let holds = TeamHolds::read(row)?;
+            Ok((
+                row.get(8)?,
+                WorkState {
+                    ready: holds.ready(&status, row.get(4)?),
+                    score: importance(&priority, &status, age, idle),
+                    holds,
+                },
+            ))
+        },
+    )?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// LIF-525: an open issue under a live claim, with its holder.
@@ -215,14 +260,7 @@ pub fn overview(conn: &Connection, input: &OverviewInput) -> Result<HomeOverview
     let mut agent_queue: Vec<QueueIssue> = Vec::with_capacity(QUEUE_ROWS + 1);
 
     let today_text = super::waits::today_text();
-    let mut stmt = conn.prepare(&format!(
-        "SELECT i.project_id, i.priority, i.status, i.created_at,
-                EXISTS (SELECT 1 FROM issue_assignees a WHERE a.issue_id = i.id),
-                {}, i.id, i.updated_at, p.identifier, i.sequence, i.title
-           FROM issues i JOIN projects p ON p.id = i.project_id
-          WHERE i.deleted_at IS NULL AND i.status NOT IN ('done', 'cancelled')",
-        team_holds_sql(),
-    ))?;
+    let mut stmt = conn.prepare_cached(&team_work_sql())?;
     let now_text = input.now.format("%Y-%m-%d %H:%M:%S").to_string();
     let mut rows = stmt.query(params![today_text, now_text])?;
     while let Some(row) = rows.next()? {
@@ -234,7 +272,7 @@ pub fn overview(conn: &Connection, input: &OverviewInput) -> Result<HomeOverview
         let status: String = row.get(2)?;
         let created_at: String = row.get(3)?;
         let needs_human: bool = row.get(4)?;
-        let holds = TeamHolds::read(row, 5)?;
+        let holds = TeamHolds::read(row)?;
         open_total += 1;
         *open_by_project.entry(project_id).or_default() += 1;
 
