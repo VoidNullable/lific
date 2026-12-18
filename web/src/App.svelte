@@ -59,7 +59,7 @@
     routeWithCommentTarget,
     splitResourcePath,
   } from "./lib/commentLinks";
-  import { loadLayout } from "./lib/issues/persistence"; // LIF-434
+  import { issueParent } from "./lib/issues/persistence"; // LIF-434
   import {
     createActivityRateCounter,
     isActivityRealtimeEvent,
@@ -183,11 +183,7 @@
     if (p.type !== "app") return null;
     switch (p.page) {
       case "issue-detail":
-        // Mirror IssueDetail's back arrow: board when that's the layout
-        // the user last had this project's list in.
-        return loadLayout(p.project) === "board"
-          ? `/${p.project}/board`
-          : `/${p.project}/issues`;
+        return issueParent(p.project).path;
       case "page-detail":
         return `/${p.project}/pages`;
       case "module-detail":
@@ -202,7 +198,10 @@
         return null;
     }
   }
-  {
+  function seedParentHistory() {
+    // The last issue view is account-scoped. Wait until bootstrap knows
+    // whose tab this is, and never seed over a move made in the meantime.
+    if (route !== initialRoute) return;
     // Chrome exposes the Navigation API's canGoBack; elsewhere fall back to
     // history.length, which over-counts across prior sites but is only ever
     // wrong toward leaving history alone.
@@ -299,6 +298,7 @@
       bootstrapError = "Couldn't verify the session. Try again.";
       return;
     }
+    seedParentHistory();
     bootstrapping = false;
     if (!realtimeDisposed) syncRealtimeSocket();
   }

@@ -3,8 +3,10 @@
 // lib/issues/persistence.ts: every accessor swallows storage errors
 // (private mode / quota) and degrades to in-memory defaults.
 
+import { readModelScope } from "./sync/account";
+
 const key = (view: string, projectId: string) =>
-  `lific:subtab:${view}:${projectId}`;
+  `lific:subtab:${view}:${view === "issues" ? readModelScope() : ""}${projectId}`;
 
 /** Read the persisted sub tab for a view+project. Returns the stored id
  *  only when it's still one of `valid` (tab sets can change across

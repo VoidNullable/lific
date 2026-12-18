@@ -41,16 +41,21 @@ import {
   type IssueFilters,
 } from "./filters";
 import { toast } from "../toast/toast.svelte";
+import {
+  ISSUE_SCOPES,
+  carriedScope,
+  carryScope,
+  isIssueScope,
+  resolveScope,
+  type IssueScope,
+} from "./scope";
 
 // LIF-308: issue-list content slices are deliberately separate from the
 // persisted filter/sort/group state below. A tab narrows the current result;
 // it must never overwrite the user's underlying view preferences.
-export type IssueSubTab = "all" | "recent" | "open" | "closed";
-export const ISSUE_SUB_TAB_IDS = ["all", "recent", "open", "closed"] as const;
-
-function isIssueSubTab(id: string): id is IssueSubTab {
-  return ISSUE_SUB_TAB_IDS.includes(id as IssueSubTab);
-}
+// The tab is the issue scope shared by List, Board and Graph (scope.ts).
+export type IssueSubTab = IssueScope;
+export const ISSUE_SUB_TAB_IDS = ISSUE_SCOPES;
 
 // ── LIF-243: undo layer for status/priority/module mutations ────────────
 //
@@ -253,6 +258,9 @@ export class IssueListState {
    *  Kept separately from the issue-view state key, which predates LIF-308
    *  and is keyed by project identifier. */
   private issueSubTabProjectId = $state<string | null>(null);
+  /** Account the scope was resolved for, so an implicit scope carried to
+   *  another view never crosses accounts (scope.ts). */
+  private issueSubTabAccount: string | number | null = null;
 
   // ── Filters ──
   // Multi-select: each holds the chosen values, empty for no filter. An
@@ -497,19 +505,45 @@ export class IssueListState {
     this.issueSubTabProjectId = null;
   }
 
-  /** Load a project's saved content slice without writing a default. */
-  hydrateIssueSubTab(projectId: string): void {
+  /** Load a project's saved scope without writing a default. Without a
+   *  saved choice, reuse the scope another issue view resolved for this
+   *  account and project in this tab, then `fallback` (All for List and
+   *  Board, Open for a Graph opened directly). */
+  hydrateIssueSubTab(
+    projectId: string,
+    opts: { account?: string | number | null; fallback?: IssueSubTab } = {},
+  ): void {
+    const account = opts.account ?? null;
     this.issueSubTabProjectId = projectId;
-    this.issueSubTab = (loadSubTab("issues", projectId, ISSUE_SUB_TAB_IDS) ?? "all") as IssueSubTab;
+    this.issueSubTabAccount = account;
+    this.issueSubTab = resolveScope(
+      loadSubTab("issues", projectId, ISSUE_SUB_TAB_IDS),
+      carriedScope(account, projectId),
+      opts.fallback ?? "all",
+    );
+    carryScope(account, projectId, this.issueSubTab);
   }
 
   /** Save only an explicit user selection; hydrate/reset never persist. */
   selectIssueSubTab(id: string): void {
-    if (!isIssueSubTab(id)) return;
+    if (!isIssueScope(id)) return;
     this.issueSubTab = id;
     if (this.issueSubTabProjectId) {
       saveSubTab("issues", this.issueSubTabProjectId, id);
+      carryScope(this.issueSubTabAccount, this.issueSubTabProjectId, id);
     }
+  }
+
+  /** Whether anything narrows the shown set: filters, search or a scope
+   *  other than All. */
+  isNarrowed(): boolean {
+    return this.hasActiveFilters() || !!this.searchQuery.trim() || this.issueSubTab !== "all";
+  }
+
+  /** Clear filters, search and scope back to the full project. */
+  showEverything(): void {
+    this.clearFilters();
+    if (this.issueSubTab !== "all") this.selectIssueSubTab("all");
   }
 
   // ── Persistence wiring ──

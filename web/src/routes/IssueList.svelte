@@ -44,6 +44,7 @@
     buildLanes, laneKeyForIssue,
   } from "../lib/issues/grouping";
   import { applyIssueFilters, statusFilterSet } from "../lib/issues/filters";
+  import { scopeAdmitsStatus, scopeIssues } from "../lib/issues/scope";
   import { saveListState, saveLayout } from "../lib/issues/persistence";
   import {
     loadSeen,
@@ -362,6 +363,9 @@
     if (cached) {
       project = cached;
       attachModel(cached);
+      // Resolve the scope now too, so a view reached from the Graph never
+      // flashes All before the project list answers.
+      untrack(() => view.hydrateIssueSubTab(String(cached.id), { account: $currentUser?.id }));
     } else {
       project = null;
       model = null;
@@ -398,7 +402,7 @@
       return;
     }
     loadProjectRole(resolved.id); // LIF-234: prime role gating for this project
-    view.hydrateIssueSubTab(String(resolved.id));
+    view.hydrateIssueSubTab(String(resolved.id), { account: $currentUser?.id });
 
     // Modules and labels feed the filter/group dropdowns and are not part of
     // the sync stream, so they stay ordinary fetches — one per navigation,
@@ -537,31 +541,12 @@
     ),
   );
 
-  // LIF-308: sub-tabs are client-side slices layered after the established
-  // filter/search/sort pipeline. The source fetch is capped at 1000 rows, so
-  // Recent is the newest 20 in that loaded window for exceptionally large
-  // projects; server status tallies remain the authoritative tab counts.
-  // This slice is list-only: Recent intentionally overrides only its rendered
-  // order/grouping, never the user's persisted sort or group preferences.
-  let subTabIssues = $derived.by(() => {
-    switch (view.issueSubTab) {
-      case "recent":
-        return [...sortedIssues]
-          .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-          .slice(0, 20);
-      case "open":
-        return sortedIssues.filter(
-          (issue) =>
-            issue.status === "backlog" || issue.status === "todo" || issue.status === "active",
-        );
-      case "closed":
-        return sortedIssues.filter(
-          (issue) => issue.status === "done" || issue.status === "cancelled",
-        );
-      default:
-        return sortedIssues;
-    }
-  });
+  // LIF-308: the scope (All / Recent / Open / Closed) is a client-side slice
+  // layered after the filter/search/sort pipeline, over the complete read
+  // model. List, Board and Graph share it (lib/issues/scope.ts), so one set
+  // follows the user between them. Recent overrides only the rendered order,
+  // never the persisted sort or group preferences.
+  let subTabIssues = $derived(scopeIssues(sortedIssues, view.issueSubTab));
 
   // Every list row shares one identifier width: the longest identifier the
   // list can show, collapsed groups included, so expanding one never shifts
@@ -599,16 +584,11 @@
   // is narrowed (filters or search) it becomes "shown of total" so the two
   // numbers can't be mistaken for each other.
   let countLabel = $derived.by(() => {
-    // The tab strip is list-only, so board's existing count semantics ignore
-    // a saved list sub-tab while the user is on the board.
-    const shown = layout === "list" ? subTabIssues.length : filteredIssues.length;
+    // List and Board show the same scoped set, so they count it the same way.
+    const shown = subTabIssues.length;
     if (!issueCounts) return loading ? "" : String(shown);
     const total = issueCounts.total;
-    const narrowed =
-      view.hasActiveFilters() ||
-      !!view.searchQuery.trim() ||
-      (layout === "list" && view.issueSubTab !== "all");
-    return narrowed && shown !== total
+    return view.isNarrowed() && shown !== total
       ? `${shown} of ${total}`
       : String(total);
   });
@@ -634,17 +614,26 @@
     return `${laneKey}::${status}`;
   }
 
+  // The board shows the same scoped set as the list (Open means open on
+  // both), so lanes and cells are built from `subTabIssues`.
   let boardLanes = $derived(
-    buildLanes({ sortedIssues, modules, laneBy: view.laneBy }),
+    buildLanes({ sortedIssues: subTabIssues, modules, laneBy: view.laneBy }),
   );
 
   // Statuses that render as columns: respects the status filter and the
   // "Columns" visibility pills. Shared by every lane's column row (and the
-  // single implicit lane when swimlanes are off).
+  // single implicit lane when swimlanes are off). Columns outside the scope
+  // (Done under Open, say) stay as slim drop rails: see `outOfScope`.
   let visibleStatuses = $derived.by(() => {
     const allowed = statusFilterSet(view.filterStatus);
     return STATUSES.filter((s) => (!allowed || allowed.has(s)) && !view.hiddenStatuses.has(s));
   });
+
+  /** A column the scope excludes. It renders as a collapsed rail that still
+   *  takes drops, so closing an issue from the Open board stays one drag. */
+  function outOfScope(status: string): boolean {
+    return !scopeAdmitsStatus(view.issueSubTab, status);
+  }
 
   let boardItems = $state<Record<string, Issue[]>>({});
 
@@ -659,7 +648,7 @@
       }
     } else {
       for (const s of STATUSES) {
-        next[cellKey(NO_LANE, s)] = sortedIssues.filter((i) => i.status === s);
+        next[cellKey(NO_LANE, s)] = subTabIssues.filter((i) => i.status === s);
       }
     }
     boardItems = next;
@@ -1090,7 +1079,7 @@
       }
       return flat;
     }
-    return layout === "list" ? subTabIssues : sortedIssues;
+    return subTabIssues;
   });
 
   // ── LIF-245: keyboard focus survives a list refetch ──────────────────
@@ -1809,13 +1798,14 @@
   >
     {#each STATUSES as status (status)}
       {@const visible = !view.hiddenStatuses.has(status)}
-      {@const count = sortedIssues.filter((i) => i.status === status).length}
+      {@const count = subTabIssues.filter((i) => i.status === status).length}
       <Tooltip
         content={`${visible ? "Hide" : "Show"} the ${status} column`}
         placement="bottom"
       >
         <button
-          class="flex items-center gap-1.5 h-7 px-2 rounded-md
+          class="flex items-center gap-1.5 h-7 px-2 pointer-coarse:h-9 pointer-coarse:min-w-11
+                 pointer-coarse:justify-center rounded-md
                  text-caption font-medium transition-[background,color,box-shadow]
                  {visible
             ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
@@ -1924,7 +1914,8 @@
            fixed 300px in a plain horizontally-scrolling row. -->
       {#snippet column(laneKey: string, status: string)}
         {@const colIssues = boardItems[cellKey(laneKey, status)] ?? []}
-        {@const collapsed = view.isColumnCollapsed(status)}
+        {@const excluded = outOfScope(status)}
+        {@const collapsed = excluded || view.isColumnCollapsed(status)}
         <div
           class="relative shrink-0 snap-start flex flex-col
                  border-r border-[var(--border)] last:border-r-0
@@ -1958,7 +1949,31 @@
                 <div animate:flip={{ duration: flipMs() }} class="h-px opacity-0"></div>
               {/each}
             </div>
-            <div class="pointer-events-none absolute inset-0 flex flex-col items-center pt-2.5 pb-3 gap-2">
+            <div
+              class="pointer-events-none absolute inset-0 flex flex-col items-center pt-2.5 pb-3 gap-2"
+              data-scope-rail={excluded ? status : undefined}
+            >
+              {#if excluded}
+                <!-- Outside the scope: the column's issues are not part of
+                     this set. Dropping here still moves a card; the button
+                     widens the scope to All so the column opens. -->
+                <Tooltip content="Not in {view.issueSubTab} issues. Show all issues" placement="right">
+                  <button
+                    aria-label="Show all issues to open the {status} column"
+                    class="touch-target pointer-events-auto size-5 flex items-center justify-center rounded
+                           text-[var(--text-faint)] hover:text-[var(--text)]
+                           hover:bg-[var(--bg-subtle)] transition-colors"
+                    onclick={() => {
+                      view.selectIssueSubTab("all");
+                      // The promise is an open column: undo a collapse the
+                      // user made earlier, or All would still show a rail.
+                      if (view.isColumnCollapsed(status)) view.toggleColumnCollapsed(projectIdentifier, status);
+                    }}
+                  >
+                    <PanelLeftOpen size={12} />
+                  </button>
+                </Tooltip>
+              {:else}
               <Tooltip content="Expand {status} column" placement="right">
                 <button
                   aria-label="Expand {status} column"
@@ -1970,6 +1985,7 @@
                   <PanelLeftOpen size={12} />
                 </button>
               </Tooltip>
+              {/if}
               <StatusIcon {status} size={13} />
               <span
                 class="flex-1 text-caption font-semibold uppercase tracking-widest text-[var(--text-muted)]"
@@ -1977,7 +1993,9 @@
               >
                 {status}
               </span>
-              <span class="text-micro text-[var(--text-faint)] tabular-nums">{colIssues.length}</span>
+              {#if !excluded}
+                <span class="text-micro text-[var(--text-faint)] tabular-nums">{colIssues.length}</span>
+              {/if}
             </div>
           {:else}
             <!-- Column header. Sticky-like: not scrollable with cards. -->

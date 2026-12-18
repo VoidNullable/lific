@@ -47,7 +47,7 @@
   import { updateIssueWithUndo } from "../lib/issues/state.svelte"; // LIF-243
   import { scheduleDelete } from "../lib/issues/deferredDelete.svelte"; // LIF-283
   import { openPeek } from "../lib/issues/peek.svelte"; // LIF-248
-  import { loadLayout } from "../lib/issues/persistence"; // LIF-434
+  import { issueParent } from "../lib/issues/persistence"; // LIF-434
   import { PRIORITIES, STATUSES, TERMINAL_STATUSES, priorityLabel, statusLabel } from "../lib/issues/grouping";
   import { formatDay, localDay } from "../lib/issues/waits";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
@@ -83,16 +83,7 @@
   const editable = $derived(editableProp ?? projectRole.canEdit);
   const canComment = $derived(projectRole.canComment);
 
-  // The list this issue was opened from: whichever layout the user last
-  // used for this project (set by IssueList).
-  function backHref(): string {
-    return loadLayout(projectIdentifier) === "board"
-      ? `/${projectIdentifier}/board`
-      : `/${projectIdentifier}/issues`;
-  }
-  function backText(): string {
-    return loadLayout(projectIdentifier) === "board" ? "Board" : "Issues";
-  }
+  const parentView = $derived(issueParent(projectIdentifier));
 
   let issue = $state<Issue | null>(null);
   let modules = $state<Module[]>([]);
@@ -460,7 +451,7 @@
     // toast survives navigation) brings the reader back here.
     const captured = issue;
     const detailHref = `/${projectIdentifier}/issues/${captured.identifier}`;
-    navigate(backHref());
+    navigate(parentView.path);
     scheduleDelete([captured], { onRestore: () => navigate(detailHref) });
     return true;
   }
@@ -621,12 +612,12 @@
   onRetry={() => loadIssue(issueIdentifier, false, ++loadGen)}
   identifier={issue?.identifier ?? issueIdentifier}
   attachEntity={issue ? { entity_type: "issue", entity_id: issue.id } : null}
-  backRoute={backHref()}
-  backLabel={backText()}
+  backRoute={parentView.path}
+  backLabel={parentView.label}
   breadcrumbSegments={[
     { label: projectIdentifier, href: `#/${projectIdentifier}/overview`, mono: true, hideBelowSm: true, copy: projectIdentifier },
     // Collapsed below sm: the app header already names the section.
-    { label: backText(), href: `#${backHref()}`, hideBelowSm: true },
+    { label: parentView.label, href: `#${parentView.path}`, hideBelowSm: true },
     { label: issue?.identifier ?? issueIdentifier, mono: true, copy: issue?.identifier ?? issueIdentifier },
   ]}
   {editable}

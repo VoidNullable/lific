@@ -22,7 +22,7 @@
     saveNewView,
     saveViewUpdate,
     removeView,
-    shouldAutoApplyDefault,
+    firstIssueViewVisit,
     getActiveViewId,
     setActiveViewId,
     type SavedView,
@@ -117,7 +117,7 @@
     const identifier = projectIdentifier;
     const hydrated = view.hydrated;
     if (!hydrated || !viewsLoaded || authOk !== true) return;
-    if (!shouldAutoApplyDefault(identifier)) return;
+    if (!firstIssueViewVisit(identifier)) return;
     const def = views.find((v) => v.is_default);
     if (def) applyAndMaybeNavigate(def);
   });

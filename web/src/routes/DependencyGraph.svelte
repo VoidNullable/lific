@@ -23,6 +23,8 @@
   import "@xyflow/svelte/dist/style.css";
   import {
     listProjects,
+    listModules,
+    listLabels,
     getGraphIndex,
     linkIssues,
     unlinkIssues,
@@ -31,7 +33,22 @@
     type Issue,
     type ProjectRelation,
     type RelationType,
+    type Module,
+    type Label,
   } from "../lib/api";
+  import Topbar from "../lib/issues/Topbar.svelte";
+  import FilterChips from "../lib/issues/FilterChips.svelte";
+  import { IssueListState } from "../lib/issues/state.svelte";
+  import { applyIssueFilters } from "../lib/issues/filters";
+  import { computeSearchResult } from "../lib/issues/search";
+  import { issueCardSignature, sameIssueRows, scopeIssues } from "../lib/issues/scope";
+  import type { IssueRow } from "../lib/sync/types";
+  import { saveLayout, saveListState } from "../lib/issues/persistence";
+  import { firstIssueViewVisit } from "../lib/issues/views";
+  import { STATUSES } from "../lib/issues/grouping";
+  import { assigneesIn } from "../lib/issues/assignees";
+  import { currentUser } from "../lib/userState";
+  import { shortcutsSuppressed } from "../lib/shortcuts";
   import { toIssue } from "../lib/sync/adapt";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
   import { layoutGraph, layoutGrid } from "../lib/graph/layout";
@@ -44,8 +61,9 @@
   import { toast } from "../lib/toast/toast.svelte";
   import { openPeek } from "../lib/issues/peek.svelte";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte";
-  import { ChevronRight, MoveRight, ArrowLeftRight, Unlink, X } from "lucide-svelte";
-  import { getContext } from "svelte";
+  import { MoveRight, ArrowLeftRight, Unlink, X } from "lucide-svelte";
+  import { getContext, untrack } from "svelte";
+  import { cachedProject } from "../lib/sync/readModel.svelte";
 
   const topbarCtx = getContext<{
     set: (s: import("svelte").Snippet | undefined) => void;
@@ -73,20 +91,63 @@
   // ── Data ──────────────────────────────────────────────────
   let project = $state<Project | null>(null);
   let issues = $state.raw<Issue[]>([]);
+  /** The index rows `issues` was adapted from, for change detection. */
+  let rows: IssueRow[] = [];
   let relations = $state.raw<ProjectRelation[]>([]);
+  let modules = $state<Module[]>([]);
+  let labels = $state<Label[]>([]);
   let loading = $state(true);
   let error = $state("");
-  let showClosed = $state(false);
-  let view = $state<"linked" | "unlinked">("linked");
+  let canvas = $state<"linked" | "unlinked">("linked");
   /** Bumped after every successful link/unlink; keys the canvas remount so
    *  both views relayout with fresh data (positions are never persisted). */
   let revision = $state(0);
 
+  // The same filters, search and scope as the List and Board, read from and
+  // written to the same per-project storage, so switching views through the
+  // Issues menu keeps one issue set (lib/issues/scope.ts).
+  const listView = new IssueListState();
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+
   $effect(() => {
     const id = projectIdentifier;
-    showClosed = false;
-    view = "linked";
+    canvas = "linked";
+    // No popover, open search or stale rows carry over from another project.
+    listView.closePopovers();
+    listView.searchExpanded = false;
+    rows = [];
+    listView.hydrated = false;
+    listView.resetIssueSubTab();
+    listView.hydrate(id);
     loadProject(id);
+  });
+
+  // IssueDetail's back arrow returns to the view the issue was opened from.
+  $effect(() => {
+    // A direct Graph visit starts this tab's issue session too. A saved
+    // List or Board default must not override a later switch from Graph.
+    firstIssueViewVisit(projectIdentifier);
+    saveLayout(projectIdentifier, "graph");
+  });
+
+  // One menu at a time: a topbar popover (filter, new issue) and the
+  // canvas's relation menu or hover card never show together.
+  $effect(() => {
+    if (!(listView.filterOpen || listView.newMenuOpen || listView.overflowOpen)) return;
+    untrack(() => {
+      menu = null;
+      menuOpener = null;
+      pendingPair = null;
+      hideHoverNow();
+    });
+  });
+
+  // Persist filter and search changes made here, exactly as the list does.
+  $effect(() => {
+    const id = projectIdentifier;
+    const snapshot = listView.snapshot();
+    if (!listView.hydrated) return;
+    saveListState(id, snapshot);
   });
 
   async function loadProject(ident: string) {
@@ -94,6 +155,16 @@
     error = "";
     project = null;
     menu = null;
+    modules = [];
+    labels = [];
+    // A project this tab has resolved before gives its scope at once, so the
+    // tabs never flash All while the project list loads.
+    const cached = cachedProject(ident);
+    if (cached) {
+      untrack(() =>
+        listView.hydrateIssueSubTab(String(cached.id), { account: $currentUser?.id, fallback: "open" }),
+      );
+    }
     const projRes = await listProjects();
     if (ident !== projectIdentifier) return;
     if (!projRes.ok) { error = projRes.error; loading = false; return; }
@@ -101,6 +172,16 @@
     if (!found) { error = `Project ${ident} not found`; loading = false; return; }
     project = found;
     loadProjectRole(found.id); // role-gates editing affordances (LIF-234)
+    // Without a saved scope, a graph opened directly shows open work; one
+    // reached from the List or Board keeps the scope shown there.
+    listView.hydrateIssueSubTab(String(found.id), { account: $currentUser?.id, fallback: "open" });
+    // Modules and labels name the filter choices; a failure leaves them
+    // empty without blocking the graph, as on the list.
+    void Promise.all([listModules(found.id), listLabels(found.id)]).then(([modRes, lblRes]) => {
+      if (project?.id !== found.id) return;
+      if (modRes.ok) modules = modRes.data;
+      if (lblRes.ok) labels = lblRes.data;
+    });
     await reloadData();
     if (ident !== projectIdentifier) return;
     loading = false;
@@ -127,25 +208,77 @@
     }
     error = "";
     const next = res.data;
-    // A focus refresh with no graph changes must preserve pan and zoom.
-    if (issues.length === next.issues.length && relations.length === next.relations.length &&
-        next.issues.every((row, n) => {
-          const prev = issues[n];
-          return prev.id === row.id && prev.identifier === row.identifier &&
-            prev.status === row.status && prev.title === row.title && prev.priority === row.priority;
-        }) && next.relations.every((r, n) => relationKey(r) === relationKey(relations[n]))) return true;
+    // A focus refresh with no changes must preserve pan and zoom. Compare
+    // every field filters, search and scope read (scope.ts), so a label,
+    // module, assignee, preview or update-stamp change still re-derives the
+    // visible set; that alone relayouts only when the set itself changes.
+    const relationsChanged =
+      relations.length !== next.relations.length ||
+      next.relations.some((r, n) => relationKey(r) !== relationKey(relations[n]));
+    if (!relationsChanged && sameIssueRows(rows, next.issues)) return true;
+    const cardsChanged =
+      relationsChanged ||
+      rows.length !== next.issues.length ||
+      next.issues.some((row, n) => issueCardSignature(row) !== issueCardSignature(rows[n]));
+    rows = next.issues;
     issues = next.issues.map((row) => toIssue(row, id));
     relations = next.relations;
-    revision++;
+    if (cardsChanged) revision++;
     return true;
   }
 
-  // ── Partition: linked vs unlinked ─────────────────────────
-  const OPEN = new Set(["backlog", "todo", "active"]);
-
-  let visibleIssues = $derived(
-    showClosed ? issues : issues.filter((i) => OPEN.has(i.status)),
+  // ── The shared issue set: filters, then search, then scope ──
+  let filteredIssues = $derived(
+    computeSearchResult(
+      listView.searchQuery,
+      applyIssueFilters(issues, listView.filters(), modules, $currentUser),
+    ).issues,
   );
+  let visibleIssues = $derived(scopeIssues(filteredIssues, listView.issueSubTab));
+
+  /** The Closed issues toggle is a view of the scope: pressed whenever the
+   *  set includes closed work. Turning it on shows All; off shows Open. */
+  let showClosed = $derived(listView.issueSubTab !== "open");
+  function toggleClosed() {
+    listView.selectIssueSubTab(showClosed ? "open" : "all");
+  }
+
+  let narrowedByFilters = $derived(listView.hasActiveFilters() || !!listView.searchQuery.trim());
+  /** Relayout whenever the visible set changes. */
+  let visibleKey = $derived(visibleIssues.map((i) => i.id).join(","));
+
+  // ── Topbar inputs: complete-snapshot tallies, like the list's ──
+  let statusCounts = $derived(
+    STATUSES.map((status) => ({
+      status,
+      count: issues.filter((i) => i.status === status).length,
+    })),
+  );
+  let countLabel = $derived.by(() => {
+    if (loading) return "";
+    const shown = visibleIssues.length;
+    return listView.isNarrowed() && shown !== issues.length
+      ? `${shown} of ${issues.length}`
+      : String(issues.length);
+  });
+  let projectAssignees = $derived(assigneesIn(issues));
+
+  function priorityCssColor(p: string): string {
+    switch (p) {
+      case "urgent": return "var(--error)";
+      case "high": return "var(--warn)";
+      case "medium": return "var(--accent)";
+      case "low": return "var(--text-muted)";
+      default: return "var(--text-faint)";
+    }
+  }
+
+  function openSearch() {
+    listView.searchExpanded = true;
+    requestAnimationFrame(() => searchInputEl?.focus());
+  }
+
+  // ── Partition: linked vs unlinked ─────────────────────────
   let visibleIds = $derived(new Set(visibleIssues.map((i) => i.id)));
   let issueById = $derived(new Map(issues.map((i) => [i.id, i])));
 
@@ -184,7 +317,7 @@
 
   let flowNodes = $derived.by<Node[]>(() => {
     const [list, layout] =
-      view === "linked"
+      canvas === "linked"
         ? [linkedIssues, linkedLayout]
         : [unlinkedIssues, unlinkedLayout];
     return list.map((issue) => ({
@@ -232,7 +365,7 @@
   );
 
   let flowEdges = $derived.by<Edge[]>(() => {
-    if (view !== "linked") return [];
+    if (canvas !== "linked") return [];
     return visibleRelations.map((r) => {
       const { style, marker } = edgeStyle(r.relation_type);
       return {
@@ -262,6 +395,8 @@
   let menuOpener: HTMLElement | SVGElement | null = null;
 
   function openMenu(next: Menu) {
+    listView.closePopovers();
+    hideHoverNow();
     // Edges are SVG groups, so an SVGElement counts as an opener too.
     const active = document.activeElement;
     menuOpener = active instanceof HTMLElement || active instanceof SVGElement ? active : null;
@@ -358,7 +493,7 @@
       toast(res.error, { kind: "error" });
       return;
     }
-    const wasUnlinked = view === "unlinked";
+    const wasUnlinked = canvas === "unlinked";
     if (!await reloadData()) return;
     toast(
       wasUnlinked
@@ -458,28 +593,57 @@
     if (e.key === "Escape" && menu) {
       closeMenu();
       e.stopPropagation();
+      return;
+    }
+    if (e.key === "Escape" && (listView.newMenuOpen || listView.filterOpen)) {
+      listView.closePopovers();
+      return;
+    }
+    // The list's search and filter keys work here too.
+    if (shortcutsSuppressed() || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "/") {
+      e.preventDefault();
+      openSearch();
+    } else if (e.key === "f") {
+      e.preventDefault();
+      listView.closePopovers();
+      listView.filterOpen = true;
     }
   }
 
   let hasAnyIssues = $derived(issues.length > 0);
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window
+  onkeydown={onKeydown}
+  onclick={() => {
+    listView.newMenuOpen = false;
+    listView.filterOpen = false;
+    listView.overflowOpen = false;
+  }}
+/>
 
 {#snippet topbarContent()}
-  <div class="flex items-center gap-3 px-6 py-2 w-full">
-    <div class="flex items-center gap-1.5 shrink-0">
-      <button
-        class="text-body-sm font-mono font-medium text-[var(--text-muted)]
-               hover:text-[var(--text)] transition-colors"
-        onclick={() => navigate(`/${projectIdentifier}/overview`)}
-      >
-        {projectIdentifier}
-      </button>
-      <ChevronRight size={12} class="text-[var(--text-faint)]" />
-      <span class="text-body-sm font-medium text-[var(--text)]">Graph</span>
-    </div>
-  </div>
+  <Topbar
+    view={listView}
+    {projectIdentifier}
+    layout="graph"
+    {navigate}
+    canEdit={editable}
+    {statusCounts}
+    countsLoading={loading}
+    {countLabel}
+    {labels}
+    {modules}
+    assignees={projectAssignees}
+    {priorityCssColor}
+    bind:searchInputEl
+    onOpenSearch={openSearch}
+    onMaybeCollapseSearch={() => {
+      if (!listView.searchQuery) listView.searchExpanded = false;
+    }}
+    onQuickCreate={() => navigate(`/${projectIdentifier}/issues/new`)}
+  />
 {/snippet}
 
 <div class="h-full flex flex-col">
@@ -518,13 +682,29 @@
       onpointerdowncapture={hideHoverNow}
       onwheelcapture={hideHoverNow}
     >
-      {#key `${view}-${showClosed}-${revision}`}
+      {#key `${canvas}-${visibleKey}-${revision}`}
         {#if flowNodes.length === 0}
           <!-- Empty state for the current canvas; the switcher stays usable. -->
           <div class="h-full flex flex-col items-center justify-center gap-4 px-6 text-center">
             <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.22} />
             <div class="flex flex-col items-center gap-1.5 max-w-[440px]">
-              {#if view === "linked"}
+              {#if narrowedByFilters && visibleIssues.length === 0}
+                <!-- Filters or search hide every issue: say so, and make
+                     each cause one click to undo. -->
+                <p class="text-heading font-medium text-[var(--text)]">Nothing matches</p>
+                <p class="text-body-sm text-[var(--text-muted)] leading-relaxed">
+                  The filters and search below hide every issue in this view.
+                </p>
+                <div class="mt-2 flex flex-col items-center gap-3">
+                  <FilterChips view={listView} {labels} {modules} size="md" />
+                  <button
+                    class="text-body-sm font-medium text-[var(--accent)] hover:underline underline-offset-2"
+                    onclick={() => listView.showEverything()}
+                  >
+                    Show every issue
+                  </button>
+                </div>
+              {:else if canvas === "linked"}
                 <p class="text-heading font-medium text-[var(--text)]">
                   {showClosed ? "No links yet" : "No open links"}
                 </p>
@@ -579,13 +759,13 @@
         >
           <button
             class="px-2.5 py-1 pointer-coarse:py-1.5 rounded-md text-caption font-medium transition
-                   {view === 'linked'
+                   {canvas === 'linked'
               ? 'bg-[var(--bg-subtle)] text-[var(--text)]'
               : 'text-[var(--text-muted)] hover:text-[var(--text)]'}"
-            aria-pressed={view === "linked"}
+            aria-pressed={canvas === "linked"}
             onclick={() => {
               hideHoverNow();
-              view = "linked";
+              canvas = "linked";
             }}
           >
             Linked
@@ -593,13 +773,13 @@
           </button>
           <button
             class="px-2.5 py-1 pointer-coarse:py-1.5 rounded-md text-caption font-medium transition
-                   {view === 'unlinked'
+                   {canvas === 'unlinked'
               ? 'bg-[var(--bg-subtle)] text-[var(--text)]'
               : 'text-[var(--text-muted)] hover:text-[var(--text)]'}"
-            aria-pressed={view === "unlinked"}
+            aria-pressed={canvas === "unlinked"}
             onclick={() => {
               hideHoverNow();
-              view = "unlinked";
+              canvas = "unlinked";
             }}
           >
             Unlinked
@@ -616,7 +796,7 @@
           aria-pressed={showClosed}
           onclick={() => {
             hideHoverNow();
-            showClosed = !showClosed;
+            toggleClosed();
           }}
         >
           <StatusIcon status="done" size={12} />
@@ -624,7 +804,7 @@
           <span>Closed<span class="@max-sm:sr-only">{" issues"}</span></span>
         </button>
 
-        {#if view === "linked"}
+        {#if canvas === "linked"}
           <span
             class="hidden @xl:flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-caption
                    bg-[var(--surface)] border border-[var(--border)] text-[var(--text-faint)]"

@@ -11,11 +11,22 @@ const fixture = `<script>
   import Topbar from './lib/issues/Topbar.svelte';
   import { IssueListState } from './lib/issues/state.svelte';
   const view = new IssueListState();
+  const layout = new URLSearchParams(location.search).get('layout') ?? 'list';
   let searchInputEl = $state(null);
   window.createCount = 0;
+  window.navigated = [];
 </script>
+{#snippet pills()}
+  <div class="flex items-center gap-0.5" role="group" aria-label="Visible columns">
+    {#each ['backlog','todo','active','done','cancelled'] as s}
+      <button class="h-7 px-2 pointer-coarse:h-9 pointer-coarse:min-w-11" data-pill={s}
+        onclick={() => window.pill = s}>{s} 12</button>
+    {/each}
+  </div>
+{/snippet}
 <main data-topbar>
-<Topbar {view} projectIdentifier="TST" layout="list" navigate={() => {}}
+<Topbar {view} projectIdentifier="TST" {layout} navigate={(path) => window.navigated.push(path)}
+  boardLeading={layout === 'board' ? pills : undefined}
   statusCounts={[{status:'todo',count:25},{status:'active',count:35},{status:'done',count:40}]}
   countLabel="100 issues" changedCount={123} labels={[]} modules={[]} priorityCssColor={() => ''}
   bind:searchInputEl onOpenSearch={() => view.searchExpanded = true}
@@ -59,7 +70,7 @@ try {
     await page.evaluate(() => document.fonts.ready);
     // Two tiers by design: identity + primary action on top, the toolbar
     // below. Neither tier may wrap internally.
-    const list = await page.getByRole('button', { name: 'List', exact: true }).boundingBox();
+    const list = await page.getByRole('link', { name: 'List', exact: true }).boundingBox();
     const filter = await page.getByRole('button', { name: 'Filter', exact: true }).boundingBox();
     const create = await page.getByRole('button', { name: 'More create options', exact: true }).boundingBox();
     const more = width < 768
@@ -98,6 +109,61 @@ try {
     else assert.equal(await search.inputValue(), '');
     if (width === 640 && process.env.E2E_SCREENSHOT) await page.screenshot({ path: process.env.E2E_SCREENSHOT });
   }
+
+  // One view switcher and one scope strip in all three views. The graph has
+  // no sort, display or saved views, so nothing folds behind View options.
+  for (const [layout, title] of [['list', 'Issues'], ['board', 'Board'], ['graph', 'Graph']] as const) {
+    for (const width of [360, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`${server.resolvedUrls!.local[0]}?layout=${layout}`);
+      const views = page.getByRole('navigation', { name: 'Issue views' });
+      await views.waitFor();
+      assert.deepEqual(
+        await views.getByRole('link').evaluateAll((links) => links.map((a) => [a.textContent?.trim(), a.getAttribute('href'), a.getAttribute('aria-current')])),
+        [['List', '#/TST/issues', layout === 'list' ? 'page' : null],
+         ['Board', '#/TST/board', layout === 'board' ? 'page' : null],
+         ['Graph', '#/TST/graph', layout === 'graph' ? 'page' : null]],
+      );
+      if (width === 1440) assert.equal(await page.locator('h1').innerText(), title);
+      assert.deepEqual(
+        (await page.getByRole('tab').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()),
+        ['All 100', 'Recent', 'Open 60', 'Closed 40'],
+      );
+      assert.equal(await page.getByRole('button', { name: 'View options', exact: true }).isVisible(), layout !== 'graph' && width < 768);
+      // Counted in the DOM: below md, Display sits in the closed overflow panel.
+      assert.equal(await page.locator('button', { hasText: /^\s*Display\s*$/ }).count() > 0, layout === 'list');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      await page.getByRole('tab', { name: /^Closed/ }).click();
+      assert.equal(await page.getByRole('tab', { name: /^Closed/ }).getAttribute('aria-selected'), 'true');
+      const other = layout === 'graph' ? 'List' : 'Graph';
+      await views.getByRole('link', { name: other, exact: true }).click();
+      assert.equal(await page.evaluate(() => (window as any).navigated.at(-1)), other === 'List' ? '/TST/issues' : '/TST/graph');
+    }
+  }
+  // Board strip on a touch phone: scope tabs then column pills pan as one
+  // strip, fade the edge with more past it, and every pill can be reached.
+  const touch = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce' });
+  const phone = await touch.newPage();
+  phone.on('pageerror', error => errors.push(error.message));
+  await phone.route('**/api/**', route => route.fulfill({ json: [] }));
+  await phone.goto(`${server.resolvedUrls!.local[0]}?layout=board`);
+  const strip = phone.locator('[data-issue-scope-strip]');
+  await strip.waitFor();
+  await phone.waitForFunction(() => document.querySelector('[data-issue-scope-strip]')?.hasAttribute('data-fade-end'));
+  assert.equal(await strip.getAttribute('data-fade-start'), null);
+  const last = phone.locator('[data-pill="cancelled"]');
+  assert.ok((await last.boundingBox())!.height >= 36, 'touch pills are at least 36px tall');
+  await last.scrollIntoViewIfNeeded();
+  await phone.waitForFunction(() => document.querySelector('[data-issue-scope-strip]')?.hasAttribute('data-fade-start'));
+  await phone.waitForFunction(() => !document.querySelector('[data-issue-scope-strip]')?.hasAttribute('data-fade-end'));
+  const lastBox = (await last.boundingBox())!;
+  const stripBox = (await strip.boundingBox())!;
+  assert.ok(lastBox.x + lastBox.width <= stripBox.x + stripBox.width + 0.5, 'last pill fully inside the strip');
+  await last.tap();
+  assert.equal(await phone.evaluate(() => (window as any).pill), 'cancelled');
+  assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth), 390);
+  await touch.close();
+
   assert.deepEqual(errors, []);
   console.log(JSON.stringify(measurements));
 } finally { await browser?.close(); await server.close(); clearTimeout(deadline); }

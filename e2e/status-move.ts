@@ -148,7 +148,7 @@ async function expectPlacement(
 
 async function dragCard(page: Page, identifier: string, toStatus: string) {
   const card = page.locator("[data-board-cell] article", { hasText: identifier }).first();
-  const target = page.locator(`[data-board-cell$="::${toStatus}"]`).first();
+  const target = page.locator(`[data-board-cell$="::${toStatus}"], [data-scope-rail="${toStatus}"]`).first();
   const from = await card.boundingBox();
   const to = await target.boundingBox();
   assert.ok(from && to, "card and target column are on screen");
@@ -195,6 +195,18 @@ async function scenario(browser: Browser, base: string, projectId: number, realt
   await expectStoredStatus(page, carded.id, "done", "board drop stored the status");
   await expectPlacement(page, () => cardColumn(page, carded.identifier), "done", `${label}: board card`);
   console.log(`ok   ${label}: a dragged board card lands and stays`);
+
+  // Done is out of scope on the Open board. The narrow rail is still a
+  // drop target, and widening back to All reveals the moved card.
+  await page.getByRole("tab", { name: /^Open/ }).click();
+  await page.locator('[data-scope-rail="done"]').waitFor();
+  await dragCard(page, listed.identifier, "done");
+  await expectStoredStatus(page, listed.id, "done", "drop on a rail stored the status");
+  await page.locator("[data-board-cell] article", { hasText: listed.identifier }).waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Show all issues to open the done column" }).click();
+  await page.getByRole("tab", { name: /^All/, selected: true }).waitFor();
+  await expectPlacement(page, () => cardColumn(page, listed.identifier), "done", `${label}: scoped board card`);
+  console.log(`ok   ${label}: dropping on the Done rail closes the issue and All reveals it`);
 
   await context.close();
 }

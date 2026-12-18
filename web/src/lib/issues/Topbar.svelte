@@ -11,7 +11,7 @@
   import type { IssueAssignee, Label, Module } from "../api";
   import {
     Plus, Search, ChevronDown, Signal,
-    List as ListIcon, LayoutGrid, SlidersHorizontal, HelpCircle,
+    SlidersHorizontal, HelpCircle,
     ArrowDown, ArrowUp, Hash, Clock, History, Check, Zap, PenLine,
     SlidersVertical, Rows3, Layers, MoreHorizontal,
     Square, SquareMinus, SquareCheck, X,
@@ -29,6 +29,11 @@
   import type { GroupBy, Density, LaneBy } from "./grouping";
   import type { IssueListState } from "./state.svelte";
   import { toggleShortcutHelp } from "../shortcutHelpState.svelte";
+  import { menuItems } from "../dock/views";
+  import { scopeCounts } from "./scope";
+
+  /** List, Board and Graph, labelled and marked as in the dock's Issues menu. */
+  const issueViews = menuItems("issues");
 
   let {
     view,
@@ -58,7 +63,7 @@
   }: {
     view: IssueListState;
     projectIdentifier: string;
-    layout: "list" | "board";
+    layout: "list" | "board" | "graph";
     navigate: (path: string) => void;
     statusCounts: { status: string; count: number }[];
     /** LIF-246: true until the counts fetch resolves — swaps the tally
@@ -130,13 +135,12 @@
       ];
     }
 
-    const countFor = (status: string) =>
-      statusCounts.find((entry) => entry.status === status)?.count ?? 0;
+    const counts = scopeCounts(statusCounts);
     return [
-      { id: "all", label: "All", count: statusCounts.reduce((sum, entry) => sum + entry.count, 0) },
+      { id: "all", label: "All", count: counts.all },
       { id: "recent", label: "Recent" },
-      { id: "open", label: "Open", count: countFor("backlog") + countFor("todo") + countFor("active") },
-      { id: "closed", label: "Closed", count: countFor("done") + countFor("cancelled") },
+      { id: "open", label: "Open", count: counts.open },
+      { id: "closed", label: "Closed", count: counts.closed },
     ];
   });
 
@@ -158,6 +162,34 @@
   // this panel does not and should not have. So the trigger advertises
   // `aria-expanded` + `aria-controls` and nothing more, which is what the
   // interaction actually is: a button that reveals a chunk of the toolbar.
+  // The board's strip (scope tabs, then column pills) pans sideways when the
+  // topbar is narrow. With the scrollbar hidden, fade whichever edge has
+  // more controls past it, so the clipped ones read as "more this way".
+  let scopeStrip = $state<HTMLDivElement | null>(null);
+  let scopeFadeStart = $state(false);
+  let scopeFadeEnd = $state(false);
+  function measureScopeStrip() {
+    const el = scopeStrip;
+    if (!el) return;
+    scopeFadeStart = el.scrollLeft > 1;
+    scopeFadeEnd = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+  }
+  $effect(() => {
+    const el = scopeStrip;
+    if (!el) return;
+    const ro = new ResizeObserver(measureScopeStrip);
+    ro.observe(el);
+    for (const child of el.children) ro.observe(child);
+    measureScopeStrip();
+    return () => ro.disconnect();
+  });
+  const STRIP_FADE = "2rem";
+  let scopeStripMask = $derived(
+    scopeFadeStart || scopeFadeEnd
+      ? `linear-gradient(to right, ${scopeFadeStart ? `transparent, #000 ${STRIP_FADE}` : "#000"}, ${scopeFadeEnd ? `#000 calc(100% - ${STRIP_FADE}), transparent` : "#000"})`
+      : "",
+  );
+
   const OVERFLOW_PANEL_ID = "issue-view-options";
   const FOCUSABLE_SELECTOR =
     'a[href], button:not([disabled]), input:not([disabled]), ' +
@@ -226,36 +258,43 @@
       </a>
       <span class="text-[var(--text-faint)] opacity-60" aria-hidden="true">/</span>
       <h1 class="font-display text-heading font-medium tracking-tight text-[var(--text)] leading-none">
-        {layout === "board" ? "Board" : "Issues"}
+        {layout === "board" ? "Board" : layout === "graph" ? "Graph" : "Issues"}
       </h1>
       <span class="min-w-[2ch] text-caption tabular-nums text-[var(--text-faint)]">{countLabel}</span>
     </div>
 
-    <!-- View switcher. Icon-only below md (the labels stay in the
-         accessibility tree via sr-only). -->
-    <div
+    <!-- View switcher: the same three views as the dock's Issues menu, with
+         its labels and marks. Real links, so a modified click opens a tab.
+         Icon-only on a narrow topbar (the labels stay in the accessibility
+         tree via sr-only). -->
+    <nav
       class="flex items-center gap-0.5 p-[3px] rounded-lg bg-[var(--bg)]
              shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]"
+      aria-label="Issue views"
     >
-      {#each [["list", "List", `/${projectIdentifier}/issues`], ["board", "Board", `/${projectIdentifier}/board`]] as [mode, label, href] (mode)}
-        <button
+      {#each issueViews as item (item.slug)}
+        {@const mode = item.slug === "issues" ? "list" : item.slug}
+        {@const path = `/${projectIdentifier}/${item.slug}`}
+        <a
+          href="#{path}"
+          data-issue-view={mode}
           class="flex items-center gap-1.5 h-7 px-2 @2xl:px-2.5 rounded-md
                  text-body-sm font-medium transition-[background,color,box-shadow] duration-150
                  {layout === mode
             ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.16),0_1px_1px_rgba(0,0,0,0.10)]'
             : 'text-[var(--text-muted)] hover:text-[var(--text)]'}"
-          aria-pressed={layout === mode}
-          onclick={() => navigate(href)}
+          aria-current={layout === mode ? "page" : undefined}
+          onclick={(e) => {
+            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            if (layout !== mode) navigate(path);
+          }}
         >
-          {#if mode === "list"}
-            <ListIcon size={13} class="shrink-0" />
-          {:else}
-            <LayoutGrid size={13} class="shrink-0" />
-          {/if}
-          <span class="sr-only @2xl:not-sr-only">{label}</span>
-        </button>
+          <item.icon size={13} class="shrink-0" />
+          <span class="sr-only @2xl:not-sr-only">{item.label}</span>
+        </a>
       {/each}
-    </div>
+    </nav>
 
     <div class="flex-1"></div>
 
@@ -519,16 +558,43 @@
   <!-- ── TIER 2: slices (list) or columns (board), then the view tools ── -->
   <div class="flex items-stretch gap-3 px-3 md:px-6 h-11 border-b border-[var(--border)]">
     <div class="min-w-0 flex-1 flex items-end">
-      {#if layout === "list"}
-        <SubTabs
-          tabs={issueSubTabs}
-          active={view.issueSubTab}
-          onselect={(id) => view.selectIssueSubTab(id)}
-          border={false}
-        />
-      {:else if boardLeading}
-        <div class="self-center min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {@render boardLeading()}
+      <!-- The scope tabs are the same in List, Board and Graph, so switching
+           views keeps the set. The board adds its column pills after them;
+           on a narrow topbar the pair pans sideways as one strip. -->
+      {#if boardLeading}
+        <div
+          bind:this={scopeStrip}
+          onscroll={measureScopeStrip}
+          class="min-w-0 flex-1 flex items-end gap-4 overflow-x-auto overscroll-x-contain
+                 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          style:mask-image={scopeStripMask || null}
+          style:-webkit-mask-image={scopeStripMask || null}
+          data-issue-scope-strip
+          data-fade-start={scopeFadeStart || undefined}
+          data-fade-end={scopeFadeEnd || undefined}
+        >
+          <div class="shrink-0">
+            <SubTabs
+              tabs={issueSubTabs}
+              active={view.issueSubTab}
+              onselect={(id) => view.selectIssueSubTab(id)}
+              border={false}
+            />
+          </div>
+          <!-- pr-2 keeps the last pill clear of the end fade once scrolled
+               fully into view. -->
+          <div class="shrink-0 self-center pr-2">
+            {@render boardLeading()}
+          </div>
+        </div>
+      {:else}
+        <div class="min-w-0 flex-1" data-issue-scope-strip>
+          <SubTabs
+            tabs={issueSubTabs}
+            active={view.issueSubTab}
+            onselect={(id) => view.selectIssueSubTab(id)}
+            border={false}
+          />
         </div>
       {/if}
     </div>
@@ -574,6 +640,9 @@
            wrappers are `display: contents`, so the controls sit in this row
            directly. Measured on the topbar, so a tablet with the sidebar
            open folds them instead of squeezing the tabs to nothing. -->
+      <!-- The graph has no sort, display or saved views: its layout is the
+           relations, and saved views carry a List or Board layout. -->
+      {#if layout !== "graph"}
       <div class="@max-4xl:relative @4xl:contents">
         <button
           class="@4xl:hidden touch-target size-7 flex items-center justify-center rounded-md
@@ -749,7 +818,7 @@
     {/if}
 
     <!-- LIF-191: display options (group-by + density). List only. -->
-    {#if layout !== "board"}
+    {#if layout === "list"}
     <div class="relative @max-4xl:[&>span]:w-full">
       <Tooltip content={view.displayOpen ? null : "Display options"} placement="bottom">
         <button
@@ -821,6 +890,7 @@
     {/if}
         </div>
       </div>
+      {/if}
 
       <!-- Select all (LIF-149). Not on a phone-width topbar: there rows are
            tapped one at a time and the bulk bar handles the rest. Below the
