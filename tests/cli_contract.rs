@@ -400,3 +400,40 @@ fn tool_prints_text_to_a_pipe_and_fails_on_a_tool_error() {
         .stdout(predicate::str::is_empty())
         .stderr(predicate::str::contains("--args is not valid JSON"));
 }
+
+/// `lific tool` ends with an error, and makes no call, when the arguments
+/// cannot be sent. 63 nested steps used to leave the run waiting for an
+/// answer that never came.
+#[test]
+fn tool_refuses_a_bad_call_before_making_it_and_never_waits() {
+    let tmp = private_tempdir();
+    doctor_command(tmp.path())
+        .args([
+            "--json",
+            "init",
+            "--here",
+            "--no-service",
+            "--auth-mode",
+            "login-free",
+            "--name",
+            "Ada Lovelace",
+        ])
+        .assert()
+        .success();
+    let refused = |args: &[&str], message: &str| {
+        doctor_command(tmp.path())
+            .args(["tool", "call"])
+            .args(args)
+            .assert()
+            .code(1)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains(message));
+    };
+
+    let deep = format!(
+        r#"{{"project":"APP","title":"Deep","steps":[{}{{"title":"Leaf"}}{}]}}"#,
+        r#"{"title":"Step","steps":["#.repeat(62),
+        "]}".repeat(62)
+    );
+    refused(&["create_plan", "--args", &deep], "nested too deeply");
+}

@@ -50,9 +50,33 @@ pub fn pipe() -> (Session, ReadHalf<DuplexStream>, WriteHalf<DuplexStream>) {
     (session, server_reader, server_writer)
 }
 
+/// Refuse a message the other end would not read. The local server skips,
+/// without a word, a line over its length limit and a line it cannot parse,
+/// and a request that is never read is never answered. Only one thing makes
+/// JSON this process wrote unreadable: nesting deeper than the parser goes.
+fn sendable(line: &str) -> Result<(), String> {
+    let limit = rmcp::transport::async_rw::DEFAULT_MAX_LINE_LENGTH;
+    if line.len() > limit {
+        return Err(format!(
+            "the call is too large for one MCP message: {} MiB, and the limit is {} MiB",
+            line.len().div_ceil(1 << 20),
+            limit >> 20
+        ));
+    }
+    serde_json::from_str::<Value>(line)
+        .map(drop)
+        .map_err(|error| {
+            format!(
+                "the arguments are nested too deeply: an MCP request has room for 125 levels of \
+                 JSON in them ({error})"
+            )
+        })
+}
+
 impl Session {
     async fn send(&mut self, message: &Value) -> Result<(), Box<dyn Error>> {
         let line = format!("{message}\n");
+        sendable(&line)?;
         self.input
             .write_all(line.as_bytes())
             .await
@@ -61,7 +85,14 @@ impl Session {
     }
 
     /// Send one request and return its `result`, or its JSON-RPC error as an
-    /// error. Lines for other ids (log notifications) are skipped.
+    /// error.
+    ///
+    /// One request is open at a time, so the first line that is not a
+    /// message of the server's own (a notification, or a request to the
+    /// client) is its answer. An error counts whatever its id: the other end
+    /// answers a request it could not read with an error that has none.
+    /// Anything else is an error too, so a run never waits for an answer
+    /// that is not coming.
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, Box<dyn Error>> {
         self.next_id += 1;
         let id = self.next_id;
@@ -76,8 +107,14 @@ impl Session {
             if line.trim().is_empty() {
                 continue;
             }
-            let message: Value = serde_json::from_str(&line)?;
-            if message.get("id") != Some(&json!(id)) {
+            let unexpected = || {
+                format!(
+                    "the MCP session answered {method} with something else: {}",
+                    super::mcp_proxy::tidy(&line)
+                )
+            };
+            let mut message: Value = serde_json::from_str(&line).map_err(|_| unexpected())?;
+            if message.get("method").is_some() {
                 continue;
             }
             if let Some(error) = message.get("error") {
@@ -87,7 +124,13 @@ impl Session {
                     .map_or_else(|| error.to_string(), str::to_owned);
                 return Err(text.into());
             }
-            return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+            if message.get("id") != Some(&json!(id)) {
+                return Err(unexpected().into());
+            }
+            return match message.get_mut("result") {
+                Some(result) => Ok(result.take()),
+                None => Err(unexpected().into()),
+            };
         }
     }
 
@@ -486,6 +529,39 @@ mod tests {
         assert_eq!(typed("due=2027-01-31"), Ok(json!("2027-01-31")));
         assert_eq!(typed("steps=[1,2]"), Ok(json!([1, 2])));
         assert_eq!(typed("steps=plain"), Ok(json!("plain")));
+    }
+
+    #[test]
+    fn a_request_one_level_too_deep_or_one_byte_too_long_cannot_be_sent() {
+        let request = |arguments: Value| {
+            let params = json!({"name": "create_plan", "arguments": arguments});
+            format!(
+                "{}\n",
+                json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": params})
+            )
+        };
+        // Arguments `levels` deep: the object, then lists inside lists.
+        let nested = |levels: usize| {
+            let mut value = json!([]);
+            for _ in 2..levels {
+                value = json!([value]);
+            }
+            json!({ "steps": value })
+        };
+        assert_eq!(sendable(&request(nested(125))), Ok(()));
+        let error = sendable(&request(nested(126))).unwrap_err();
+        assert!(error.contains("room for 125 levels"), "{error}");
+        assert_eq!(sendable(&request(nested_plan("APP", 62))), Ok(()));
+        let error = sendable(&request(nested_plan("APP", 63))).unwrap_err();
+        assert!(error.contains("nested too deeply"), "{error}");
+
+        let limit = rmcp::transport::async_rw::DEFAULT_MAX_LINE_LENGTH;
+        assert_eq!(
+            sendable(&format!("\"{}\"\n", "a".repeat(limit - 3))),
+            Ok(())
+        );
+        let error = sendable(&format!("\"{}\"\n", "a".repeat(limit - 2))).unwrap_err();
+        assert!(error.contains("17 MiB, and the limit is 16 MiB"), "{error}");
     }
 
     #[test]
@@ -998,5 +1074,136 @@ mod tests {
             render_list(&tools),
             "get_issue     Read one issue.\nupdate_issue  Update an issue.\n"
         );
+    }
+
+    fn call_json(name: &str, arguments: &Value) -> ToolAction {
+        ToolAction::Call {
+            name: name.into(),
+            arguments: Vec::new(),
+            args: Some(arguments.to_string()),
+            args_file: None,
+        }
+    }
+
+    /// `create_plan` arguments with one chain of steps, `depth` steps deep.
+    fn nested_plan(project: &str, depth: usize) -> Value {
+        let mut step = json!({"title": "Leaf"});
+        for _ in 1..depth {
+            step = json!({"title": "Step", "steps": [step]});
+        }
+        json!({"project": project, "title": "Deep", "steps": [step]})
+    }
+
+    /// A run that waits for an answer that never comes fails its test here
+    /// instead of hanging it.
+    async fn ends<T>(run: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(20), run)
+            .await
+            .expect("the run ends with an answer or an error")
+    }
+
+    /// 63 steps are valid JSON on their own, but one level too deep once the
+    /// MCP request is wrapped around them, so neither server reads the call.
+    #[tokio::test]
+    async fn arguments_nested_too_deeply_for_an_mcp_request_are_refused_on_both_backends() {
+        let pool = database();
+        let error = ends(local(
+            &pool,
+            call_json("create_plan", &nested_plan("TOOL", 63)),
+        ))
+        .await
+        .unwrap_err();
+        assert!(error.contains("nested too deeply"), "{error}");
+
+        let served = crate::server::test_server::serve("Remote project", "REM").await;
+        let base = served.endpoint.trim_end_matches("/mcp").to_owned();
+        let error = ends(remote(
+            &base,
+            &served.key,
+            call_json("create_plan", &nested_plan("REM", 63)),
+        ))
+        .await
+        .unwrap_err();
+        assert!(error.contains("nested too deeply"), "{error}");
+    }
+
+    /// The local server skips a line over its length limit without a word.
+    #[tokio::test]
+    async fn a_call_too_large_for_one_mcp_message_is_refused() {
+        let arguments = json!({"filename": "big.txt", "content_base64": "QUFB".repeat(5 << 20)});
+        let error = ends(local(
+            &database(),
+            call_json("upload_attachment", &arguments),
+        ))
+        .await
+        .unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+    }
+
+    /// What one request gets back when the other end answers it with `lines`
+    /// and then says nothing more.
+    async fn answered_with(lines: &[&str]) -> Result<Value, String> {
+        let (mut session, reader, mut writer) = pipe();
+        let answer = lines.join("\n") + "\n";
+        let peer = async move {
+            let mut requests = BufReader::new(reader).lines();
+            requests.next_line().await.unwrap();
+            writer.write_all(answer.as_bytes()).await.unwrap();
+            std::future::pending::<()>().await;
+        };
+        ends(async {
+            tokio::select! {
+                answer = session.request("tools/list", json!({})) => {
+                    answer.map_err(|error| error.to_string())
+                }
+                () = peer => unreachable!(),
+            }
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn an_error_without_an_id_answers_the_request_that_is_waiting() {
+        // What the proxy sends for a line it cannot parse.
+        let error = answered_with(&[
+            r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error: too deep"}}"#,
+        ])
+        .await
+        .unwrap_err();
+        assert!(error.contains("parse error: too deep"), "{error}");
+        // What the local server sends for a message it cannot place.
+        let error = answered_with(&[
+            r#"{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid request"}}"#,
+        ])
+        .await
+        .unwrap_err();
+        assert!(error.contains("Invalid request"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_is_not_an_answer_to_the_request_fails_it() {
+        for reply in [
+            "{}",
+            r#"{"jsonrpc":"2.0","id":7,"result":{}}"#,
+            r#"{"jsonrpc":"2.0","id":1}"#,
+            "<html>502 Bad Gateway</html>",
+        ] {
+            let error = answered_with(&[reply]).await.unwrap_err();
+            assert!(error.contains("MCP"), "{reply}: {error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn messages_from_the_server_are_skipped_on_the_way_to_the_answer() {
+        let answer = answered_with(&[
+            "",
+            r#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info"}}"#,
+            // A request of the server's own, which happens to reuse the id.
+            r#"{"jsonrpc":"2.0","id":1,"method":"roots/list"}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#,
+        ])
+        .await
+        .unwrap();
+        assert_eq!(answer, json!({"tools": []}));
     }
 }
