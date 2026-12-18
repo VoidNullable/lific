@@ -411,6 +411,99 @@ fn a_stateless_http_call_claims_for_the_account() {
 }
 
 #[test]
+fn project_workable_matches_every_page_for_two_workers_of_one_bot() {
+    let mut s = setup();
+    let bot = queries::users::ensure_bot(&s.db.write().unwrap(), s.maintainer.id, "test", "Test")
+        .unwrap();
+    let owner = s.maintainer.clone();
+    s.maintainer = models::AuthUser {
+        id: bot.id,
+        username: bot.username,
+        display_name: bot.display_name,
+        is_admin: bot.is_admin,
+    };
+    let (a, b) = (session(&s), session(&s));
+    let account = LificMcp::with_realtime(s.db.clone(), crate::realtime::RealtimeHub::new());
+    let _now = queries::claims::pin_now("2026-12-18 12:00:00");
+    for title in ["First", "Second", "Third"] {
+        create(&s, &a, title, "todo");
+    }
+    let check = |m: &LificMcp, user: &models::AuthUser, expected: &[&str]| {
+        as_user(user, || {
+            let mut ids = Vec::new();
+            let mut offset = None;
+            loop {
+                let result = m.list_issues(Parameters(ListIssuesInput {
+                    project: Some("MEM".into()),
+                    workable: Some(true),
+                    limit: Some(2),
+                    offset,
+                    ..Default::default()
+                }));
+                let page = result.structured.unwrap();
+                for row in page["issues"].as_array().unwrap() {
+                    ids.push(row["identifier"].as_str().unwrap().to_owned());
+                }
+                offset = page["next_offset"].as_i64();
+                if offset.is_none() {
+                    break;
+                }
+            }
+            ids.sort();
+            assert_eq!(ids, expected);
+            let summary = m.list_resources(Parameters(ListResourcesInput {
+                resource_type: "project".into(),
+                project: Some("MEM".into()),
+                ..Default::default()
+            }));
+            assert!(
+                summary.text.contains(&format!("{} workable", ids.len())),
+                "{}",
+                summary.text
+            );
+        });
+    };
+    let all = &["MEM-1", "MEM-2", "MEM-3"];
+    let free = &["MEM-1", "MEM-3"];
+    let both = |other: &[&str]| {
+        check(&a, &s.maintainer, all);
+        check(&b, &s.maintainer, other);
+    };
+    both(all);
+    claim(&s, &a, "MEM-2");
+    assert_eq!(stored(&s, "MEM-2").2, "active");
+    both(free);
+    let _later = queries::claims::pin_now("2026-12-18 12:15:00");
+    both(all);
+    assert_eq!(stored(&s, "MEM-2").2, "active");
+    update(
+        &s,
+        &a,
+        UpdateIssueInput {
+            identifier: "MEM-2".into(),
+            claim: Some(true),
+            status: Some("todo".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(stored(&s, "MEM-2").2, "todo");
+    both(free);
+    update(
+        &s,
+        &a,
+        UpdateIssueInput {
+            identifier: "MEM-2".into(),
+            claim: Some(false),
+            ..Default::default()
+        },
+    );
+    both(all);
+    claim(&s, &account, "MEM-2");
+    both(all);
+    check(&account, &owner, free);
+}
+
+#[test]
 fn the_briefing_offers_only_what_nobody_else_holds() {
     let s = setup();
     let (first, second) = (session(&s), session(&s));

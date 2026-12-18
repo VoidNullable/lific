@@ -5052,10 +5052,11 @@ No issues found."
                 let visible = visible_project_ids_mcp(&self.db)?;
                 let readable = readable_project_ids_mcp(&self.db)?;
                 let identity = super::current_identity(&self.db).map(|identity| identity.user);
+                let claimant = self.claimant(None);
                 let (ps, stats, mut rosters, caller, counts, team) = self.read(|conn| {
                     Ok((
                         queries::list_projects(conn)?,
-                        queries::project_agent_stats(conn)?,
+                        queries::project_agent_stats(conn, claimant.as_ref())?,
                         queries::members::rosters_by_project(conn)?,
                         // The gates' view of the caller: a bot answers as its
                         // owner, so "you" matches what the caller may see.

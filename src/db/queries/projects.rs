@@ -82,32 +82,17 @@ pub fn list_projects_for_user(conn: &Connection, user_id: i64) -> Result<Vec<Pro
 }
 
 /// Fetch workload signals for every project in one SQL statement.
-///
-/// The workable predicate intentionally mirrors `issues::list_issues` exactly:
-/// a blocker is unresolved until its source issue is `done` (a cancelled
-/// blocker therefore continues to block, matching the existing list filter).
-/// A holding user or date wait (LIF-484) blocks here as it does there.
 pub fn project_agent_stats(
     conn: &Connection,
+    claimant: Option<&Claimant>,
 ) -> Result<HashMap<i64, ProjectAgentStats>, LificError> {
-    let mut stmt = conn.prepare_cached(
+    let mut values = Vec::new();
+    let workable = super::issues::workable_sql(claimant, &mut values);
+    let mut stmt = conn.prepare_cached(&format!(
         "WITH workable AS (
              SELECT i.project_id, COUNT(*) AS count
              FROM issues i
-             WHERE i.status NOT IN ('done', 'cancelled')
-               AND i.deleted_at IS NULL
-               AND NOT EXISTS (
-                   SELECT 1 FROM issue_relations ir
-                   JOIN issues blocker ON blocker.id = ir.source_id
-                   WHERE ir.target_id = i.id
-                     AND ir.relation_type = 'blocks'
-                     AND blocker.status != 'done'
-                     AND blocker.deleted_at IS NULL
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM issue_waits w
-                   WHERE w.issue_id = i.id AND (w.kind = 'user' OR w.earliest > ?1)
-               )
+             WHERE i.deleted_at IS NULL AND {workable}
              GROUP BY i.project_id
          ),
          active_plans AS (
@@ -137,8 +122,8 @@ pub fn project_agent_stats(
          LEFT JOIN workable w ON w.project_id = p.id
          LEFT JOIN active_plans ap ON ap.project_id = p.id
          LEFT JOIN last_activity la ON la.project_id = p.id",
-    )?;
-    let rows = stmt.query_map([super::waits::today_text()], |row| {
+    ))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
         Ok((
             row.get::<_, i64>(0)?,
             ProjectAgentStats {
@@ -800,7 +785,7 @@ mod tests {
         )
         .unwrap();
 
-        let stats = project_agent_stats(&conn).unwrap();
+        let stats = project_agent_stats(&conn, None).unwrap();
         let stats = stats.get(&project_id).expect("stats for project");
         assert_eq!(stats.workable, 2);
         assert_eq!(stats.active_plans, 1);
