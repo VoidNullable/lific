@@ -41,15 +41,17 @@ export async function sidebarContrast(page: Page, selector = "aside") {
       const l1 = luminance(a), l2 = luminance(b);
       return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
     }
+    // An emoji paints in its own colors, so CSS text color says nothing about it.
+    const pictograph = /^[\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d\ufe0f\s]+$/u;
     const rows = [...root.querySelectorAll<HTMLElement>("*")].filter(el =>
       el.getClientRects().length && !el.closest('[hidden], [inert]') &&
-      [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()),
+      [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent?.trim() && !pictograph.test(n.textContent)),
     ).map(el => ({
       label: el.textContent!.trim().slice(0, 60),
       ratio: ratio(rgb(getComputedStyle(el).color), background(el)),
     }));
     const selected = root.querySelector<HTMLElement>('.sidebar-destination[aria-current="page"]');
-    const avatar = root.querySelector<HTMLElement>(".sidebar-avatar");
+    const avatar = root.querySelector<HTMLElement>(".sidebar-avatar, .dock-avatar");
     // Resolve the marker/focus token through an actual CSS property.
     const probe = document.createElement("span");
     probe.style.color = "var(--sidebar-accent)";
@@ -68,24 +70,44 @@ export async function sidebarContrast(page: Page, selector = "aside") {
   });
 }
 
+/** The dock's current view against a hovered neutral one, then the project
+ *  browser's tree with the current project, in every theme and accent. */
 export async function checkSidebarContrast(page: Page, directory: string) {
   const results = [];
-  const selected = page.locator('aside #project-nav-1 > a[aria-current="page"]');
-  const neutral = page.locator('aside #project-nav-1 > a[href="#/ONE/board"]');
+  const dock = "aside.desktop-sidebar [data-dock]";
+  const panel = "[data-project-switcher]";
+  const selected = page.locator(`${dock} a[data-dock-view][aria-current="page"]`);
+  const neutral = page.locator(`${dock} a[data-dock-view="board"]`);
   for (const theme of ["light", "dark"]) for (const accent of accents) {
     await appearance(page, theme, accent);
     await neutral.hover();
     // Let the real hover transition finish before sampling its background.
     await page.waitForTimeout(180);
-    const result = { theme, accent, ...await sidebarContrast(page) };
+    const result = { theme, accent, ...await sidebarContrast(page, dock) };
     assert.ok(result.minimumText >= 4.5, JSON.stringify(result));
+    assert.ok(result.selectedText !== null && result.selectedText >= 4.5, JSON.stringify(result));
     assert.ok(result.marker >= 3 && result.focusOnSelection >= 3, JSON.stringify(result));
     assert.notEqual(await selected.evaluate(el => getComputedStyle(el).backgroundColor),
       await neutral.evaluate(el => getComputedStyle(el).backgroundColor), "Selection differs from hover");
-    assert.equal(await page.locator('aside [data-sidebar-project="1"]').evaluate(el => getComputedStyle(el.parentElement!).backgroundColor),
-      "rgba(0, 0, 0, 0)", "Expanded active parent stays transparent");
     results.push(result);
   }
+  await page.locator("aside.desktop-sidebar [data-dock-switch]").click();
+  await page.locator(`${panel}[role="dialog"]`).waitFor();
+  const project = page.locator(`${panel} [data-sidebar-project="1"]`);
+  const other = page.locator(`${panel} [data-sidebar-project="2"]`);
+  for (const theme of ["light", "dark"]) for (const accent of accents) {
+    await appearance(page, theme, accent);
+    await page.mouse.move(900, 600);
+    await page.waitForTimeout(180);
+    const result = { theme, accent, browser: true, ...await sidebarContrast(page, panel) };
+    assert.ok(result.minimumText >= 4.5, JSON.stringify(result));
+    assert.ok(result.marker >= 3, JSON.stringify(result));
+    assert.notEqual(await project.evaluate(el => getComputedStyle(el.parentElement!).backgroundColor),
+      await other.evaluate(el => getComputedStyle(el.parentElement!).backgroundColor), "The current project's row is marked");
+    results.push(result);
+  }
+  await page.keyboard.press("Escape");
+  await page.locator(panel).waitFor({ state: "hidden" });
   await Bun.write(resolve(directory, "sidebar-contrast.json"), JSON.stringify(results, null, 2));
   console.table(results.map(({ theme, accent, minimumText, selectedText, avatarText, marker }) =>
     ({ theme, accent, minimumText: minimumText.toFixed(2), selectedText: selectedText?.toFixed(2), avatarText: avatarText?.toFixed(2), marker: marker.toFixed(2) })));
@@ -99,36 +121,48 @@ export async function loadVisualFonts(page: Page) {
   });
 }
 
-export async function desktopScreenshots(page: Page, directory: string) {
+/** No element of the dock may scroll sideways. */
+function noSidewaysScroll(page: Page, selector: string) {
+  return page.locator(selector).evaluate(root => [root, ...root.querySelectorAll("*")]
+    .filter(el => el.getClientRects().length && el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX))
+    .map(el => el.className.toString()));
+}
+
+export async function desktopScreenshots(page: Page, directory: string, widths: number[]) {
   await loadVisualFonts(page);
-  await page.locator('aside button[aria-controls="recent-1"]').click();
+  const handle = page.getByRole("separator", { name: "Resize sidebar" });
   for (const theme of ["light", "dark"]) {
-    for (const width of [190, 230, 360]) {
-      const handle = page.getByRole("separator", { name: "Resize sidebar" });
+    for (const width of widths) {
       await handle.dblclick();
       await handle.focus();
-      const steps = Math.abs(width - 230) / 10;
-      for (let i = 0; i < steps; i++) await page.keyboard.press(width > 230 ? "ArrowRight" : "ArrowLeft");
+      const start = Number(await handle.getAttribute("aria-valuenow"));
+      while (Math.abs(Number(await handle.getAttribute("aria-valuenow")) - width) >= 10)
+        await page.keyboard.press(width > start ? "ArrowRight" : "ArrowLeft");
       for (const scale of ["sm", "md", "lg"]) for (const compact of [false, true]) {
         await appearance(page, theme, "indigo", scale, compact);
         await page.mouse.move(900, 100);
-        await page.locator("aside .sidebar-scroll").evaluate(el => el.scrollTop = 0);
         await page.locator("#route").click();
         await page.screenshot({ path: resolve(directory, `desktop-${theme}-${width}-${scale}-${compact ? "compact" : "comfortable"}.png`) });
-        assert.ok(await page.locator("aside .sidebar-scroll").evaluate(el => el.scrollWidth <= el.clientWidth), "Sidebar must not scroll horizontally");
+        assert.deepEqual(await noSidewaysScroll(page, "aside.desktop-sidebar"), [], "Dock must not scroll horizontally");
       }
       await appearance(page, theme);
     }
   }
-  await page.locator('aside button[aria-label="Expand Two"]').click();
-  await page.locator('aside button[aria-label="Expand Four"]').click();
+  // The project browser over the dock, with several projects expanded.
+  await page.locator("aside.desktop-sidebar [data-dock-switch]").click();
+  const panel = page.locator('[data-project-switcher][role="dialog"]');
+  await panel.waitFor();
+  await panel.locator('button[aria-label="Expand Two"]').click();
+  await panel.locator('button[aria-label="Expand Four"]').click();
   for (const theme of ["light", "dark"]) {
     await appearance(page, theme);
     for (const position of ["top", "bottom"]) {
-      await page.locator("aside .sidebar-scroll").evaluate((el, position) => el.scrollTop = position === "top" ? 0 : el.scrollHeight, position);
-      await page.screenshot({ path: resolve(directory, `desktop-multiple-expanded-${theme}-${position}.png`) });
+      await panel.locator(".sidebar-scroll").evaluate((el, position) => el.scrollTop = position === "top" ? 0 : el.scrollHeight, position);
+      await page.screenshot({ path: resolve(directory, `desktop-browser-expanded-${theme}-${position}.png`) });
+      assert.deepEqual(await noSidewaysScroll(page, "[data-project-switcher]"), [], "Browser must not scroll horizontally");
     }
   }
+  await page.keyboard.press("Escape");
 }
 
 async function touchGeometry(page: Page, selector: string) {
@@ -148,7 +182,8 @@ async function touchGeometry(page: Page, selector: string) {
   assert.deepEqual(failures, [], "Every mobile control retains a non-overlapping, in-bounds 44px touch target");
   const mainRows = page.locator(`${selector} .mobile-project-row, ${selector} nav .sidebar-destination`);
   assert.ok(await mainRows.evaluateAll(rows => rows.every(el => el.getBoundingClientRect().height >= 48)), "Main navigation keeps 48px or larger rows at every text size");
-  assert.ok(await page.locator(`${selector} nav`).evaluate(el => el.scrollWidth <= el.clientWidth), "No horizontal mobile navigation scroll");
+  assert.ok((await page.locator(`${selector} nav`).evaluateAll(els => els.map(el => el.scrollWidth <= el.clientWidth))).every(Boolean),
+    "No horizontal mobile navigation scroll");
 }
 
 export async function mobileVisualChecks(page: Page, directory: string, screenshots: boolean) {
@@ -156,7 +191,7 @@ export async function mobileVisualChecks(page: Page, directory: string, screensh
   const root = page.locator("[data-mobile-root]");
   const project = page.locator("[data-mobile-project]");
   const depth = (n: number) => page.waitForFunction(n => history.state?.lificMobileNav?.depth === n, n);
-  await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+  await page.getByRole("button", { name: /^Open navigation: .+/ }).click();
   await depth(1);
   const results = [];
   for (const theme of ["light", "dark"]) for (const accent of accents) {

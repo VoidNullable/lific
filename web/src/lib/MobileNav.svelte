@@ -33,6 +33,7 @@
   import { contextMenuState, closeContextMenu } from "./contextMenuState.svelte";
   import {
     Search,
+    TextSearch,
     Home,
     ChevronRight,
     ChevronLeft,
@@ -42,17 +43,6 @@
     Sun,
     Moon,
     Monitor,
-    LayoutDashboard,
-    List,
-    LayoutGrid,
-    Layers,
-    FileText,
-    ScrollText,
-    ListChecks,
-    History,
-    TrendingUp,
-    Waypoints,
-    Paperclip,
     Ellipsis,
     Folder,
     FolderOpen,
@@ -62,8 +52,9 @@
     LogIn,
   } from "lucide-svelte";
   import { signInRoute } from "./signedOut";
-  import { ensurePresence, inUse } from "./planning/shared/presence.svelte";
-  import { FeatureMark, MilestoneMark } from "./planning/shared/marks";
+  import { ensurePresence } from "./planning/shared/presence.svelte";
+  import { projectViews, type ProjectView } from "./dock/views";
+  import { fuzzyMatch } from "./fuzzy";
   import type { AuthUser, Project, ProjectGroup } from "./api";
   import { NEW_GROUP } from "./projectGroups";
   import { keyOf, newFolderSlot, type FolderNode, type TreeNode } from "./sidebarTree";
@@ -95,6 +86,9 @@
     onCycleTheme,
     inboxCount = null,
     assignedCount = null,
+    shortcuts = undefined,
+    projectHref = (project: Project) => `/${project.identifier}/overview`,
+    activeProject = undefined,
   }: {
     open?: boolean;
     route: string;
@@ -124,6 +118,14 @@
     onCycleTheme: (event: MouseEvent) => void;
     inboxCount?: number | null;
     assignedCount?: number | null;
+    /** Pinned projects for the thumb row, in the user's order. The first
+     *  four are shown; omitted means the row offers only Back. */
+    shortcuts?: Project[];
+    /** Where switching to a project lands, e.g. the last record visited. */
+    projectHref?: (project: Project) => string;
+    /** The project the current route belongs to, when the parent knows it.
+     *  Omitted falls back to the route's first segment. */
+    activeProject?: Project | null;
   } = $props();
 
   // ── Mount / visibility ──────────────────────────────────────
@@ -193,7 +195,7 @@
       // A restored drawer has no click trigger. Return to the existing
       // mobile header control rather than attempting to focus <body>.
       restoreFocusTo = active instanceof HTMLElement && active !== document.body && active !== document.documentElement
-        ? active : document.querySelector<HTMLElement>('button[aria-label="Open navigation"]');
+        ? active : document.querySelector<HTMLElement>("[data-open-navigation]");
       paneSnap = true;
     }
     settling = false;
@@ -205,7 +207,10 @@
     historyOpen = !!entry;
     open = !!entry;
     mobileNavState.open = open;
-    if (!open) closeContextMenu();
+    if (!open) {
+      closeContextMenu();
+      query = "";
+    }
     void tick().then(() => {
       if (revision !== presentation) return;
       if (open) {
@@ -443,11 +448,56 @@
     return route === path || route.startsWith(path + "/");
   }
 
-  // Which project the current route belongs to, so its row reads as current
-  // in the list. Matched case-insensitively, mirroring the route matcher.
+  // Which project the current route belongs to, so its row and its pinned
+  // shortcut read as current. Matched case-insensitively, mirroring the route
+  // matcher; the parent's record wins when it supplies one.
   let activeIdentifier = $derived(
-    route.match(/^\/([A-Za-z][A-Za-z0-9_-]*)\//)?.[1]?.toLowerCase() ?? null,
+    activeProject !== undefined
+      ? (activeProject?.identifier.toLowerCase() ?? null)
+      : (route.match(/^\/([A-Za-z][A-Za-z0-9_-]*)\//)?.[1]?.toLowerCase() ?? null),
   );
+  const isCurrent = (project: Project) => project.identifier.toLowerCase() === activeIdentifier;
+
+  // ── Pinned projects ─────────────────────────────────────────
+  // The thumb row mirrors the dock's five slots: Back sits where Projects
+  // was, so the same thumb returns you to the page, and up to four pinned
+  // projects switch in one tap to wherever you last were in them.
+  let pins = $derived.by(() => {
+    const seen = new Set<number>();
+    return (shortcuts ?? []).filter((p) => !seen.has(p.id) && seen.add(p.id)).slice(0, 4);
+  });
+
+  // ── Find a project ──────────────────────────────────────────
+  // Filters by name or code. Matches drop the folder structure so a project
+  // inside a collapsed folder is still found.
+  let query = $state("");
+  let searchInput = $state<HTMLInputElement>(null!);
+  let matches = $derived.by(() => {
+    const q = query.trim();
+    if (!q) return null;
+    return projects
+      .map((project) => ({
+        project,
+        score: Math.max(fuzzyMatch(q, project.name)?.score ?? 0, fuzzyMatch(q, project.identifier)?.score ?? 0),
+      }))
+      .filter((m) => m.score >= 0.3)
+      .sort((a, b) => b.score - a.score)
+      .map((m) => m.project);
+  });
+  function onSearchKeydown(e: KeyboardEvent) {
+    if (e.key === "Escape" && query) {
+      e.preventDefault();
+      e.stopPropagation();
+      query = "";
+    } else if (e.key === "Enter" && matches?.length) {
+      e.preventDefault();
+      navigateTo(projectHref(matches[0]));
+    }
+  }
+  function clearSearch() {
+    query = "";
+    searchInput?.focus();
+  }
 
   // Escape steps back one level before it dismisses, so a mis-tapped project
   // costs one key rather than the whole navigation.
@@ -488,6 +538,8 @@
     if (!open || editingGroupId == null) return;
     untrack(() => {
       editError = "";
+      // The folder being named lives in the tree, not in search results.
+      query = "";
       editReturn = document.activeElement instanceof HTMLElement && document.activeElement.closest("[data-mobile-nav]")
         ? document.activeElement : editReturn;
       void tick().then(() => { editInput?.focus(); editInput?.select(); });
@@ -564,34 +616,31 @@
       .join("");
   }
 
-  // Destination rows for a project's pane, in the same order the docked
-  // sidebar lists them so muscle memory survives the switch between devices.
-  const baseDestinations: { slug: string; label: string; icon: typeof List }[] = [
-    { slug: "overview", label: "Overview", icon: LayoutDashboard },
-    { slug: "issues", label: "Issues", icon: List },
-    { slug: "board", label: "Board", icon: LayoutGrid },
-    { slug: "graph", label: "Graph", icon: Waypoints },
-    { slug: "modules", label: "Modules", icon: Layers },
-    { slug: "pages", label: "Pages", icon: FileText },
-    { slug: "conventions", label: "Conventions", icon: ScrollText },
-    { slug: "files", label: "Files", icon: Paperclip },
-    { slug: "plans", label: "Plans", icon: ListChecks },
-    { slug: "activity", label: "Activity", icon: History },
-    { slug: "insights", label: "Insights", icon: TrendingUp },
-  ];
-
-  // 4.0: Features and Milestones follow Plans once the project has one.
+  // A project's views, grouped the way the docked project column groups
+  // them. Overview, Issues and Plans are also tabs on the phone dock; this
+  // pane still lists every view so nothing depends on the dock alone.
+  // Features and Milestones appear once the project has one. Learn that for
+  // the current project before More opens, so the Planning group does not
+  // grow under the reader's thumb.
   $effect(() => {
     if (viewProject) void ensurePresence(viewProject.id);
   });
-  let destinations = $derived.by(() => {
-    const id = viewProject?.id;
-    const planning = [
-      ...(inUse(id, "feature") ? [{ slug: "features", label: "Features", icon: FeatureMark }] : []),
-      ...(inUse(id, "milestone") ? [{ slug: "milestones", label: "Milestones", icon: MilestoneMark }] : []),
-    ];
-    const at = baseDestinations.findIndex((d) => d.slug === "plans") + 1;
-    return [...baseDestinations.slice(0, at), ...planning, ...baseDestinations.slice(at)];
+  $effect(() => {
+    const current = projects.find(isCurrent);
+    if (current) void ensurePresence(current.id);
+  });
+  const groupLabels: Record<ProjectView["group"], string> = {
+    work: "Work",
+    planning: "Planning",
+    library: "Library",
+    activity: "Activity",
+  };
+  let viewGroups = $derived.by(() => {
+    if (!viewProject) return [];
+    const views = projectViews(viewProject);
+    return (Object.keys(groupLabels) as ProjectView["group"][])
+      .map((group) => ({ group, label: groupLabels[group], views: views.filter((v) => v.group === group) }))
+      .filter((g) => g.views.length > 0);
   });
 </script>
 
@@ -605,7 +654,7 @@
     data-mobile-nav
     class="sidebar-theme mobile-sidebar md:hidden fixed inset-0 z-[60] flex flex-col overflow-clip bg-[var(--chrome)]
            ease-[var(--ease-out-expo)] focus:outline-none
-           {dragging ? 'transition-none' : 'transition-transform duration-300'}
+           {dragging ? 'transition-none' : 'transition-transform duration-200'}
            {open ? '' : 'pointer-events-none'}"
     style={panelStyle}
     role="dialog"
@@ -624,7 +673,7 @@
       bind:this={rootEl}
       data-mobile-root
       class="absolute inset-0 flex flex-col
-             {dragging || paneSnap ? 'transition-none' : 'transition-[transform,opacity] duration-300'}
+             {dragging || paneSnap ? 'transition-none' : 'transition-[transform,opacity] duration-200'}
              ease-[var(--ease-out-expo)]
              {level === 1 && !dragging ? 'pointer-events-none' : ''}"
       style={rootStyle}
@@ -662,48 +711,70 @@
         </button>
       </div>
 
-      {#if !signedOut}
-      <div class="shrink-0 px-3 pb-3">
-        <button
-          class="sidebar-launcher w-full h-11 flex items-center gap-2.5 px-3 rounded-lg transition-colors"
-          onclick={() => {
-            controller?.close(onOpenPalette);
-          }}
-        >
+      <div class="shrink-0 flex items-center gap-1 px-3 pb-3">
+        <!-- 16px input text on purpose: anything smaller and iOS Safari
+             zooms the viewport on focus (LIF-271). -->
+        <div class="mobile-find sidebar-launcher flex-1 min-w-0 h-11 flex items-center gap-2.5 pl-3 pr-1 rounded-lg">
           <Search size={16} class="shrink-0" />
-          <span class="flex-1 text-left text-body-lg">Search issues, pages, projects…</span>
-        </button>
-      </div>
-      {/if}
-
-      <nav class="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pb-3">
+          <input
+            bind:this={searchInput}
+            bind:value={query}
+            type="search"
+            class="flex-1 min-w-0 h-full bg-transparent text-[16px] text-[var(--text)] placeholder:text-[var(--text-faint)] outline-none"
+            placeholder="Find a project"
+            aria-label="Find a project"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            enterkeyhint="go"
+            onkeydown={onSearchKeydown}
+          />
+          {#if query}
+            <button
+              class="size-9 shrink-0 grid place-items-center rounded-md text-[var(--text-faint)] active:bg-[var(--bg-subtle)]"
+              aria-label="Clear project search"
+              onclick={clearSearch}
+            >
+              <X size={16} />
+            </button>
+          {/if}
+        </div>
         {#if !signedOut}
-        <a
-          class="sidebar-destination mobile-main-row w-full min-h-12 flex items-center gap-3 px-3 rounded-lg text-left text-body-lg transition-colors"
-          href="#/"
-          aria-current={route === "/" ? "page" : undefined}
-          onclick={(e) => go(e, "/")}
-        >
-          <Home size={18} class="shrink-0" />
-          Home
-        </a>
+          <button
+            class="size-11 -mr-1 shrink-0 grid place-items-center rounded-lg
+                   text-[var(--text-muted)] active:bg-[var(--bg-subtle)] transition-colors"
+            aria-label="Search issues, pages, projects"
+            title="Search issues, pages, projects"
+            onclick={() => controller?.close(onOpenPalette)}
+          >
+            <TextSearch size={19} />
+          </button>
+        {/if}
+      </div>
+
+      <nav class="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pb-3" aria-label="Projects and workspace">
+        {#if !signedOut && !matches}
+        <!-- Keep project names above the fold, even at 320px with large type. -->
         {#snippet workspaceRow(href: string, label: string, Icon: typeof Home, count: number | null, tone: "accent" | "plain")}
           <a
-            class="sidebar-destination mobile-main-row w-full min-h-12 flex items-center gap-3 px-3 rounded-lg text-left text-body-lg transition-colors"
+            class="sidebar-destination mobile-main-row flex items-center gap-1.5 px-2 rounded-lg text-left text-body-sm transition-colors"
             href={`#${href}`}
             aria-current={route === href ? "page" : undefined}
             onclick={(e) => go(e, href)}
           >
-            <Icon size={18} class="shrink-0" />
-            <span class="flex-1 min-w-0 truncate">{label}</span>
+            <Icon size={16} class="shrink-0" />
+            <span class="min-w-0 wrap-anywhere">{label}</span>
             {#if count}
               <span class="sidebar-count" data-tone={tone}>{count >= 50 ? "50+" : count}</span>
             {/if}
           </a>
         {/snippet}
-        {@render workspaceRow("/inbox", "Inbox", Inbox, inboxCount, "accent")}
-        {@render workspaceRow("/assigned", "Assigned to me", UserCheck, assignedCount, "plain")}
-        {@render workspaceRow("/agents", "Agent activity", Bot, null, "plain")}
+        <div class="grid grid-cols-2 gap-1 border-b border-[var(--border)] pb-2">
+          {@render workspaceRow("/", "Home", Home, null, "plain")}
+          {@render workspaceRow("/inbox", "Inbox", Inbox, inboxCount, "accent")}
+          {@render workspaceRow("/assigned", "Assigned", UserCheck, assignedCount, "plain")}
+          {@render workspaceRow("/agents", "Agents", Bot, null, "plain")}
+        </div>
         {/if}
 
         <div class="flex items-center justify-between pl-3 pr-1 pt-2 pb-1">
@@ -726,38 +797,49 @@
           <p role="alert" class="px-3 py-2 text-body-sm text-[var(--error)] break-words">{orderError}</p>
         {/if}
 
-        <!-- One project row. Chevron means "this pushes", matching the
-             pane it opens. Long-press still raises the group context menu,
+        <!-- One project row. The name goes to the project, landing where
+             you last were in it; the chevron pushes its views, matching the
+             pane it opens. Long-press still raises the project context menu,
              same as right-click on the desktop sidebar. -->
         {#snippet projectRow(project: Project)}
-          <div class="flex items-center">
-          <button
-            class="mobile-project-row flex-1 min-w-0 min-h-[52px] flex items-center gap-3 px-3 rounded-lg text-left transition-colors"
-            data-current-project={project.identifier.toLowerCase() === activeIdentifier || undefined}
-            onclick={() => push(project)}
-            data-mobile-project-trigger={project.identifier}
-            aria-label="Open {project.name} navigation"
+          {@const href = projectHref(project)}
+          {@const current = isCurrent(project)}
+          <div class="mobile-project-item flex items-center" data-current-project={current || undefined}>
+          <a
+            class="mobile-project-row flex-1 min-w-0 min-h-[52px] flex items-center gap-3 pl-3 pr-2 rounded-lg text-left transition-colors"
+            href={"#" + href}
+            aria-current={current ? "true" : undefined}
+            onclick={(e) => go(e, href)}
             oncontextmenu={signedOut ? undefined : (e) => projectMenu(e, project)}
           >
             {#if project.emoji}
-              <span class="mobile-project-icon grid place-items-center shrink-0">
+              <span class="mobile-project-icon grid place-items-center shrink-0" aria-hidden="true">
                 <ProjectIcon value={project.emoji} size={20} />
               </span>
             {:else}
               <span
+                aria-hidden="true"
                 class="mobile-project-icon sidebar-initials rounded
                        grid place-items-center text-micro font-medium tracking-tight shrink-0"
               >
                 {project.identifier.slice(0, 2)}
               </span>
             {/if}
-            <span class="flex-1 min-w-0">
-              <span class="block truncate text-body-lg text-[var(--text)] font-medium">{project.name}</span>
-              <span class="block font-mono text-micro text-[var(--text-faint)]">
+            <span class="flex-1 min-w-0 py-1.5">
+              <span class="mobile-project-name block text-body-lg text-[var(--text)] font-medium">{project.name}</span>
+              <span class="block font-mono text-micro text-[var(--text-faint)] break-all">
                 {project.identifier}
               </span>
             </span>
-            <ChevronRight size={17} class="mobile-project-chevron shrink-0 text-[var(--text-faint)]" />
+          </a>
+          <button
+            class="size-11 shrink-0 grid place-items-center rounded-lg text-[var(--text-faint)] active:bg-[var(--bg-subtle)] transition-colors"
+            data-mobile-project-trigger={project.identifier}
+            aria-label="Open {project.name} navigation"
+            title="{project.name} views"
+            onclick={() => push(project)}
+          >
+            <ChevronRight size={18} class="mobile-project-chevron" />
           </button>
           {#if !signedOut}
           <button class="size-11 shrink-0 grid place-items-center rounded-lg text-[var(--text-muted)] active:bg-[var(--bg-subtle)]" aria-label="Actions for {project.name}" aria-haspopup="menu" onclick={(e) => projectMenu(e, project)}><Ellipsis size={18} /></button>
@@ -844,9 +926,27 @@
           {#if slot === nodes.length}{@render groupNameInput()}{/if}
         {/snippet}
 
-        {@render treeNodes(tree, null)}
+        {#if matches}
+          {#each matches as project (project.id)}
+            {@render projectRow(project)}
+          {:else}
+            <div class="px-3 py-6">
+              <p class="text-body text-[var(--text-muted)] break-words">No project matches “{query.trim()}”.</p>
+              <div class="mt-2 flex flex-wrap gap-2">
+                <button class="min-h-11 px-3 rounded-lg text-body text-[var(--text)] border border-[var(--border)] active:bg-[var(--bg-subtle)]" onclick={clearSearch}>Clear search</button>
+                {#if !signedOut}
+                  <button class="min-h-11 px-3 rounded-lg text-body text-[var(--text)] border border-[var(--border)] active:bg-[var(--bg-subtle)]" onclick={() => controller?.close(onOpenPalette)}>Search issues and pages</button>
+                {/if}
+              </div>
+            </div>
+          {/each}
+        {:else}
+          {@render treeNodes(tree, null)}
+        {/if}
 
-        {#if signedOut && projects.length === 0}
+        {#if matches}
+          <!-- The search result states its own empty case above. -->
+        {:else if signedOut && projects.length === 0}
           <p class="px-3 py-8 text-body text-[var(--text-faint)]">No published projects.</p>
         {:else if tree.length === 0 && editingGroupId !== NEW_GROUP}
           <div class="px-3 py-8">
@@ -863,7 +963,7 @@
       </nav>
 
       <div
-        class="sidebar-footer shrink-0 flex items-center gap-1 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+        class="sidebar-footer shrink-0 flex items-center gap-1 p-2"
       >
         {#if signedOut || !user}
         <!-- LIF-583: the way in, where the account row would be. -->
@@ -918,6 +1018,41 @@
           {/if}
         </button>
       </div>
+
+      <!-- The thumb row. It takes the dock's place and shape: Back where
+           Projects was, then up to four pinned projects, each switching to
+           where you last were in it. -->
+      <nav class="mobile-pins shrink-0" aria-label="Pinned projects">
+        <button class="mobile-pin" onclick={close}>
+          <span class="mobile-pin-icon"><ChevronLeft size={22} /></span>
+          <span class="mobile-pin-label">Back</span>
+        </button>
+        {#each pins as project (project.id)}
+          {@const href = projectHref(project)}
+          <a
+            class="mobile-pin"
+            href={"#" + href}
+            aria-current={isCurrent(project) ? "true" : undefined}
+            aria-label="{project.name} ({project.identifier})"
+            title={project.name}
+            onclick={(e) => go(e, href)}
+          >
+            <span class="mobile-pin-icon">
+              {#if project.emoji}
+                <ProjectIcon value={project.emoji} size={20} />
+              {:else}
+                <span class="sidebar-initials size-6 rounded grid place-items-center text-micro font-medium tracking-tight">
+                  {project.identifier.slice(0, 2)}
+                </span>
+              {/if}
+            </span>
+            <span class="mobile-pin-label font-mono">{project.identifier}</span>
+          </a>
+        {/each}
+        {#if shortcuts && pins.length === 0 && !signedOut}
+          <p class="mobile-pin-hint">Pin projects from their <Ellipsis size={13} class="inline align-[-2px]" aria-hidden="true" /><span class="sr-only">actions</span> menu to keep them here.</p>
+        {/if}
+      </nav>
     </div>
 
     <!-- ── Level 1: one project's destinations ───────────────── -->
@@ -925,7 +1060,7 @@
       bind:this={projectEl}
       data-mobile-project
       class="absolute inset-0 flex flex-col bg-[var(--chrome)]
-             {dragging || paneSnap ? 'transition-none' : 'transition-transform duration-300'}
+             {dragging || paneSnap ? 'transition-none' : 'transition-transform duration-200'}
              ease-[var(--ease-out-expo)]
              {level === 0 && !dragging ? 'pointer-events-none' : ''}"
       style={projectStyle}
@@ -970,10 +1105,10 @@
               </span>
             {/if}
             <div class="min-w-0 flex-1">
-              <h2 class="font-display text-title tracking-tight text-[var(--text)] truncate leading-tight">
+              <h2 class="mobile-project-name font-display text-title tracking-tight text-[var(--text)] leading-tight">
                 {project.name}
               </h2>
-              <p class="font-mono text-caption text-[var(--text-faint)] leading-tight mt-0.5">
+              <p class="font-mono text-caption text-[var(--text-faint)] leading-tight mt-0.5 break-all">
                 {project.identifier}
               </p>
             </div>
@@ -984,18 +1119,28 @@
           class="mobile-destinations flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pt-2
                  pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         >
-          {#each destinations as dest (dest.slug)}
-            {@const href = `/${project.identifier}/${dest.slug}`}
-            {@const active = isActive(href)}
-            <a
-              class="sidebar-destination w-full min-h-[52px] flex items-center gap-3 px-3 rounded-lg text-left text-body-lg transition-colors"
-              href={"#" + href}
-              aria-current={active ? "page" : undefined}
-              onclick={(e) => go(e, href)}
-            >
-              <dest.icon size={18} class="shrink-0" />
-              <span class="flex-1">{dest.label}</span>
-            </a>
+          {#each viewGroups as section (section.group)}
+            <section class="mobile-view-group" aria-labelledby="mobile-views-{section.group}">
+              <h3
+                id="mobile-views-{section.group}"
+                class="sidebar-section-label px-3 pt-3 pb-1 text-micro font-semibold uppercase text-[var(--text-faint)]"
+              >
+                {section.label}
+              </h3>
+              {#each section.views as dest (dest.slug)}
+                {@const href = `/${project.identifier}/${dest.slug}`}
+                {@const active = isActive(href)}
+                <a
+                  class="sidebar-destination w-full min-h-[52px] flex items-center gap-3 px-3 rounded-lg text-left text-body-lg transition-colors"
+                  href={"#" + href}
+                  aria-current={active ? "page" : undefined}
+                  onclick={(e) => go(e, href)}
+                >
+                  <dest.icon size={18} class="shrink-0" />
+                  <span class="flex-1">{dest.label}</span>
+                </a>
+              {/each}
+            </section>
           {/each}
         </nav>
       {:else if level === 1}
@@ -1013,3 +1158,120 @@
     </div>
   </div>
 {/if}
+
+<style>
+  /* The field, not the bare input, carries focus, and our Clear button
+     replaces the browser's own. */
+  .mobile-find input:focus-visible {
+    outline: none;
+  }
+  .mobile-find input::-webkit-search-cancel-button {
+    appearance: none;
+  }
+  .mobile-find:focus-within {
+    border-color: color-mix(in oklab, var(--sidebar-accent) 55%, var(--border));
+    color: var(--text);
+  }
+  .mobile-find:focus-within > :global(svg) {
+    color: var(--sidebar-accent);
+  }
+  .mobile-project-name {
+    overflow-wrap: anywhere;
+  }
+  .mobile-project-item[data-current-project] .mobile-project-row {
+    background: var(--sidebar-selected);
+    --text-faint: var(--text-muted);
+  }
+
+  /* Same footprint as the phone dock it covers: 66px plus the bottom safe
+     area, five equal slots. The panel is viewport-fixed above the dock, so
+     the safe area is applied here once and --dock-bottom is not used. */
+  .mobile-pins {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    align-items: stretch;
+    min-height: calc(66px + env(safe-area-inset-bottom));
+    padding: 0.25rem 0.25rem env(safe-area-inset-bottom);
+    border-top: 1px solid var(--sidebar-guide, var(--border));
+    background: var(--chrome);
+  }
+  .mobile-pin {
+    position: relative;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.1875rem;
+    padding: 0.25rem 0.125rem;
+    border-radius: 0.625rem;
+    color: var(--text-muted);
+    text-decoration: none;
+    transition:
+      transform 120ms var(--ease-out-expo),
+      color 120ms var(--ease-out-expo);
+  }
+  .mobile-pin:active {
+    transform: scale(0.94);
+  }
+  .mobile-pin-icon {
+    width: 2rem;
+    height: 2rem;
+    display: grid;
+    place-items: center;
+    border-radius: 0.5rem;
+    transition: background-color 120ms var(--ease-out-expo);
+  }
+  .mobile-pin-label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--text-micro);
+    line-height: 1.2;
+  }
+  .mobile-pin[aria-current] {
+    color: var(--text);
+  }
+  .mobile-pin[aria-current] .mobile-pin-icon {
+    background: var(--sidebar-selected);
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--sidebar-accent) 40%, transparent);
+  }
+  .mobile-pin[aria-current] .mobile-pin-label {
+    color: var(--sidebar-accent);
+    font-weight: 600;
+  }
+  .mobile-pin[aria-current]::before {
+    content: "";
+    position: absolute;
+    top: -0.25rem;
+    left: 50%;
+    width: 1.25rem;
+    height: 3px;
+    translate: -50% 0;
+    border-radius: 0 0 3px 3px;
+    background: var(--sidebar-accent);
+  }
+  @media (hover: hover) {
+    .mobile-pin:hover .mobile-pin-icon {
+      background: var(--sidebar-hover);
+    }
+  }
+  .mobile-pin-hint {
+    grid-column: 2 / -1;
+    align-self: center;
+    padding: 0 0.75rem;
+    font-size: var(--text-caption, 0.8125rem);
+    line-height: 1.35;
+    color: var(--text-faint);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mobile-pin,
+    .mobile-pin-icon {
+      transition: none;
+    }
+    .mobile-pin:active {
+      transform: none;
+    }
+  }
+</style>

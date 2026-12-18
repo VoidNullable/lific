@@ -65,14 +65,12 @@
     isActivityRealtimeEvent,
     parseActivityBaseline,
   } from "./lib/activityRate";
-  import { motionReduced } from "./lib/theme";
   import {
     SIGNED_OUT_PAGES,
     isSignedOut,
     onSignedOutChange,
     rewritePublicRoute,
   } from "./lib/signedOut"; // LIF-583
-  import { fade } from "svelte/transition";
   import { onDestroy, onMount, setContext, untrack } from "svelte";
   import { routePageTitle, PAGE_TITLE_CONTEXT } from "./lib/pageTitle";
   import { loginRouteFor, nextRouteFrom } from "./lib/loginRedirect";
@@ -337,6 +335,9 @@
 
   $effect(() => {
     function onHash(event: HashChangeEvent) {
+      // Two quick dock taps can queue both events before the browser delivers
+      // the first. Never re-open a project the user has already left.
+      if (event.newURL !== window.location.href) return;
       const hash = new URL(event.newURL).hash;
       const commentTarget = commentTargetFromHash(hash);
       if (commentTarget) {
@@ -887,24 +888,14 @@
     document.title = titleOverride ?? routePageTitle(parsed);
   });
 
-  // LIF-246: route-level fade-in. Keyed on the page *kind*, not the raw
-  // route string — "issues" and "board" collapse to the same key so
-  // toggling list/board (or navigating between projects on the same page
-  // type) doesn't retrigger the fade or force IssueList to remount (see
-  // the comment on the IssueList branch below: it's deliberately ONE
-  // branch spanning both routes for exactly this reason). The fade only
-  // replays when the page kind actually changes — a real navigation, not
-  // a prop update on the already-mounted component.
+  // Preserve the list and board instance within a project. Crossing into a
+  // different project must unload its forms, selections and pending panels
+  // even if both projects happen to be showing the same kind of document.
   let routeTransitionKey = $derived(
     parsed.type === "app"
-      ? parsed.page === "board"
-        ? "issues"
-        : parsed.page
+      ? `${"project" in parsed ? parsed.project.toUpperCase() : ""}:${parsed.page === "board" ? "issues" : parsed.page}`
       : parsed.type,
   );
-  function routeFadeParams() {
-    return motionReduced() ? { duration: 0 } : { duration: 120 };
-  }
 </script>
 
 {#if bootstrapError}
@@ -971,6 +962,7 @@
        new reader rather than patching the old one. -->
   {#key accountScope}
   <Layout {navigate} {route} bind:onProjectChange>
+    {#key routeTransitionKey}
     <svelte:boundary
       onerror={(error) => {
         // The `failed` snippet below deliberately shows the reader nothing but
@@ -982,8 +974,7 @@
         console.error("[lific] route render failed:", error);
       }}
     >
-    {#key routeTransitionKey}
-    <div class="h-full" in:fade={routeFadeParams()}>
+    <div class="route-surface h-full min-w-0">
     {#if parsed.page === "home" && signedOut}
       <PublishedProjects {navigate} projects={published ?? []} />
     {:else if parsed.page === "home"}
@@ -1076,8 +1067,6 @@
       <Insights {navigate} projectIdentifier={parsed.project} />
     {/if}
     </div>
-    {/key}
-
       <!-- LIF-193: catch any unexpected render error from a route. Shows a
            GENERIC message only — never the raw error/stack — so an exception
            can't leak internal state to the user. -->
@@ -1103,6 +1092,7 @@
         </ErrorState>
       {/snippet}
     </svelte:boundary>
+    {/key}
   </Layout>
   {/key}
 {/if}

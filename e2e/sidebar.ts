@@ -1,14 +1,22 @@
 #!/usr/bin/env bun
-// Real Layout, Settings, palette and MobileNav. Only HTTP is mocked; no copied
-// sidebar state or handlers. Vite and Chromium are owned by this finite process.
+// Real Layout, Dock, project browser, Settings, palette and MobileNav. Only
+// HTTP is mocked; no copied sidebar state or handlers. Vite and Chromium are
+// owned by this finite process.
 // Run inside `devenv --profile e2e shell`: bun run sidebar. Screenshots:
 // $E2E_SCREENSHOT_DIR or the OS temp directory.
 // This checks the client's per-session ordering contract, not server isolation.
+//
+// Desktop: the dock (aside.desktop-sidebar [data-dock]) holds the workspace,
+// the current project's views and pinned project shortcuts. The project tree,
+// its folders, menus and drag and drop live in the project browser
+// ([data-project-switcher], a dialog), opened from [data-dock-switch] or the
+// strip's [data-dock-browse]. Phone: MobileNav and the bottom dock.
 import { strict as assert } from "node:assert";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { chromium, type BrowserContext, type Locator, type Page } from "playwright";
 import { createServer } from "../web/node_modules/vite/dist/node/index.js";
+import { SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH } from "../web/src/lib/sidebarWidth";
 import { accents, appearance, sidebarContrast, checkSidebarContrast, desktopScreenshots, mobileVisualChecks } from "./sidebar-visual";
 import { withNativeLinkDiagnostics } from "./native-links";
 
@@ -39,7 +47,8 @@ const fixture = `<script>
 <Toaster />`;
 
 const server = await createServer({
-  root, server: { host: "127.0.0.1", port: 0, strictPort: false },
+  // A finite run tests one version of the source: no reloads when files change.
+  root, server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false, watch: null },
   plugins: [{
     name: "sidebar-fixture", enforce: "pre",
     resolveId(id) { if (id === "/src/SidebarFixture.svelte") return fixtureId; },
@@ -57,7 +66,8 @@ const server = await createServer({
 const stamp = "2026-09-10T12:00:00Z";
 const longName = "The extraordinarily long project name that must not hide its actions";
 const longTitle = "Investigate the extraordinarily long sidebar regression title with enough detail to wrap across several lines";
-const destinations = ["Overview", "Issues", "Board", "Modules", "Pages", "Conventions", "Plans", "Graph", "Files", "Activity", "Insights"];
+// The dock's views for a project without Features or Milestones, in order.
+const destinations = ["overview", "issues", "board", "graph", "plans", "modules", "pages", "files", "conventions", "activity", "insights"];
 type Call = { method: string; path: string; query: string; body: any };
 type Gate = { method: string; path: string; status: number; release: () => void; promise: Promise<void> };
 type Item = { kind: "folder" | "project"; id: number };
@@ -256,29 +266,20 @@ class API {
   }
 }
 
-const deadline = setTimeout(() => { console.error("Sidebar suite deadline exceeded"); process.exit(1); }, 180_000);
+const deadline = setTimeout(() => { console.error("Sidebar suite deadline exceeded"); process.exit(1); }, 240_000);
 const failures: string[] = [];
 let browser: Awaited<ReturnType<typeof chromium.launch>>;
 let base: string;
 let passed = 0;
 const shotDir = process.env.E2E_SCREENSHOT_DIR ?? tmpdir();
 const allGates: Gate[] = [];
-type Session = { page: Page; api: API; aside: Locator; context: BrowserContext };
+/** `aside` is the desktop dock's container; `panel` the project browser in it. */
+type Session = { page: Page; api: API; aside: Locator; dock: Locator; panel: Locator; context: BrowserContext };
 
-async function session(options: { route?: string; mobile?: boolean; collapsed?: number[]; api?: API; observeReveal?: boolean; height?: number } = {}): Promise<Session> {
+async function session(options: { route?: string; mobile?: boolean; collapsed?: number[]; api?: API; height?: number } = {}): Promise<Session> {
   const api = options.api ?? new API();
   const context = await browser.newContext({ viewport: options.mobile ? { width: 390, height: 844 } : { width: 1280, height: options.height ?? 1000 }, reducedMotion: "reduce", colorScheme: "light" });
   await api.attach(context);
-  if (options.observeReveal) await context.addInitScript(() => {
-    (window as any).sidebarScrollCalls = [];
-    const original = Element.prototype.scrollIntoView;
-    Element.prototype.scrollIntoView = function(options) {
-      const id = this.getAttribute("data-sidebar-project");
-      if (id) (window as any).sidebarScrollCalls.push({ id, options });
-      // Observe the real browser scroll, never replace it with a no-op.
-      return original.call(this, options);
-    };
-  });
   if (options.collapsed) await context.addInitScript(ids => {
     if (location.protocol !== "http:") return;
     if (localStorage.getItem("lific:sidebar:collapsed-groups") === null)
@@ -297,18 +298,26 @@ async function session(options: { route?: string; mobile?: boolean; collapsed?: 
     });
   });
   const page = await context.newPage();
-  sessions.push({ page, api, aside: page.locator("aside"), context, errors });
-  await page.goto(base + "#" + (options.route ?? "/"));
-  await page.locator('aside a[title="Account settings"]').waitFor({ state: "attached" });
+  const s = shell(page, api, context);
+  sessions.push({ ...s, errors });
+  // The first visit may wait for Vite's cold transform.
+  await page.goto(base + "#" + (options.route ?? "/"), { timeout: 30_000 });
+  await ready(page);
   await healthy(page, api);
-  return { page, api, aside: page.locator("aside"), context };
+  return s;
 }
+function shell(page: Page, api: API, context: BrowserContext): Session {
+  const aside = page.locator("aside.desktop-sidebar");
+  return { page, api, context, aside, dock: aside.locator("[data-dock]"), panel: page.locator("[data-project-switcher]") };
+}
+/** The signed-in shell has rendered its account control. */
+const ready = (page: Page) => page.locator("aside.desktop-sidebar [data-dock-account]").waitFor({ state: "attached" });
 const sessions: (Session & { errors: string[] })[] = [];
 async function healthy(page: Page, api: API) {
   assert.equal(await page.locator("#boundary-error").count(), 0, "Svelte boundary rendered");
   assert.deepEqual(api.unexpected, [], "Unexpected or runaway HTTP requests");
 }
-async function settle(s: Session) {
+async function settle(s: Pick<Session, "page" | "api">) {
   await s.page.waitForFunction(() => !!(window as any).fixture);
   // An idle observation window detects async effect loops that evade the boundary.
   await s.page.waitForTimeout(150);
@@ -334,8 +343,29 @@ async function attr(el: Locator, name: string, value: string | null) {
   }), { name, value });
 }
 const menuItem = (page: Page, name: string) => page.getByRole("menuitem", { name, exact: true });
+const storedCollapsed = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("lific:sidebar:collapsed-groups")!) as number[]);
 
-// The rendered sidebar tree as `Work[One,Two],Four`, read from the DOM.
+/** Open the project browser from the current-project switch or the strip. */
+async function browse(s: Session, via: "switch" | "strip" = "switch") {
+  const trigger = s.aside.locator(via === "switch" ? "[data-dock-switch]" : "[data-dock-browse]");
+  await trigger.click();
+  await s.page.locator('[data-project-switcher][role="dialog"]').waitFor({ state: "visible" });
+  await s.panel.locator("[data-tree-root]").waitFor();
+  return trigger;
+}
+/** Escape closes it, and focus returns to what opened it. */
+async function dismiss(s: Session) {
+  await s.page.keyboard.press("Escape");
+  await s.panel.waitFor({ state: "hidden" });
+}
+/** `el` is fully inside the scrolling tree's visible box. */
+async function inView(s: Session, el: Locator) {
+  const box = (await s.panel.locator(".sidebar-scroll").boundingBox())!;
+  const b = (await el.boundingBox())!;
+  return b.y >= box.y - 1 && b.y + b.height <= box.y + box.height + 1;
+}
+
+// The rendered browser tree as `Work[One,Two],Four`, read from the DOM.
 function domTree(page: Page): Promise<string> {
   return page.evaluate(() => {
     const walk = (el: Element | null): string[] => el ? [...el.children].flatMap(c => {
@@ -346,11 +376,11 @@ function domTree(page: Page): Promise<string> {
       }
       return [];
     }) : [];
-    return walk(document.querySelector("aside [data-tree-root]")).join(",");
+    return walk(document.querySelector("[data-project-switcher] [data-tree-root]")).join(",");
   });
 }
 const row = (s: Session, kind: "project" | "folder", id: number) =>
-  s.aside.locator(`[data-drop-row][data-drop-kind="${kind}"][data-drop-id="${id}"]`);
+  s.panel.locator(`[data-drop-row][data-drop-kind="${kind}"][data-drop-id="${id}"]`);
 type Where = "before" | "after" | "inside" | "below";
 async function pointAt(target: Locator, where: Where) {
   const b = (await target.boundingBox())!;
@@ -379,7 +409,7 @@ async function moved(api: API) {
   return (await called(api, ++api.seenMoves, "PUT", "/project-groups/move")).body;
 }
 async function action(s: Session, name: string, choice: string) {
-  const trigger = s.aside.getByRole("button", { name, exact: true });
+  const trigger = s.panel.getByRole("button", { name, exact: true });
   await trigger.focus(); await trigger.click();
   await menuItem(s.page, choice).click();
 }
@@ -393,6 +423,13 @@ async function called(api: API, count: number, method: string, path: string) {
     await Bun.sleep(20);
   }
   throw new Error(`Missing request ${method} ${path} (#${count})`);
+}
+/** Resize through the real separator with the keyboard, ten pixels a step. */
+async function resizeTo(s: Session, width: number) {
+  const separator = s.aside.getByRole("separator", { name: "Resize sidebar" });
+  await separator.focus();
+  while (Number(await separator.getAttribute("aria-valuenow")) > width) await s.page.keyboard.press("ArrowLeft");
+  while (Number(await separator.getAttribute("aria-valuenow")) < width) await s.page.keyboard.press("ArrowRight");
 }
 async function test(name: string, run: () => Promise<void>) {
   const start = sessions.length;
@@ -426,34 +463,174 @@ try {
       : { headless: true, channel: "chromium" },
   );
 
-  await test("separate disclosure and Overview links", async () => {
-    const s = await session(); const { page, aside } = s;
-    await aside.getByRole("button", { name: "Expand One", exact: true }).click();
-    assert.equal(new URL(page.url()).hash, "#/");
-    await aside.getByRole("button", { name: "Expand Two", exact: true }).click();
-    await aside.locator('a[title="One"]').click();
-    await page.waitForURL("**/#/ONE/overview");
-    await attr(aside.locator('a[title="One"]'), "aria-current", "page");
-    await attr(aside.locator("#project-nav-1"), "hidden", null);
-    await attr(aside.locator("#project-nav-2"), "hidden", null);
-    await aside.getByRole("button", { name: "Collapse One", exact: true }).click();
-    assert.equal(new URL(page.url()).hash, "#/ONE/overview");
-    await attr(aside.locator("#project-nav-1"), "hidden", "");
-    await attr(aside.locator("#project-nav-2"), "hidden", null);
+  await test("the project browser opens from the dock, holds only the tree, and closes on Escape and navigation", async () => {
+    const s = await session({ route: "/ONE/issues" }); const { page, aside, panel } = s;
+    assert.equal(await panel.isVisible(), false, "Closed on load");
+    const current = await browse(s, "switch");
+    assert.match((await current.getAttribute("aria-label"))!, /One/, "The switch names the current project");
+    assert.equal(await panel.evaluate(el => el.contains(document.activeElement)), true, "Opening moves focus into the browser");
+    assert.equal(await domTree(page), s.api.describe(), "The whole tree, folders included");
+    // Workspace views, the account, the footer and the width handle stay in the dock.
+    assert.equal(await panel.locator('[data-dock-workspace], [data-dock-account], a[href="#/settings"], a[href="#/inbox"]').count(), 0);
+    assert.equal(await panel.getByRole("separator").count(), 0, "No resize handle in the browser");
+    assert.ok(await aside.evaluate((el, p) => el.contains(p), await panel.elementHandle()), "The browser belongs to the desktop sidebar");
+    // The current project is marked, and every project's views start folded.
+    await attr(panel.locator('a[title="One"]'), "aria-current", "true");
+    for (const id of [1, 2, 3, 4]) await attr(panel.locator(`#project-nav-${id}`), "hidden", "");
+
+    // Search narrows the list; the first Escape clears it, Enter goes to the first match.
+    const find = panel.getByRole("textbox", { name: "Find a project", exact: true });
+    assert.equal(await find.evaluate(el => document.activeElement === el), true, "Search has focus on open");
+    await find.fill("lo");
+    await page.waitForFunction(() => document.querySelectorAll("[data-project-switcher] a[data-sidebar-project]").length === 1);
+    assert.equal(await panel.locator("a[data-sidebar-project]").getAttribute("title"), longName);
+    await page.keyboard.press("Escape");
+    assert.equal(await find.inputValue(), "");
+    assert.ok(await panel.isVisible(), "Escape clears a search before it closes");
+    assert.equal(await domTree(page), s.api.describe());
+    await find.fill("nomatch");
+    await panel.getByText("No matching projects.", { exact: true }).waitFor();
+    await find.fill("");
+
+    // Escape closes it and gives focus back to what opened it.
+    await dismiss(s);
+    assert.equal(await current.evaluate(el => document.activeElement === el), true, "Focus returns to the switch");
+    const strip = await browse(s, "strip");
+    // A menu's Escape closes only the menu.
+    await panel.getByRole("button", { name: "Actions for One", exact: true }).click();
+    await menuItem(page, "Move down").waitFor();
+    await page.keyboard.press("Escape");
+    await menuItem(page, "Move down").waitFor({ state: "detached" });
+    assert.ok(await panel.isVisible(), "Closing a menu keeps the browser open");
+    await dismiss(s);
+    assert.equal(await strip.evaluate(el => document.activeElement === el), true, "Focus returns to the strip button");
+    assert.equal(new URL(page.url()).hash, "#/ONE/issues", "Opening and closing never navigates");
+
+    // Choosing a project goes there and closes the browser.
+    await browse(s, "strip");
+    await panel.locator('a[title="Two"]').click();
+    await page.waitForURL("**/#/TWO/overview");
+    await panel.waitFor({ state: "hidden" });
+    // So does any other navigation, such as Back.
+    await browse(s, "switch");
+    await page.goBack();
+    await page.waitForURL("**/#/ONE/issues");
+    await panel.waitFor({ state: "hidden" });
+    // Enter in the search goes to the first match.
+    await browse(s, "switch");
+    await panel.getByRole("textbox", { name: "Find a project", exact: true }).fill("four");
+    await page.keyboard.press("Enter");
+    await page.waitForURL("**/#/FOUR/overview");
+    await panel.waitFor({ state: "hidden" });
+    // A click outside dismisses it without navigating.
+    await browse(s, "strip");
+    await page.mouse.click(900, 500);
+    await panel.waitFor({ state: "hidden" });
+    assert.equal(new URL(page.url()).hash, "#/FOUR/overview");
   });
 
-  await test("sidebar selection and readable accents in both themes", async () => {
+  await test("separate disclosure and Overview links", async () => {
+    const s = await session(); const { page, panel } = s;
+    await browse(s, "switch");
+    await panel.getByRole("button", { name: "Expand One", exact: true }).click();
+    assert.equal(new URL(page.url()).hash, "#/");
+    assert.ok(await panel.isVisible(), "Expanding is not navigation");
+    await panel.getByRole("button", { name: "Expand Two", exact: true }).click();
+    await panel.locator('a[title="One"]').click();
+    await page.waitForURL("**/#/ONE/overview");
+    await panel.waitFor({ state: "hidden" });
+    await browse(s, "switch");
+    await attr(panel.locator('a[title="One"]'), "aria-current", "true");
+    await attr(panel.locator("#project-nav-1"), "hidden", null);
+    await attr(panel.locator("#project-nav-2"), "hidden", null);
+    await panel.getByRole("button", { name: "Collapse One", exact: true }).click();
+    assert.equal(new URL(page.url()).hash, "#/ONE/overview");
+    await attr(panel.locator("#project-nav-1"), "hidden", "");
+    await attr(panel.locator("#project-nav-2"), "hidden", null);
+    // A project's own views in the browser go straight there.
+    await panel.locator('#project-nav-2 a[href="#/TWO/board"]').click();
+    await page.waitForURL("**/#/TWO/board");
+    await panel.waitFor({ state: "hidden" });
+  });
+
+  await test("dock shortcuts return to each project's last safe place and follow pins", async () => {
+    const s = await session({ route: "/ONE/issues" }); const { page, aside, panel } = s;
+    const shortcut = (id: number) => aside.locator(`[data-dock-project="${id}"]`);
+    const ids = () => aside.locator("[data-dock-project]").evaluateAll(els => els.map(el => Number(el.getAttribute("data-dock-project"))));
+    // Before any pin is edited: the first four projects in the user's own order.
+    assert.deepEqual(await ids(), [1, 2, 3, 4]);
+    await attr(shortcut(1), "aria-current", "true");
+    assert.equal(await shortcut(2).getAttribute("aria-current"), null);
+    assert.equal(await shortcut(2).getAttribute("href"), "#/TWO/overview", "An unvisited project opens on Overview");
+
+    for (const [visit, remembered] of [
+      ["/TWO/issues/TWO-1", "#/TWO/issues/TWO-1"], // a record
+      ["/TWO/issues/new", "#/TWO/issues"], // never an editor's "new" route
+      ["/TWO/pages/10", "#/TWO/pages/10"],
+    ]) {
+      await routeTo(page, visit);
+      await routeTo(page, "/ONE/board");
+      await attr(shortcut(2), "href", remembered);
+    }
+    assert.equal(await shortcut(1).getAttribute("href"), "#/ONE/board");
+    // The browser's project links resume the same place.
+    await browse(s, "strip");
+    assert.equal(await panel.locator('a[title="Two"]').getAttribute("href"), "#/TWO/pages/10");
+    assert.equal(await panel.locator('a[title="Four"]').getAttribute("href"), "#/FOUR/overview");
+    await dismiss(s);
+    await shortcut(2).click();
+    await page.waitForURL("**/#/TWO/pages/10");
+    await attr(shortcut(2), "aria-current", "true");
+    // A project's name stays available without the column.
+    await shortcut(3).hover();
+    await page.getByRole("tooltip").filter({ hasText: longName }).waitFor();
+    await page.mouse.move(900, 600);
+
+    // The browser's pin button and the project menu both pin and unpin. A new
+    // pin goes first.
+    await browse(s, "strip");
+    await panel.getByRole("button", { name: "Unpin Four from dock", exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector('aside.desktop-sidebar [data-dock-project="4"]'));
+    assert.deepEqual(await ids(), [1, 2, 3]);
+    assert.ok(await panel.isVisible(), "Pinning is not navigation");
+    await panel.getByRole("button", { name: "Pin Four to dock", exact: true }).waitFor();
+    await panel.getByRole("button", { name: "Actions for Four", exact: true }).click();
+    await menuItem(page, "Pin to dock").click();
+    await page.waitForFunction(() => !!document.querySelector('aside.desktop-sidebar [data-dock-project="4"]'));
+    assert.deepEqual(await ids(), [4, 1, 2, 3]);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("lific:dock:1:pins")!)), [4, 1, 2, 3]);
+    await panel.getByRole("button", { name: "Actions for Two", exact: true }).click();
+    await menuItem(page, "Unpin from dock").click();
+    await page.waitForFunction(() => !document.querySelector('aside.desktop-sidebar [data-dock-project="2"]'));
+    assert.deepEqual(await ids(), [4, 1, 3]);
+    await dismiss(s);
+
+    // Stored pins win after a reload. Projects that no longer exist are dropped.
+    await page.evaluate(() => localStorage.setItem("lific:dock:1:pins", JSON.stringify([3, 99, 2])));
+    await page.reload(); await ready(page); await settle(s);
+    assert.deepEqual(await ids(), [3, 2]);
+    // Unpinning everything is not first use: no shortcuts, the browser still opens.
+    await page.evaluate(() => localStorage.setItem("lific:dock:1:pins", "[]"));
+    await page.reload(); await ready(page); await settle(s);
+    assert.deepEqual(await ids(), []);
+    await browse(s, "strip");
+    assert.equal(await domTree(page), s.api.describe());
+  });
+
+  await test("dock selection and readable accents in both themes", async () => {
     const s = await session({ route: "/ONE/issues/ONE-1" });
-    await s.aside.getByRole("button", { name: "Recent issues", exact: true }).click();
+    await s.dock.getByRole("button", { name: "Recent issues", exact: true }).click();
+    await attr(s.dock.locator('[data-dock-view="issues"]'), "aria-current", "page");
     await checkSidebarContrast(s.page, shotDir);
   });
 
   await test("selected account metadata remains readable across accents", async () => {
     const s = await session({ route: "/settings" });
+    await attr(s.dock.locator("[data-dock-account]"), "aria-current", "page");
     const measurements = [];
     for (const theme of ["light", "dark"]) for (const accent of accents) {
       await appearance(s.page, theme, accent);
-      const result = { theme, accent, ...await sidebarContrast(s.page) };
+      const result = { theme, accent, ...await sidebarContrast(s.page, "aside.desktop-sidebar") };
       measurements.push(result);
       assert.ok(result.minimumText >= 4.5, JSON.stringify(result));
     }
@@ -465,7 +642,8 @@ try {
     api.projects[0].emoji = "🦎";
     api.projects[1].emoji = "lucide:Terminal";
     const s = await session({ api, route: "/ONE/issues" });
-    await desktopScreenshots(s.page, shotDir);
+    await s.dock.getByRole("button", { name: "Recent issues", exact: true }).click();
+    await desktopScreenshots(s.page, shotDir, [SIDEBAR_MIN_WIDTH, SIDEBAR_DEFAULT_WIDTH, 360]);
   });
 
   await test("mobile visual grammar contrast and touch targets", async () => {
@@ -478,23 +656,33 @@ try {
 
   await test("direct link reveal and deliberate collapse survives revalidation", async () => {
     const s = await session({ route: "/ONE/issues/ONE-1", collapsed: [11, 12] });
-    const { page, aside } = s;
-    await attr(aside.locator("#group-11"), "hidden", null);
-    await attr(aside.locator("#group-12"), "hidden", "");
-    await attr(aside.locator("#project-nav-1"), "hidden", null);
-    await aside.getByRole("button", { name: "Collapse One", exact: true }).click();
-    await aside.getByRole("button", { name: "Work", exact: true }).click();
+    const { page, panel } = s;
+    await browse(s);
+    await attr(panel.locator("#group-11"), "hidden", null);
+    await attr(panel.locator("#group-12"), "hidden", "");
+    // Revealing opens the way to the project, not its list of views.
+    await attr(panel.locator("#project-nav-1"), "hidden", "");
+    assert.ok(await inView(s, panel.locator('[data-sidebar-project="1"]')), "The current project shows when the browser opens");
+    await panel.getByRole("button", { name: "Work", exact: true }).click();
+    await dismiss(s);
     await routeTo(page, "/ONE/pages");
     await page.evaluate(() => (window as any).fixture.refresh());
     await settle(s);
-    await attr(aside.locator("#group-11"), "hidden", "");
-    await attr(aside.locator("#project-nav-1"), "hidden", "");
-    assert.ok(await aside.getByRole("button", { name: "Current: One", exact: true }).isVisible());
-    assert.ok((await page.evaluate(() => JSON.parse(localStorage.getItem("lific:sidebar:collapsed-groups")!))).includes(11));
+    await browse(s);
+    await attr(panel.locator("#group-11"), "hidden", "");
+    const current = panel.getByRole("button", { name: "Current: One", exact: true });
+    assert.ok(await current.isVisible());
+    assert.ok((await storedCollapsed(page)).includes(11));
+    // "Current" opens the way again.
+    await current.click();
+    await attr(panel.locator("#group-11"), "hidden", null);
+    assert.ok(await inView(s, panel.locator('[data-sidebar-project="1"]')));
+    await panel.getByRole("button", { name: "Work", exact: true }).click();
+    await dismiss(s);
     // A document reload is a new direct entry, unlike data revalidation.
-    await page.reload();
-    await attr(aside.locator("#group-11"), "hidden", null);
-    await attr(aside.locator("#project-nav-1"), "hidden", null);
+    await page.reload(); await ready(page);
+    await browse(s);
+    await attr(panel.locator("#group-11"), "hidden", null);
   });
 
   await test("failed initial groups recover and reveal the active project exactly once", async () => {
@@ -502,146 +690,151 @@ try {
     // Every startup read fails until explicitly recovered. Layout currently has
     // multiple initial refresh callers; do not depend on their count or order.
     api.failingGets.add("/project-groups/layout");
-    const s = await session({ api, route: "/ONE/issues/ONE-1", collapsed: [11, 12], observeReveal: true });
-    const { page, aside } = s;
-    const scrollCalls = () => page.evaluate(() => (window as any).sidebarScrollCalls);
+    const s = await session({ api, route: "/ONE/issues/ONE-1", collapsed: [11, 12] });
+    const { page, panel } = s;
     await settle(s);
-    assert.ok(await aside.locator('a[title="One"]').isVisible(), "Projects loaded despite failed groups");
-    assert.equal(await aside.locator("#group-11").count(), 0);
-    await attr(aside.locator("#project-nav-1"), "hidden", "");
-    assert.deepEqual(await scrollCalls(), [], "Failed membership read must not consume route reveal");
-    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("lific:sidebar:collapsed-groups")!)), [11, 12]);
+    await browse(s);
+    assert.ok(await panel.locator('a[title="One"]').isVisible(), "Projects loaded despite failed groups");
+    assert.equal(await panel.locator("#group-11").count(), 0);
+    await attr(panel.locator("#project-nav-1"), "hidden", "");
+    assert.deepEqual(await storedCollapsed(page), [11, 12], "Failed membership read must not consume route reveal");
+    await dismiss(s);
 
     api.failingGets.delete("/project-groups/layout");
     const gate = held(api, "GET", "/project-groups/layout");
     const count = api.calls.filter(c => c.path === "/project-groups/layout").length;
     const recovering = page.evaluate(() => (window as any).fixture.refresh());
     await called(api, count + 1, "GET", "/project-groups/layout");
-    assert.deepEqual(await scrollCalls(), [], "Wait for recovered membership, not just project success");
+    assert.deepEqual(await storedCollapsed(page), [11, 12], "Wait for recovered membership, not just project success");
     gate.release(); await recovering;
-    await attr(aside.locator("#group-11"), "hidden", null);
-    await attr(aside.locator("#project-nav-1"), "hidden", null);
-    await attr(aside.locator("#group-12"), "hidden", "");
     await settle(s);
-    assert.deepEqual(await scrollCalls(), [{ id: "1", options: { block: "nearest" } }]);
-    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("lific:sidebar:collapsed-groups")!)), [12]);
+    await browse(s);
+    await attr(panel.locator("#group-11"), "hidden", null);
+    await attr(panel.locator("#project-nav-1"), "hidden", "");
+    await attr(panel.locator("#group-12"), "hidden", "");
+    assert.ok(await inView(s, panel.locator('[data-sidebar-project="1"]')));
+    assert.deepEqual(await storedCollapsed(page), [12]);
 
-    await aside.getByRole("button", { name: "Collapse One", exact: true }).click();
-    await aside.getByRole("button", { name: "Work", exact: true }).click();
+    await panel.getByRole("button", { name: "Work", exact: true }).click();
+    await dismiss(s);
     for (const path of ["/ONE/pages", "/ONE/board"]) {
       await routeTo(page, path);
       await page.evaluate(() => (window as any).fixture.refresh());
       await settle(s);
-      await attr(aside.locator("#group-11"), "hidden", "");
-      await attr(aside.locator("#project-nav-1"), "hidden", "");
-      assert.deepEqual(await scrollCalls(), [{ id: "1", options: { block: "nearest" } }], "Revalidation must not reveal twice");
+      await browse(s);
+      await attr(panel.locator("#group-11"), "hidden", "");
+      await attr(panel.locator("#project-nav-1"), "hidden", "");
+      assert.ok(await panel.getByRole("button", { name: "Current: One", exact: true }).isVisible(), "Revalidation must not reveal twice");
+      await dismiss(s);
     }
-    assert.ok(await aside.getByRole("button", { name: "Current: One", exact: true }).isVisible());
-    assert.ok((await page.evaluate(() => JSON.parse(localStorage.getItem("lific:sidebar:collapsed-groups")!))).includes(11));
+    assert.ok((await storedCollapsed(page)).includes(11));
   });
 
   await test("later failed group snapshot defers newly visible project reveal until recovery", async () => {
-    const s = await session({ observeReveal: true });
-    const { page, aside, api } = s;
-    const scrollCalls = () => page.evaluate(() => (window as any).sidebarScrollCalls);
-    const group = aside.locator("#group-11");
-    const projectNav = aside.locator("#project-nav-5");
-    const revealed = [{ id: "5", options: { block: "nearest" } }];
+    const s = await session();
+    const { page, panel, api } = s;
+    const group = panel.locator("#group-11");
+    const projectNav = panel.locator("#project-nav-5");
     await settle(s);
     // Establish an earlier successful membership snapshot, then collapse through
     // the real UI. This is deliberately not the initial-load failure case above.
+    await browse(s, "switch");
     await attr(group, "hidden", null);
-    await aside.getByRole("button", { name: "Work", exact: true }).click();
+    await panel.getByRole("button", { name: "Work", exact: true }).click();
     await attr(group, "hidden", "");
-    assert.ok((await page.evaluate(() => JSON.parse(localStorage.getItem("lific:sidebar:collapsed-groups")!))).includes(11));
+    assert.ok((await storedCollapsed(page)).includes(11));
+    await dismiss(s);
 
     api.projects.push({ ...api.projects[0], id: 5, identifier: "FIVE", name: "Five", sort_order: 4 });
     api.folders.get(11)!.items.push(project(5));
     api.failingGets.add("/project-groups/layout");
     await routeTo(page, "/FIVE/issues");
     await settle(s);
-    assert.ok(await aside.locator('a[title="Five"]').isVisible(), "New project arrived in the successful project response");
+    await browse(s);
+    assert.ok(await panel.locator('a[title="Five"]').isVisible(), "New project arrived in the successful project response");
     assert.equal(await group.locator('a[title="Five"]').count(), 0, "Failed group response leaves the older membership snapshot in place");
     await attr(group, "hidden", "");
     await attr(projectNav, "hidden", "");
-    assert.deepEqual(await scrollCalls(), [], "An older successful group load must not permit premature reveal");
+    await dismiss(s);
 
     api.failingGets.delete("/project-groups/layout");
     const gate = held(api, "GET", "/project-groups/layout");
     const count = api.calls.filter(c => c.path === "/project-groups/layout").length;
     const recovering = page.evaluate(() => (window as any).fixture.refresh());
     await called(api, count + 1, "GET", "/project-groups/layout");
-    assert.deepEqual(await scrollCalls(), [], "Recovery must wait for the current membership response");
+    assert.ok((await storedCollapsed(page)).includes(11), "Recovery must wait for the current membership response");
     gate.release(); await recovering;
     await settle(s);
+    await browse(s);
     await attr(group, "hidden", null);
-    await attr(projectNav, "hidden", null);
+    await attr(projectNav, "hidden", "");
     assert.ok(await group.locator('a[title="Five"]').isVisible());
-    assert.deepEqual(await scrollCalls(), revealed);
+    assert.ok(await inView(s, panel.locator('[data-sidebar-project="5"]')));
+    // Expanding the project's views is the person's choice, and it lasts.
+    await panel.getByRole("button", { name: "Expand Five", exact: true }).click();
+    await dismiss(s);
 
     // Both disclosure states must remain stable across fresh successful snapshots.
     // First keep the automatic reveal open, then respect a deliberate collapse.
     for (const collapsed of [false, true, false]) {
-      if (collapsed) {
-        await aside.getByRole("button", { name: "Collapse Five", exact: true }).click();
-        await aside.getByRole("button", { name: "Work", exact: true }).click();
-      } else if (await group.getAttribute("hidden") !== null) {
-        await aside.getByRole("button", { name: "Work", exact: true }).click();
-        await aside.getByRole("button", { name: "Expand Five", exact: true }).click();
-      }
+      await browse(s);
+      if (collapsed || await group.getAttribute("hidden") !== null) await panel.getByRole("button", { name: "Work", exact: true }).click();
+      await dismiss(s);
       await routeTo(page, collapsed ? "/FIVE/pages" : "/FIVE/board");
       await page.evaluate(() => (window as any).fixture.refresh());
       await settle(s);
+      await browse(s);
       await attr(group, "hidden", collapsed ? "" : null);
-      await attr(projectNav, "hidden", collapsed ? "" : null);
-      assert.equal((await page.evaluate(() => JSON.parse(localStorage.getItem("lific:sidebar:collapsed-groups")!))).includes(11), collapsed);
-      assert.deepEqual(await scrollCalls(), revealed, "Later snapshots neither re-reveal nor override deliberate disclosure choices");
+      await attr(projectNav, "hidden", null);
+      assert.equal((await storedCollapsed(page)).includes(11), collapsed, "Later snapshots neither re-reveal nor override deliberate disclosure choices");
+      await dismiss(s);
     }
   });
 
-  await test("long sidebar reveals nearest once and respects subsequent user scrolling", async () => {
+  await test("a long project list opens on the current project and respects user scrolling", async () => {
     const api = new API();
     const template = api.projects[0];
     api.arrange([]);
     api.projects = Array.from({ length: 45 }, (_, i) => ({
       ...template, id: i + 1, identifier: `P${i + 1}`, name: `Project ${i + 1}`, sort_order: i,
     }));
-    const s = await session({ api, observeReveal: true });
-    const { page, aside } = s;
-    const nav = aside.locator(".sidebar-scroll");
-    const target = aside.locator('[data-sidebar-project="45"]');
+    const s = await session({ api });
+    const { page, panel } = s;
+    const tree = panel.locator(".sidebar-scroll");
+    const target = panel.locator('[data-sidebar-project="45"]');
     await settle(s);
-    const navBox = (await nav.boundingBox())!;
-    assert.ok((await target.boundingBox())!.y > navBox.y + navBox.height, "Target begins below the visible sidebar");
-    assert.equal(await nav.evaluate(el => el.scrollTop), 0);
+    await browse(s, "strip");
+    assert.equal(await inView(s, target), false, "Target begins below the visible list");
+    assert.equal(await tree.evaluate(el => el.scrollTop), 0);
+    await dismiss(s);
+
     await routeTo(page, "/P45/issues");
     await settle(s);
+    await browse(s, "switch");
+    const box = (await tree.boundingBox())!;
     const targetBox = (await target.boundingBox())!;
-    assert.ok(targetBox.y >= navBox.y && targetBox.y + targetBox.height <= navBox.y + navBox.height + 1, "Route entry scrolls target into view");
-    assert.ok(Math.abs(targetBox.y + targetBox.height - navBox.y - navBox.height) <= 2, "Nearest scroll aligns the offscreen row to the lower edge");
-    assert.deepEqual(await page.evaluate(() => (window as any).sidebarScrollCalls), [{ id: "45", options: { block: "nearest" } }]);
+    assert.ok(await inView(s, target), "Opening on a project route shows that project");
+    assert.ok(Math.abs(targetBox.y + targetBox.height - box.y - box.height) <= 2, "Nearest scroll aligns the offscreen row to the lower edge");
 
-    // Actual wheel input, not a state setter. No locator clicks below that would
-    // implicitly scroll the active project back into view on the test's behalf.
-    await page.mouse.move(navBox.x + navBox.width / 2, navBox.y + navBox.height / 2);
+    // Actual wheel input, not a state setter. Revalidating data while the
+    // browser is open must not fight the user's scrolling.
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.wheel(0, -10_000);
-    await page.waitForFunction(() => document.querySelector("aside .sidebar-scroll")!.scrollTop === 0);
-    for (const path of ["/P45/issues/P45-1", "/P45/pages"]) {
-      await routeTo(page, path);
-      await page.evaluate(() => (window as any).fixture.refresh());
-      await settle(s);
-      assert.equal(await nav.evaluate(el => el.scrollTop), 0, "Within-project navigation must not fight manual scrolling");
-      assert.deepEqual(await page.evaluate(() => (window as any).sidebarScrollCalls), [{ id: "45", options: { block: "nearest" } }]);
-    }
+    await page.waitForFunction(() => document.querySelector("[data-project-switcher] .sidebar-scroll")!.scrollTop === 0);
+    await page.evaluate(() => (window as any).fixture.refresh());
+    await settle(s);
+    assert.equal(await tree.evaluate(el => el.scrollTop), 0, "Revalidation must not scroll the open browser");
+    assert.ok(await panel.isVisible(), "Revalidation is not navigation");
+    await dismiss(s);
+
     await routeTo(page, "/P44/issues");
     await settle(s);
-    assert.ok(await nav.evaluate(el => el.scrollTop > 0), "Entering another project reveals it again");
-    assert.deepEqual(await page.evaluate(() => (window as any).sidebarScrollCalls), [
-      { id: "45", options: { block: "nearest" } }, { id: "44", options: { block: "nearest" } },
-    ]);
+    await browse(s, "switch");
+    assert.ok(await tree.evaluate(el => el.scrollTop > 0), "Entering another project reveals it");
+    assert.ok(await inView(s, panel.locator('[data-sidebar-project="44"]')));
   });
 
-  await test("a short window scrolls the workspace views away with the projects", async () => {
+  await test("a short window keeps the browser and the dock inside the viewport", async () => {
     for (const height of [1000, 640]) {
       const api = new API();
       const template = api.projects[0];
@@ -650,118 +843,140 @@ try {
         ...template, id: i + 1, identifier: `P${i + 1}`, name: `Project ${i + 1}`, sort_order: i,
       }));
       const s = await session({ api, height });
-      const { page, aside } = s;
+      const { page, aside, panel } = s;
       await settle(s);
-      const nav = aside.locator("nav.sidebar-nav");
-      const tree = aside.locator(".sidebar-scroll");
-      const home = aside.locator('[data-workspace="home"]');
-      const homeY = (await home.boundingBox())!.y;
-      const navBox = (await nav.boundingBox())!;
-      await page.mouse.move(navBox.x + navBox.width / 2, navBox.y + navBox.height - 20);
-      await page.mouse.wheel(0, 400);
-      if (height === 1000) {
-        assert.equal(await nav.getAttribute("data-scroll-all"), null, "Tall window keeps the workspace views pinned");
-        await page.waitForFunction(() => document.querySelector("aside .sidebar-scroll")!.scrollTop > 0);
-        assert.equal(await nav.evaluate(el => el.scrollTop), 0);
-        assert.equal((await home.boundingBox())!.y, homeY, "Home stays put while the tree scrolls");
-      } else {
-        await attr(nav, "data-scroll-all", "true");
-        await page.waitForFunction(() => document.querySelector("aside nav.sidebar-nav")!.scrollTop > 0);
-        assert.equal(await tree.evaluate(el => el.scrollTop), 0, "Only the whole navigation scrolls");
-        assert.ok((await home.boundingBox())!.y < homeY, "Home scrolls away with the projects");
-        assert.ok(await nav.evaluate(el => el.scrollHeight > el.clientHeight));
-        // The window grows back: the views pin again.
-        await page.setViewportSize({ width: 1280, height: 1000 });
-        await attr(nav, "data-scroll-all", null);
-      }
+      // Every dock control is on screen without scrolling the page.
+      const outside = await aside.locator("[data-dock]").evaluate((dock, height) => [...dock.querySelectorAll<HTMLElement>("a, button")]
+        .filter(el => el.getClientRects().length && !el.closest("[data-project-switcher]"))
+        .filter(el => {
+          // A control inside a scrolling strip only needs to be reachable.
+          for (let at = el.parentElement; at && at !== dock; at = at.parentElement)
+            if (/auto|scroll/.test(getComputedStyle(at).overflowY) && at.scrollHeight > at.clientHeight) return false;
+          const b = el.getBoundingClientRect();
+          return b.top < 0 || b.bottom > height;
+        }).map(el => el.getAttribute("aria-label") ?? el.textContent?.trim()), height);
+      assert.deepEqual(outside, [], `Dock controls off screen at ${height}px`);
+      assert.equal(await page.evaluate(() => document.scrollingElement!.scrollTop), 0);
+
+      await browse(s, "strip");
+      const box = (await panel.boundingBox())!;
+      assert.ok(box.y >= 0 && box.y + box.height <= height + 0.5, `Browser fits a ${height}px window`);
+      const tree = panel.locator(".sidebar-scroll");
+      assert.ok(await tree.evaluate(el => el.scrollHeight > el.clientHeight), "Only the tree scrolls");
+      const last = panel.locator('[data-sidebar-project="30"]');
+      const treeBox = (await tree.boundingBox())!;
+      await page.mouse.move(treeBox.x + treeBox.width / 2, treeBox.y + treeBox.height / 2);
+      await page.mouse.wheel(0, 5_000);
+      await page.waitForFunction(() => { const el = document.querySelector("[data-project-switcher] .sidebar-scroll")!; return el.scrollTop + el.clientHeight >= el.scrollHeight - 1; });
+      assert.ok(await inView(s, last), "The last project can be reached");
+      assert.ok((await last.boundingBox())!.y + (await last.boundingBox())!.height <= height, "and is on screen");
+      // Whatever leads the browser (search, actions) stays put while the tree scrolls.
+      const lead = panel.locator("input, button").first();
+      assert.ok(await lead.isVisible());
+      assert.ok((await lead.boundingBox())!.y >= box.y, "Header controls stay in the browser");
+      await dismiss(s);
       await healthy(page, api);
     }
   });
 
   await test("stable destinations and cached recents across slow failed refreshes", async () => {
-    const s = await session({ route: "/ONE/issues" }); const { page, aside, api } = s;
-    const nav = aside.locator("#project-nav-1");
-    assert.deepEqual(await nav.locator(":scope > a").allTextContents().then(rows => rows.map(s => s.trim())), destinations);
-    const boardY = (await nav.getByRole("link", { name: "Board", exact: true }).boundingBox())!.y;
+    const s = await session({ route: "/ONE/issues" }); const { page, dock, api } = s;
+    const views = dock.locator("a.dock-row[data-dock-view]:not([data-dock-view=settings])");
+    assert.deepEqual(await views.evaluateAll(els => els.map(el => el.getAttribute("data-dock-view"))), destinations);
+    const board = dock.locator('[data-dock-view="board"]');
+    const boardY = (await board.boundingBox())!.y;
     for (const section of ["issues", "modules", "pages", "plans"]) {
       await routeTo(page, `/ONE/${section}`);
-      const toggle = nav.getByRole("button", { name: `Recent ${section}`, exact: true });
+      const toggle = dock.getByRole("button", { name: `Recent ${section}`, exact: true });
       if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
-      const recent = nav.locator("#recent-1");
+      const recent = page.locator(`#${await toggle.getAttribute("aria-controls")}`);
       await attr(recent, "aria-busy", "false");
       assert.equal(await recent.locator("a").count(), 1);
       const before = await recent.locator("a").allTextContents();
-      assert.ok((await toggle.boundingBox())!.y > (await nav.getByRole("link", { name: "Insights", exact: true }).boundingBox())!.y);
-      assert.equal((await nav.getByRole("link", { name: "Board", exact: true }).boundingBox())!.y, boardY);
+      assert.ok((await toggle.boundingBox())!.y > (await dock.locator('[data-dock-view="insights"]').boundingBox())!.y, "Recents follow the views");
+      assert.equal((await board.boundingBox())!.y, boardY);
       const gate = held(api, "GET", `/${section}`, 409);
       await routeTo(page, `/ONE/${section}/${section === "issues" ? "ONE-1" : "10"}`);
+      await attr(dock.locator(`[data-dock-view="${section}"]`), "aria-current", "page");
       await attr(recent, "aria-busy", "true");
       assert.deepEqual(await recent.locator("a").allTextContents(), before);
       gate.release();
       await attr(recent, "aria-busy", "false");
       assert.deepEqual(await recent.locator("a").allTextContents(), before);
-      assert.equal((await nav.getByRole("link", { name: "Board", exact: true }).boundingBox())!.y, boardY);
+      await attr(recent.locator("a").first(), "aria-current", "page");
+      assert.equal((await board.boundingBox())!.y, boardY);
     }
+    // Another project never shows the previous project's recents, even while loading.
     const gate = held(api, "GET", "/issues");
+    const issueReads = api.calls.filter(c => c.method === "GET" && c.path === "/issues").length;
     await routeTo(page, "/TWO/issues");
-    const recent = aside.locator("#recent-2");
-    await attr(recent, "aria-busy", "true");
-    assert.equal(await recent.locator("a").count(), 0, "No previous-project cache leakage");
-    gate.release(); await attr(recent, "aria-busy", "false");
+    await called(api, issueReads + 1, "GET", "/issues");
+    assert.equal(await dock.locator(".recent-link").count(), 0, "No previous-project cache leakage");
+    assert.equal(await dock.getByText(longTitle).count(), 0);
+    gate.release();
+    const toggle = dock.getByRole("button", { name: "Recent issues", exact: true });
+    await toggle.waitFor();
+    const recent = page.locator(`#${await toggle.getAttribute("aria-controls")}`);
+    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+    await attr(recent, "aria-busy", "false");
     assert.match(await recent.innerText(), /Other project item/);
+    assert.match((await dock.locator("[data-dock-switch]").innerText()), /Two/, "The column names the new project");
   });
 
-  await test("long titles focus hover and 230 190 pixel widths", async () => {
-    const s = await session({ route: "/ONE/issues" }); const { page, aside } = s;
-    await aside.getByRole("button", { name: "Recent issues", exact: true }).click();
-    const recent = aside.locator('.recent-link[href="#/ONE/issues/ONE-1"]');
+  await test("long names and titles stay readable inside the dock and browser", async () => {
+    const s = await session({ route: "/ONE/issues" }); const { page, aside, dock, panel } = s;
+    await dock.getByRole("button", { name: "Recent issues", exact: true }).click();
+    const recent = dock.locator('.recent-link[href="#/ONE/issues/ONE-1"]');
     await recent.waitFor();
-    for (const width of [230, 190]) {
-      const separator = aside.getByRole("separator", { name: "Resize sidebar" });
-      await separator.focus();
-      while (Number(await separator.getAttribute("aria-valuenow")) > width) await page.keyboard.press("ArrowLeft");
+    for (const width of [SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH]) {
+      await resizeTo(s, width);
       assert.equal((await aside.boundingBox())!.width, width);
       await recent.hover();
       assert.equal(await recent.getAttribute("title"), `ONE-1: ${longTitle}`);
+      // Keyboard focus discloses the whole title in place, wrapped, inside the dock.
       await page.keyboard.press("Tab"); await recent.focus();
       assert.equal(await recent.evaluate(el => el.matches(":focus-visible")), true);
-      const tip = recent.locator(".focus-title");
-      assert.equal(await tip.isVisible(), true);
-      assert.equal(await tip.textContent(), longTitle);
-      const box = (await tip.boundingBox())!;
-      assert.ok(box.x >= 0 && box.x + box.width <= width, "Focus title stays inside sidebar");
-      assert.ok(await tip.evaluate(el => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth), "Focus title wraps without clipping");
-      await page.screenshot({ path: resolve(shotDir, width === 230 ? "sidebar-desktop-default.png" : "sidebar-desktop-narrow.png") });
-      await separator.focus();
-      const project = aside.locator('a[title]').filter({ hasText: longName });
+      const text = recent.getByText(longTitle, { exact: true });
+      const box = (await text.boundingBox())!;
+      assert.ok(box.x >= 0 && box.x + box.width <= width, "The focused title stays inside the dock");
+      assert.ok(await text.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && getComputedStyle(el).whiteSpace !== "nowrap"), "The focused title wraps without clipping");
+      assert.ok(box.height > 24, "and takes more than one line");
+      await page.screenshot({ path: resolve(shotDir, width === SIDEBAR_DEFAULT_WIDTH ? "sidebar-desktop-default.png" : "sidebar-desktop-narrow.png") });
+
+      await browse(s, "strip");
+      const project = panel.locator("a[title]").filter({ hasText: longName });
       await project.hover();
       assert.equal(await project.getAttribute("title"), longName);
-      const actions = aside.getByRole("button", { name: `Actions for ${longName}`, exact: true });
+      const actions = panel.getByRole("button", { name: `Actions for ${longName}`, exact: true });
       await actions.focus();
       assert.equal(await actions.evaluate(el => getComputedStyle(el).opacity), "1");
+      const panelBox = (await panel.boundingBox())!;
       const actionBox = (await actions.boundingBox())!;
-      assert.ok(actionBox.x + actionBox.width <= width, "Long project preserves visible actions");
-      assert.equal(await aside.locator(".sidebar-scroll").evaluate(el => el.scrollWidth <= el.clientWidth), true, "No horizontal sidebar scroll");
+      assert.ok(actionBox.x + actionBox.width <= panelBox.x + panelBox.width, "Long project preserves visible actions");
+      assert.equal(await panel.locator(".sidebar-scroll").evaluate(el => el.scrollWidth <= el.clientWidth), true, "No horizontal browser scroll");
+      await dismiss(s);
     }
-    assert.equal(await page.evaluate(() => localStorage.getItem("lific:sidebar:width")), "190");
-    await page.reload();
-    await attr(aside.getByRole("separator", { name: "Resize sidebar" }), "aria-valuenow", "190");
+    assert.equal(await page.evaluate(() => localStorage.getItem("lific:sidebar:width")), String(SIDEBAR_MIN_WIDTH));
+    await page.reload(); await ready(page);
+    await attr(aside.getByRole("separator", { name: "Resize sidebar" }), "aria-valuenow", String(SIDEBAR_MIN_WIDTH));
   });
 
-  await test("focused recent tooltip does not steal another project click", async () => {
-    const s = await session({ route: "/ONE/issues" }); const { page, aside } = s;
-    await aside.getByRole("button", { name: "Recent issues", exact: true }).click();
-    const recent = aside.locator(".recent-link").first();
+  await test("a focused recent does not steal another dock click", async () => {
+    const s = await session({ route: "/ONE/issues" }); const { page, dock } = s;
+    await dock.getByRole("button", { name: "Recent issues", exact: true }).click();
+    const recent = dock.locator(".recent-link").first();
     await page.keyboard.press("Tab"); await recent.focus();
-    await recent.locator(".focus-title").waitFor();
-    const project = aside.locator('a[title]').filter({ hasText: longName });
+    assert.equal(await recent.evaluate(el => el.matches(":focus-visible")), true);
     // Do not blur or force-click: that would conceal the pointer interception.
-    await project.click();
+    await dock.locator('a.dock-row[data-dock-view="insights"]').click();
+    await page.waitForURL("**/#/ONE/insights");
+    await s.aside.locator('[data-dock-project="3"]').click();
     await page.waitForURL("**/#/LONG/overview");
   });
 
   await test("text-scaled default preserves pixel preference and resize semantics", async () => {
     const { page, aside } = await session({ route: "/settings" });
+    const D = SIDEBAR_DEFAULT_WIDTH, M = SIDEBAR_MIN_WIDTH;
     const handle = aside.getByRole("separator", { name: "Resize sidebar" });
     const stored = () => page.evaluate(() => localStorage.getItem("lific:sidebar:width"));
     const width = async (expected: number) => {
@@ -769,120 +984,152 @@ try {
       assert.ok(Math.abs((await aside.boundingBox())!.width - expected) < 0.02, "ARIA reports the rendered CSS-pixel width");
     };
     const scale = async (name: string) => { await page.getByRole("button", { name, exact: true }).click(); };
-    await width(230);
-    await scale("L"); await width(258.75);
-    await attr(handle, "aria-valuemin", "202.5");
-    await scale("S"); await width(215.625);
-    await scale("M"); await width(230);
+    await width(D);
+    await scale("L"); await width(D * 1.125);
+    await attr(handle, "aria-valuemin", String(M * 1.125));
+    await scale("S"); await width(D * 0.9375);
+    await scale("M"); await width(D);
     assert.equal(await stored(), null, "Text changes do not create a manual preference");
     await handle.click();
     assert.equal(await stored(), null, "Clicking the resize handle is not a resize");
 
     // Simulate a pre-upgrade preference, including a load already using Large.
     await scale("L");
-    await page.evaluate(() => localStorage.setItem("lific:sidebar:width", "300"));
-    await page.reload(); await width(300);
-    await scale("S"); await width(300);
-    await scale("M"); await width(300);
-    assert.equal(await stored(), "300");
+    await page.evaluate(() => localStorage.setItem("lific:sidebar:width", "330"));
+    await page.reload(); await width(330);
+    await scale("S"); await width(330);
+    await scale("M"); await width(330);
+    assert.equal(await stored(), "330");
 
-    await page.evaluate(() => localStorage.setItem("lific:sidebar:width", "190"));
-    await page.reload(); await width(190);
-    await scale("L"); await width(202.5);
-    assert.equal(await stored(), "190", "Temporary minimum does not overwrite the saved width");
-    await page.reload(); await width(202.5);
-    await scale("M"); await width(190);
-    await scale("L"); await width(202.5);
-    await handle.focus(); await page.keyboard.press("ArrowRight"); await width(212.5);
-    assert.equal(await stored(), "212.5", "Keyboard resize is still ten physical pixels");
+    const narrow = M + 10;
+    await page.evaluate(n => localStorage.setItem("lific:sidebar:width", String(n)), narrow);
+    await page.reload(); await width(narrow);
+    await scale("L"); await width(M * 1.125);
+    assert.equal(await stored(), String(narrow), "Temporary minimum does not overwrite the saved width");
+    await page.reload(); await width(M * 1.125);
+    await scale("M"); await width(narrow);
+    await scale("L"); await width(M * 1.125);
+    await handle.focus(); await page.keyboard.press("ArrowRight"); await width(M * 1.125 + 10);
+    assert.equal(await stored(), String(M * 1.125 + 10), "Keyboard resize is still ten physical pixels");
 
     const box = (await handle.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + 100);
     await page.mouse.down();
     await page.mouse.move(box.x + box.width / 2 + 37, box.y + 100);
-    await width(249.5);
-    assert.equal(await stored(), "212.5", "Dragging does not persist until release");
+    await width(M * 1.125 + 47);
+    assert.equal(await stored(), String(M * 1.125 + 10), "Dragging does not persist until release");
     await page.mouse.up();
-    assert.equal(await stored(), "249.5");
-    await page.reload(); await width(249.5);
-    await handle.dblclick(); await width(258.75);
+    assert.equal(await stored(), String(M * 1.125 + 47));
+    await page.reload(); await width(M * 1.125 + 47);
+    await handle.dblclick(); await width(D * 1.125);
     assert.equal(await stored(), null, "Reset resumes the proportional default");
 
     await aside.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
     await scale("M");
-    await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
-    await width(230);
+    await aside.getByRole("button", { name: "Expand sidebar", exact: true }).click();
+    await width(D);
     assert.equal(await stored(), null);
   });
 
-  await test("workspace counts and the collapsed icon rail", async () => {
-    const s = await session({ route: "/ONE/issues" }); const { page, aside } = s;
-    const inbox = aside.locator('a[data-workspace="inbox"]');
-    await inbox.locator(".sidebar-count").filter({ hasText: "2" }).waitFor();
-    assert.equal((await aside.locator('a[data-workspace="assigned"] .sidebar-count').innerText()).trim(), "1");
+  await test("workspace counts and the collapsed icon strip", async () => {
+    const s = await session({ route: "/ONE/issues" }); const { page, aside, dock } = s;
+    const inbox = dock.locator('a[data-dock-workspace="inbox"]');
+    await attr(inbox, "aria-label", "Inbox, 2");
+    await attr(dock.locator('a[data-dock-workspace="assigned"]'), "aria-label", "Assigned to me, 1");
+    await attr(dock.locator('a[data-dock-workspace="agents"]'), "aria-label", "Agent activity, 3");
     await inbox.click(); await page.waitForURL("**/#/inbox");
     await attr(inbox, "aria-current", "page");
+    // Outside a project the column lists the workspace with its counts.
+    const rows = dock.getByRole("navigation", { name: "Workspace", exact: true });
+    await attr(rows.getByRole("link", { name: /^Inbox/ }), "aria-current", "page");
+    assert.equal((await rows.getByRole("link", { name: /^Inbox/ }).locator(".sidebar-count").innerText()).trim(), "2");
 
     await aside.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
-    assert.ok(Math.abs((await aside.boundingBox())!.width - 56) < 1, "Rail is 3.5rem wide");
-    assert.equal(await aside.getByRole("separator", { name: "Resize sidebar" }).count(), 0, "No resize handle on the rail");
-    await attr(aside.getByRole("link", { name: "Inbox, 2", exact: true }), "aria-current", "page");
-    const assigned = aside.getByRole("link", { name: "Assigned to me", exact: true });
+    assert.ok(Math.abs((await aside.boundingBox())!.width - 56) < 1, "Strip is 3.5rem wide");
+    assert.equal(await aside.getByRole("separator", { name: "Resize sidebar" }).count(), 0, "No resize handle on the strip");
+    await attr(dock.getByRole("link", { name: "Inbox, 2", exact: true }), "aria-current", "page");
+    const assigned = dock.getByRole("link", { name: "Assigned to me, 1", exact: true });
     await assigned.hover();
     await page.getByRole("tooltip").filter({ hasText: "Assigned to me" }).waitFor();
     await assigned.click(); await page.waitForURL("**/#/assigned");
     await page.getByRole("tooltip").waitFor({ state: "detached" });
 
-    const one = aside.getByRole("button", { name: "One views", exact: true });
-    await one.click();
-    await menuItem(page, "Board").click();
-    await page.waitForURL("**/#/ONE/board");
-    await attr(one, "aria-current", "true");
+    // Collapsed in a project, its views fold into the strip.
+    await aside.locator('[data-dock-project="1"]').click();
+    await page.waitForURL("**/#/ONE/issues");
+    const board = dock.locator('a[data-dock-view="board"]');
+    await board.click(); await page.waitForURL("**/#/ONE/board");
+    await attr(board, "aria-current", "page");
+    await attr(aside.locator('[data-dock-project="1"]'), "aria-current", "true");
+    // The browser still opens from the strip.
+    await browse(s, "strip");
+    assert.equal(await domTree(page), s.api.describe());
+    await dismiss(s);
 
-    await page.reload();
+    await page.reload(); await ready(page);
     await aside.getByRole("button", { name: "Expand sidebar", exact: true }).waitFor();
     await page.keyboard.press("Control+\\");
     await aside.getByRole("button", { name: "Collapse sidebar", exact: true }).waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem("lific:sidebar:collapsed")), "0");
   });
 
-  await test("a long project list scrolls the rail instead of squashing it", async () => {
+  await test("a long pin list scrolls the strip instead of squashing it", async () => {
     const api = new API();
     for (let i = 5; i <= 30; i++) api.projects.push({ ...api.projects[3], id: i, name: `Project ${i}`, identifier: `P${i}`, sort_order: i });
     const { page, aside } = await session({ api, route: "/inbox" });
-    await page.evaluate(() => { localStorage.setItem("lific:sidebar:collapsed", "1"); });
-    await page.reload();
-    await aside.getByRole("button", { name: "Project 30 views", exact: true }).waitFor({ state: "attached" });
-    const heights = await aside.locator(".rail-item").evaluateAll(els => els.map(el => el.getBoundingClientRect().height));
-    assert.ok(heights.length > 30 && heights.every(h => Math.abs(h - 40) < 0.5), JSON.stringify(heights));
-    assert.ok(await aside.locator(".rail-nav").evaluate(el => el.scrollHeight > el.clientHeight), "Rail nav scrolls");
+    await page.evaluate(() => {
+      localStorage.setItem("lific:sidebar:collapsed", "1");
+      localStorage.setItem("lific:dock:1:pins", JSON.stringify(Array.from({ length: 30 }, (_, i) => i + 1)));
+    });
+    await page.reload(); await ready(page);
+    const tiles = aside.locator("[data-dock-project]");
+    await aside.locator('[data-dock-project="30"]').waitFor({ state: "attached" });
+    const heights = await tiles.evaluateAll(els => els.map(el => el.getBoundingClientRect().height));
+    assert.ok(heights.length === 30 && heights.every(h => Math.abs(h - heights[0]) < 0.5 && h >= 32), JSON.stringify(heights));
+    assert.ok(await tiles.last().evaluate(el => {
+      for (let at = el.parentElement; at; at = at.parentElement)
+        if (/auto|scroll/.test(getComputedStyle(at).overflowY) && at.scrollHeight > at.clientHeight) return true;
+      return false;
+    }), "The strip scrolls");
+    await tiles.last().scrollIntoViewIfNeeded();
+    await tiles.last().click();
+    await page.waitForURL("**/#/P30/overview");
   });
 
-  await test("native modified sidebar links", async () => {
-    const s = await session({ route: "/ONE/issues" }); const { page, aside } = s;
-    await aside.getByRole("button", { name: "Recent issues", exact: true }).click();
-    const links = [aside.locator('a[title="Two"]'), aside.locator('#project-nav-1 > a[href="#/ONE/board"]'), aside.locator(".recent-link").first(), aside.locator('a[title="Account settings"]')];
+  await test("native modified dock and browser links", async () => {
+    const s = await session({ route: "/ONE/issues" }); const { page, dock, panel } = s;
+    await dock.getByRole("button", { name: "Recent issues", exact: true }).click();
+    const links = [s.aside.locator('[data-dock-project="2"]'), dock.locator('a.dock-row[data-dock-view="board"]'),
+      dock.locator(".recent-link").first(), dock.locator("[data-dock-account]")];
     await withNativeLinkDiagnostics(page, async openPopup => {
-      for (const link of links) {
+      const check = async (link: Locator) => {
         const href = await link.getAttribute("href");
         for (const gesture of ["ctrl", "middle"] as const) {
           await openPopup(link, gesture, async popup => {
+            // Chromium can announce the new tab while it is still about:blank.
+            await ready(popup);
             assert.equal(new URL(popup.url()).hash, href);
             assert.equal(new URL(page.url()).hash, "#/ONE/issues");
-            await popup.locator('aside a[title="Account settings"]').waitFor();
-            await settle({ ...s, page: popup });
+            await settle({ page: popup, api: s.api });
           });
         }
-      }
+      };
+      for (const link of links) await check(link);
+      await browse(s, "strip");
+      await panel.getByRole("button", { name: "Expand One", exact: true }).click();
+      await check(panel.locator('a[title="Two"]'));
+      await check(panel.locator('#project-nav-1 a[href="#/ONE/board"]'));
+      assert.ok(await panel.isVisible(), "A new-tab gesture is not navigation here");
     });
   });
 
   await test("folder create rename failure retry Cancel Escape", async () => {
-    const s = await session(); const { page, aside, api } = s;
-    const input = aside.getByRole("textbox", { name: "Folder name", exact: true });
+    const s = await session(); const { page, panel, api } = s;
+    await browse(s, "strip");
+    const input = panel.getByRole("textbox", { name: "Folder name", exact: true });
     for (const mode of ["create", "rename"]) {
       const start = async () => {
-        if (mode === "create") { const b = aside.getByRole("button", { name: "New folder", exact: true }); await b.focus(); await b.click(); }
+        if (mode === "create") { const b = panel.getByRole("button", { name: "New folder", exact: true }); await b.focus(); await b.click(); }
         else await action(s, "Actions for folder Work", "Rename");
         await input.waitFor();
       };
@@ -890,11 +1137,12 @@ try {
         await start(); await input.fill("Discard this draft");
         const before = api.calls.filter(c => c.method !== "GET").length;
         if (cancel === "Escape") await input.press("Escape");
-        else await aside.getByRole("button", { name: "Cancel", exact: true }).click();
+        else await panel.getByRole("button", { name: "Cancel", exact: true }).click();
         await input.waitFor({ state: "hidden" });
+        assert.ok(await panel.isVisible(), "Cancelling the name keeps the browser open");
         assert.equal(api.calls.filter(c => c.method !== "GET").length, before);
-        const trigger = aside.getByRole("button", { name: mode === "create" ? "New folder" : "Actions for folder Work", exact: true });
-        assert.equal(await trigger.evaluate(el => document.activeElement === el), true, "Cancel restores the edit trigger");
+        const trigger = panel.getByRole("button", { name: mode === "create" ? "New folder" : "Actions for folder Work", exact: true });
+        await page.waitForFunction(el => document.activeElement === el, await trigger.elementHandle());
       }
       await start();
       const name = mode === "create" ? "Research" : "Renamed work";
@@ -903,26 +1151,40 @@ try {
       await input.fill(name); await input.press("Tab");
       assert.equal(await input.inputValue(), name, "Blur must not save or discard");
       const gate = held(api, method, path, 409);
-      await aside.getByRole("button", { name: "Save", exact: true }).click();
+      await panel.getByRole("button", { name: "Save", exact: true }).click();
       await attr(input, "disabled", "");
-      assert.equal(await aside.getByRole("button", { name: "Saving…", exact: true }).isDisabled(), true);
+      assert.equal(await panel.getByRole("button", { name: "Saving…", exact: true }).isDisabled(), true);
+      // Escape cannot close the browser under a save in flight.
+      await page.keyboard.press("Escape");
+      assert.ok(await panel.isVisible());
       gate.release();
-      await aside.getByRole("alert").waitFor();
-      assert.match(await aside.getByRole("alert").innerText(), /Fixture rejected/);
+      await panel.getByRole("alert").waitFor();
+      assert.match(await panel.getByRole("alert").innerText(), /Fixture rejected/);
       assert.equal(await input.inputValue(), name);
       await attr(input, "aria-invalid", "true");
       assert.equal(await input.evaluate(el => document.activeElement === el), true);
       await input.press("Enter"); await input.waitFor({ state: "hidden" });
-      await aside.getByRole("button", { name: `Actions for folder ${name}`, exact: true }).waitFor();
+      await panel.getByRole("button", { name: `Actions for folder ${name}`, exact: true }).waitFor();
       const writes = api.calls.filter(c => c.method === method && c.path === path);
       const body = mode === "create" ? { name, parent_id: null, contains: null } : { name };
       assert.deepEqual(writes.map(c => c.body), [body, body]);
     }
     assert.equal(await domTree(page), api.describe());
+
+    // The dock's create menu starts a folder in the browser too.
+    await dismiss(s);
+    await s.dock.locator("[data-dock-create]").click();
+    await menuItem(page, "New folder").click();
+    await panel.waitFor({ state: "visible" });
+    await input.waitFor();
+    await input.fill("From the dock"); await input.press("Enter"); await input.waitFor({ state: "hidden" });
+    await settle(s);
+    assert.match(await domTree(page), /From the dock\[\]/);
   });
 
   await test("menu move up and down payloads, rollback, reload and per-user order", async () => {
-    const s = await session(); const { aside, api } = s;
+    const s = await session(); const { panel, api } = s;
+    await browse(s);
     const path = "/project-groups/move";
     let n = 0;
     const cases = [
@@ -932,7 +1194,7 @@ try {
         original: `Work[One,Two],Personal[${longName}],Four`, moved: `Work[Two,One],Personal[${longName}],Four` },
     ];
     for (const c of cases) {
-      await aside.getByRole("button", { name: c.trigger, exact: true }).click();
+      await panel.getByRole("button", { name: c.trigger, exact: true }).click();
       assert.equal(await menuItem(s.page, "Move up").isDisabled(), true);
       await s.page.keyboard.press("Escape");
       await action(s, c.trigger, "Move down");
@@ -945,15 +1207,20 @@ try {
       await action(s, c.trigger, "Move down");
       await called(api, ++n, "PUT", path);
       assert.equal(await domTree(s.page), c.moved, "Optimistic order is visible");
-      gate.release(); await aside.getByRole("alert").waitFor();
-      assert.match(await aside.getByRole("alert").innerText(), new RegExp(`${c.name} wasn't moved: Fixture rejected`));
+      gate.release(); await panel.getByRole("alert").waitFor();
+      assert.match(await panel.getByRole("alert").innerText(), new RegExp(`${c.name} wasn't moved: Fixture rejected`));
       assert.equal(await domTree(s.page), c.original, "Failed write rolls visible order back");
     }
+    assert.ok(await panel.isVisible(), "Menus and moves keep the browser open");
     await action(s, "Actions for One", "Move down"); await settle(s);
-    await s.page.reload(); await settle(s);
+    await s.page.reload(); await ready(s.page); await settle(s);
+    await browse(s);
     assert.equal(await domTree(s.page), `Work[Two,One],Personal[${longName}],Four`, "Canonical order reloads from API");
+    // The dock's first-use shortcuts follow the person's own order.
+    assert.deepEqual(await s.aside.locator("[data-dock-project]").evaluateAll(els => els.map(el => el.getAttribute("data-dock-project"))), ["2", "1", "3", "4"]);
     const otherAPI = new API(); otherAPI.user.id = 2; otherAPI.user.display_name = "Other Operator";
     const other = await session({ api: otherAPI });
+    await browse(other);
     assert.equal(await domTree(other.page), `Work[One,Two],Personal[${longName}],Four`);
     assert.equal(otherAPI.calls.filter(c => c.method !== "GET").length, 0);
     // The shared order other users read is never written by the sidebar.
@@ -966,16 +1233,17 @@ try {
 
   await test("drag projects and folders in, out, nested, reordered, and reloaded", async () => {
     const api = folderAPI();
-    const s = await session({ api }); const { page, aside } = s;
+    const s = await session({ api }); const { page, panel } = s;
     await settle(s);
+    await browse(s);
     assert.equal(await domTree(page), "Work[One,Two],Personal[Long],Four");
     const ghost = page.locator("[data-sidebar-drag-ghost]");
-    const indicator = aside.locator(".sidebar-drop-indicator");
+    const indicator = panel.locator(".sidebar-drop-indicator");
 
     // Into a folder: the heading's middle, shown as a box around it.
     await grab(page, row(s, "project", 4));
     await hoverAt(page, row(s, "folder", 12), "inside");
-    await indicator.and(aside.locator("[data-box]")).waitFor();
+    await indicator.and(panel.locator("[data-box]")).waitFor();
     assert.equal(await indicator.getAttribute("data-refused"), null);
     assert.match(await ghost.innerText(), /Four/);
     await page.screenshot({ path: resolve(folderShots, "folders-drag-desktop.png") });
@@ -983,6 +1251,8 @@ try {
     assert.deepEqual(await moved(api), { item: project(4), parent_id: 12, before: null });
     await settle(s);
     assert.equal(await domTree(page), "Work[One,Two],Personal[Long,Four]");
+    assert.equal(new URL(page.url()).hash, "#/", "A drop is not a click");
+    assert.ok(await panel.isVisible(), "A drop keeps the browser open");
 
     // Reorder inside a folder: before a sibling, a line above it.
     await grab(page, row(s, "project", 2));
@@ -995,7 +1265,7 @@ try {
     assert.equal(await domTree(page), "Work[Two,One],Personal[Long,Four]");
 
     // Out to the top level: the empty space under the tree is its end.
-    await dragTo(page, row(s, "project", 1), aside.locator("[data-tree-root]"), "below");
+    await dragTo(page, row(s, "project", 1), panel.locator("[data-tree-root]"), "below");
     assert.deepEqual(await moved(api), { item: project(1), parent_id: null, before: null });
     await settle(s);
     assert.equal(await domTree(page), "Work[Two],Personal[Long,Four],One");
@@ -1019,58 +1289,62 @@ try {
     await dragTo(page, row(s, "project", 4), row(s, "project", 4), "inside");
     assert.equal(moves(api).length, before);
 
-    await page.reload(); await settle(s);
+    await page.reload(); await ready(page); await settle(s);
+    await browse(s);
     assert.equal(await domTree(page), "Work[Two,Personal[One,Long,Four]]", "The arrangement reloads from the server");
   });
 
   await test("dragging folds only the dragged item, cancels on Escape, and springs folders open", async () => {
     const api = folderAPI();
-    const s = await session({ api, route: "/ONE/issues", collapsed: [12] }); const { page, aside } = s;
+    const s = await session({ api, route: "/ONE/issues", collapsed: [12] }); const { page, panel } = s;
     await settle(s);
+    await browse(s);
     const ghost = page.locator("[data-sidebar-drag-ghost]");
-    await attr(aside.locator("#project-nav-1"), "hidden", null);
-    await attr(aside.locator("#group-12"), "hidden", "");
+    await panel.getByRole("button", { name: "Expand One", exact: true }).click();
+    await attr(panel.locator("#project-nav-1"), "hidden", null);
+    await attr(panel.locator("#group-12"), "hidden", "");
 
     // A dragged project leaves its sub-tabs behind; the ghost is one row.
     await grab(page, row(s, "project", 1));
-    await attr(aside.locator("#project-nav-1"), "hidden", "");
+    await attr(panel.locator("#project-nav-1"), "hidden", "");
     assert.ok((await ghost.boundingBox())!.height < 40, "Ghost is one compact row");
-    await attr(aside.locator("#group-11"), "hidden", null);
+    await attr(panel.locator("#group-11"), "hidden", null);
     await page.keyboard.press("Escape");
     await ghost.waitFor({ state: "detached" });
     await page.mouse.up();
-    await attr(aside.locator("#project-nav-1"), "hidden", null);
+    await attr(panel.locator("#project-nav-1"), "hidden", null);
     assert.equal(moves(api).length, 0, "Escape cancels without saving");
     assert.equal(new URL(page.url()).hash, "#/ONE/issues", "The release after a drag is not a click");
+    assert.ok(await panel.isVisible(), "Escape during a drag cancels only the drag");
 
     // A dragged folder folds its own contents away, then restores them.
     await grab(page, row(s, "folder", 11));
-    await attr(aside.locator("#group-11"), "hidden", "");
+    await attr(panel.locator("#group-11"), "hidden", "");
     await page.keyboard.press("Escape"); await page.mouse.up();
-    await attr(aside.locator("#group-11"), "hidden", null);
+    await attr(panel.locator("#group-11"), "hidden", null);
 
     // Hovering a closed folder opens it; dropping elsewhere closes it again.
     // (Sub-tabs folded first so no row sits in the auto-scroll edge.)
-    await aside.getByRole("button", { name: "Collapse One", exact: true }).click();
+    await panel.getByRole("button", { name: "Collapse One", exact: true }).click();
     await grab(page, row(s, "project", 4));
     await hoverAt(page, row(s, "folder", 12), "inside");
-    await attr(aside.locator("#group-12"), "hidden", null);
-    await hoverAt(page, aside.locator("[data-tree-root]"), "below");
+    await attr(panel.locator("#group-12"), "hidden", null);
+    await hoverAt(page, panel.locator("[data-tree-root]"), "below");
     await page.mouse.up();
-    await attr(aside.locator("#group-12"), "hidden", "");
+    await attr(panel.locator("#group-12"), "hidden", "");
     assert.equal(moves(api).length, 0, "Four was already last at the top level");
 
     // Dropping inside a spring-opened folder keeps the way to it open.
     await grab(page, row(s, "project", 4));
     await hoverAt(page, row(s, "folder", 12), "inside");
-    await attr(aside.locator("#group-12"), "hidden", null);
+    await attr(panel.locator("#group-12"), "hidden", null);
     await hoverAt(page, row(s, "project", 3), "after");
     await page.mouse.up();
     assert.deepEqual(await moved(api), { item: project(4), parent_id: 12, before: null });
     await settle(s);
-    await attr(aside.locator("#group-12"), "hidden", null);
+    await attr(panel.locator("#group-12"), "hidden", null);
     assert.equal(await domTree(page), "Work[One,Two],Personal[Long,Four]");
-    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("lific:sidebar:collapsed-groups")!)), []);
+    assert.deepEqual(await storedCollapsed(page), []);
 
     // A failed save puts the tree back and says so.
     const gate = held(api, "PUT", "/project-groups/move", 409);
@@ -1078,23 +1352,24 @@ try {
     await called(api, 2, "PUT", "/project-groups/move");
     assert.equal(await domTree(page), "Work[One,Two,Four],Personal[Long]", "Optimistic move is visible");
     gate.release();
-    await aside.getByRole("alert").filter({ hasText: "Four wasn't moved: Fixture rejected" }).waitFor();
+    await panel.getByRole("alert").filter({ hasText: "Four wasn't moved: Fixture rejected" }).waitFor();
     assert.equal(await domTree(page), "Work[One,Two],Personal[Long,Four]");
   });
 
   await test("refused drops explain themselves and send nothing", async () => {
     const api = folderAPI();
     api.arrange([["A", 21, [["B", 22, [["C", 23, [["D", 24, [1]]]]]]]], ["E", 25, [["F", 26, [2]]]], 3, 4]);
-    const s = await session({ api }); const { page, aside } = s;
+    const s = await session({ api }); const { page, panel } = s;
     await settle(s);
+    await browse(s);
     assert.equal(await domTree(page), "A[B[C[D[One]]]],E[F[Two]],Long,Four");
     const ghost = page.locator("[data-sidebar-drag-ghost]");
-    const indicator = aside.locator(".sidebar-drop-indicator");
+    const indicator = panel.locator(".sidebar-drop-indicator");
 
     // Too deep: E holds a subfolder, so inside C would make 5 levels.
     await grab(page, row(s, "folder", 25));
     await hoverAt(page, row(s, "folder", 23), "inside");
-    await indicator.and(aside.locator("[data-refused]")).waitFor();
+    await indicator.and(panel.locator("[data-refused]")).waitFor();
     assert.match(await ghost.innerText(), /Folders can nest 4 levels deep\. Moving 'E' there would make 5 levels\./);
     await page.screenshot({ path: resolve(folderShots, "folders-refused-desktop.png") });
     await page.mouse.up();
@@ -1105,7 +1380,7 @@ try {
     await grab(page, row(s, "folder", 26));
     await hoverAt(page, row(s, "project", 3), "before");
     await hoverAt(page, row(s, "folder", 26), "inside");
-    await indicator.and(aside.locator("[data-refused]")).waitFor();
+    await indicator.and(panel.locator("[data-refused]")).waitFor();
     assert.match(await ghost.innerText(), /A folder can't go inside itself/);
     await page.mouse.up();
     assert.equal(moves(api).length, 0);
@@ -1125,41 +1400,45 @@ try {
     }
     await page.screenshot({ path: resolve(folderShots, "folders-picker-desktop.png") });
     await page.keyboard.press("Escape");
-    await aside.getByRole("button", { name: "Actions for folder D", exact: true }).click();
+    await panel.getByRole("button", { name: "Actions for folder D", exact: true }).click();
     assert.equal(await menuItem(page, "New subfolder 4 levels max").isDisabled(), true);
     await page.keyboard.press("Escape");
 
-    // Four levels still fit the narrowest sidebar without sideways scrolling.
-    await page.evaluate(() => localStorage.setItem("lific:sidebar:width", "190"));
-    await page.reload(); await settle(s);
-    const one = aside.locator('a[title="One"]');
-    await page.mouse.move(600, 500);
-    assert.ok((await one.locator("span.truncate").boundingBox())!.width >= 24, "A name four levels deep stays readable at 190px");
+    // Four levels still fit the browser beside the narrowest dock without
+    // sideways scrolling.
+    await page.evaluate(w => localStorage.setItem("lific:sidebar:width", String(w)), SIDEBAR_MIN_WIDTH);
+    await page.reload(); await ready(page); await settle(s);
+    await browse(s);
+    const one = panel.locator('a[title="One"]');
+    await page.mouse.move(900, 500);
+    assert.ok((await one.locator("span.truncate").boundingBox())!.width >= 24, "A name four levels deep stays readable");
     await one.hover();
-    const actions = aside.getByRole("button", { name: "Actions for One", exact: true });
+    const actions = panel.getByRole("button", { name: "Actions for One", exact: true });
     const box = (await actions.boundingBox())!;
-    assert.ok(box.x + box.width <= 190, "Deepest project keeps its actions in view");
-    assert.equal(await aside.locator(".sidebar-scroll").evaluate(el => el.scrollWidth <= el.clientWidth), true, "No horizontal sidebar scroll");
+    const panelBox = (await panel.boundingBox())!;
+    assert.ok(box.x + box.width <= panelBox.x + panelBox.width, "Deepest project keeps its actions in view");
+    assert.equal(await panel.locator(".sidebar-scroll").evaluate(el => el.scrollWidth <= el.clientWidth), true, "No horizontal browser scroll");
     await page.screenshot({ path: resolve(folderShots, "folders-tree-narrow.png") });
   });
 
   await test("folder buttons and menus create, file, move out and delete", async () => {
     const api = folderAPI();
-    const s = await session({ api }); const { page, aside } = s;
+    const s = await session({ api }); const { page, panel } = s;
     await settle(s);
-    const input = aside.getByRole("textbox", { name: "Folder name", exact: true });
+    await browse(s);
+    const input = panel.getByRole("textbox", { name: "Folder name", exact: true });
     const posts = () => api.calls.filter(c => c.method === "POST" && c.path === "/project-groups").map(c => c.body);
 
-    await aside.getByRole("button", { name: "New folder", exact: true }).click();
+    await panel.getByRole("button", { name: "New folder", exact: true }).click();
     await input.fill("Clients"); await input.press("Enter"); await input.waitFor({ state: "hidden" });
     assert.deepEqual(posts().at(-1), { name: "Clients", parent_id: null, contains: null });
     await settle(s);
     assert.equal(await domTree(page), "Work[One,Two],Personal[Long],Clients[],Four");
-    assert.ok(await aside.locator("#group-13").getByText("Empty", { exact: true }).isVisible());
+    assert.ok(await panel.locator("#group-13").getByText("Empty", { exact: true }).isVisible());
 
     await action(s, "Actions for folder Work", "New subfolder");
     await input.waitFor();
-    assert.equal(await aside.locator("#group-11").getByRole("textbox", { name: "Folder name" }).count(), 1, "The name field shows where the folder goes");
+    assert.equal(await panel.locator("#group-11").getByRole("textbox", { name: "Folder name" }).count(), 1, "The name field shows where the folder goes");
     await input.fill("Acme"); await input.press("Enter"); await input.waitFor({ state: "hidden" });
     assert.deepEqual(posts().at(-1), { name: "Acme", parent_id: 11, contains: null });
     await settle(s);
@@ -1172,7 +1451,7 @@ try {
     await settle(s);
     assert.equal(await domTree(page), "Work[Acme[Four],One,Two],Personal[Long],Clients[]");
 
-    await aside.getByRole("button", { name: "Actions for folder Work", exact: true }).click();
+    await panel.getByRole("button", { name: "Actions for folder Work", exact: true }).click();
     await menuItem(page, "Rename").waitFor();
     await page.screenshot({ path: resolve(folderShots, "folders-menu-desktop.png") });
     await page.keyboard.press("Escape");
@@ -1185,7 +1464,7 @@ try {
     // "New folder…" in the picker wraps the item in a new folder where it is.
     await action(s, "Actions for Long", "Move to folder…");
     await menuItem(page, "New folder…").click();
-    await aside.locator("#group-12").getByRole("textbox", { name: "Folder name" }).waitFor();
+    await panel.locator("#group-12").getByRole("textbox", { name: "Folder name" }).waitFor();
     await input.fill("Archive"); await input.press("Enter"); await input.waitFor({ state: "hidden" });
     assert.deepEqual(posts().at(-1), { name: "Archive", parent_id: 12, contains: project(3) });
     await settle(s);
@@ -1196,8 +1475,12 @@ try {
     await called(api, 1, "DELETE", "/project-groups/12");
     await settle(s);
     assert.equal(await domTree(page), "Work[Acme[],Four,One,Two],Archive[Long],Clients[]");
-    assert.ok(await aside.locator('a[title="Long"]').isVisible(), "Deleting never hides a project");
+    assert.ok(await panel.locator('a[title="Long"]').isVisible(), "Deleting never hides a project");
     assert.equal(await domTree(page), api.describe());
+    // A project's settings from its menu is navigation, so the browser closes.
+    await action(s, "Actions for Long", "Project settings");
+    await page.waitForURL("**/#/LONG/settings");
+    await panel.waitFor({ state: "hidden" });
   });
 
   await test("mobile folders nest with counts and move through menus", async () => {
@@ -1205,8 +1488,9 @@ try {
     api.arrange([["Work", 11, [1, ["Clients", 13, [2, ["Acme", 14, []]]]]], ["Personal", 12, [3]], 4]);
     const s = await session({ api, mobile: true }); const { page } = s;
     const rootPane = page.locator("[data-mobile-root]");
-    await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+    await page.getByRole("button", { name: "Open navigation: Home", exact: true }).click();
     await page.waitForFunction(() => new DOMMatrix(getComputedStyle(document.querySelector('[data-mobile-nav]')!).transform).m41 === 0);
+    assert.equal(await s.panel.isVisible(), false, "The desktop browser never opens on a phone");
     const work = rootPane.getByRole("button", { name: /^Work/ });
     assert.match((await work.innerText()).replace(/\s+/g, " "), /Work 2/, "Folder counts every project inside it");
     await rootPane.getByText("Empty", { exact: true }).waitFor();
@@ -1225,30 +1509,39 @@ try {
   });
 
   await test("Settings identity and theme share live shell state", async () => {
-    const s = await session(); const { page, aside } = s;
-    const identity = aside.locator('a[title="Account settings"]');
+    const s = await session(); const { page, dock } = s;
+    const identity = dock.locator("[data-dock-account]");
+    assert.equal((await identity.innerText()).trim(), "SO");
     await identity.click(); await page.waitForURL("**/#/settings");
     await page.getByLabel("Display name", { exact: true }).fill("Updated Operator");
     await page.getByRole("button", { name: "Save changes", exact: true }).click();
-    await identity.filter({ hasText: "Updated Operator" }).waitFor();
+    await identity.filter({ hasText: "UO" }).waitFor();
+    await identity.hover();
+    await page.getByRole("tooltip").filter({ hasText: "Updated Operator" }).waitFor();
+    await page.mouse.move(900, 600);
     await page.getByRole("button", { name: "Dark", exact: true }).click();
-    await attr(aside.getByRole("button", { name: "Choose theme, current: dark", exact: true }), "title", "Theme: dark");
+    await dock.getByRole("button", { name: "Choose theme, current: dark", exact: true }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.classList.contains("dark")), true);
-    await action(s, "Choose theme, current: dark", "Light");
+    const theme = dock.getByRole("button", { name: "Choose theme, current: dark", exact: true });
+    await theme.click();
+    await menuItem(page, "Light").click();
     assert.equal(await page.evaluate(() => localStorage.getItem("lific_theme")), "light");
     assert.ok((await page.getByRole("button", { name: "Light", exact: true }).getAttribute("class"))?.includes("bg-[var(--surface)]"));
-    await page.reload();
-    await identity.filter({ hasText: "Updated Operator" }).waitFor();
-    await aside.getByRole("button", { name: "Choose theme, current: light", exact: true }).waitFor();
+    await page.reload(); await ready(page);
+    await identity.filter({ hasText: "UO" }).waitFor();
+    await dock.getByRole("button", { name: "Choose theme, current: light", exact: true }).waitFor();
   });
 
-  await test("real Layout mobile menus history and palette suppression", async () => {
+  await test("real Layout mobile menus, dock tabs, history and palette suppression", async () => {
     const s = await session({ mobile: true }); const { page } = s;
     const depth = (n: number) => page.waitForFunction(n => history.state?.lificMobileNav?.depth === n, n);
     const rootPane = page.locator("[data-mobile-root]");
     const projectPane = page.locator("[data-mobile-project]");
-    const open = async () => { await page.getByRole("button", { name: "Open navigation", exact: true }).click(); await depth(1); };
+    const tabs = page.locator("[data-mobile-dock]");
+    const open = async () => { await page.getByRole("button", { name: /^Open navigation: .+/ }).click(); await depth(1); };
     const closed = () => page.waitForFunction(() => !(window as any).fixture.mobile());
+    assert.ok(await tabs.isVisible(), "The thumb dock shows on a phone");
+    assert.equal(await page.locator("aside.desktop-sidebar").isVisible(), false, "The desktop dock does not");
     await open();
     assert.equal(await page.locator("main").evaluate(el => !!el.closest("[inert]")), true);
     for (const key of ["Control+k", "Control+p", "Meta+k", "Meta+p"]) await page.keyboard.press(key);
@@ -1278,6 +1571,21 @@ try {
     await page.keyboard.press("Control+k");
     await page.waitForFunction(() => (window as any).fixture.palette());
     await page.keyboard.press("Escape");
+
+    // The thumb dock: Projects opens the navigator; in a project, its tabs go
+    // to its views and More opens the rest of them.
+    await tabs.locator('[data-dock-tab="projects"]').click(); await depth(1);
+    await attr(tabs.locator('[data-dock-tab="projects"]'), "aria-expanded", "true");
+    await rootPane.getByRole("button", { name: "Open Two navigation", exact: true }).waitFor();
+    await page.keyboard.press("Escape"); await depth(0); await closed();
+    await routeTo(page, "/ONE/board");
+    await tabs.locator('[data-dock-tab="issues"]').click();
+    await page.waitForURL("**/#/ONE/issues");
+    await attr(tabs.locator('[data-dock-tab="issues"]'), "aria-current", "page");
+    await tabs.locator('[data-dock-tab="more"]').click();
+    await page.waitForFunction(() => !!document.querySelector("[data-mobile-project]:not([inert])"));
+    await projectPane.getByRole("link", { name: "Pages", exact: true }).click();
+    await page.waitForURL("**/#/ONE/pages"); await closed();
   });
 
   console.log(`Sidebar: ${passed} passed, ${failures.length} failed. Screenshots: ${shotDir}`);

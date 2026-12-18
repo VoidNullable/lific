@@ -138,6 +138,8 @@ try {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route("**/api/**", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/issues/resolve/LIF-12", (route) =>
+    route.fulfill({ json: { id: 12, identifier: "LIF-12", title: "Ship editor", status: "todo" } }));
   await page.route(/\/api\/.*attachments\/\d+/, (route) => {
     const thumb = new URL(route.request().url()).pathname.endsWith("/thumbnail");
     return route.fulfill({ contentType: "image/png", body: thumb ? png(480, 270) : png(1600, 900) });
