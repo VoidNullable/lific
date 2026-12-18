@@ -18,6 +18,7 @@
     "cross-project-relations": "bun cross-project-relations.ts",
     "issue-assignees": "bun issue-assignees.ts",
     "issue-claims": "bun issue-claims.ts",
+    "issue-scope": "bun issue-scope.ts",
     "image-layout": "bun image-layout.ts",
     "attachment-panel": "bun attachment-panel.ts",
     "image-url-paste": "bun image-url-paste.ts",
