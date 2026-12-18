@@ -805,7 +805,11 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             // Refuse to conjure a fresh database in whatever directory this
             // happens to run from — connect targets an EXISTING instance.
             cli::connect::ensure_instance_exists(&cfg)?;
-            let pool = db::open(&cfg.database.path)?;
+            // Even a read-only SQLite connection can create WAL sidecars.
+            // A preview only needs the target path and the client files.
+            let pool = (!dry_run)
+                .then(|| db::open(&cfg.database.path))
+                .transpose()?;
             actor::set_default_transport(actor::Transport::Cli);
 
             let args = cli::connect::ConnectArgs {
@@ -834,7 +838,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
                     ))
                 ));
             }
-            let result = match cli::connect::run(&args, &cfg, &pool, &base) {
+            let result = match cli::connect::run(&args, &cfg, pool.as_ref(), &base) {
                 Ok(r) => r,
                 Err(e) => {
                     // Close the clack session cleanly instead of leaving a

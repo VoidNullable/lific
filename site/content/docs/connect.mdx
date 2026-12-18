@@ -71,7 +71,7 @@ lific connect --client claude-code --client opencode --yes
 
 Without a terminal, `--client` is required. `--json` switches the output to JSON.
 
-`--dry-run` prints the full merged contents of every file that would change, without writing anything.
+`--dry-run` checks the proposed client configuration without opening SQLite. It checks that the database path exists but does not run migrations, resolve an owner, mint keys or write files.
 
 ## Credentials
 

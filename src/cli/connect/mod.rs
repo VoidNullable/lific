@@ -600,7 +600,7 @@ fn choose_owner(pool: &DbPool, requested_user: Option<&str>) -> Result<OwnerChoi
 pub fn run(
     args: &ConnectArgs,
     cfg: &Config,
-    pool: &DbPool,
+    pool: Option<&DbPool>,
     base: &PathBase,
 ) -> Result<ConnectResult, String> {
     // Flag conflicts: --oauth mints nothing and writes header-less config, so a
@@ -672,25 +672,17 @@ pub fn run(
         ));
     }
 
-    // Resolve how per-tool credentials are minted (once — owner selection is
-    // run-wide). Both remote and stdio (LIFIC-18) mint a bot + key per tool;
-    // for stdio the key becomes the `LIFIC_TOKEN` written into the client's
-    // env field. `--oauth` mints nothing, and dry-run is skipped so a preview
-    // never touches the DB.
-    let needs_minting = !args.oauth && !args.dry_run;
-    let key_source = if needs_minting {
-        Some(resolve_key_source(&args, pool)?)
-    } else if args.dry_run && !args.oauth {
-        // Dry-run still reports an origin so output matches a real run's shape.
-        Some(KeySource::Provided(
-            "lific_sk-live-DRYRUN000000000000000000000000".to_string(),
-        ))
-    } else {
+    // Only a real, keyed write gets a database handle. Choose the owner
+    // once for the whole run, before the first client is written.
+    let credentials = if args.dry_run || args.oauth {
         None
+    } else {
+        let pool = pool.ok_or("connect requires a database to issue credentials")?;
+        Some((pool, resolve_key_source(&args, pool)?))
     };
-    let key_origin = key_source.as_ref().map(|s| s.origin());
+    let key_origin = credentials.as_ref().map(|(_, source)| source.origin());
 
-    let outcomes = write_all_clients(&selected, &args, cfg, pool, base, key_source.as_ref());
+    let outcomes = write_all_clients(&selected, &args, cfg, base, credentials);
 
     // AGENTS.md (LIF-251).
     let agents_md = maybe_write_agents_md(&args, base, stdin_tty)?;
@@ -721,9 +713,8 @@ fn write_all_clients(
     selected: &[String],
     args: &ConnectArgs,
     cfg: &Config,
-    pool: &DbPool,
     base: &PathBase,
-    key_source: Option<&KeySource>,
+    credentials: Option<(&DbPool, KeySource)>,
 ) -> Vec<ClientOutcome> {
     let mut outcomes = Vec::new();
     for id in selected {
@@ -765,10 +756,8 @@ fn write_all_clients(
             continue;
         };
 
-        // Mint this client's own key (per-tool). Only when a real remote write
-        // with minting is happening; stdio/oauth/dry-run supply their own.
-        let this_key = match key_source {
-            Some(source) => match mint_for_tool(source, &spec, pool) {
+        let this_key = match &credentials {
+            Some((pool, source)) => match mint_for_tool(source, &spec, pool) {
                 Ok(k) => Some(k),
                 Err(e) => {
                     // Minting failed for this tool — record and keep going.
@@ -783,6 +772,7 @@ fn write_all_clients(
                     continue;
                 }
             },
+            None if args.dry_run && !args.oauth => Some("<LIFIC_API_KEY>".into()),
             None => None,
         };
 
@@ -790,7 +780,7 @@ fn write_all_clients(
         let entry = spec.compile(&server);
 
         // The per-client key we surface: none for stdio/oauth (no header key).
-        let out_key = if args.stdio || args.oauth {
+        let out_key = if args.stdio || args.oauth || args.dry_run {
             None
         } else {
             this_key
@@ -1045,6 +1035,15 @@ fn print_human(result: &ConnectResult) {
 mod tests {
     use super::*;
     use crate::db;
+
+    fn run(
+        args: &ConnectArgs,
+        cfg: &Config,
+        pool: &DbPool,
+        base: &PathBase,
+    ) -> Result<ConnectResult, String> {
+        super::run(args, cfg, (!args.dry_run).then_some(pool), base)
+    }
 
     fn cfg_with_port(port: u16) -> Config {
         let mut c = Config::default();
