@@ -20,8 +20,9 @@
   import Mascot from "../lib/Mascot.svelte";
   import ErrorState from "../lib/ErrorState.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
-  import { ChevronRight, TrendingUp, Users } from "lucide-svelte";
+  import { TrendingUp, Users } from "lucide-svelte";
   import { getContext } from "svelte";
+  import ProjectTopbar from "../lib/overview/ProjectTopbar.svelte";
   import { navLink } from "../lib/navLink";
 
   const topbarCtx = getContext<{
@@ -148,44 +149,39 @@
   <PriorityIcon priority={key} size={13} />
 {/snippet}
 
-{#snippet topbarContent()}
-  <div class="flex items-center gap-2 sm:gap-3 px-4 sm:px-6 py-2 w-full min-w-0">
-    <div class="flex items-center gap-1.5 min-w-0">
+{#snippet weeksControl()}
+  <!-- Weeks selector: segmented control, matches Settings' theme/density
+       pattern. -->
+  <div
+    class="inline-flex p-0.5 rounded-lg bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]"
+    role="group"
+    aria-label="Weeks to chart"
+  >
+    {#each WEEK_OPTIONS as w (w)}
       <button
-        class="hidden sm:block text-body-sm font-mono font-medium text-[var(--text-muted)]
-               hover:text-[var(--text)] transition-colors"
-        onclick={() => navigate(`/${projectIdentifier}/overview`)}
+        class="px-1.5 sm:px-2.5 py-1 pointer-coarse:min-h-9 rounded-md text-caption font-medium tabular-nums transition
+               motion-reduce:transition-none
+               {weeks === w
+          ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
+          : 'text-[var(--text-muted)] hover:text-[var(--text)]'}"
+        aria-pressed={weeks === w}
+        aria-label="{w} weeks"
+        onclick={() => pickWeeks(w)}
       >
-        {projectIdentifier}
+        {w}w
       </button>
-      <ChevronRight size={12} class="hidden sm:block text-[var(--text-faint)]" />
-      <span class="text-body-sm font-medium text-[var(--text)] truncate">Insights</span>
-    </div>
-
-    <!-- Weeks selector: segmented control, matches Settings' theme/density
-         pattern. -->
-    <div class="ml-auto flex items-center gap-1.5 shrink-0">
-      <div
-        class="inline-flex p-0.5 rounded-lg bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]"
-        role="group"
-        aria-label="Weeks to chart"
-      >
-        {#each WEEK_OPTIONS as w (w)}
-          <button
-            class="px-1.5 sm:px-2.5 py-1 rounded-md text-caption font-medium tabular-nums transition
-                   {weeks === w
-              ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
-              : 'text-[var(--text-muted)] hover:text-[var(--text)]'}"
-            aria-pressed={weeks === w}
-            aria-label="{w} weeks"
-            onclick={() => pickWeeks(w)}
-          >
-            {w}w
-          </button>
-        {/each}
-      </div>
-    </div>
+    {/each}
   </div>
+{/snippet}
+
+{#snippet topbarContent()}
+  <!-- Insights is part of the Overview: the switch leads back to it. -->
+  <ProjectTopbar identifier={projectIdentifier} current="insights" {navigate}>
+    {#snippet actions()}
+      <!-- Below sm the switch takes the bar; the weeks sit above the chart. -->
+      <div class="max-sm:hidden">{@render weeksControl()}</div>
+    {/snippet}
+  </ProjectTopbar>
 {/snippet}
 
 <div class="h-full flex flex-col">
@@ -286,6 +282,7 @@
         class="max-w-[1100px] mx-auto px-4 @lg:px-6 py-6 flex flex-col gap-5 transition-opacity {switching ? 'opacity-60' : ''}"
         aria-busy={switching}
       >
+        <div class="sm:hidden flex justify-end -mb-1">{@render weeksControl()}</div>
         <!-- Hero: created vs closed per week -->
         <section class="rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] p-4 @lg:p-5">
           <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mb-4">

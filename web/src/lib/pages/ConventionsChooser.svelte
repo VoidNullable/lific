@@ -111,6 +111,7 @@
     <Breadcrumbs
       segments={[
         { label: projectIdentifier, href: `#/${projectIdentifier}/overview`, mono: true, hideBelowSm: true, copy: projectIdentifier },
+        { label: "Pages", href: `#/${projectIdentifier}/pages` },
         { label: "Conventions" },
       ]}
     />

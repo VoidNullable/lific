@@ -5,7 +5,9 @@
  * Spawns the debug binary against a scratch config + DB, signs in, and at a
  * desktop viewport (1440x900) and a phone viewport (390x844) checks that:
  *
- *   - the sidebar (desktop) or the mobile nav (phone) lists Conventions;
+ *   - Pages reaches Conventions in one tap: the docked folder pane's entry
+ *     (desktop) or the entry pinned above the list (phone), with no
+ *     drawer to open first;
  *   - a project without a conventions page shows the template choice on
  *     /<PROJECT>/conventions: four templates, Blank among them, each one's
  *     full text readable before choosing;
@@ -175,18 +177,23 @@ function sampleLine(t: Template): string {
   return line.slice(0, 30);
 }
 
-/** The Pages folder pane's Conventions entry: a link to the tab, with the
- *  page's state, never the list's selected scope. Opens the pane's drawer
- *  on a phone. */
+/** Pages' Conventions entry: a link to the tab, with the page's state,
+ *  never the list's selected scope. The docked folder pane holds it from
+ *  lg; below that it is pinned above the list, so a phone needs no drawer.
+ *  Exactly one copy is in the page either way. */
 async function conventionsEntry(page: Page, vp: Viewport, base: string, ident: string, state: string) {
   await page.goto(`${base}/#/${ident}/pages`);
-  if (vp.mobile) await page.getByRole("button", { name: /^Folders:/ }).click();
   const entry = page.getByTestId("conventions-entry");
   await entry.waitFor({ state: "visible", timeout: 15_000 });
   await waitFor(page, () => entry.getAttribute("data-state"), (v) => v === state, `the entry says ${state}`);
   assert.equal(await entry.evaluate((el) => el.tagName), "A", "the entry is a link");
   assert.equal(await entry.getAttribute("href"), `#/${ident}/conventions`, "the entry links to the tab");
   assert.equal(await entry.getAttribute("aria-current"), null, "the entry is never the selected scope");
+  assert.equal(
+    await entry.evaluate((el) => el.closest("[data-testid=folder-tree]") !== null),
+    !vp.mobile,
+    vp.mobile ? "a phone pins the entry above the list" : "the docked folder pane holds the entry",
+  );
   return entry;
 }
 
@@ -250,25 +257,11 @@ async function scenario(
     status: "active",
   });
 
-  // Pages links to the tab, and says nothing is written yet.
-  await conventionsEntry(page, vp, base, ids.bare, "missing");
-  if (vp.mobile) await page.getByRole("button", { name: "Close folders" }).click();
-
-  // The tab is in the navigation.
-  await page.goto(`${base}/#/${ids.bare}/pages`);
-  if (vp.mobile) {
-    await page.getByRole("button", { name: "Open navigation" }).click();
-    await page.getByRole("button", { name: `Open Project ${ids.bare} navigation` }).click();
-    const link = page.locator(`[data-mobile-nav] a[href="#/${ids.bare}/conventions"]`);
-    await link.waitFor({ state: "visible" });
-    await link.click();
-  } else {
-    const link = page.locator(`a.sidebar-destination[href="#/${ids.bare}/conventions"]`);
-    await link.waitFor({ state: "visible" });
-    await link.click();
-  }
+  // Conventions lives inside Pages: one tap from the list, saying nothing
+  // is written yet.
+  await (await conventionsEntry(page, vp, base, ids.bare, "missing")).click();
   await page.waitForURL(new RegExp(`#/${ids.bare}/conventions$`));
-  console.log(`ok   ${vp.name}: the navigation lists Conventions`);
+  console.log(`ok   ${vp.name}: Pages leads to Conventions in one tap`);
 
   const chooser = page.getByTestId("conventions-chooser");
   await chooser.waitFor({ state: "visible", timeout: 15_000 });
@@ -612,6 +605,10 @@ async function signedOutScenario(browser: Browser, base: string, ident: string, 
   assert.deepEqual(labels, ["Copy link"], `a reader's menu reads only (got ${JSON.stringify(labels)})`);
   await page.keyboard.press("Escape");
   await assertNoOverflow(page, "signed out conventions");
+  // Pages pins it for a reader too, even with no other pages to list.
+  await (await conventionsEntry(page, vp, base, ident, "on")).click();
+  await page.waitForURL(new RegExp(`#/${ident}/conventions$`), { timeout: 15_000 });
+  await status.waitFor({ state: "visible", timeout: 15_000 });
   console.log("ok   signed out: a published project's tab is readable, with no changes on offer");
   await context.close();
 }

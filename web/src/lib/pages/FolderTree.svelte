@@ -1,5 +1,6 @@
 <script lang="ts">
-  // The Pages folder pane: All pages, a link to the Conventions tab, the
+  // The Pages folder pane: All pages, a link to the Conventions tab (when
+  // docked), the
   // folder tree with counts, then Archived. Picking an entry scopes the list; dropping a page
   // on a folder moves it there. Folders are created, renamed and deleted in
   // place.
@@ -45,8 +46,9 @@
     archivedCount: number;
     projectIdentifier: string;
     /** The conventions page: in briefings, written but off, or not
-     *  written yet. The entry links to the project's Conventions tab. */
-    conventions: "on" | "off" | "missing";
+     *  written yet. The entry links to the project's Conventions tab.
+     *  Null leaves it out: below lg the list pins it instead. */
+    conventions: "on" | "off" | "missing" | null;
     scope: FolderScope;
     canEdit: boolean;
     /** The folder a dragged page is over; null is Unfiled in the list. */
@@ -170,6 +172,7 @@
 
   <!-- LIF-524: the conventions page lives on the project's Conventions tab;
        this is a way there, never a scope of the list. -->
+  {#if conventions}
   <a
     href="#/{projectIdentifier}/conventions"
     class="{rowBase} pl-2 {rowTone(false, false)}"
@@ -184,6 +187,7 @@
       <span class="text-caption text-[var(--text-faint)]">Off</span>
     {/if}
   </a>
+  {/if}
 
   <div class="flex items-center justify-between mt-4 mb-1 pl-2 pr-1">
     <h2 class="text-micro font-semibold uppercase tracking-widest text-[var(--text-faint)]">Folders</h2>

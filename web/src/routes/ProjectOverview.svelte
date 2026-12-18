@@ -34,7 +34,7 @@
   import { getContext } from "svelte";
   import {
     ArrowRight, Bot, Check, ChevronRight, Download, FileText, History, Layers, ListChecks,
-    Pencil, Pin, Plus, Globe, Lock, Settings2,
+    Pencil, Pin, Plus, Globe, Lock,
   } from "lucide-svelte";
   import { FeatureMark } from "../lib/planning/shared/marks";
   import { featureRoute, featuresRoute } from "../lib/planning/shared/routes";
@@ -511,28 +511,21 @@
         <!-- LIF-583: export and creation need an account. -->
         <SignInButton />
       {:else}
-        <a
-          href="#/{projectIdentifier}/settings"
-          use:navLink={navigate}
-          class="toolbar-pill !px-2.5"
-          title="Project settings"
-          aria-label="Project settings"
-        >
-          <Settings2 size={14} />
-        </a>
-        <button class="toolbar-pill" onclick={exportProject} disabled={exporting || !project}
-                title="Download every issue and page as Markdown">
+        <button class="toolbar-pill @max-2xl:!px-2.5" onclick={exportProject} disabled={exporting || !project}
+                title="Download every issue and page as Markdown" aria-label={exporting ? "Exporting" : "Export"}>
           <Download size={14} />
-          <span class="hidden sm:inline">{exporting ? "Exporting…" : "Export"}</span>
+          <span class="hidden @2xl:inline">{exporting ? "Exporting…" : "Export"}</span>
         </button>
         {#if projectRole.canEdit}
           <a
             href="#/{projectIdentifier}/issues/new"
             use:navLink={navigate}
+            aria-label="New issue"
+            title="New issue"
             class="flex items-center gap-1.5 h-8 px-3 rounded-md text-body-sm font-medium
                    text-[var(--btn-success-text)] bg-[var(--btn-success)] hover:bg-[var(--btn-success-hover)] transition-colors"
           >
-            <Plus size={14} /> <span class="hidden sm:inline">New issue</span>
+            <Plus size={14} /> <span class="hidden @2xl:inline">New issue</span>
           </a>
         {/if}
       {/if}

@@ -45,6 +45,8 @@
     CheckCircle2,
     PenLine,
     RotateCcw,
+    ScrollText,
+    ChevronRight,
   } from "lucide-svelte";
   import { getContext, untrack } from "svelte";
   import Select from "../lib/Select.svelte";
@@ -354,6 +356,18 @@
     const mq = window.matchMedia("(min-width: 1280px)");
     wide = mq.matches;
     const on = () => (wide = mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  });
+
+  /** The folder pane is docked from lg and holds the Conventions entry;
+   *  below that the list pins the entry at its top instead, so it is one
+   *  tap away rather than inside the folders drawer. */
+  let docked = $state(window.matchMedia("(min-width: 1024px)").matches);
+  $effect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    docked = mq.matches;
+    const on = () => (docked = mq.matches);
     mq.addEventListener("change", on);
     return () => mq.removeEventListener("change", on);
   });
@@ -965,7 +979,7 @@
           allCount={livePages.length}
           archivedCount={archivedPages.length}
           {projectIdentifier}
-          conventions={conventionsEntry}
+          conventions={docked ? conventionsEntry : null}
           {scope}
           {canEdit}
           {dropTarget}
@@ -1028,6 +1042,26 @@
           {/each}
         {/if}
       {:else}
+        {#if !docked && scope === "all"}
+          <!-- LIF-524: the project's conventions, pinned above the list below
+               lg (the docked folder pane holds this entry from lg). A way to
+               the Conventions tab, never a row of the list. -->
+          <a
+            href="#/{projectIdentifier}/conventions"
+            class="flex items-center gap-2.5 min-h-11 px-3 sm:px-5 border-b border-[var(--border)] text-body-sm
+                   text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors duration-150 motion-reduce:transition-none
+                   focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]"
+            data-testid="conventions-entry"
+            data-state={conventionsEntry}
+          >
+            <ScrollText size={15} class="shrink-0 {conventionsEntry === 'on' ? 'text-[var(--accent)]' : 'text-[var(--text-faint)]'}" aria-hidden="true" />
+            <span class="font-medium truncate">Conventions</span>
+            <span class="flex-1 min-w-0 truncate text-caption text-[var(--text-faint)]">
+              {conventionsEntry === "missing" ? "Not written" : conventionsEntry === "off" ? "Off" : "In briefings"}
+            </span>
+            <ChevronRight size={14} class="shrink-0 text-[var(--text-faint)]" aria-hidden="true" />
+          </a>
+        {/if}
         {#if scope === "all" && treePages.length === 0 && folders.length === 0 && !composer}
           {@render emptyState(
             "No pages yet",

@@ -355,10 +355,9 @@
   const breadcrumbSegments = $derived.by<import("../lib/Breadcrumbs.svelte").Crumb[]>(() => {
     const crumbs: import("../lib/Breadcrumbs.svelte").Crumb[] = [
       { label: projectIdentifier, href: `#/${projectIdentifier}/overview`, mono: true, hideBelowSm: true, copy: projectIdentifier },
-      conventionsTab
-        ? { label: "Conventions", href: `#${conventionsRoute(projectIdentifier)}`, hideBelowSm: true }
-        : { label: "Pages", href: `#/${projectIdentifier}/pages`, hideBelowSm: true },
+      { label: "Pages", href: `#/${projectIdentifier}/pages`, hideBelowSm: !conventionsTab },
     ];
+    if (conventionsTab) crumbs.push({ label: "Conventions", hideBelowSm: true });
     if (page?.folder_id != null) {
       const name = folders.find((f) => f.id === page!.folder_id)?.name;
       if (name) crumbs.push({ label: name, href: `#/${projectIdentifier}/pages` });
