@@ -228,6 +228,8 @@ pub async fn run(
                 call_arguments.insert(key, value);
             }
             check_fields("", &call_arguments, schema, schema)?;
+            let mut call_arguments = Value::Object(call_arguments);
+            omit_optional_nulls(&mut call_arguments, schema, schema);
             let mut result = session
                 .request(
                     "tools/call",
@@ -649,6 +651,36 @@ fn check_fields(
     Ok(())
 }
 
+/// MCP arguments can be optional without accepting a literal null, for
+/// example a String with a serde default. Preserve unknown keys for server
+/// diagnostics, required fields and null array elements.
+fn omit_optional_nulls(value: &mut Value, schema: &Value, root: &Value) {
+    let schema = narrowed(schema, root);
+    match value {
+        Value::Object(fields) => {
+            let required = schema.get("required").and_then(Value::as_array);
+            fields.retain(|key, value| {
+                let Some(property) = schema.get("properties").and_then(|p| p.get(key)) else {
+                    return true;
+                };
+                if value.is_null() {
+                    return required.is_some_and(|names| names.iter().any(|name| name == key));
+                }
+                omit_optional_nulls(value, property, root);
+                true
+            });
+        }
+        Value::Array(values) => {
+            if let Some(item) = schema.get("items") {
+                for value in values {
+                    omit_optional_nulls(value, item, root);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Split `key=value` and type the value by the tool's input schema.
 fn typed_pair(pair: &str, schema: &Value) -> Result<(String, Value), String> {
     let (key, raw) = pair
@@ -760,6 +792,23 @@ mod tests {
 
     fn checked(arguments: Value) -> Result<(), String> {
         check_fields("", arguments.as_object().unwrap(), &schema(), &schema())
+    }
+
+    #[test]
+    fn optional_nulls_are_omitted_even_in_nested_steps_but_unknown_names_survive() {
+        let mut args = json!({
+            "identifier": "APP-1", "unknown": null,
+            "tree": [{"title":"One", "tree":[{"title":"Two","done":null}]}]
+        });
+        let schema = schema();
+        omit_optional_nulls(&mut args, &schema, &schema);
+        assert_eq!(
+            args,
+            json!({
+                "identifier": "APP-1", "unknown": null,
+                "tree": [{"title":"One", "tree":[{"title":"Two"}]}]
+            })
+        );
     }
 
     #[test]
@@ -1675,6 +1724,16 @@ mod tests {
         .await
         .unwrap();
         assert!(!failed && out.contains("TOOL-1"), "{out}{err}");
+        let (failed, out, err) = local(
+            &pool,
+            call_json(
+                "get_issue",
+                &json!({"identifier":null,"identifiers":["TOOL-1"]}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(!failed && out.contains("Spelt"), "{out}{err}");
         let (failed, out, err) = local(
             &pool,
             call_json(
