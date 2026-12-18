@@ -110,12 +110,12 @@
           onclick={toggle}
         >
           {#if current?.emoji}<ProjectIcon value={current.emoji} size={14} class="text-[var(--text-muted)] shrink-0" />{/if}
-          <span class="truncate {moduleId != null ? 'text-[var(--text)]' : 'text-[var(--text-faint)]'}">
+          <span class="min-w-0 [overflow-wrap:anywhere] {moduleId != null ? 'text-[var(--text)]' : 'text-[var(--text-faint)]'}">
             {moduleName ?? (moduleId != null ? "Module" : "Choose a module")}
           </span>
         </button>
       {:else}
-        <span class="px-2 py-1 text-body-sm text-[var(--text)] truncate flex-1">{moduleName}</span>
+        <span class="px-2 py-1 text-body-sm text-[var(--text)] min-w-0 flex-1 [overflow-wrap:anywhere]">{moduleName}</span>
       {/if}
       {#if moduleId != null}
         <a
@@ -159,7 +159,7 @@
                 onclick={() => choose(m.id)}
               >
                 {#if m.emoji}<ProjectIcon value={m.emoji} size={13} class="text-[var(--text-muted)] shrink-0" />{/if}
-                <span class="truncate flex-1">{m.name}</span>
+                <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{m.name}</span>
                 {#if m.id === moduleId}<Check size={13} class="text-[var(--accent)] shrink-0" />{/if}
               </button>
             {/each}
@@ -169,7 +169,7 @@
             {#if moduleId != null}
               <div class="my-1 h-px bg-[var(--border)]"></div>
               <button type="button" role="menuitemradio" aria-checked="false" class="item" onclick={() => choose(null)}>
-                <span class="truncate flex-1 text-[var(--text-muted)]">No home module</span>
+                <span class="flex-1 text-[var(--text-muted)]">No home module</span>
               </button>
             {/if}
           {/if}

@@ -404,7 +404,7 @@
             </span>
             <button
               type="submit"
-              class="text-caption font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-2.5 py-1 rounded-md
+              class="text-caption font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-2.5 py-1 rounded-md pointer-coarse:min-h-10 pointer-coarse:px-3.5
                      hover:bg-[var(--btn-success-hover)] transition-colors disabled:opacity-50"
               disabled={!createName.trim() || createBusy}
             >
@@ -413,7 +413,7 @@
             <button
               type="button"
               disabled={createBusy}
-              class="text-caption text-[var(--text-muted)] px-2 py-1 rounded-md hover:bg-[var(--bg-subtle)] hover:text-[var(--text)] transition-colors"
+              class="text-caption text-[var(--text-muted)] px-2 py-1 rounded-md pointer-coarse:min-h-10 pointer-coarse:px-3 hover:bg-[var(--bg-subtle)] hover:text-[var(--text)] transition-colors"
               onclick={cancelCreate}
             >
               Cancel
@@ -564,18 +564,22 @@
     select { display: block; min-width: 0; }
     .search { width: 13.5rem; }
   }
+  /* Search keeps a readable width: the module select (as wide as its
+     longest name) and the toggle wrap under it before squeezing it. */
   @container (max-width: 795px) {
     header { flex-wrap: wrap; padding: 1.05rem 0; gap: 0.8rem; }
-    .tools { width: 100%; }
-    .search { flex: 1; }
+    .tools { width: 100%; flex-wrap: wrap; }
+    .search { flex: 1 1 12rem; }
+    select { flex: 0 1 auto; min-width: 8rem; max-width: 13rem; }
+  }
+  @container (max-width: 640px) {
+    .tools:has(select) .search { flex-basis: 100%; }
+    select { flex: 1 1 0; max-width: none; }
+    header { position: static; }
   }
   @container (max-width: 520px) {
-    .tools { flex-wrap: wrap; }
-    .tools:has(select) .search { flex-basis: 100%; }
-    select { flex: 1; max-width: none; }
     .toggle, .search, select { height: 2.5rem; }
     .search input, select { font-size: 1rem; }
-    header { position: static; }
   }
   @media (max-height: 520px) {
     header { position: static; }

@@ -457,17 +457,18 @@
   {/if}
 {/snippet}
 
-{#snippet belowTitle(openDetails: () => void)}
-  {#if feature && (feature.module_name || milestones.length > 0)}
-    <!-- Phone: the aside is a drawer; this strip says what it holds. -->
+{#snippet belowTitle(openDetails: () => void, docked: boolean)}
+  {#if !docked && feature && (feature.module_name || milestones.length > 0)}
+    <!-- The aside also folds into a drawer beside a wide desktop dock. -->
     <button
       type="button"
-      class="md:hidden -mt-1 mb-4 flex flex-wrap items-center gap-1.5 text-left"
+      class="-mt-1 mb-4 flex flex-wrap items-center gap-1.5 text-left"
       aria-label="Open feature details"
       onclick={openDetails}
     >
       {#if feature.module_name}
-        <span class="strip-chip">{feature.module_name}</span>
+        <!-- Cut short here; the drawer it opens shows the whole name. -->
+        <span class="strip-chip"><span class="strip-text">{feature.module_name}</span></span>
       {/if}
       {#if milestones.length > 0}
         <span class="strip-chip"><MilestoneMark size={12} />{plural(milestones.length, "milestone")}</span>
@@ -567,7 +568,7 @@
                   title={`${m.identifier}: ${m.title}`}
                 >
                   <MilestoneMark size={13} class="shrink-0" style="color: {meta.color}" />
-                  <span class="truncate text-[var(--text)]">{m.title}</span>
+                  <span class="min-w-0 [overflow-wrap:anywhere] text-[var(--text)]">{m.title}</span>
                   <span class="shrink-0 text-micro text-[var(--text-faint)]">{meta.label.toLowerCase()}</span>
                 </a>
               </li>
@@ -609,10 +610,16 @@
     border: 1px solid var(--border);
     font-size: var(--text-caption);
     color: var(--text-muted);
-    max-width: 16rem;
+    max-width: min(16rem, 100%);
+    white-space: nowrap;
+  }
+  /* Ellipsis needs a block box: text directly in the inline-flex chip was
+     cut mid-letter. Padding gives emoji ink room inside the clip. */
+  .strip-text {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
+    padding-block: 0.15em;
   }
   .section-action {
     display: inline-flex;

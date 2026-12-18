@@ -61,7 +61,7 @@
           <span class="what min-w-0">
             <span class="title block text-body-sm {closed ? 'text-[var(--text-muted)]' : 'text-[var(--text)]'}">{issue.title}</span>
             {#if step}
-              <span class="block text-caption text-[var(--text-faint)] truncate">{step}</span>
+              <span class="step block text-caption text-[var(--text-faint)] truncate">{step}</span>
             {/if}
           </span>
           {#if note}
@@ -116,9 +116,11 @@
     border-radius: 0.375rem;
     transition: background-color 120ms;
   }
+  /* The status glyph sits on the first line, however far the title wraps. */
   .glyph {
     grid-area: glyph;
-    align-self: center;
+    align-self: start;
+    height: 1.25rem;
     display: grid;
     place-items: center;
   }
@@ -128,10 +130,11 @@
   .what {
     grid-area: what;
   }
+  /* Titles wrap in full: a phone has no hover to disclose a cut title, and
+     an emoji at the end of a clipped line loses its ink. */
   .title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    line-height: 1.25rem;
+    overflow-wrap: anywhere;
   }
   .note {
     grid-area: note;
@@ -177,8 +180,8 @@
       height: 2.5rem;
     }
   }
-  /* Narrow: the full identifier above a title that may wrap to two lines,
-     the Module under it. Rows stay at least 40px tall for touch. */
+  /* Narrow: the full identifier above the title, the Module under it.
+     Rows stay at least 40px tall for touch. */
   @container (max-width: 520px) {
     .work-row {
       grid-template-columns: 1rem minmax(0, 1fr);
@@ -192,16 +195,15 @@
     .glyph {
       align-self: center;
     }
-    .title {
-      white-space: normal;
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      line-clamp: 2;
-      -webkit-box-orient: vertical;
-    }
     .note {
       max-width: none;
       text-align: left;
+    }
+    .note,
+    .step {
+      overflow: visible;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
   }
 </style>
