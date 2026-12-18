@@ -1109,6 +1109,14 @@ async fn cmd_tool(
         let bound_project = stdio_bound_project(&pool, token_user.as_ref());
         let server =
             mcp::LificMcp::for_cli(pool.clone(), stdio_auth).with_bound_project(bound_project);
+        // A panic in a tool ends only the task that ran it, so its call
+        // would never be answered and this run would wait for good. The
+        // process has nothing else to do: end it with the panic's message.
+        let report = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            report(panic);
+            std::process::exit(101);
+        }));
         let serve = async move {
             server
                 .serve(AsyncRwTransport::new_server(reader, writer))
