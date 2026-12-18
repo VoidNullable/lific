@@ -62,7 +62,10 @@ export function resolveTheme(pref: ThemePreference): "light" | "dark" {
 /** Apply the theme to the document. */
 export function apply(pref: ThemePreference) {
   const resolved = resolveTheme(pref);
-  document.documentElement.classList.toggle("dark", resolved === "dark");
+  const root = document.documentElement;
+  root.classList.toggle("dark", resolved === "dark");
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (meta) meta.content = getComputedStyle(root).getPropertyValue("--chrome").trim();
   effectiveTheme.set(resolved);
 }
 

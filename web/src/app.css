@@ -84,6 +84,7 @@
 /* ── Light mode (default) ────────────────────────────── */
 
 :root {
+  color-scheme: light;
   /* Three-tier elevation:
      --bg       : recessed content floor (deepest)
      --surface  : cards / sticky headers / dropdowns INSIDE the content
@@ -175,6 +176,7 @@
 /* ── Dark mode ───────────────────────────────────────── */
 
 .dark {
+  color-scheme: dark;
   /* Three-tier elevation, same roles as light mode. --surface is
      intentionally BRIGHTER than --chrome here: cards inside the
      content panel are the focal layer; the outer chrome recedes.
@@ -688,6 +690,8 @@ html[data-motion="reduced"] *::after {
   }
 
   html {
+    /* The canvas behind the standalone app should meet the dock seamlessly. */
+    background-color: var(--chrome);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
