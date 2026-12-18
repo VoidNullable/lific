@@ -133,6 +133,10 @@ fn preview_reports_the_lific_edit_without_printing_secrets_or_sibling_settings()
         assert!(!text.contains("canary") && !text.contains("private-setting"));
     }
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        !output.status.success(),
+        "a malformed client must be visible to scripts"
+    );
     assert_eq!(result["url"], "https://service.example/mcp");
     assert_eq!(result["identity"]["kind"], "provided_key");
     assert_eq!(result["scope"], "project");

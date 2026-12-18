@@ -495,68 +495,76 @@ fn resolve_key_source(args: &ConnectArgs, pool: &DbPool) -> Result<KeySource, St
     }
 }
 
-/// Mint (or rotate) the key for one specific tool under `source`.
+/// Claim this tool's identity and store `prepared` as its key, on the
+/// caller's transaction.
 ///
 /// - **Bot:** find-or-create the bot `{tool}-{owner}` (web-UI convention), with
 ///   the tool's display name, mint-or-rotate a key named after the bot, and
 ///   assign the key to the bot. The bot's `owner_id` points at the human, so
 ///   authz resolves bot → owner (src/authz.rs).
 /// - **FreshInstall:** mint-or-rotate a plain unassigned key named just `{tool}`.
-/// - **Provided:** the verbatim `--key` (no DB writes).
 ///
-/// Returns the plaintext key for that tool.
-fn mint_for_tool(source: &KeySource, spec: &ClientSpec, pool: &DbPool) -> Result<String, String> {
+/// Every write lands in `tx`, so a bot created for a first install and the
+/// rotation of an existing key both disappear if the config carrying the key
+/// cannot be published. `Provided` never reaches here: it writes no rows.
+fn mint_for_tool_in(
+    tx: &rusqlite::Transaction<'_>,
+    source: &KeySource,
+    spec: &ClientSpec,
+    prepared: crate::auth::PreparedApiKey,
+) -> Result<String, String> {
     match source {
-        KeySource::Provided(k) => Ok(k.clone()),
+        KeySource::Provided(_) => unreachable!("a supplied key is never minted"),
         KeySource::Bot { owner_id } => {
             // Bot username = `{tool}-{owner.username}`, matching the web UI's
             // Connected Tools (src/api/auth.rs create_bot) so a CLI-connected
             // bot is indistinguishable from a web-connected one.
-            let owner_username = {
-                let conn = pool.read().map_err(|e| e.to_string())?;
-                crate::db::queries::users::get_user_by_id(&conn, *owner_id)
+            let owner = crate::db::queries::users::get_user_by_id(tx, *owner_id)
+                .map_err(|e| e.to_string())?;
+            if owner.is_bot || !owner.is_active {
+                return Err("the selected owner is no longer an active human account".into());
+            }
+            let bot_username = format!("{}-{}", spec.id, owner.username);
+            let bot_id =
+                crate::db::queries::users::ensure_bot(tx, *owner_id, spec.id, spec.display)
                     .map_err(|e| e.to_string())?
-                    .username
-            };
-            let bot_username = format!("{}-{}", spec.id, owner_username);
-            let bot_id = {
-                let conn = pool.write().map_err(|e| e.to_string())?;
-                crate::db::queries::users::ensure_bot(&conn, *owner_id, spec.id, spec.display)
-                    .map_err(|e| e.to_string())?
-                    .id
-            };
+                    .id;
             // LIF-391: the key is bound to the bot as it is minted, never
             // created unbound and patched afterwards.
-            mint_or_rotate(pool, &bot_username, Some(bot_id))
+            mint_or_rotate_in(tx, prepared, &bot_username, Some(bot_id))
         }
         KeySource::FreshInstall => {
+            if crate::db::queries::users::has_human_users(tx).map_err(|e| e.to_string())? {
+                return Err(
+                    "a user was added during setup; reconnect with --user <username>".into(),
+                );
+            }
             // Zero human users: enforcement can't be on (needs an admin to
             // enable), so a plain unassigned key behaves like `lific start`'s
             // first-run default key. Named just `{tool}` — per-tool attribution
             // in the key name even without a human owner.
-            mint_or_rotate(pool, spec.id, None)
+            mint_or_rotate_in(tx, prepared, spec.id, None)
         }
     }
 }
 
-/// Create a key named `name`, or — if an active key with that name already
-/// exists (a previous `connect` run) — rotate it instead so re-running
-/// `connect` (e.g. to add another client later) always succeeds with a fresh
-/// plaintext. `user_id` is the owner the key is bound to; `None` mints an
-/// unbound key and, on the rotate path, preserves any existing binding.
-fn mint_or_rotate(pool: &DbPool, name: &str, user_id: Option<i64>) -> Result<String, String> {
-    let existing_key = {
-        let conn = pool.read().map_err(|e| e.to_string())?;
-        conn.query_row(
+/// Keep the old binding and expiry until the replacement config is live.
+fn mint_or_rotate_in(
+    tx: &rusqlite::Transaction<'_>,
+    prepared: crate::auth::PreparedApiKey,
+    name: &str,
+    user_id: Option<i64>,
+) -> Result<String, String> {
+    let existing_key = tx
+        .query_row(
             "SELECT revoked, expires_at IS NOT NULL
                  AND (datetime(expires_at) IS NULL OR datetime(expires_at) <= datetime('now'))
-             FROM api_keys WHERE name = ?1",
+             FROM api_keys WHERE name = ?1 ORDER BY revoked ASC, id DESC LIMIT 1",
             rusqlite::params![name],
             |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
         )
         .optional()
-        .map_err(|e| format!("failed to inspect API key '{name}': {e}"))?
-    };
+        .map_err(|e| format!("failed to inspect API key '{name}': {e}"))?;
 
     match existing_key {
         Some((false, true)) => Err(format!(
@@ -565,11 +573,73 @@ fn mint_or_rotate(pool: &DbPool, name: &str, user_id: Option<i64>) -> Result<Str
              issue a replacement."
         )),
         Some((false, false)) => {
-            crate::auth::rotate_api_key_bound(pool, name, user_id).map_err(|e| e.to_string())
+            crate::auth::rotate_api_key_in(tx, prepared, name, user_id).map_err(|e| e.to_string())
         }
-        Some((true, _)) | None => {
-            crate::auth::create_api_key(pool, name, user_id).map_err(|e| e.to_string())
+        Some((true, _)) | None => prepared
+            .insert(tx, name, None, user_id)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+/// LIF-539: stage before taking the SQLite writer lock. Keep the old key
+/// valid until the file swap and directory sync succeed. Keep the old file
+/// available for rollback until the database commit succeeds, too.
+fn mint_and_publish(
+    source: &KeySource,
+    spec: &ClientSpec,
+    prepared: crate::auth::PreparedApiKey,
+    staged: writer::Staged,
+    pool: &DbPool,
+) -> Result<writer::Action, String> {
+    let key_id = prepared.key_id().to_string();
+    let mut published = None;
+    let committed = pool.transaction(|tx| {
+        mint_for_tool_in(tx, source, spec, prepared)
+            .map_err(|e| crate::error::LificError::Internal(format!("key minting failed: {e}")))?;
+        #[cfg(test)]
+        tests::faults::before_publish(tx);
+        published = Some(
+            staged
+                .publish()
+                .map_err(|e| crate::error::LificError::Internal(e.message))?,
+        );
+        #[cfg(test)]
+        tests::faults::before_commit(tx);
+        Ok(())
+    });
+
+    match (committed, published) {
+        (Ok(()), Some(file)) => Ok(file.keep()),
+        (Ok(()), None) => unreachable!("a committed connect always published its file"),
+        (Err(e), Some(file)) => {
+            // The file is live but the commit reported failure. SQLite rolls
+            // back a failed COMMIT, but check rather than assume: if the new
+            // key is stored, keeping the file is what leaves the tool working.
+            let stored = pool.read().ok().and_then(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM api_keys WHERE key_id = ?1 AND revoked = 0)",
+                    rusqlite::params![key_id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .ok()
+            });
+            if stored == Some(true) {
+                return Ok(file.keep());
+            }
+            let recovery = match (file.rollback(), stored) {
+                (Ok(()), Some(false)) => "the config and keys were left as they were".to_string(),
+                (Err(restore), Some(false)) => format!("{restore}. The existing key still works"),
+                (Ok(()), _) => {
+                    "restored the config but could not verify the key. Run connect again"
+                        .to_string()
+                }
+                (Err(restore), _) => {
+                    format!("{restore}. Could not verify the key. Run connect again")
+                }
+            };
+            Err(format!("could not save the new key ({e}); {recovery}"))
         }
+        (Err(e), None) => Err(e.to_string()),
     }
 }
 
@@ -708,7 +778,11 @@ pub fn run(
     let outcomes = write_all_clients(&selected, &args, cfg, base, credentials);
 
     // AGENTS.md (LIF-251).
-    let agents_md = maybe_write_agents_md(&args, base, stdin_tty)?;
+    let agents_md = if outcomes.iter().any(|o| o.action.is_some()) {
+        maybe_write_agents_md(&args, base, stdin_tty)?
+    } else {
+        None
+    };
 
     let preview_identity = args.dry_run.then(|| {
         if args.oauth {
@@ -786,94 +860,69 @@ fn write_all_clients(
             continue;
         };
 
-        let this_key = match &credentials {
-            Some((pool, source)) => match mint_for_tool(source, &spec, pool) {
-                Ok(k) => Some(k),
+        let mut outcome = ClientOutcome {
+            id: id.clone(),
+            display: spec.display.to_string(),
+            format: spec.format.as_str().to_string(),
+            path: Some(path.clone()),
+            ..Default::default()
+        };
+        let mut mint = None;
+        let key = match &credentials {
+            Some((_, KeySource::Provided(key))) => key.clone(),
+            Some((pool, source)) => match crate::auth::PreparedApiKey::generate() {
+                Ok(prepared) => {
+                    let key = prepared.plaintext().to_string();
+                    mint = Some((*pool, source, prepared));
+                    key
+                }
                 Err(e) => {
-                    // Minting failed for this tool — record and keep going.
-                    outcomes.push(ClientOutcome {
-                        id: id.clone(),
-                        display: spec.display.to_string(),
-                        format: spec.format.as_str().to_string(),
-                        path: Some(path),
-                        error: Some(format!("key minting failed: {e}")),
-                        ..Default::default()
-                    });
+                    outcome.error = Some(format!("key minting failed: {e}"));
+                    outcomes.push(outcome);
                     continue;
                 }
             },
-            None if args.dry_run && !args.oauth => Some("<LIFIC_API_KEY>".into()),
-            None => None,
+            None => "<LIFIC_API_KEY>".into(), // Placeholder for previews; ignored for OAuth.
         };
 
-        let server = build_server_config(args, cfg, this_key.as_deref().unwrap_or(""));
-        let entry = spec.compile(&server);
-
-        // The per-client key we surface: none for stdio/oauth (no header key).
-        let out_key = if args.stdio || args.oauth || args.dry_run {
-            None
+        let entry = spec.compile(&build_server_config(args, cfg, &key));
+        let edit = if args.dry_run {
+            writer::preview(&path, spec.format, &entry).map(|rendered| {
+                outcome.dry_run_contents = Some(rendered.contents);
+                rendered.action
+            })
+        } else if let Some((pool, source, prepared)) = mint {
+            writer::stage(&path, spec.format, &entry).and_then(|staged| {
+                mint_and_publish(source, &spec, prepared, staged, pool)
+                    .map_err(writer::WriteError::new)
+            })
         } else {
-            this_key
+            writer::write(&path, spec.format, &entry)
         };
-        let auth_hint = if args.oauth {
-            match spec.oauth {
-                OauthSupport::Capable { hint } => Some(hint.to_string()),
-                OauthSupport::Unsupported { .. } => None,
+        outcome.notes = entry.notes;
+        match edit {
+            Ok(action) => {
+                outcome.action = Some(action.as_str().to_string());
+                if !args.dry_run && !args.stdio && !args.oauth {
+                    outcome.key = Some(key);
+                }
+                if args.oauth
+                    && let OauthSupport::Capable { hint } = spec.oauth
+                {
+                    outcome.auth_hint = Some(hint.to_string());
+                }
             }
-        } else {
-            None
-        };
-
-        if args.dry_run {
-            match writer::preview(&path, spec.format, &entry) {
-                Ok(rendered) => outcomes.push(ClientOutcome {
-                    id: id.clone(),
-                    display: spec.display.to_string(),
-                    format: spec.format.as_str().to_string(),
-                    path: Some(path),
-                    action: Some(rendered.action.as_str().to_string()),
-                    notes: entry.notes.clone(),
-                    dry_run_contents: Some(rendered.contents),
-                    key: out_key,
-                    auth_hint,
-                    ..Default::default()
-                }),
-                Err(e) => outcomes.push(ClientOutcome {
-                    id: id.clone(),
-                    display: spec.display.to_string(),
-                    format: spec.format.as_str().to_string(),
-                    path: Some(path),
-                    notes: entry.notes.clone(),
-                    error: Some(e.message.clone()),
-                    manual_snippet: e.manual_snippet,
-                    ..Default::default()
-                }),
-            }
-        } else {
-            match writer::write(&path, spec.format, &entry) {
-                Ok(action) => outcomes.push(ClientOutcome {
-                    id: id.clone(),
-                    display: spec.display.to_string(),
-                    format: spec.format.as_str().to_string(),
-                    path: Some(path),
-                    action: Some(action.as_str().to_string()),
-                    notes: entry.notes.clone(),
-                    key: out_key,
-                    auth_hint,
-                    ..Default::default()
-                }),
-                Err(e) => outcomes.push(ClientOutcome {
-                    id: id.clone(),
-                    display: spec.display.to_string(),
-                    format: spec.format.as_str().to_string(),
-                    path: Some(path),
-                    notes: entry.notes.clone(),
-                    error: Some(e.message.clone()),
-                    manual_snippet: e.manual_snippet,
-                    ..Default::default()
-                }),
+            Err(e) => {
+                outcome.error = Some(e.message);
+                // A prepared credential that was never committed must not be
+                // suggested for manual setup. Do not echo supplied keys either.
+                outcome.manual_snippet = e.manual_snippet.map(|_| {
+                    let masked = spec.compile(&build_server_config(args, cfg, "<LIFIC_API_KEY>"));
+                    writer::manual_snippet(spec.format, &masked)
+                });
             }
         }
+        outcomes.push(outcome);
     }
     outcomes
 }
@@ -2475,5 +2524,398 @@ mod tests {
         let result = run(&a, &cfg, &pool, &b).unwrap();
         assert!(result.agents_md.is_none());
         assert!(!b.project.join("AGENTS.md").exists());
+    }
+
+    // ── failed reconnects keep the working connection (LIF-539) ─────────
+
+    /// Test hooks inside `mint_and_publish`'s transaction: one runs just
+    /// before the staged config is published, one just before the commit.
+    pub(crate) mod faults {
+        use std::cell::RefCell;
+
+        type Hook = Box<dyn FnOnce(&rusqlite::Transaction<'_>)>;
+
+        thread_local! {
+            static BEFORE_PUBLISH: RefCell<Option<Hook>> = RefCell::new(None);
+            static BEFORE_COMMIT: RefCell<Option<Hook>> = RefCell::new(None);
+        }
+
+        pub(crate) fn on_publish(hook: impl FnOnce(&rusqlite::Transaction<'_>) + 'static) {
+            BEFORE_PUBLISH.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        }
+
+        pub(crate) fn on_commit(hook: impl FnOnce(&rusqlite::Transaction<'_>) + 'static) {
+            BEFORE_COMMIT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        }
+
+        /// Make this transaction's COMMIT fail: a deferred foreign key that
+        /// is violated is only checked at commit, which then refuses and
+        /// leaves SQLite to roll the whole transaction back.
+        pub(crate) fn fail_commit() {
+            on_commit(|tx| {
+                tx.execute_batch(
+                    "CREATE TEMP TABLE IF NOT EXISTS fault_parent (id INTEGER PRIMARY KEY);
+                     CREATE TEMP TABLE IF NOT EXISTS fault_child (
+                         parent INTEGER REFERENCES fault_parent(id) DEFERRABLE INITIALLY DEFERRED
+                     );
+                     INSERT INTO fault_child (parent) VALUES (42);",
+                )
+                .unwrap();
+            });
+        }
+
+        pub(crate) fn before_publish(tx: &rusqlite::Transaction<'_>) {
+            if let Some(hook) = BEFORE_PUBLISH.with(|slot| slot.borrow_mut().take()) {
+                hook(tx);
+            }
+        }
+
+        pub(crate) fn before_commit(tx: &rusqlite::Transaction<'_>) {
+            if let Some(hook) = BEFORE_COMMIT.with(|slot| slot.borrow_mut().take()) {
+                hook(tx);
+            }
+        }
+
+        pub(crate) fn clear() {
+            BEFORE_PUBLISH.with(|slot| slot.borrow_mut().take());
+            BEFORE_COMMIT.with(|slot| slot.borrow_mut().take());
+            crate::cli::connect::writer::faults::clear();
+        }
+    }
+
+    /// (id, key_hash, key_id, user_id, expires_at, revoked).
+    type KeyRow = (i64, String, String, Option<i64>, Option<String>, bool);
+
+    /// Everything a failed reconnect must leave exactly as it was.
+    #[derive(Debug, PartialEq)]
+    struct ConnState {
+        config: Option<Vec<u8>>,
+        #[cfg(unix)]
+        config_mode: Option<u32>,
+        /// (id, key_hash, key_id, user_id, expires_at, revoked) per key row.
+        keys: Vec<KeyRow>,
+        bots: Vec<(i64, String)>,
+    }
+
+    fn snapshot(pool: &DbPool, config: &std::path::Path) -> ConnState {
+        let conn = pool.read().unwrap();
+        let mut keys = conn
+            .prepare(
+                "SELECT id, key_hash, key_id, user_id, expires_at, revoked FROM api_keys
+                 ORDER BY id",
+            )
+            .unwrap();
+        let keys = keys
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let mut bots = conn
+            .prepare("SELECT id, username FROM users WHERE is_bot = 1 ORDER BY id")
+            .unwrap();
+        let bots = bots
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        ConnState {
+            config: std::fs::read(config).ok(),
+            #[cfg(unix)]
+            config_mode: std::fs::metadata(config).ok().map(|m| {
+                use std::os::unix::fs::PermissionsExt;
+                m.permissions().mode() & 0o777
+            }),
+            keys,
+            bots,
+        }
+    }
+
+    /// A tool already connected through a bot, with a key that expires in
+    /// the future, and the config `connect` wrote for it.
+    struct Connected {
+        _guard: tempfile::TempDir,
+        base: PathBase,
+        pool: DbPool,
+        cfg: Config,
+        args: ConnectArgs,
+        config: PathBuf,
+        key: String,
+        bot_id: i64,
+    }
+
+    const FUTURE_EXPIRY: &str = "2999-12-31T23:59:59Z";
+
+    fn connected() -> Connected {
+        faults::clear();
+        let guard = tmp();
+        let base = base(guard.path());
+        let pool = db::open_memory().unwrap();
+        seed_user(&pool, "solo", true);
+        let cfg = Config::default();
+        let mut args = args(&["opencode"], Scope::Global);
+        args.key = None;
+        let first = run(&args, &cfg, &pool, &base).unwrap();
+        let key = first.outcomes[0]
+            .key
+            .clone()
+            .expect("first connect mints a key");
+        // A bounded key: the expiry is one of the properties a failed
+        // reconnect must not lose.
+        pool.write()
+            .unwrap()
+            .execute(
+                "UPDATE api_keys SET expires_at = ?1 WHERE name = 'opencode-solo'",
+                [FUTURE_EXPIRY],
+            )
+            .unwrap();
+        let bot_id = pool
+            .read()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM users WHERE username = 'opencode-solo'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        Connected {
+            config: base.home.join(".config/opencode/opencode.json"),
+            _guard: guard,
+            base,
+            pool,
+            cfg,
+            args,
+            key,
+            bot_id,
+        }
+    }
+
+    fn key_user(pool: &DbPool, key: &str) -> Option<i64> {
+        crate::auth::resolve_api_key_user(pool, key)
+            .ok()
+            .flatten()
+            .map(|user| user.id)
+    }
+
+    fn no_staging_left(dir: &std::path::Path) {
+        let leftovers: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".lific-config-"))
+            .collect();
+        assert!(leftovers.is_empty(), "staging left behind: {leftovers:?}");
+    }
+
+    /// Run a reconnect expected to fail, and check that the tool's existing
+    /// connection survived it untouched: same config bytes and mode, same key
+    /// row (credential, binding, expiry), the old key still authenticates as
+    /// the bot, and no second key exists.
+    fn assert_failed_reconnect_keeps_connection(c: &Connected) -> ClientOutcome {
+        let before = snapshot(&c.pool, &c.config);
+        let mut result = run(&c.args, &c.cfg, &c.pool, &c.base).unwrap();
+        faults::clear();
+        let outcome = result.outcomes.remove(0);
+        assert!(outcome.action.is_none(), "reconnect must fail: {outcome:?}");
+        assert!(outcome.key.is_none(), "a failed reconnect surfaces no key");
+        assert_eq!(snapshot(&c.pool, &c.config), before);
+        assert_eq!(key_user(&c.pool, &c.key), Some(c.bot_id));
+        assert_eq!(active_key_count(&c.pool, "opencode-solo"), 1);
+        no_staging_left(c.config.parent().unwrap());
+        outcome
+    }
+
+    #[test]
+    fn failed_reconnect_on_unparseable_config_keeps_connection() {
+        let c = connected();
+        let original = std::fs::read_to_string(&c.config).unwrap();
+        std::fs::write(&c.config, format!("// edited by hand\n{original}")).unwrap();
+        let outcome = assert_failed_reconnect_keeps_connection(&c);
+        assert!(
+            outcome.error.as_deref().unwrap().contains("not valid JSON"),
+            "{outcome:?}"
+        );
+        let snippet = outcome.manual_snippet.unwrap();
+        assert!(snippet.contains("<LIFIC_API_KEY>"));
+        assert!(!snippet.contains("lific_sk-"));
+    }
+
+    #[test]
+    fn failed_reconnect_on_staging_write_keeps_connection() {
+        let c = connected();
+        writer::faults::arm(writer::Fault::StageWrite);
+        let outcome = assert_failed_reconnect_keeps_connection(&c);
+        assert!(outcome.error.as_deref().unwrap().contains("injected"));
+    }
+
+    #[test]
+    fn failed_reconnect_on_rename_keeps_connection() {
+        let c = connected();
+        writer::faults::arm(writer::Fault::Rename);
+        let outcome = assert_failed_reconnect_keeps_connection(&c);
+        assert!(
+            outcome
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("failed to finalize"),
+            "{outcome:?}"
+        );
+    }
+
+    /// The rename already happened when the directory sync fails: the
+    /// original file has to be put back and the rotation rolled back.
+    #[test]
+    fn failed_reconnect_on_late_directory_sync_keeps_connection() {
+        let c = connected();
+        writer::faults::arm(writer::Fault::SyncParent);
+        let outcome = assert_failed_reconnect_keeps_connection(&c);
+        assert!(
+            outcome.error.as_deref().unwrap().contains("failed to sync"),
+            "{outcome:?}"
+        );
+    }
+
+    /// The new config is live and the key rotated in the transaction when
+    /// the commit fails: SQLite rolls the rotation back and the original
+    /// config is restored.
+    #[test]
+    fn failed_reconnect_on_commit_keeps_connection() {
+        let c = connected();
+        faults::fail_commit();
+        let outcome = assert_failed_reconnect_keeps_connection(&c);
+        let error = outcome.error.as_deref().unwrap();
+        assert!(error.contains("could not save the new key"), "{error}");
+        assert!(error.contains("left as they were"), "{error}");
+    }
+
+    /// If even putting the original back fails, the original is not thrown
+    /// away: the error names where it was kept, and the key is untouched.
+    #[test]
+    fn failed_restore_after_failed_commit_keeps_the_original_on_disk() {
+        let c = connected();
+        let before = snapshot(&c.pool, &c.config);
+        faults::fail_commit();
+        writer::faults::arm(writer::Fault::Restore);
+        let result = run(&c.args, &c.cfg, &c.pool, &c.base).unwrap();
+        faults::clear();
+        let error = result.outcomes[0].error.clone().unwrap();
+        assert!(error.contains("could not restore"), "{error}");
+        assert!(error.contains("The existing key still works"), "{error}");
+        let saved = error
+            .split("the previous file is saved at ")
+            .nth(1)
+            .and_then(|rest| rest.split(". The existing key").next())
+            .expect("error names the saved original");
+        assert_eq!(std::fs::read(saved).ok(), before.config);
+        assert_eq!(snapshot(&c.pool, &c.config).keys, before.keys);
+        assert_eq!(key_user(&c.pool, &c.key), Some(c.bot_id));
+    }
+
+    /// Another writer edits the config while this reconnect holds the key
+    /// rotation open: the reconnect refuses instead of overwriting the edit,
+    /// and its rotation rolls back.
+    #[test]
+    fn reconnect_refuses_a_config_changed_under_it() {
+        let c = connected();
+        let keys_before = snapshot(&c.pool, &c.config).keys;
+        let config = c.config.clone();
+        let edited = r#"{ "mcp": { "other": { "type": "remote", "url": "http://other" } } }"#;
+        faults::on_publish(move |_| std::fs::write(&config, edited).unwrap());
+        let result = run(&c.args, &c.cfg, &c.pool, &c.base).unwrap();
+        faults::clear();
+        let error = result.outcomes[0].error.clone().unwrap();
+        assert!(error.contains("changed while connecting"), "{error}");
+        assert_eq!(std::fs::read_to_string(&c.config).unwrap(), edited);
+        assert_eq!(snapshot(&c.pool, &c.config).keys, keys_before);
+        assert_eq!(key_user(&c.pool, &c.key), Some(c.bot_id));
+        no_staging_left(c.config.parent().unwrap());
+    }
+
+    /// A first install that fails late leaves nothing behind: no bot, no
+    /// key, no config file and none of the directories it created.
+    #[test]
+    fn failed_first_install_leaves_no_orphans() {
+        enum Late {
+            Sync,
+            Commit,
+        }
+        for (late, fresh) in [
+            (Late::Sync, false),
+            (Late::Commit, false),
+            (Late::Sync, true),
+            (Late::Commit, true),
+        ] {
+            faults::clear();
+            let guard = tmp();
+            let b = base(guard.path());
+            let pool = db::open_memory().unwrap();
+            if !fresh {
+                seed_user(&pool, "solo", true);
+            }
+            let cfg = Config::default();
+            let mut a = args(&["opencode"], Scope::Global);
+            a.key = None;
+            match late {
+                Late::Sync => writer::faults::arm(writer::Fault::SyncParent),
+                Late::Commit => faults::fail_commit(),
+            }
+            let result = run(&a, &cfg, &pool, &b).unwrap();
+            faults::clear();
+            assert!(result.outcomes[0].action.is_none());
+            assert!(result.outcomes[0].error.is_some());
+            let after = snapshot(&pool, &b.home.join(".config/opencode/opencode.json"));
+            assert!(after.keys.is_empty(), "no key may survive: {after:?}");
+            assert!(after.bots.is_empty(), "no bot may survive: {after:?}");
+            assert!(!b.home.exists(), "created directories must be removed");
+        }
+    }
+
+    #[test]
+    fn successful_reconnect_replaces_the_key_and_keeps_its_properties() {
+        let c = connected();
+        let result = run(&c.args, &c.cfg, &c.pool, &c.base).unwrap();
+        let outcome = &result.outcomes[0];
+        assert_eq!(outcome.action.as_deref(), Some("updated"), "{outcome:?}");
+        let new_key = outcome.key.clone().unwrap();
+        assert_ne!(new_key, c.key);
+        // Exactly one working key: the new one, still the bot's, still bounded.
+        assert_eq!(key_user(&c.pool, &new_key), Some(c.bot_id));
+        assert_eq!(key_user(&c.pool, &c.key), None, "old key stops working");
+        assert_eq!(active_key_count(&c.pool, "opencode-solo"), 1);
+        let after = snapshot(&c.pool, &c.config);
+        assert_eq!(after.keys.len(), 1);
+        assert_eq!(after.keys[0].3, Some(c.bot_id));
+        assert_eq!(after.keys[0].4.as_deref(), Some(FUTURE_EXPIRY));
+        let written: serde_json::Value =
+            serde_json::from_slice(after.config.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            written["mcp"]["lific"]["headers"]["Authorization"],
+            format!("Bearer {new_key}")
+        );
+        #[cfg(unix)]
+        assert_eq!(after.config_mode, Some(0o600));
+        no_staging_left(c.config.parent().unwrap());
+    }
+
+    /// `lific key rotate` (the intentional rotation path) shares the
+    /// transactional body connect now uses and keeps binding and expiry.
+    #[test]
+    fn intentional_rotation_keeps_binding_and_expiry() {
+        let c = connected();
+        let rotated = crate::auth::rotate_api_key(&c.pool, "opencode-solo").unwrap();
+        assert_eq!(key_user(&c.pool, &rotated), Some(c.bot_id));
+        assert_eq!(key_user(&c.pool, &c.key), None);
+        let after = snapshot(&c.pool, &c.config);
+        assert_eq!(after.keys.len(), 1);
+        assert_eq!(after.keys[0].4.as_deref(), Some(FUTURE_EXPIRY));
     }
 }

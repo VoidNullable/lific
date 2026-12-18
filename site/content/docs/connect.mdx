@@ -57,9 +57,9 @@ Every entry is named `lific`. The shape follows each client's own configuration 
 
 In stdio mode, the entry runs `lific --db <absolute-db-path> mcp` and passes `LIFIC_TOKEN` in the client's environment field: `environment` for OpenCode, `env` for Claude Code and Codex.
 
-Writes are merge-preserving. Unrelated keys and sibling MCP server entries remain in place. Only the `lific` entry is inserted or replaced. If an existing configuration file fails to parse, `lific connect` leaves the file unchanged and reports the failure with the entry contents for manual editing.
+Lific inserts or replaces only the `lific` entry. If the file fails to parse, the error includes a snippet with a placeholder for the key. Fix the file and rerun `connect` to install a working credential.
 
-Re-running `lific connect` is safe and idempotent. It replaces the `lific` entry with current values, rotates that client's credential, and repairs an entry that points at a stale URL or is missing its token. Reconnecting reuses the same bot for that owner and client, even if the owner has been renamed.
+Reconnecting reuses the bot and rotates its credential. Lific stages the replacement file before changing the key. If it cannot install the file, the previous key stays valid. Each client is independent: a failed edit returns a nonzero exit status, and successful edits for other clients still take effect.
 
 ## Non-interactive use
 

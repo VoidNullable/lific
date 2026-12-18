@@ -859,6 +859,15 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             cli::connect::print_result(&result, json);
+            // Unsupported clients are documented skips. A failed write to a
+            // selected path must also be visible to non-interactive callers.
+            if result
+                .outcomes
+                .iter()
+                .any(|o| o.path.is_some() && o.error.is_some())
+            {
+                std::process::exit(1);
+            }
             return Ok(());
         }
 
