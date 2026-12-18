@@ -46,12 +46,62 @@
   import { pageTitle, PAGE_TITLE_CONTEXT } from "../lib/pageTitle";
   import ModuleFeatures from "../lib/planning/shared/ModuleFeatures.svelte";
 
-  // LIF-226: metadata sidebar is an off-canvas panel below md, toggled from
-  // the topbar; statically docked at md+.
+  // LIF-226: metadata sidebar is an off-canvas panel toggled from the
+  // topbar, docked beside the content when there is room. "Room" is the
+  // width this route gets, not the viewport: a tablet with the sidebar open
+  // leaves too little beside a docked panel for readable issue titles.
+  // Seeded from the viewport so the first frame is usually right; the
+  // bound width corrects it before the user can act.
+  const DOCK_MIN_WIDTH = 720;
+  let bodyWidth = $state(typeof window === "undefined" ? 0 : window.innerWidth);
+  const docked = $derived(bodyWidth >= DOCK_MIN_WIDTH);
   let propsOpen = $state(false);
+  let propsToggleEl = $state<HTMLButtonElement | null>(null);
+  let propsCloseEl = $state<HTMLButtonElement | null>(null);
+  let statusTriggerEl = $state<HTMLButtonElement | null>(null);
+  let statusMenuEl = $state<HTMLElement | null>(null);
+
+  let asideEl = $state<HTMLElement | null>(null);
+
+  function openProps() {
+    propsOpen = true;
+  }
+  // The open drawer is modal: Tab cycles inside it instead of reaching the
+  // page behind the scrim.
+  function drawerKey(e: KeyboardEvent) {
+    if (docked || !propsOpen || e.key !== "Tab" || !asideEl) return;
+    const nodes = [...asideEl.querySelectorAll<HTMLElement>("button:enabled, a[href], input:enabled, [tabindex='0']")]
+      .filter((node) => node.getClientRects().length && node.tabIndex >= 0);
+    const first = nodes[0], last = nodes.at(-1);
+    const at = document.activeElement;
+    if (e.shiftKey && at === first) { e.preventDefault(); last?.focus(); }
+    else if (!e.shiftKey && at === last) { e.preventDefault(); first?.focus(); }
+  }
+  function closeProps() {
+    if (!propsOpen) return;
+    propsOpen = false;
+    statusOpen = false;
+    propsToggleEl?.focus({ preventScroll: true });
+  }
+  // Opening moves focus into the drawer; a resize that docks the panel
+  // retires the drawer so it can't come back stale.
+  $effect(() => {
+    if (propsOpen && !docked) propsCloseEl?.focus({ preventScroll: true });
+  });
+  $effect(() => {
+    if (docked && propsOpen) propsOpen = false;
+  });
   $effect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape" && propsOpen) propsOpen = false;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      // Innermost first: the status menu, then the drawer it may sit in.
+      if (statusOpen) {
+        e.preventDefault();
+        closeStatus(true);
+      } else if (propsOpen) {
+        e.preventDefault();
+        closeProps();
+      }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -214,8 +264,50 @@
   // ── Status ───────────────────────────────────────────
 
   async function setStatus(value: string) {
-    statusOpen = false;
+    closeStatus(true);
     if (mod && value !== mod.status) await saveField("status", value);
+  }
+
+  function closeStatus(restoreFocus = false) {
+    statusOpen = false;
+    if (restoreFocus) statusTriggerEl?.focus({ preventScroll: true });
+  }
+
+  function statusOptions(): HTMLElement[] {
+    return [...(statusMenuEl?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
+  }
+
+  // Opening the menu puts focus on the current status, so the arrows start
+  // from where the module is and Enter on it changes nothing.
+  $effect(() => {
+    if (!statusOpen || !statusMenuEl) return;
+    const items = statusOptions();
+    const current = items.find((el) => el.getAttribute("aria-selected") === "true");
+    (current ?? items[0])?.focus({ preventScroll: true });
+  });
+
+  function statusTriggerKey(e: KeyboardEvent) {
+    if (!editable || statusOpen) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      statusOpen = true;
+    }
+  }
+
+  function statusMenuKey(e: KeyboardEvent) {
+    const items = statusOptions();
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    let next = -1;
+    if (e.key === "ArrowDown") next = (at + 1) % items.length;
+    else if (e.key === "ArrowUp") next = (at - 1 + items.length) % items.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = items.length - 1;
+    // Tab leaves from the trigger, so focus continues in page order
+    // instead of falling to <body> when the menu unmounts.
+    else if (e.key === "Tab") closeStatus(true);
+    if (next < 0) return;
+    e.preventDefault();
+    items[next]?.focus();
   }
 
   // ── Delete ───────────────────────────────────────────
@@ -243,6 +335,9 @@
     // "e" while that peek is open over this page would silently start
     // editing the module's own description behind the scrim.
     if (peekState.open || contextMenuState.open) return;
+    // Same for the status menu and the details drawer: "e" there must not
+    // start editing the description underneath.
+    if (statusOpen || (propsOpen && !docked)) return;
     const el = document.activeElement;
     if (el) {
       const tag = el.tagName;
@@ -323,11 +418,15 @@
             class="inline-flex items-center gap-1 text-body-sm font-medium
                    text-[var(--btn-success-text)] bg-[var(--btn-success)]
                    px-2 sm:px-2.5 py-1 rounded-md hover:bg-[var(--btn-success-hover)]
-                   transition-colors focus:outline-none
-                   motion-safe:active:scale-[0.97]"
+                   transition-[background-color,transform] duration-150
+                   focus-visible:outline-2 focus-visible:outline-offset-2
+                   focus-visible:outline-[var(--accent)]
+                   motion-safe:active:scale-[0.97] pointer-coarse:min-h-9 pointer-coarse:min-w-9 justify-center"
             onclick={newIssueInModule}
+            aria-label="New issue in this module"
+            title="New issue in this module"
           >
-            <Plus size={13} class="shrink-0" />
+            <Plus size={13} class="shrink-0" aria-hidden="true" />
             <span class="hidden sm:inline">Issue</span>
           </button>
 
@@ -342,17 +441,21 @@
           />
         {/if}
 
-        <!-- Props panel toggle (mobile only) — LIF-226. -->
+        <!-- Show the properties toggle when the panel isn't docked. -->
+        {#if !docked}
         <button
-          class="md:hidden size-9 grid place-items-center rounded-md
+          bind:this={propsToggleEl}
+          class="size-9 grid place-items-center rounded-md
                  text-[var(--text-muted)] hover:text-[var(--text)]
                  hover:bg-[var(--bg-subtle)] transition-colors"
           aria-label="Show details"
           aria-expanded={propsOpen}
-          onclick={() => (propsOpen = true)}
+          aria-controls="module-details"
+          onclick={openProps}
         >
           <PanelRight size={16} />
         </button>
+        {/if}
       </div>
     </div>
   {/if}
@@ -362,10 +465,10 @@
   <!-- LIF-281: structural skeleton mirroring the loaded module layout — the
        full-width flex wrapper, the main column (px-4 py-5 sm:px-8 sm:py-6) with
        its icon+name header, description block, and issues list, plus the
-       docked sidebar at md+. Replaces a bare centered spinner so the frame
-       holds steady when the module resolves. -->
-  <div class="h-full flex flex-col">
-    <div class="flex-1 overflow-y-auto">
+       docked sidebar when there is room. Replaces a bare centered spinner so
+       the frame holds steady when the module resolves. -->
+  <div class="h-full flex flex-col" bind:clientWidth={bodyWidth}>
+    <div class="flex-1 min-h-0 overflow-y-auto">
       <div class="flex gap-0 min-h-full">
         <!-- Main column -->
         <div class="flex-1 min-w-0 px-4 py-5 sm:px-8 sm:py-6">
@@ -402,9 +505,9 @@
           </section>
         </div>
 
-        <!-- Sidebar (docked at md+): status field + date fields. -->
+        <!-- Sidebar (docked when there is room): status field + date fields. -->
         <aside
-          class="hidden md:block w-[236px] shrink-0 self-start
+          class="{docked ? 'block' : 'hidden'} w-[236px] shrink-0 self-start
                  bg-[var(--bg-subtle)] py-5 px-5 rounded-xl my-6 mr-2"
         >
           <div class="mb-5 flex flex-col gap-2">
@@ -440,14 +543,16 @@
     </button>
   </ErrorState>
 {:else if mod}
-  <div class="h-full flex flex-col">
-    <div class="flex-1 overflow-y-auto">
+  <div class="h-full flex flex-col" bind:clientWidth={bodyWidth}>
+    <div class="flex-1 min-h-0 overflow-y-auto">
       <div class="flex gap-0 min-h-full">
-        <!-- Main column -->
-        <div class="flex-1 min-w-0 px-4 py-5 sm:px-8 sm:py-6">
+        <!-- Main column. A size container, so the header and rows follow
+             the width left beside the docked panel. -->
+        <div class="flex-1 min-w-0 px-4 py-5 sm:px-8 sm:py-6 @container">
           <!-- Name + icon. The icon mirrors projects (LIF-124): same
-               IconPicker, same lucide/emoji vocabulary. -->
-          <div class="flex items-center gap-3 mb-3">
+               IconPicker, same lucide/emoji vocabulary. Top-aligned so a
+               name that wraps keeps the icon beside its first line. -->
+          <div class="flex items-start gap-3 mb-3">
             {#if editable}
               <div class="shrink-0">
                 <IconPicker
@@ -470,7 +575,9 @@
                 <input
                   type="text"
                   bind:value={draftName}
-                  class="w-full text-display font-display tracking-tight
+                  aria-label="Module name"
+                  enterkeyhint="done"
+                  class="w-full text-title @lg:text-display font-display tracking-tight
                          bg-transparent border-none outline-none
                          text-[var(--text)] py-1"
                   onblur={commitName}
@@ -483,8 +590,8 @@
               {:else if editable}
                 <button
                   type="button"
-                  class="text-display font-display tracking-tight text-[var(--text)]
-                         py-1 rounded transition-colors w-full text-left
+                  class="text-title @lg:text-display font-display tracking-tight text-[var(--text)]
+                         py-1 rounded transition-colors w-full text-left [overflow-wrap:anywhere]
                          bg-transparent border-0 p-0 cursor-text hover:bg-[var(--bg-subtle)]"
                   onclick={startEditName}
                   onkeydown={(e) => {
@@ -497,7 +604,7 @@
                   {mod.name}
                 </button>
               {:else}
-                <h1 class="text-display font-display tracking-tight text-[var(--text)] py-1">
+                <h1 class="text-title @lg:text-display font-display tracking-tight text-[var(--text)] py-1 [overflow-wrap:anywhere]">
                   {mod.name}
                 </h1>
               {/if}
@@ -507,8 +614,13 @@
                  of its issues. Hidden for an empty module so the header
                  doesn't show a meaningless 0%. -->
             {#if progress.total > 0}
-              <div class="shrink-0 flex flex-col items-center gap-1 pl-2">
-                <ProgressRing value={progress.frac} size={56} stroke={5} color="var(--success)" />
+              <div class="shrink-0 flex flex-col items-center gap-1 @lg:pl-2">
+                <span class="contents @lg:hidden">
+                  <ProgressRing value={progress.frac} size={48} stroke={4} color="var(--success)" />
+                </span>
+                <span class="hidden @lg:contents">
+                  <ProgressRing value={progress.frac} size={56} stroke={5} color="var(--success)" />
+                </span>
                 <span class="text-micro text-[var(--text-muted)] tabular-nums">
                   {progress.done}/{progress.total} done
                 </span>
@@ -538,7 +650,7 @@
             <!-- Section header: count rollup + new-issue affordance. The
                  rollup is the at-a-glance health for the module —
                  "what's queued, what's in progress, what's done." -->
-            <div class="flex items-baseline justify-between mb-3 pb-2">
+            <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 mb-3 pb-2">
               <div class="flex items-baseline gap-2">
                 <h2 class="text-micro font-semibold uppercase tracking-widest text-[var(--text-muted)]">
                   Issues
@@ -547,10 +659,15 @@
                   {issues.length}
                 </span>
               </div>
-              <div class="flex items-center gap-3 text-micro text-[var(--text-faint)]">
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-[var(--text-faint)]">
                 {#each ISSUE_STATUS_ORDER as s}
                   {#if issueStatusCounts[s] > 0}
-                    <span class="flex items-center gap-1">
+                    <span
+                      class="flex items-center gap-1"
+                      title="{issueStatusCounts[s]} {s}"
+                      aria-label="{issueStatusCounts[s]} {s}"
+                      role="img"
+                    >
                       <StatusIcon status={s} size={11} />
                       <span class="tabular-nums">{issueStatusCounts[s]}</span>
                     </span>
@@ -570,7 +687,7 @@
                     class="flex items-center gap-1.5 text-body-sm font-medium
                            text-[var(--btn-success-text)] bg-[var(--btn-success)]
                            px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)]
-                           transition-colors"
+                           transition-colors touch-target"
                     onclick={newIssueInModule}
                   >
                     <Plus size={14} />
@@ -590,21 +707,33 @@
                   if (sa !== sb) return sa - sb;
                   return b.created_at.localeCompare(a.created_at);
                 }) as issue (issue.id)}
+                  <!-- Titles get two lines, then an ellipsis with the
+                       full title on hover. The icons, id and priority sit
+                       on the first line's centre whatever the wrap. -->
                   <button
-                    class="flex items-center gap-3 px-2 py-2 -mx-0 rounded-md
-                           text-left hover:bg-[var(--bg-subtle)]
+                    class="flex items-start gap-3 px-2 py-2 -mx-0 rounded-md
+                           text-left text-body hover:bg-[var(--bg-subtle)]
                            transition-colors group"
                     onclick={() => navigate(`/${projectIdentifier}/issues/${issue.identifier}`)}
                   >
-                    <StatusIcon status={issue.status} size={14} />
-                    <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 tabular-nums whitespace-nowrap" style:width={idWidth}>
-                      {issue.identifier}
+                    <span class="flex h-[1lh] shrink-0 items-center">
+                      <StatusIcon status={issue.status} size={14} />
                     </span>
-                    <span class="text-body text-[var(--text)] truncate flex-1">
+                    <span class="flex h-[1lh] shrink-0 items-center" style:width={idWidth}>
+                      <span class="text-caption font-mono text-[var(--text-faint)] tabular-nums whitespace-nowrap">
+                        {issue.identifier}
+                      </span>
+                    </span>
+                    <span
+                      class="text-[var(--text)] flex-1 min-w-0 line-clamp-2 [overflow-wrap:anywhere]"
+                      title={issue.title}
+                    >
                       {issue.title}
                     </span>
                     {#if issue.priority && issue.priority !== "none"}
-                      <PriorityIcon priority={issue.priority} size={13} />
+                      <span class="flex h-[1lh] shrink-0 items-center">
+                        <PriorityIcon priority={issue.priority} size={13} />
+                      </span>
                     {/if}
                   </button>
                 {/each}
@@ -613,36 +742,55 @@
           </section>
         </div>
 
-        <!-- Mobile backdrop for the off-canvas props panel. -->
-        {#if propsOpen}
+        <!-- Backdrop for the off-canvas props panel. -->
+        {#if propsOpen && !docked}
           <button
-            class="md:hidden fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px]"
+            class="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px]"
             aria-label="Close details"
-            onclick={() => (propsOpen = false)}
+            tabindex="-1"
+            onclick={closeProps}
           ></button>
         {/if}
         <!-- Sidebar. Softly set apart by a subtle panel tint instead of a
              hard rule (shadow/elevation language used across the app).
-             Off-canvas drawer below md, docked card at md+ (LIF-226). -->
+             Off-canvas drawer when the route is narrow, docked card when
+             there is room (LIF-226). The drawer is a modal over the page
+             and any bottom bar, so it pads for the safe areas itself; a
+             closed drawer is inert so Tab can't wander into it. The docked
+             card doesn't clip, so the status menu can hang below it.
+             self-start is for the docked card only: on the fixed drawer it
+             shrank the panel to its content and cut off the status menu. -->
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <aside
-          class="w-[280px] sm:w-[300px] md:w-[236px] shrink-0 self-start overflow-y-auto
-                 bg-[var(--bg-subtle)] py-5 px-5
-                 fixed inset-y-0 right-0 z-50 transition-transform duration-200 ease-out
-                 {propsOpen ? 'translate-x-0 shadow-2xl' : 'translate-x-full'}
-                 md:static md:z-auto md:w-[236px] md:translate-x-0 md:shadow-none md:transition-none
-                 md:rounded-xl md:my-6 md:mr-2"
+          bind:this={asideEl}
+          onkeydown={drawerKey}
+          id="module-details"
+          aria-label="Module details"
+          inert={!docked && !propsOpen}
+          role={docked ? undefined : "dialog"}
+          aria-modal={docked || !propsOpen ? undefined : "true"}
+          class="shrink-0 bg-[var(--bg-subtle)] px-5
+                 {docked
+                   ? 'self-start w-[236px] py-5 rounded-xl my-6 mr-2'
+                   : `fixed inset-y-0 right-0 z-50 w-[min(300px,calc(100vw-3rem))] overflow-y-auto overscroll-contain
+                      pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))]
+                      transition-transform duration-200 ease-[var(--ease-out-expo)] motion-reduce:transition-none
+                      ${propsOpen ? 'translate-x-0 shadow-2xl' : 'translate-x-full'}`}"
         >
-          <!-- In-drawer close (mobile only). -->
-          <div class="md:hidden flex justify-end -mt-2 -mr-1 mb-1">
+          <!-- In-drawer close, whenever the panel is a drawer. -->
+          {#if !docked}
+          <div class="flex justify-end -mt-2 -mr-1 mb-1">
             <button
+              bind:this={propsCloseEl}
               class="size-9 grid place-items-center rounded-md text-[var(--text-muted)]
                      hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
               aria-label="Close details"
-              onclick={() => (propsOpen = false)}
+              onclick={closeProps}
             >
               <X size={18} />
             </button>
           </div>
+          {/if}
           <!-- Status -->
           <div class="mb-5">
             <p class="text-micro font-semibold uppercase tracking-widest text-[var(--text-faint)] mb-2">
@@ -650,33 +798,51 @@
             </p>
             <div class="relative">
               <button
+                bind:this={statusTriggerEl}
                 class="flex items-center gap-2 text-body-sm rounded-md
-                       px-2 py-1 -mx-2 transition-colors w-full text-left
+                       px-2 py-1 pointer-coarse:py-2 -mx-2 transition-colors w-full text-left
                        {editable ? 'hover:bg-[var(--bg-subtle)] cursor-pointer' : 'cursor-default'}"
+                aria-haspopup={editable ? "listbox" : undefined}
+                aria-expanded={editable ? statusOpen : undefined}
+                aria-label="Status: {statusLabel(mod.status)}"
                 onclick={(e) => {
                   if (!editable) return;
                   e.stopPropagation();
                   statusOpen = !statusOpen;
                 }}
+                onkeydown={statusTriggerKey}
               >
                 {@render moduleStatusIcon(mod.status, 14)}
                 <span class="text-[var(--text)] flex-1">{statusLabel(mod.status)}</span>
                 {#if editable}
-                  <ChevronDown size={12} class="text-[var(--text-faint)]" />
+                  <ChevronDown
+                    size={12}
+                    class="text-[var(--text-faint)] transition-transform duration-150 motion-reduce:transition-none
+                           {statusOpen ? 'rotate-180' : ''}"
+                  />
                 {/if}
               </button>
               {#if statusOpen}
-                <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
+                <!-- svelte-ignore a11y_click_events_have_key_events -->
                 <div
-                  class="absolute left-0 top-full mt-1 z-30 w-[180px]
+                  bind:this={statusMenuEl}
+                  role="listbox"
+                  tabindex="-1"
+                  aria-label="Module status"
+                  class="popover-in absolute left-0 top-full mt-1 z-30 w-[min(180px,100%)] min-w-[160px]
                          bg-[var(--surface)] border border-[var(--border)]
                          rounded-md shadow-lg py-1"
                   onclick={(e) => e.stopPropagation()}
+                  onkeydown={statusMenuKey}
                 >
                   {#each STATUSES as s}
                     <button
-                      class="w-full flex items-center gap-2 px-3 py-1.5 text-left
-                             text-body-sm transition-colors
+                      role="option"
+                      aria-selected={s.value === mod.status}
+                      tabindex="-1"
+                      class="w-full flex items-center gap-2 px-3 py-1.5 pointer-coarse:py-2.5 text-left
+                             text-body-sm transition-colors outline-none
+                             focus-visible:bg-[var(--bg-subtle)] focus-visible:shadow-[inset_2px_0_0_var(--accent)]
                              {s.value === mod.status
                         ? 'text-[var(--accent)] bg-[var(--accent-subtle)]'
                         : 'text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
