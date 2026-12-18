@@ -3398,6 +3398,10 @@ export async function getOverviewIndex(projectId: number) {
   return request<OverviewIndex>(`/projects/${projectId}/index?view=overview`);
 }
 
+export async function getGraphIndex(projectId: number) {
+  return request<GraphIndex>(`/projects/${projectId}/index?view=graph`);
+}
+
 /** Everything that changed above `since`, ascending by seq, tombstones
  *  included. Loop while `has_more`, feeding back the returned cursor. */
 export async function getProjectChanges(
