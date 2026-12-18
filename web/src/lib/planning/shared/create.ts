@@ -22,7 +22,7 @@ export interface CreateLinks {
 export async function createFeatureNamed(
   project: { id: number; identifier: string },
   title: string,
-  links: CreateLinks = {},
+  links: CreateLinks & { emoji?: string; module_id?: number } = {},
 ): Promise<RequestResult<Feature> & { route?: string }> {
   const res = await createFeature(
     { project_id: project.id, title: title.trim(), ...links },

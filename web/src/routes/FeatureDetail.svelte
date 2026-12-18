@@ -54,6 +54,7 @@
   import PlanRail from "../lib/planning/features/PlanRail.svelte";
   import FeatureWork from "../lib/planning/features/FeatureWork.svelte";
   import FeatureSection from "../lib/planning/features/FeatureSection.svelte";
+  import FeatureIcon from "../lib/planning/features/FeatureIcon.svelte";
   import HomeModuleField from "../lib/planning/features/HomeModuleField.svelte";
   import { plural, stepPlaces, summaryLine, type StepPlace } from "../lib/planning/features/model";
 
@@ -181,6 +182,17 @@
   }
 
   // ── Title, statement, home module, status ──────────────────────────
+
+  async function saveIcon(value: string) {
+    const f = feature;
+    if (!f || !canEdit || (f.emoji ?? "") === value) return;
+    const res = await updateFeature(f.id, { emoji: value || null });
+    if (feature?.id !== f.id) return;
+    if (!res.ok) return toast(`Couldn't change the icon: ${res.error}`, { kind: "error" });
+    feature.emoji = res.data.emoji;
+    markSaved();
+    void refreshActivity();
+  }
 
   async function saveTitle(next: string) {
     const f = feature;
@@ -386,6 +398,7 @@
   readOnlyNote={projectRole.readOnlyReason}
   title={feature?.title ?? ""}
   titleSize="md"
+  {titleIcon}
   onSaveTitle={saveTitle}
   body={feature?.description ?? ""}
   bodyDocId={feature?.id ?? null}
@@ -429,6 +442,12 @@
     onSelect={(issue) => void linkIssue(issue)}
   />
 {/if}
+
+{#snippet titleIcon()}
+  {#if feature}
+    <FeatureIcon tile value={feature.emoji} title={feature.title} onchange={canEdit ? saveIcon : undefined} />
+  {/if}
+{/snippet}
 
 {#snippet breadcrumbExtra()}
   {#if feature?.status === "archived"}

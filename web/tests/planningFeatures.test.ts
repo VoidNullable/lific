@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { Feature, FeatureIssue, FeaturePlan, PlanStep } from "../src/lib/api";
 import {
   indexFigures,
-  indexNote,
+  groupByHome,
+  matchingFeatures,
   moduleNote,
   nameList,
   planLine,
@@ -147,12 +148,20 @@ describe("feature narrative", () => {
     expect(statementLead("x".repeat(300)).length).toBe(160);
   });
 
-  test("index figures and note", () => {
+  test("index figures", () => {
     expect(indexFigures({ open_issue_count: 3, issue_count: 4, plan_count: 2 })).toEqual({ open: "3 open", hasOpen: true, plans: "2 plans" });
     expect(indexFigures({ open_issue_count: 0, issue_count: 4, plan_count: 1 })).toEqual({ open: "All closed", hasOpen: false, plans: "1 plan" });
     expect(indexFigures({ open_issue_count: 0, issue_count: 0, plan_count: 0 })).toEqual({ open: null, hasOpen: false, plans: null });
-    expect(indexNote([feature(), feature({ status: "archived", open_issue_count: 4 })])).toBe("1 capability · 1 open Issue linked · 1 archived");
-    expect(indexNote([feature({ open_issue_count: 0 })])).toBe("1 capability · no open work linked");
+  });
+
+  test("finds features by home and title, exact sequence or identifier, including archived records", () => {
+    const a = feature({ module_id: null, module_name: undefined, title: "Refunds" });
+    const b = feature({ id: 2, sequence: 10, identifier: "PAY-FEAT-10", title: "Refund rules", status: "archived", open_issue_count: 0 });
+    expect(matchingFeatures([a, b], "billing REFUND", false)).toEqual([b]);
+    expect(matchingFeatures([a, b], "refund", true)).toEqual([a]);
+    expect(matchingFeatures([a, b], "#1", false)).toEqual([a]);
+    expect(matchingFeatures([a, b], "pay-feat-10", false)).toEqual([b]);
+    expect(groupByHome([a, b]).map((g) => g.id)).toEqual([1, null]);
   });
 
   test("archived Features sort after active ones, each by title", () => {

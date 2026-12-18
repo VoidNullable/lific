@@ -20,6 +20,7 @@
   import SectionHeading from "../shared/SectionHeading.svelte";
   import FeatureScopeDialog from "./FeatureScopeDialog.svelte";
   import { FeatureMark } from "../shared/marks";
+  import FeatureIcon from "../features/FeatureIcon.svelte";
   import { rememberOpener } from "../shared/focusReturn";
   import { idColumnWidth } from "../../issues/idColumn";
   import { navLink } from "../../navLink";
@@ -337,7 +338,7 @@
         {@const key = `feature:${feature.id}`}
         <li class="row container-row" data-scope-feature={feature.identifier}>
           <a href="#/{project}/features/{feature.identifier}" use:navLink={navigate} class="hit" title={feature.title}>
-            <span class="glyph text-[var(--text-muted)]"><FeatureMark size={14} /></span>
+            <span class="glyph text-[var(--text-muted)]"><FeatureIcon value={feature.emoji} size={15} /></span>
             <span class="ident">{feature.identifier}</span>
             <span class="body">
               <span class="title">{feature.title}</span>

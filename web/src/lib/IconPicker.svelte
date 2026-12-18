@@ -3,12 +3,15 @@
   import { Icon as LucideIcon, type IconNode } from "lucide-svelte";
   import emojiData from "unicode-emoji-json";
   import ProjectIcon from "./ProjectIcon.svelte";
+  import { portal } from "./actions/portal";
 
   let {
     value = "",
     onchange,
     size = "md",
     empty,
+    anchor,
+    onclose,
   }: {
     value?: string;
     onchange?: (value: string) => void;
@@ -16,6 +19,9 @@
     size?: "md" | "lg";
     /** What the trigger shows with no icon chosen; a plus by default. */
     empty?: import("svelte").Snippet;
+    /** An existing trigger can mount just the panel when opened, even inside a scrolling list. */
+    anchor?: HTMLButtonElement;
+    onclose?: () => void;
   } = $props();
 
   let open = $state(false);
@@ -79,15 +85,16 @@
   ];
 
   // ── Filtered results ─────────────────────────────────
+  const suggested = [...new Set([...POPULAR_ICONS.filter((name) => Object.hasOwn(lucideIcons, name)), ...allIconNames])];
   let filteredIcons = $derived.by(() => {
-    if (!search.trim()) return allIconNames;
-    const q = search.toLowerCase();
+    if (!search.trim()) return anchor ? suggested : allIconNames;
+    const q = search.trim().toLowerCase();
     return allIconNames.filter((name) => name.toLowerCase().includes(q));
   });
 
   let filteredEmojis = $derived.by(() => {
     if (!search.trim()) return sortedEmojis;
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
     return sortedEmojis.filter((e: EmojiEntry) => e.name.includes(q));
   });
 
@@ -130,8 +137,7 @@
   // ── Actions ──────────────────────────────────────────
   function select(val: string) {
     onchange?.(val);
-    open = false;
-    search = "";
+    close(true);
   }
 
   function toggle(e: Event) {
@@ -144,49 +150,99 @@
     }
   }
 
-  function handleWindowClick() {
-    if (open) {
-      open = false;
-      search = "";
+  function close(restoreFocus = false) {
+    if (!open && !anchor) return;
+    open = false;
+    search = "";
+    if (restoreFocus) anchor?.focus({ preventScroll: true });
+    onclose?.();
+  }
+
+  function mountPanel(node: HTMLElement) {
+    if (!anchor) return;
+    const button = anchor;
+    const layer = portal(node);
+    function place() {
+      const rect = button.getBoundingClientRect();
+      const height = node.offsetHeight;
+      const top = rect.bottom + 6 + height <= innerHeight - 10
+        ? rect.bottom + 6
+        : Math.max(10, rect.top - height - 6);
+      node.style.top = `${top}px`;
+      node.style.left = `${Math.max(10, Math.min(rect.left, innerWidth - node.offsetWidth - 10))}px`;
     }
+    const observer = new ResizeObserver(place);
+    observer.observe(node);
+    place();
+    const scrolled = (e: Event) => {
+      if (!node.contains(e.target as Node)) close();
+    };
+    window.addEventListener("scroll", scrolled, true);
+    window.addEventListener("resize", place);
+    if (innerWidth >= 640) searchEl?.focus({ preventScroll: true });
+    else node.focus({ preventScroll: true });
+    return {
+      destroy() {
+        observer.disconnect();
+        window.removeEventListener("scroll", scrolled, true);
+        window.removeEventListener("resize", place);
+        layer.destroy();
+      },
+    };
   }
 </script>
 
-<svelte:window onclick={handleWindowClick} />
+<svelte:window onclick={() => close()} />
 
-<div class="relative">
+<div class={anchor ? "contents" : "relative"}>
   <!-- Trigger button -->
-  <button
-    class="{size === 'lg' ? 'size-12 rounded-xl' : 'size-10 rounded-lg'} border border-[var(--border)] bg-[var(--bg-subtle)]
-           flex items-center justify-center text-title
-           hover:border-[var(--accent)] transition-colors"
-    onclick={toggle}
-    title="Choose icon"
-    aria-label="Choose icon"
-    aria-expanded={open}
-  >
-    {#if value}
-      <ProjectIcon {value} size={size === "lg" ? 22 : 20} class="text-[var(--text)]" />
-    {:else if empty}
-      {@render empty()}
-    {:else}
-      <span class="text-[var(--text-faint)] text-body">+</span>
-    {/if}
-  </button>
+  {#if !anchor}
+    <button
+      type="button"
+      class="{size === 'lg' ? 'size-12 rounded-xl' : 'size-10 rounded-lg'} border border-[var(--border)] bg-[var(--bg-subtle)]
+             flex items-center justify-center text-title
+             hover:border-[var(--accent)] transition-colors"
+      onclick={toggle}
+      title="Choose icon"
+      aria-label="Choose icon"
+      aria-expanded={open}
+    >
+      {#if value}
+        <ProjectIcon {value} size={size === "lg" ? 22 : 20} class="text-[var(--text)]" />
+      {:else if empty}
+        {@render empty()}
+      {:else}
+        <span class="text-[var(--text-faint)] text-body">+</span>
+      {/if}
+    </button>
+  {/if}
 
   <!-- Picker dropdown -->
-  {#if open}
-    <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
+  {#if open || anchor}
     <!-- LIF-278: below sm the 320px panel anchors to the viewport (fixed,
          edge-to-edge with margins) instead of the trigger — trigger-anchored
          absolute positioning pushed it off a 360px screen whenever the
          trigger sat right of center. -->
     <div
-      class="absolute left-0 top-full mt-2 z-30 w-[320px]
-             max-sm:fixed max-sm:inset-x-3 max-sm:top-16 max-sm:w-auto max-sm:mt-0
-             bg-[var(--surface)] border border-[var(--border)]
-             rounded-xl shadow-lg overflow-hidden"
+      use:mountPanel
+      role="dialog"
+      tabindex="-1"
+      aria-label="Choose icon"
+      class="{anchor ? 'fixed z-[100] max-w-[calc(100vw-20px)] max-h-[calc(100dvh-20px)] flex flex-col' :
+              'absolute left-0 top-full mt-2 z-30 max-sm:fixed max-sm:inset-x-3 max-sm:top-16 max-sm:w-auto max-sm:mt-0'} w-[320px]
+              bg-[var(--surface)] border border-[var(--border)]
+              rounded-xl shadow-lg overflow-hidden"
       onclick={(e) => e.stopPropagation()}
+      onkeydown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          e.preventDefault();
+          close(true);
+        }
+      }}
+      onfocusout={(e) => {
+        if (anchor && e.relatedTarget instanceof Node && e.relatedTarget !== anchor && !e.currentTarget.contains(e.relatedTarget)) close();
+      }}
     >
       <!-- Tabs -->
       <div class="flex border-b border-[var(--border)]">
@@ -216,6 +272,7 @@
           type="text"
           bind:value={search}
           bind:this={searchEl}
+          aria-label={tab === "icons" ? "Search icons" : "Search emojis"}
           class="w-full px-2.5 py-1.5 text-body-sm rounded-md
                  border border-[var(--border)] bg-[var(--bg)]
                  text-[var(--text)] placeholder:text-[var(--text-faint)]

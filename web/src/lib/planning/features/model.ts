@@ -161,13 +161,36 @@ export function splitIndex<T extends { status: string; title: string }>(rows: T[
   };
 }
 
-/** The index's note line: what is here and how much is open. */
-export function indexNote(rows: Pick<Feature, "status" | "open_issue_count">[]): string {
-  const active = rows.filter((r) => r.status !== "archived");
-  const open = active.reduce((sum, r) => sum + r.open_issue_count, 0);
-  const archived = rows.length - active.length;
-  const parts = [plural(active.length, "capability", "capabilities")];
-  parts.push(open > 0 ? `${plural(open, "open Issue")} linked` : "no open work linked");
-  if (archived > 0) parts.push(`${archived} archived`);
-  return parts.join(" · ");
+export interface FeatureGroup {
+  id: number | null;
+  name: string;
+  rows: Feature[];
+}
+
+/** Keep the home Module distinct from the Modules of the linked Issues.
+ *  Unfiled Features come last, even when a Module is named "No module". */
+export function groupByHome(rows: Feature[]): FeatureGroup[] {
+  const groups = new Map<number | null, FeatureGroup>();
+  for (const row of rows) {
+    const id = row.module_id;
+    if (!groups.has(id)) groups.set(id, { id, name: row.module_name ?? "No module", rows: [] });
+    groups.get(id)!.rows.push(row);
+  }
+  return [...groups.values()].sort((a, b) =>
+    a.id === null ? 1 : b.id === null ? -1 : a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+  );
+}
+
+/** Match a whole number as a sequence, so 2 doesn't also return 20 through 29. */
+export function matchingFeatures(rows: Feature[], search: string, openOnly: boolean): Feature[] {
+  const query = search.trim().toLowerCase();
+  const number = /^#?(\d+)$/.exec(query);
+  const words = query.split(/\s+/);
+  return rows.filter((f) => {
+    if (openOnly && f.open_issue_count === 0) return false;
+    if (!query) return true;
+    if (number) return f.sequence === Number(number[1]);
+    const text = `${f.title} ${f.identifier} ${f.module_name ?? ""}`.toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
 }

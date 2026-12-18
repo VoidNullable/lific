@@ -2691,6 +2691,7 @@ export interface FeaturePlan {
 
 export interface Feature {
   id: number;
+  emoji?: string | null;
   project_id: number;
   sequence: number;
   /** `{PROJECT}-FEAT-{n}`, never reused. */
@@ -2727,6 +2728,7 @@ export interface FeatureListQuery {
 
 export interface CreateFeatureInput {
   project_id: number;
+  emoji?: string | null;
   title: string;
   description?: string;
   module_id?: number | null;
@@ -2736,6 +2738,7 @@ export interface CreateFeatureInput {
 
 export interface UpdateFeatureInput {
   title?: string;
+  emoji?: string | null;
   description?: string;
   status?: FeatureStatus;
   /** null clears the home Module; absent leaves it. */
@@ -2934,6 +2937,7 @@ export interface MilestonePlan {
 
 export interface MilestoneFeature {
   id: number;
+  emoji?: string | null;
   identifier: string;
   title: string;
   status: string;

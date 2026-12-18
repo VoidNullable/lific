@@ -8,7 +8,7 @@
   import { navLink } from "../../navLink";
   import { startAutoRefresh } from "../../autoRefresh.svelte";
   import { ensurePresence, inUse } from "./presence.svelte";
-  import { FeatureMark } from "./marks";
+  import FeatureIcon from "../features/FeatureIcon.svelte";
   import { featureRoute } from "./routes";
 
   let {
@@ -73,7 +73,7 @@
                    hover:bg-[var(--surface)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
             title={`${feature.identifier}: ${feature.title}`}
           >
-            <FeatureMark size={13} class="shrink-0 text-[var(--text-muted)]" />
+            <FeatureIcon value={feature.emoji} size={14} />
             <span class="truncate flex-1 {feature.status === 'archived' ? 'text-[var(--text-muted)]' : ''}">{feature.title}</span>
             {#if feature.open_issue_count > 0}
               <span class="shrink-0 text-micro tabular-nums text-[var(--text-faint)]">{feature.open_issue_count} open</span>

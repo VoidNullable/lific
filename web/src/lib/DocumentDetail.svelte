@@ -62,6 +62,7 @@
     // Title
     title,
     titleSize = "md",
+    titleIcon,
     onSaveTitle,
     // Body
     body,
@@ -140,6 +141,7 @@
     readOnlyNote?: string | null;
     title: string;
     titleSize?: "md" | "lg";
+    titleIcon?: Snippet;
     onSaveTitle: (next: string) => Promise<void> | void;
     body: string;
     bodySeq?: number | null;
@@ -515,7 +517,16 @@
 {/snippet}
 
 {#snippet mainColumn()}
-  <InlineTitle value={title} {editable} size={titleSize} onSave={onSaveTitle} />
+  {#if titleIcon}
+    <div class="flex items-start gap-3">
+      {@render titleIcon()}
+      <div class="flex-1 min-w-0 [overflow-wrap:anywhere]">
+        <InlineTitle value={title} {editable} size={titleSize} onSave={onSaveTitle} />
+      </div>
+    </div>
+  {:else}
+    <InlineTitle value={title} {editable} size={titleSize} onSave={onSaveTitle} />
+  {/if}
 
   {#if belowTitle}{@render belowTitle(openDetails)}{/if}
 

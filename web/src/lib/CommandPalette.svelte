@@ -305,6 +305,7 @@
      *  cross-project read each, whatever the project count. */
     planning: Array<{
       kind: "feature" | "milestone";
+      emoji?: string | null;
       id: number;
       identifier: string;
       title: string;
@@ -393,7 +394,7 @@
       ].flatMap((r) => {
         const projectIdent = identOf.get(r.project_id);
         return projectIdent
-          ? [{ kind: r.kind, id: r.id, identifier: r.identifier, title: r.title, projectIdent }]
+          ? [{ kind: r.kind, id: r.id, identifier: r.identifier, title: r.title, projectIdent, emoji: r.kind === "feature" ? r.emoji : null }]
           : [];
       });
       if (generation !== catalogGeneration) return;
@@ -938,6 +939,7 @@
           kind: r.kind,
           title: r.title,
           identifier: r.identifier,
+          emoji: r.emoji,
           project: projectName(r.projectIdent),
           route: r.kind === "feature"
             ? featureRoute(r.projectIdent, r.identifier)

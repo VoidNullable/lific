@@ -252,6 +252,13 @@ async function desktop(browser: Browser, base: string, errors: string[]): Promis
   await name.waitFor({ state: "detached" });
   await page.keyboard.press("c");
   await name.fill("Refunds");
+  const choose = page.getByRole("button", { name: "Choose icon", exact: true });
+  const picker = page.getByRole("dialog", { name: "Choose icon" });
+  await choose.click();
+  await picker.getByRole("textbox").fill("Wallet");
+  await picker.getByTitle("Wallet", { exact: true }).click();
+  assert.equal(await name.inputValue(), "Refunds", "choosing an icon keeps the name draft");
+  await name.focus();
   await page.keyboard.press("Enter");
   await page.waitForURL(/#\/PAY\/features\/PAY-FEAT-1$/);
   await page.locator(".cm-content").first().waitFor();
@@ -261,6 +268,16 @@ async function desktop(browser: Browser, base: string, errors: string[]): Promis
   // Blur the editor on empty space, which saves at once.
   await page.mouse.click(700, 860);
   await waitFor(page, async () => (await feature(page, "PAY-FEAT-1")).description, (d) => d.trim() === statement, "the statement saves");
+  assert.equal((await feature(page, "PAY-FEAT-1")).emoji, "lucide:Wallet");
+  await choose.click();
+  await page.keyboard.press("Escape");
+  await picker.waitFor({ state: "detached" });
+  assert.ok(page.url().endsWith("PAY-FEAT-1"), "Escape dismisses only the icon picker");
+  await choose.click();
+  await picker.getByRole("button", { name: "Emoji", exact: true }).click();
+  await picker.getByRole("textbox").fill("fire");
+  await picker.getByTitle("fire", { exact: true }).click();
+  await waitFor(page, async () => (await feature(page, "PAY-FEAT-1")).emoji, (icon) => icon === "🔥", "emoji saves");
   console.log("ok   C opens the name row, Enter creates Refunds and opens it with the caret in its statement");
 
   // ── 3. Home module ───────────────────────────────────────────────────
@@ -315,6 +332,7 @@ async function desktop(browser: Browser, base: string, errors: string[]): Promis
   await workRow(page, retry.identifier).locator("a").click();
   await page.waitForURL(new RegExp(`#/PAY/issues/${retry.identifier}$`));
   const field = page.locator('[data-planning-field="feature"]');
+  await field.getByText("🔥", { exact: true }).waitFor();
   await field.getByText("Refunds").waitFor();
   await page.goBack();
   await page.waitForURL(/#\/PAY\/features\/PAY-FEAT-1$/);
@@ -357,6 +375,19 @@ async function desktop(browser: Browser, base: string, errors: string[]): Promis
   await page.goto(`${base}/#/PAY/features`);
   await page.getByTestId("features-active").locator('[data-feature-row="PAY-FEAT-1"]').waitFor();
   assert.equal(await page.getByTestId("features-archived").count(), 0, "no archived group when none are archived");
+  const change = page.getByRole("button", { name: "Choose icon for Refunds" });
+  assert.equal((await change.innerText()).trim(), "🔥");
+  await change.click();
+  await picker.getByRole("button", { name: "Remove icon" }).click();
+  await waitFor(page, async () => (await feature(page, "PAY-FEAT-1")).emoji, (icon) => !icon, "icon removed from the directory");
+  const openWork = page.getByRole("button", { name: "Open work" });
+  await openWork.click();
+  assert.deepEqual(await page.locator("[data-feature-row]").evaluateAll((els) => els.map((el) => el.getAttribute("data-feature-row"))), ["PAY-FEAT-1"]);
+  const search = page.getByRole("textbox", { name: /Search features/ });
+  await search.fill("Receipts");
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  assert.equal(await page.locator("[data-feature-row]").count(), 2);
+  assert.ok((await overflowX(page)) <= 0, "a long statement stays within the desktop feature list");
   await shot(page, "06-index");
   console.log("ok   archive moves it under Archived, J/K/Enter navigate the index, Restore brings it back");
 
@@ -375,9 +406,11 @@ async function viewer(browser: Browser, base: string, errors: string[]) {
   assert.equal(await page.getByRole("button", { name: "Link an issue" }).count(), 0, "a viewer cannot link issues");
   assert.equal(await page.locator('button[aria-label^="Unlink"]').count(), 0, "a viewer cannot unlink");
   assert.equal(await page.getByTestId("feature-home-module").getByRole("button").count(), 0, "a viewer cannot change the home module");
+  assert.equal(await page.getByRole("button", { name: "Choose icon" }).count(), 0);
   await shot(page, "07-viewer");
   await page.goto(`${base}/#/PAY/features`);
   await page.locator("[data-feature-row]").first().waitFor();
+  assert.equal(await page.getByRole("button", { name: /Choose icon for/ }).count(), 0);
   assert.equal(await page.getByRole("button", { name: /Feature$/ }).count(), 0, "a viewer has no create button");
   await page.keyboard.press("c");
   await page.waitForTimeout(200);

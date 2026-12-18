@@ -29,7 +29,8 @@
   import PlanScopeDialog from "./PlanScopeDialog.svelte";
   import { createFeatureNamed, createMilestoneNamed } from "./create";
   import { ensurePresence, inUse, markPresent } from "./presence.svelte";
-  import { FeatureMark, MilestoneMark, milestoneStatus } from "./marks";
+  import { MilestoneMark, milestoneStatus } from "./marks";
+  import FeatureIcon from "../features/FeatureIcon.svelte";
   import { orderMilestones, type PickerRecord } from "./picker";
   import { NO_LINKS, type LinkedRecord, type PlanningLinkState } from "./links";
   import { featureRoute, milestoneRoute, type PlanningKind } from "./routes";
@@ -104,7 +105,7 @@
   }
 
   function pick(r: LinkedRecord): LinkedRecord {
-    return { id: r.id, identifier: r.identifier, title: r.title, status: r.status };
+    return { id: r.id, identifier: r.identifier, title: r.title, status: r.status, emoji: r.emoji };
   }
 
   const projectRef = $derived({ id: subject.projectId, identifier: project });
@@ -230,7 +231,7 @@
         {@const href = featureRoute(project, feature.identifier)}
         <li>
           <a href={`#${href}`} use:navLink={navigate} class="planning-link" title={`${feature.identifier}: ${feature.title}`}>
-            <FeatureMark size={13} class="shrink-0 text-[var(--text-muted)]" />
+            <FeatureIcon value={feature.emoji} size={14} />
             <span class="truncate text-[var(--text)] {feature.status === 'archived' ? 'opacity-70' : ''}">{feature.title}</span>
           </a>
           {#if editable}

@@ -8,6 +8,7 @@ export type PickerKind = "feature" | "milestone" | "plan";
 
 export interface PickerRecord {
   id: number;
+  emoji?: string | null;
   identifier: string;
   title: string;
   status: string;
@@ -22,10 +23,10 @@ export function pickerRecords(
   linkedIds: Iterable<number> = [],
 ): PickerRecord[] {
   const linked = new Set(linkedIds);
-  const records = (rows as { id: number; identifier: string; title: string; status: string }[])
+  const records = (rows as Omit<PickerRecord, "linked">[])
     // A closed Milestone takes no new scope, so it is never offered.
     .filter((r) => kind !== "milestone" || r.status === "planned" || r.status === "active")
-    .map((r) => ({ id: r.id, identifier: r.identifier, title: r.title, status: r.status, linked: linked.has(r.id) }));
+    .map(({ id, identifier, title, status, emoji }) => ({ id, identifier, title, status, emoji, linked: linked.has(id) }));
   return records.sort((a, b) => rank(kind, a.status) - rank(kind, b.status) || a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
 }
 

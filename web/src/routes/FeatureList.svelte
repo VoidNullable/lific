@@ -2,31 +2,28 @@
   // Features index at /{PROJECT}/features (LIF-506), dashboard family:
   // which capabilities exist, where each lives and how much work is open.
   //
-  // One row per Feature (FeatureRows), active ones first and archived ones
-  // under their own label. `+ Feature` in the topbar (or C) opens a name
-  // row at the top of the list; Enter creates it and opens its page with
-  // the caret in the statement. J and K move between rows, Enter opens.
-  // Reaching this page with no Features is deliberate (the palette, a
-  // direct link), so the empty state says what a Feature is and offers one.
+  // Filter before splitting active from archived. The module index counts
+  // matching Features across both sections, including those without a home.
 
   import { getContext, tick, type Snippet } from "svelte";
-  import { Plus } from "lucide-svelte";
+  import { CircleDot, Layers, Plus, Search, X } from "lucide-svelte";
   import Breadcrumbs from "../lib/Breadcrumbs.svelte";
   import SignInButton from "../lib/SignInButton.svelte";
   import KeyHints from "../lib/planning/shared/KeyHints.svelte";
-  import { listFeatures, listProjects, type Feature, type Project } from "../lib/api";
+  import { listFeatures, listProjects, updateFeature, type Feature, type Project } from "../lib/api";
   import { cacheProjects, cachedProject } from "../lib/sync/readModel.svelte";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte";
   import { isSignedOut } from "../lib/signedOut";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
   import { isTypingContext } from "../lib/shortcuts";
-  import { idColumnWidth } from "../lib/issues/idColumn";
+  import { colorForName } from "../lib/labelColors";
+  import { toast } from "../lib/toast/toast.svelte";
   import ErrorState from "../lib/ErrorState.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
   import { createFeatureNamed } from "../lib/planning/shared/create";
-  import { FeatureMark } from "../lib/planning/shared/marks";
+  import FeatureIcon from "../lib/planning/features/FeatureIcon.svelte";
   import FeatureRows from "../lib/planning/features/FeatureRows.svelte";
-  import { indexNote, splitIndex } from "../lib/planning/features/model";
+  import { groupByHome, matchingFeatures, splitIndex } from "../lib/planning/features/model";
 
   let {
     navigate,
@@ -42,16 +39,30 @@
   let error = $state("");
   let creating = $state(false);
   let createName = $state("");
+  let createIcon = $state("");
   let createError = $state("");
   let createBusy = $state(false);
   let createInput = $state<HTMLInputElement | null>(null);
   let createOpener: HTMLElement | null = null;
   let listEl = $state<HTMLElement | null>(null);
+  let scrollEl: HTMLDivElement;
+  let searchEl = $state<HTMLInputElement>();
+  let search = $state("");
+  let openOnly = $state(false);
+  let selected = $state<number | null | "all">("all");
+  let savingIcons = $state(0);
   let generation = 0;
+  let revision = 0;
 
   const canEdit = $derived(projectRole.canEdit && !isSignedOut());
-  const groups = $derived(splitIndex(features));
-  const idWidth = $derived(idColumnWidth(features.map((f) => f.identifier)));
+  const modules = $derived(groupByHome(features));
+  const hasModules = $derived(modules.length > 1);
+  const current = $derived(modules.find((m) => m.id === selected));
+  const matches = $derived(matchingFeatures(features, search, openOnly));
+  const counts = $derived(new Map(groupByHome(matches).map((m) => [m.id, m.rows.length])));
+  const visible = $derived(current ? matches.filter((f) => f.module_id === current?.id) : matches);
+  const groups = $derived(splitIndex(visible));
+  const filtered = $derived(!!search.trim() || openOnly || !!current);
 
   const topbarCtx = getContext<{ set: (s: Snippet | undefined) => void } | undefined>("lific:topbar");
   $effect(() => {
@@ -66,7 +77,7 @@
   $effect(() =>
     startAutoRefresh({
       refresh: () => (project ? refresh(project.id) : undefined),
-      isBusy: () => creating,
+      isBusy: () => creating || savingIcons > 0,
       shouldRefresh: (event) =>
         event.type === "resync.required" ||
         (event.type === "project.updated" && project !== null && event.project_id === project.id),
@@ -79,6 +90,14 @@
     loading = true;
     error = "";
     creating = false;
+    createName = "";
+    createIcon = "";
+    createError = "";
+    search = "";
+    openOnly = false;
+    selected = "all";
+    project = null;
+    features = [];
     let found = cachedProject(identifier);
     if (!found) {
       const res = await listProjects();
@@ -98,17 +117,51 @@
     }
     project = found;
     void loadProjectRole(found.id);
-    const res = await listFeatures({ project_id: found.id, limit: 500 });
+    const res = await directory(found.id);
     if (gen !== generation) return;
     if (res.ok) features = res.data;
     else error = res.error;
     loading = false;
   }
 
+  async function directory(projectId: number) {
+    const items: Feature[] = [];
+    const limit = 500;
+    for (;;) {
+      const res = await listFeatures({ project_id: projectId, limit, offset: items.length });
+      if (!res.ok) return res;
+      items.push(...res.data);
+      if (res.data.length < limit) return { ...res, data: items };
+    }
+  }
+
   async function refresh(projectId: number) {
-    const gen = generation;
-    const res = await listFeatures({ project_id: projectId, limit: 500 });
-    if (gen === generation && res.ok) features = res.data;
+    const rev = ++revision;
+    const res = await directory(projectId);
+    if (project?.id === projectId && rev === revision && res.ok) features = res.data;
+  }
+
+  async function setIcon(feature: Feature, value: string) {
+    if (!canEdit || (feature.emoji ?? "") === value) return;
+    revision++;
+    savingIcons++;
+    const res = await updateFeature(feature.id, { emoji: value || null });
+    savingIcons--;
+    if (project?.id !== feature.project_id) return;
+    if (res.ok) feature.emoji = res.data.emoji;
+    else toast(`Couldn't change the icon: ${res.error}`, { kind: "error" });
+  }
+
+  function selectModule(id: typeof selected) {
+    selected = id;
+    scrollEl.scrollTop = 0;
+  }
+
+  function resetFilters() {
+    search = "";
+    openOnly = false;
+    selectModule("all");
+    searchEl?.focus();
   }
 
   async function startCreate() {
@@ -116,6 +169,7 @@
     createOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     creating = true;
     createError = "";
+    scrollEl.scrollTop = 0;
     await tick();
     createInput?.focus();
   }
@@ -123,6 +177,7 @@
   function cancelCreate() {
     creating = false;
     createName = "";
+    createIcon = "";
     createError = "";
     const back = createOpener;
     createOpener = null;
@@ -134,24 +189,36 @@
     if (!project || !name || createBusy) return;
     createBusy = true;
     createError = "";
-    const res = await createFeatureNamed(project, name);
+    const gen = generation;
+    const res = await createFeatureNamed(project, name, {
+      emoji: createIcon || undefined,
+      module_id: current?.id ?? undefined,
+    });
     createBusy = false;
+    if (gen !== generation) return;
     if (!res.ok) {
       createError = res.error;
       return;
     }
     creating = false;
     createName = "";
+    createIcon = "";
     if (res.route) navigate(res.route);
   }
 
   function rows(): HTMLAnchorElement[] {
-    return [...(listEl?.querySelectorAll<HTMLAnchorElement>("[data-feature-row]") ?? [])];
+    return [...(listEl?.querySelectorAll<HTMLAnchorElement>("[data-feature-row]") ?? [])]
+      .filter((row) => !row.closest("details:not([open])"));
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (e.ctrlKey || e.metaKey || e.altKey || isTypingContext() || e.defaultPrevented) return;
-    if (e.key === "c" && canEdit && !creating && !loading && !error) {
+    if (e.ctrlKey || e.metaKey || e.altKey || isTypingContext() || e.defaultPrevented || creating) return;
+    if (e.key === "/" && features.length) {
+      e.preventDefault();
+      searchEl?.select();
+      return;
+    }
+    if (e.key === "c" && canEdit && !loading && !error) {
       e.preventDefault();
       void startCreate();
       return;
@@ -198,8 +265,8 @@
   </div>
 {/snippet}
 
-<div class="features h-full overflow-y-auto">
-  <div class="max-w-[1320px] mx-auto px-4 sm:px-6 md:px-10 pt-7 pb-12">
+<div class="features h-full overflow-y-auto" bind:this={scrollEl}>
+  <div class="max-w-[1320px] mx-auto px-4 sm:px-6 md:px-10 pb-12" class:pt-7={loading || !!error}>
     {#if loading}
       <div class="pb-5 border-b border-[var(--border)] flex flex-col gap-2.5">
         <Skeleton variant="bar" class="h-7 w-40" />
@@ -224,16 +291,83 @@
         </button>
       </ErrorState>
     {:else}
-      <header class="pb-5 border-b border-[var(--border)]">
-        <h1 class="text-[1.9rem] font-semibold tracking-tight leading-tight text-[var(--text)]">Features</h1>
-        <p class="text-[0.95rem] text-[var(--text-muted)] mt-1" data-testid="features-note">
-          {features.length > 0
-            ? indexNote(features)
-            : "What the product does today, and the work that changes it."}
-        </p>
+      <header>
+        <div class="flex items-center gap-3">
+          <h1 class="text-[1.9rem] font-semibold tracking-tight leading-tight text-[var(--text)]">Features</h1>
+          {#if features.length}
+            <span class="result-count" data-testid="features-note" aria-live="polite">
+              {filtered ? `${visible.length} of ${features.length}` : features.length}
+            </span>
+          {/if}
+        </div>
+        {#if features.length}
+          <div class="tools">
+            <label class="search">
+              <Search size={16} />
+              <input
+                bind:this={searchEl} bind:value={search}
+                placeholder="Find a feature…" aria-label="Search features by name, ID or module"
+                oninput={() => (scrollEl.scrollTop = 0)}
+                onkeydown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    if (search) search = "";
+                    else searchEl?.blur();
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    rows()[0]?.click();
+                  }
+                }}
+              />
+              {#if search}
+                <button type="button" aria-label="Clear search" onclick={() => { search = ""; searchEl?.focus(); }}><X size={15} /></button>
+              {:else}
+                <kbd class="pointer-coarse:hidden">/</kbd>
+              {/if}
+            </label>
+            {#if hasModules}
+              <select aria-label="Filter by module" value={current?.id === null ? "none" : current?.id ?? "all"}
+                onchange={(e) => {
+                  const id = e.currentTarget.value;
+                  selectModule(id === "all" ? "all" : id === "none" ? null : Number(id));
+                }}
+              >
+                <option value="all">All modules</option>
+                {#each modules as m (m.id)}
+                  <option value={m.id ?? "none"}>{m.name}</option>
+                {/each}
+              </select>
+            {/if}
+            <button class="toggle" type="button" aria-pressed={openOnly}
+              onclick={() => { openOnly = !openOnly; scrollEl.scrollTop = 0; }}>
+              <CircleDot size={15} /> Open work
+            </button>
+          </div>
+        {/if}
       </header>
 
-      <div bind:this={listEl}>
+      <div class="directory" class:with-modules={hasModules}>
+        {@render results()}
+        {#if hasModules}
+          <nav class="modules" aria-label="Filter features by module">
+            <h2>Modules</h2>
+            <button type="button" aria-pressed={!current} onclick={() => selectModule("all")}>
+              <Layers size={15} /> All modules <span class="amount">{matches.length}</span>
+            </button>
+            {#each modules as m (m.id)}
+              <button type="button" aria-pressed={current?.id === m.id} onclick={() => selectModule(m.id)}>
+                <span class="marker" style:background={m.id === null ? "var(--text-faint)" : colorForName(m.name)}></span>
+                <span class="truncate" title={m.name}>{m.name}</span>
+                <span class="amount">{counts.get(m.id) ?? 0}</span>
+              </button>
+            {/each}
+          </nav>
+        {/if}
+      </div>
+    {/if}
+
+    {#snippet results()}
+      <div class="min-w-0" bind:this={listEl}>
         {#if creating}
           <form
             class="create flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 px-2 border-b border-[var(--border)]"
@@ -242,7 +376,8 @@
               void submitCreate();
             }}
           >
-            <FeatureMark size={15} class="shrink-0 text-[var(--text-muted)]" />
+            <FeatureIcon tile title={createName} value={createIcon}
+              onchange={(value) => { createIcon = value; void tick().then(() => createInput?.focus()); }} />
             <label for="feature-create-name" class="sr-only">Feature name</label>
             <input
               id="feature-create-name"
@@ -250,7 +385,7 @@
               bind:value={createName}
               class="flex-1 min-w-[12rem] bg-transparent outline-none text-body-sm font-medium text-[var(--text)]
                      placeholder:text-[var(--text-faint)] placeholder:font-normal"
-              placeholder="Name a capability, like Refunds"
+              placeholder={current?.id ? `New feature in ${current.name}` : "Name a capability, like Refunds"}
               autocomplete="off"
               maxlength="200"
               aria-invalid={createError ? "true" : undefined}
@@ -277,6 +412,7 @@
             </button>
             <button
               type="button"
+              disabled={createBusy}
               class="text-caption text-[var(--text-muted)] px-2 py-1 rounded-md hover:bg-[var(--bg-subtle)] hover:text-[var(--text)] transition-colors"
               onclick={cancelCreate}
             >
@@ -308,20 +444,27 @@
               {/if}
             </div>
           {/if}
-        {:else}
-          <div data-testid="features-active">
-            {#if groups.active.length > 0}
-              <FeatureRows features={groups.active} project={projectIdentifier} {navigate} {idWidth} topRule={false} />
-            {/if}
+        {:else if visible.length === 0}
+          <div class="py-10 flex flex-col items-start gap-2">
+            <p class="text-heading font-medium text-[var(--text)]">No matching features</p>
+            <button type="button" class="text-body-sm text-[var(--accent)] hover:underline" onclick={resetFilters}>Clear filters</button>
           </div>
-          {#if groups.archived.length > 0}
-            <section class="mt-9" aria-labelledby="features-archived" data-testid="features-archived">
-              <h2 id="features-archived" class="flex items-center gap-2 mb-2 text-micro font-semibold uppercase tracking-widest text-[var(--text-faint)]">
-                Archived <span class="tabular-nums">{groups.archived.length}</span>
-              </h2>
-              <FeatureRows features={groups.archived} project={projectIdentifier} {navigate} {idWidth} muted />
-            </section>
-          {/if}
+        {:else}
+          {#key [projectIdentifier, search, selected, openOnly].join(":")}
+            <div data-testid="features-active">
+              {#if groups.active.length > 0}
+                <FeatureRows features={groups.active} project={projectIdentifier} {navigate} onIcon={canEdit ? setIcon : undefined} />
+              {/if}
+            </div>
+            {#if groups.archived.length > 0}
+              <section class:mt-9={groups.active.length > 0} aria-labelledby="features-archived" data-testid="features-archived">
+                <h2 id="features-archived" class="flex items-center gap-2 mb-2 text-micro font-semibold uppercase tracking-widest text-[var(--text-faint)]">
+                  Archived <span class="tabular-nums">{groups.archived.length}</span>
+                </h2>
+                <FeatureRows features={groups.archived} project={projectIdentifier} {navigate} onIcon={canEdit ? setIcon : undefined} muted />
+              </section>
+            {/if}
+          {/key}
           <KeyHints
             hints={[
               { keys: ["J", "K"], label: "move" },
@@ -331,12 +474,111 @@
           />
         {/if}
       </div>
-    {/if}
+    {/snippet}
   </div>
 </div>
 
 <style>
   .features {
     --chart-hover: color-mix(in oklab, var(--text) 4.5%, transparent);
+    container-type: inline-size;
+    scroll-padding-top: 6.5rem;
+  }
+  header, .tools, .toggle, .search, .modules button {
+    display: flex;
+    align-items: center;
+  }
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: var(--bg);
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 1.6rem 0 1.3rem;
+  }
+  .result-count, .amount { font-variant-numeric: tabular-nums; color: var(--text-faint); }
+  .result-count { font-size: 1rem; }
+  .tools { gap: 0.6rem; }
+  .toggle, .search, select {
+    height: 2.25rem;
+    padding: 0 0.75rem;
+    gap: 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    background: var(--bg);
+  }
+  .toggle { white-space: nowrap; }
+  .toggle:hover, .modules button:hover { background: var(--bg-subtle); color: var(--text); }
+  .toggle[aria-pressed="true"], .modules button[aria-pressed="true"] {
+    color: var(--accent);
+    background: var(--accent-subtle);
+    border-color: color-mix(in oklab, var(--accent) 50%, transparent);
+  }
+  .search { width: 17rem; min-width: 0; background: var(--bg-subtle); }
+  .search:focus-within { border-color: var(--accent); }
+  .search input { min-width: 0; flex: 1; outline: none; color: var(--text); }
+  .search input::placeholder { color: var(--text-faint); }
+  .search kbd { border: 1px solid var(--border); padding: 0 0.3rem; border-radius: 4px; font-size: 0.72rem; }
+  select { display: none; max-width: 12rem; }
+  .directory.with-modules {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 13.5rem;
+    align-items: start;
+    gap: clamp(1.5rem, 3cqi, 3rem);
+  }
+  .modules {
+    position: sticky;
+    top: 5.75rem;
+    max-height: calc(100dvh - 11rem);
+    overflow-y: auto;
+    border-left: 1px solid var(--border);
+    padding-left: 1.25rem;
+  }
+  .modules h2 {
+    margin: 0.5rem 0.65rem 0.7rem;
+    color: var(--text-faint);
+    font-size: 0.7rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+  }
+  .modules button {
+    width: 100%;
+    gap: 0.65rem;
+    padding: 0.5rem 0.65rem;
+    border-radius: 0.4rem;
+    margin: 0.1rem 0;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+  }
+  .modules .marker { flex: none; width: 0.5rem; height: 0.5rem; border-radius: 2px; margin-inline: 0.2rem; }
+  .amount { margin-left: auto; font-size: 0.77rem; }
+  .modules button[aria-pressed="true"] .amount { color: inherit; }
+  .create { margin-bottom: 1rem; }
+  @container (max-width: 990px) {
+    .modules { display: none; }
+    .directory.with-modules { display: block; }
+    select { display: block; min-width: 0; }
+    .search { width: 13.5rem; }
+  }
+  @container (max-width: 795px) {
+    header { flex-wrap: wrap; padding: 1.05rem 0; gap: 0.8rem; }
+    .tools { width: 100%; }
+    .search { flex: 1; }
+  }
+  @container (max-width: 520px) {
+    .tools { flex-wrap: wrap; }
+    .tools:has(select) .search { flex-basis: 100%; }
+    select { flex: 1; max-width: none; }
+    .toggle, .search, select { height: 2.5rem; }
+    .search input, select { font-size: 1rem; }
+    header { position: static; }
+  }
+  @media (max-height: 520px) {
+    header { position: static; }
+    .modules { position: static; max-height: none; }
   }
 </style>

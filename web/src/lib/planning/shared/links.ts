@@ -21,6 +21,7 @@ export function linkMenuItems(open: (kind: PlanningKind) => void): MenuItem[] {
 
 export interface LinkedRecord {
   id: number;
+  emoji?: string | null;
   identifier: string;
   title: string;
   status: string;

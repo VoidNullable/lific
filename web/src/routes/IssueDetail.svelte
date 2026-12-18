@@ -61,7 +61,8 @@
   import { isSignedOut } from "../lib/signedOut"; // LIF-583
   import PlanningLinks from "../lib/planning/shared/PlanningLinks.svelte";
   import { linkMenuItems, NO_LINKS, type PlanningLinkState } from "../lib/planning/shared/links";
-  import { FeatureMark, MilestoneMark } from "../lib/planning/shared/marks";
+  import { MilestoneMark } from "../lib/planning/shared/marks";
+  import FeatureIcon from "../lib/planning/features/FeatureIcon.svelte";
   import type { PlanningKind } from "../lib/planning/shared/routes";
 
   let {
@@ -702,7 +703,7 @@
           <span class="strip-chip"><Tag size={12} />{issue.labels.length}</span>
         {/if}
         {#each planningLinks.features.slice(0, 1) as feature (feature.id)}
-          <span class="strip-chip"><FeatureMark size={12} />{feature.title}{planningLinks.features.length > 1 ? ` +${planningLinks.features.length - 1}` : ""}</span>
+          <span class="strip-chip"><FeatureIcon value={feature.emoji} size={13} />{feature.title}{planningLinks.features.length > 1 ? ` +${planningLinks.features.length - 1}` : ""}</span>
         {/each}
         {#each planningLinks.milestones.slice(0, 1) as milestone (milestone.id)}
           <span class="strip-chip"><MilestoneMark size={12} />{milestone.title}{planningLinks.milestones.length > 1 ? ` +${planningLinks.milestones.length - 1}` : ""}</span>

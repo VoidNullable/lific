@@ -12,7 +12,8 @@
 
   import { listFeatures, listMilestones, listPlans } from "../../api";
   import { canOfferCreate, filterRecords, pickerRecords, type PickerKind, type PickerRecord } from "./picker";
-  import { FeatureMark, MilestoneMark, milestoneStatus } from "./marks";
+  import { MilestoneMark, milestoneStatus } from "./marks";
+  import FeatureIcon from "../features/FeatureIcon.svelte";
   import { Check, CornerDownLeft, ListChecks, Plus, Search, X } from "lucide-svelte";
   import { tick, untrack } from "svelte";
   import { portal } from "../../actions/portal";
@@ -276,7 +277,7 @@
               {#if kind === "plan"}
                 <ListChecks size={14} class="text-[var(--text-muted)]" />
               {:else if kind === "feature"}
-                <FeatureMark size={14} class="text-[var(--text-muted)]" />
+                <FeatureIcon value={record.emoji} size={15} />
               {:else}
                 {@const meta = milestoneStatus(record.status)}
                 <MilestoneMark size={14} style="color: {meta.color}" />
