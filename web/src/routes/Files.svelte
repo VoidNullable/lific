@@ -295,7 +295,7 @@
   <div class="flex flex-wrap items-center gap-1">
     {#each entities as entity (entity.entity_type + entity.entity_id)}
       <button
-        class="text-micro font-mono px-1.5 py-0.5 rounded
+        class="text-micro font-mono px-1.5 py-0.5 pointer-coarse:py-1 rounded
                bg-[var(--bg-subtle)] text-[var(--text-muted)]
                hover:text-[var(--accent)] transition-colors"
         title={entity.title}
@@ -337,8 +337,8 @@
 {/snippet}
 
 <div class="h-full flex flex-col">
-  <div class="flex-1 overflow-y-auto">
-    <div class="px-8 py-6 max-w-[1100px] mx-auto">
+  <div class="files-pane flex-1 min-h-0 overflow-y-auto @container">
+    <div class="px-4 py-4 @xl:px-8 @xl:py-6 max-w-[1100px] mx-auto">
       {#if loading}
         <div class="flex flex-col gap-2">
           <Skeleton variant="bar" class="h-6 w-64 mb-4" />
@@ -367,10 +367,11 @@
           <div class="flex flex-wrap items-center gap-1">
             {#each MIME_FILTERS as chip (chip.label)}
               <button
-                class="text-caption px-2.5 py-1 rounded-full border transition-colors
+                class="text-caption px-2.5 py-1 pointer-coarse:py-1.5 rounded-full border transition-colors
                        {mimeFilter === chip.value
                   ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-subtle)] font-medium'
                   : 'border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
+                aria-pressed={mimeFilter === chip.value}
                 onclick={() => (mimeFilter = chip.value)}
               >
                 {chip.label}
@@ -378,30 +379,33 @@
             {/each}
           </div>
 
-          <div class="flex-1"></div>
+          <div class="hidden @xl:block flex-1"></div>
 
-          <select
-            class="h-7 px-2 rounded-md text-caption bg-[var(--bg)]
-                   border border-[var(--border)] text-[var(--text-muted)]"
-            aria-label="Filter by uploader"
-            bind:value={uploaderFilter}
-          >
-            <option value="">All uploaders</option>
-            {#each uploaders as name (name)}
-              <option value={name}>{name}</option>
-            {/each}
-          </select>
+          <!-- On a narrow pane the two selects share one row. -->
+          <div class="flex items-center gap-2 w-full @xl:w-auto">
+            <select
+              class="min-w-0 flex-1 @xl:flex-none h-7 pointer-coarse:h-9 px-2 rounded-md text-caption bg-[var(--bg)]
+                     border border-[var(--border)] text-[var(--text-muted)]"
+              aria-label="Filter by uploader"
+              bind:value={uploaderFilter}
+            >
+              <option value="">All uploaders</option>
+              {#each uploaders as name (name)}
+                <option value={name}>{name}</option>
+              {/each}
+            </select>
 
-          <select
-            class="h-7 px-2 rounded-md text-caption bg-[var(--bg)]
-                   border border-[var(--border)] text-[var(--text-muted)]"
-            aria-label="Sort files"
-            bind:value={sort}
-          >
-            {#each SORT_OPTIONS as option (option.value)}
-              <option value={option.value}>{option.label}</option>
-            {/each}
-          </select>
+            <select
+              class="min-w-0 flex-1 @xl:flex-none h-7 pointer-coarse:h-9 px-2 rounded-md text-caption bg-[var(--bg)]
+                     border border-[var(--border)] text-[var(--text-muted)]"
+              aria-label="Sort files"
+              bind:value={sort}
+            >
+              {#each SORT_OPTIONS as option (option.value)}
+                <option value={option.value}>{option.label}</option>
+              {/each}
+            </select>
+          </div>
         </div>
 
         <div class="flex items-baseline gap-2 mb-3">
@@ -426,13 +430,16 @@
           <div class="flex flex-col divide-y divide-[var(--border)]">
             {#each items as row (row.id)}
               {@const expanded = expandedId === row.id}
-              <div class="py-2">
-                <div class="flex items-center gap-3">
+              <div class="py-2" data-file-row>
+                <!-- Narrow panes stack the name over its details so the name
+                     keeps the width; wide panes keep one aligned line. -->
+                <div class="file-row flex items-start gap-3">
                   <button
-                    class="size-5 flex items-center justify-center rounded
+                    class="row-icon-btn size-5 flex items-center justify-center rounded
                            text-[var(--text-faint)] hover:text-[var(--text)]
                            hover:bg-[var(--bg-subtle)] transition-colors shrink-0"
                     title={expanded ? "Hide where this is used" : "Show where this is used"}
+                    aria-label={`${expanded ? "Hide" : "Show"} where ${row.filename} is used`}
                     aria-expanded={expanded}
                     onclick={() => toggleExpand(row)}
                   >
@@ -443,34 +450,40 @@
                     {/if}
                   </button>
 
-                  {@render typeIcon(row.mime_class, 16)}
+                  <span class="file-type h-5 flex items-center shrink-0">
+                    {@render typeIcon(row.mime_class, 16)}
+                  </span>
 
-                  <button
-                    class="min-w-0 flex-1 text-left text-body-sm text-[var(--text)]
-                           truncate hover:text-[var(--accent)] transition-colors"
-                    title="Download {row.filename}"
-                    onclick={() => void downloadAttachment(row.id, row.filename)}
-                  >
-                    {row.filename}
-                  </button>
+                  <div class="file-main min-w-0 flex-1">
+                    <button
+                      class="file-name min-w-0 text-left text-body-sm text-[var(--text)]
+                             hover:text-[var(--accent)] transition-colors"
+                      class:full={expanded}
+                      title="Download {row.filename}"
+                      onclick={() => void downloadAttachment(row.id, row.filename)}
+                    >
+                      {row.filename}
+                    </button>
 
-                  <div class="hidden sm:block shrink-0">
-                    {@render entityChips(row.entities)}
+                    <div class="file-meta text-caption">
+                      <div class="file-refs">
+                        {@render entityChips(row.entities)}
+                      </div>
+                      <span class="file-size text-[var(--text-faint)] tabular-nums">
+                        {formatBytes(row.size_bytes)}
+                      </span>
+                      <span class="file-uploader text-[var(--text-muted)] truncate">
+                        {row.uploader ?? "unknown"}
+                      </span>
+                      <span class="file-time text-[var(--text-faint)]">
+                        <TimeAgo date={row.created_at} />
+                      </span>
+                    </div>
                   </div>
-
-                  <span class="text-caption text-[var(--text-faint)] tabular-nums w-16 text-right shrink-0">
-                    {formatBytes(row.size_bytes)}
-                  </span>
-                  <span class="hidden md:block text-caption text-[var(--text-muted)] w-24 truncate shrink-0">
-                    {row.uploader ?? "unknown"}
-                  </span>
-                  <span class="text-caption text-[var(--text-faint)] w-16 text-right shrink-0">
-                    <TimeAgo date={row.created_at} />
-                  </span>
 
                   {#if mayDelete(row.uploader_id)}
                     <button
-                      class="size-6 flex items-center justify-center rounded shrink-0
+                      class="row-icon-btn size-6 flex items-center justify-center rounded shrink-0
                              text-[var(--text-faint)] hover:text-[var(--error)]
                              hover:bg-[var(--bg-subtle)] transition-colors"
                       title="Delete {row.filename}"
@@ -491,7 +504,7 @@
                       {deleteConfirmMessage(shownEntities(row).length)}
                     </span>
                     <button
-                      class="text-caption font-medium px-2 py-1 rounded-md
+                      class="text-caption font-medium px-2 py-1 pointer-coarse:py-2 pointer-coarse:px-3 rounded-md
                              text-[var(--error-text)] bg-[var(--error)]
                              hover:opacity-90 transition-opacity"
                       disabled={deletingId === row.id}
@@ -500,7 +513,7 @@
                       {deletingId === row.id ? "Deleting…" : "Delete"}
                     </button>
                     <button
-                      class="text-caption text-[var(--text-muted)] px-2 py-1 rounded-md
+                      class="text-caption text-[var(--text-muted)] px-2 py-1 pointer-coarse:py-2 pointer-coarse:px-3 rounded-md
                              hover:bg-[var(--bg-subtle)] transition-colors"
                       onclick={() => (confirmingId = null)}
                     >
@@ -522,9 +535,9 @@
                         <span class="text-micro uppercase tracking-widest text-[var(--text-faint)] font-semibold">
                           Identical file also attached to
                         </span>
-                        {#each links[row.id]!.duplicates as duplicate (duplicate.id)}
-                          <div class="flex items-center gap-2">
-                            <span class="text-caption text-[var(--text-muted)] truncate">
+                        {#each links[row.id]!.duplicates as duplicate (duplicate.attachment_id)}
+                          <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                            <span class="min-w-0 max-w-full text-caption text-[var(--text-muted)] [overflow-wrap:anywhere]">
                               {duplicate.filename}
                             </span>
                             {@render entityChips(duplicate.entities)}
@@ -545,7 +558,7 @@
             <div class="flex justify-center py-4">
               <button
                 class="text-body-sm text-[var(--text-muted)] border border-[var(--border)]
-                       px-3 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
+                       px-3 py-1.5 pointer-coarse:py-2.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
                 disabled={loadingMore}
                 onclick={() => project && loadPage(project.id, false)}
               >
@@ -559,7 +572,7 @@
              and most of the time it is empty. -->
         <section class="mt-10 border-t border-[var(--border)] pt-4">
           <button
-            class="w-full flex items-center gap-2 text-left"
+            class="w-full flex flex-wrap items-center gap-x-2 gap-y-0.5 py-1 pointer-coarse:py-2 text-left"
             aria-expanded={orphansOpen}
             onclick={() => (orphansOpen = !orphansOpen)}
           >
@@ -593,26 +606,29 @@
             {:else}
               <div class="flex flex-col divide-y divide-[var(--border)]">
                 {#each orphans as orphan (orphan.id)}
-                  <div class="flex items-center gap-3 py-2">
-                    <TriangleAlert
-                      size={14}
-                      class="shrink-0 text-[var(--error)]"
-                    />
-                    <span class="min-w-0 flex-1 text-body-sm text-[var(--text-muted)] truncate">
-                      {orphan.filename}
+                  <div class="file-row flex items-start gap-3 py-2">
+                    <span class="h-5 flex items-center shrink-0">
+                      <TriangleAlert size={14} class="text-[var(--error)]" />
                     </span>
-                    <span class="text-caption text-[var(--text-faint)] tabular-nums w-16 text-right shrink-0">
-                      {formatBytes(orphan.size_bytes)}
-                    </span>
-                    <span class="hidden md:block text-caption text-[var(--text-muted)] w-24 truncate shrink-0">
-                      {orphan.uploader ?? "unknown"}
-                    </span>
-                    <span class="text-caption w-40 text-right shrink-0 text-[var(--text-muted)]">
-                      {formatSweepCountdown(orphan.seconds_until_sweep)}
-                    </span>
+                    <div class="file-main min-w-0 flex-1">
+                      <span class="file-name min-w-0 text-body-sm text-[var(--text-muted)]" title={orphan.filename}>
+                        {orphan.filename}
+                      </span>
+                      <div class="file-meta text-caption">
+                        <span class="file-size text-[var(--text-faint)] tabular-nums">
+                          {formatBytes(orphan.size_bytes)}
+                        </span>
+                        <span class="file-uploader text-[var(--text-muted)] truncate">
+                          {orphan.uploader ?? "unknown"}
+                        </span>
+                        <span class="file-sweep text-[var(--text-muted)]">
+                          {formatSweepCountdown(orphan.seconds_until_sweep)}
+                        </span>
+                      </div>
+                    </div>
                     {#if mayDelete(orphan.uploader_id)}
                       <button
-                        class="size-6 flex items-center justify-center rounded shrink-0
+                        class="row-icon-btn size-6 flex items-center justify-center rounded shrink-0
                                text-[var(--text-faint)] hover:text-[var(--error)]
                                hover:bg-[var(--bg-subtle)] transition-colors"
                         title="Delete {orphan.filename} now"
@@ -630,7 +646,7 @@
                         {deleteConfirmMessage(0)}
                       </span>
                       <button
-                        class="text-caption font-medium px-2 py-1 rounded-md
+                        class="text-caption font-medium px-2 py-1 pointer-coarse:py-2 pointer-coarse:px-3 rounded-md
                                text-[var(--error-text)] bg-[var(--error)]
                                hover:opacity-90 transition-opacity"
                         disabled={deletingId === orphan.id}
@@ -639,7 +655,7 @@
                         {deletingId === orphan.id ? "Deleting…" : "Delete"}
                       </button>
                       <button
-                        class="text-caption text-[var(--text-muted)] px-2 py-1 rounded-md
+                        class="text-caption text-[var(--text-muted)] px-2 py-1 pointer-coarse:py-2 pointer-coarse:px-3 rounded-md
                                hover:bg-[var(--bg-subtle)] transition-colors"
                         onclick={() => (confirmingId = null)}
                       >
@@ -656,3 +672,94 @@
     </div>
   </div>
 </div>
+
+<style>
+  /* Narrow panes (phones, or a desktop pane squeezed by the expanded dock):
+     the name takes the full row width and wraps to two lines, with size,
+     age and where-used chips on a line under it. The chips stay visible so
+     a file can always hand off to the issue or page that uses it. */
+  .file-main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+  }
+  .file-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+  /* An expanded row shows the whole name. */
+  .file-name.full {
+    display: block;
+    -webkit-line-clamp: unset;
+    line-clamp: none;
+    overflow: visible;
+  }
+  .file-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 0.625rem;
+    row-gap: 0.25rem;
+  }
+  .file-refs {
+    order: 3;
+  }
+  .file-uploader {
+    display: none;
+  }
+  @container (min-width: 36rem) {
+    .file-row {
+      align-items: center;
+    }
+    .file-main {
+      flex-direction: row;
+      align-items: center;
+      gap: 0.75rem;
+    }
+    .file-name {
+      display: block;
+      flex: 1;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .file-name.full {
+      white-space: normal;
+    }
+    .file-meta {
+      flex-wrap: nowrap;
+      flex-shrink: 0;
+      column-gap: 0.75rem;
+    }
+    .file-refs {
+      order: 0;
+      max-width: 16rem;
+    }
+    .file-size,
+    .file-time {
+      width: 4rem;
+      text-align: right;
+    }
+    .file-sweep {
+      width: 10rem;
+      text-align: right;
+    }
+  }
+  @container (min-width: 48rem) {
+    .file-uploader {
+      display: block;
+      width: 6rem;
+    }
+  }
+  /* Finger-sized hit areas without making the rows taller. */
+  @media (pointer: coarse) {
+    .row-icon-btn {
+      width: 2.25rem;
+      height: 2.25rem;
+      margin: -0.5rem -0.375rem;
+    }
+  }
+</style>

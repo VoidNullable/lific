@@ -1946,9 +1946,8 @@ export async function listProjectOrphans(projectId: number) {
 export interface AttachmentLinks {
   entities: LinkedEntity[];
   duplicates: {
-    id: number;
+    attachment_id: number;
     filename: string;
-    uploader: string | null;
     entities: LinkedEntity[];
   }[];
 }
