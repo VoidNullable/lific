@@ -117,7 +117,7 @@ fn a_user_wait_blocks_until_cleared() {
     assert_eq!(listed(&f, false, true), vec![f.issue], "blocked");
     {
         let conn = f.db.read().unwrap();
-        let stats = queries::project_agent_stats(&conn).unwrap();
+        let stats = queries::project_agent_stats(&conn, None).unwrap();
         assert_eq!(stats.get(&f.project).map_or(0, |s| s.workable), 0);
     }
 

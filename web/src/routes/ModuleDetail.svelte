@@ -16,10 +16,11 @@
     getModule,
     updateModule,
     deleteModule,
-    listIssues,
+    getProjectIndex,
     type Module,
-    type Issue,
   } from "../lib/api";
+  import type { IssueRow } from "../lib/sync/types";
+  import { startAutoRefresh } from "../lib/autoRefresh.svelte";
   import EditableMarkdown from "../lib/EditableMarkdown.svelte";
   import type { BodySaveResult } from "../lib/editor/bodySync";
   import DeleteMenu from "../lib/DeleteMenu.svelte";
@@ -140,7 +141,7 @@
     if (!mod) return;
     titleCtx?.set(pageTitle(mod.name, projectIdentifier));
   });
-  let issues = $state<Issue[]>([]);
+  let issues = $state.raw<IssueRow[]>([]);
   let loading = $state(true);
   let error = $state("");
 
@@ -183,20 +184,33 @@
     loading = true;
     error = "";
     issues = [];
+    mod = null;
 
     const res = await getModule(id);
+    if (id !== moduleId) return;
     if (!res.ok) { error = res.error; loading = false; return; }
+    loadProjectRole(res.data.project_id);
+    await loadMembers(res.data);
+    if (id !== moduleId) return;
     mod = res.data;
-    loadProjectRole(mod.project_id); // LIF-234
-
-    // Pull the issues for this module. Using the existing module_id
-    // filter on listIssues keeps the load efficient even for very
-    // populous modules — server-side filter, no client trim.
-    const issuesRes = await listIssues({ project_id: mod.project_id, module_id: mod.id, limit: 500 });
-    if (issuesRes.ok) issues = issuesRes.data;
-
     loading = false;
   }
+
+  async function loadMembers(module: Module) {
+    const res = await getProjectIndex(module.project_id);
+    if (module.id !== moduleId) return;
+    if (!res.ok) { error = res.error; return; }
+    issues = res.data.issues.filter((i) => i.module_id === module.id);
+    error = "";
+  }
+
+  $effect(() => startAutoRefresh({
+    refresh: () => mod ? loadMembers(mod) : undefined,
+    isBusy: () => loading || editingName,
+    shouldRefresh: (event) => event.type === "resync.required" || event.project_id === mod?.project_id,
+    realtimeDebounceMs: 750,
+    realtimeMaxWaitMs: 5000,
+  }));
 
   function handleWindowClick() {
     statusOpen = false;
@@ -387,7 +401,7 @@
 <svelte:window onclick={handleWindowClick} onkeydown={handleKeydown} />
 
 {#snippet topbarContent()}
-  {#if mod}
+  {#if mod && !error && !loading}
     <!-- Wrap below sm for the same reason as DocumentDetail's topbar: a
          long module name must push controls to a second line, never off
          the screen. -->

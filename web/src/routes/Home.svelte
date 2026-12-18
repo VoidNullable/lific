@@ -12,7 +12,6 @@
   import {
     me,
     listProjects,
-    listIssues,
     listAllPages,
     listProjectActivity,
     getAttention,
@@ -41,9 +40,9 @@
   import HeatBar from "../lib/home/HeatBar.svelte";
   import ClaimChip from "../lib/issues/ClaimChip.svelte"; // LIF-525
   import { liveClaim } from "../lib/issues/claims";
-  import { ensureServerClock, serverNow } from "../lib/serverClock.svelte";
+  import { refreshOnClaimExpiry, serverNow } from "../lib/serverClock.svelte";
   import { recordHomeVisit } from "../lib/home/lastVisit";
-  import { ageLabel, daysSince, heat, importanceScore } from "../lib/issues/importance";
+  import { ageLabel, daysSince, heat } from "../lib/issues/importance";
   import { idColumnWidth } from "../lib/issues/idColumn";
   import WaitChip from "../lib/issues/WaitChip.svelte";
   import { navLink } from "../lib/navLink";
@@ -96,8 +95,6 @@
    *  the request fails, which hides the lane rather than the dashboard. */
   let attention = $state<Attention | null>(null);
   let overview = $state<HomeOverview | null>(null);
-  /** Unassigned, workable issues across projects, ranked client-side. */
-  let agentPool = $state<Issue[]>([]);
   let allPages = $state<Page[]>([]);
   let activityItems = $state<Activity[]>([]);
   let activityNow = $state(Date.now());
@@ -130,35 +127,38 @@
     }),
   );
 
+  let loadId = 0;
   async function loadData(initial = true) {
+    const request = ++loadId;
     if (initial) {
       loading = true;
       error = "";
     }
 
     const [meRes, projRes] = await Promise.all([me(), listProjects()]);
+    if (request !== loadId) return;
     if (!meRes.ok) {
-      if (initial) {
-        error = meRes.error;
-        loading = false;
-      }
+      error = meRes.error;
+      loading = false;
       return;
     }
-    error = "";
     user = meRes.data;
     if (projRes.ok) projects = projRes.data;
 
-    // The pool is ordered by priority server-side, so the 500-row cap can
-    // only ever drop the least pressing issues before ranking.
-    const [attentionRes, overviewRes, poolRes, pagesRes] = await Promise.all([
+    const [attentionRes, overviewRes, pagesRes] = await Promise.all([
       getAttention(),
       getHomeOverview(sinceIso),
-      listIssues({ workable: true, assignee: "none", order_by: "priority", limit: 500 }),
       listAllPages(),
     ]);
+    if (request !== loadId) return;
+    if (!overviewRes.ok || !overviewRes.data.agent_queue) {
+      error = overviewRes.ok ? "Agent queue unavailable." : overviewRes.error;
+      loading = false;
+      return;
+    }
+    error = "";
     attention = attentionRes.ok ? attentionRes.data : null;
-    overview = overviewRes.ok ? overviewRes.data : null;
-    agentPool = poolRes.ok ? poolRes.data : [];
+    overview = overviewRes.data;
     allPages = pagesRes.ok ? pagesRes.data : [];
 
     // There is no cross-project activity feed: merge the three most
@@ -166,6 +166,7 @@
     const feeds = await Promise.all(
       activeProjectIds.slice(0, 3).map((pid) => listProjectActivity(pid, 8, 0)),
     );
+    if (request !== loadId) return;
     const combined = feeds.flatMap((f) => (f.ok ? f.data.items : []));
     combined.sort((a, b) => b.ts.localeCompare(a.ts));
     activityItems = combined.slice(0, 8);
@@ -188,34 +189,23 @@
     return projects.find((p) => p.id === id)?.identifier ?? null;
   }
 
-  function issueProjectIdent(issue: Issue): string {
-    return projectIdent(issue.project_id) ?? projectCodeOf(issue.identifier);
-  }
-
-  function openIssue(issue: Issue) {
-    navigate(`/${issueProjectIdent(issue)}/issues/${issue.identifier}`);
+  function openIssue(issue: Pick<Issue, "project_id" | "identifier">) {
+    const ident = projectIdent(issue.project_id) ?? projectCodeOf(issue.identifier);
+    navigate(`/${ident}/issues/${issue.identifier}`);
   }
 
   // ── Agent queue ──────────────────────────────────────────────
 
-  const QUEUE_CAP = 7;
+  const agentQueue = $derived(overview?.agent_queue ?? []);
+  const agentTotal = $derived(overview?.age_buckets.reduce((n, b) => n + b.agent_ready, 0) ?? 0);
 
-  let agentQueue = $derived.by(() => {
-    const now = Date.now();
-    return agentPool
-      .filter((i) => i.status !== "active" && !i.needs_human)
-      .map((issue) => ({ issue, score: importanceScore(issue, now) }))
-      .sort((a, b) => b.score - a.score);
-  });
-
-  // LIF-525: claimed issues are out of the queue (the pool is `workable`,
-  // which leaves them out); they are listed under it with their holder.
+  // This team queue excludes all live claims, even the reader's own.
   // Checked on the server's clock (see lib/issues/claims.ts).
   let liveClaims = $derived(
     (overview?.claims ?? []).filter((held) => liveClaim(held.claim, serverNow(activityNow))),
   );
   $effect(() => {
-    if (overview?.claims.length) ensureServerClock(activityNow);
+    if (overview && !loading && !error) return refreshOnClaimExpiry(overview.claims, () => loadData(false));
   });
 
   // ── Needs you (LIF-506) ──────────────────────────────────────
@@ -646,7 +636,7 @@
         <section class="lane home-aside py-6 min-w-0" data-testid="agent-queue">
           {@render sectionHeading(
             "Agent queue",
-            agentQueue.length,
+            agentTotal,
             "Unassigned and unblocked, ranked by priority, age and idle time.",
             { label: "Agent activity", path: "/agents" },
           )}
@@ -659,9 +649,9 @@
               </p>
             </div>
           {:else}
-            {@const idWidth = idColumnWidth(agentQueue.slice(0, QUEUE_CAP).map((q) => q.issue.identifier))}
+            {@const idWidth = idColumnWidth(agentQueue.map((issue) => issue.identifier))}
             <ol class="flex flex-col border-t border-[var(--border)]">
-              {#each agentQueue.slice(0, QUEUE_CAP) as { issue, score }, rank (issue.id)}
+              {#each agentQueue as issue, rank (issue.id)}
                 {@const idle = daysSince(issue.updated_at)}
                 <li>
                   <button
@@ -673,7 +663,7 @@
                     onclick={() => openIssue(issue)}
                   >
                     <span class="w-4 shrink-0 text-caption tabular-nums text-[var(--text-faint)] text-right">{rank + 1}</span>
-                    <span class="q-heat w-14 shrink-0"><HeatBar value={heat(score)} /></span>
+                    <span class="q-heat w-14 shrink-0"><HeatBar value={heat(issue.score)} /></span>
                     <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap" style:width={idWidth}>
                       {issue.identifier}
                     </span>
@@ -698,9 +688,9 @@
                 </li>
               {/each}
             </ol>
-            {#if agentQueue.length > QUEUE_CAP}
+            {#if agentTotal > agentQueue.length}
               <p class="pt-2.5 text-caption text-[var(--text-muted)]">
-                {agentQueue.length - QUEUE_CAP} more ready after these.
+                {agentTotal - agentQueue.length} more ready after these.
               </p>
             {/if}
           {/if}

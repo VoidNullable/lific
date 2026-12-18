@@ -283,6 +283,51 @@ pub fn resolve_identifier(conn: &Connection, identifier: &str) -> Result<i64, Li
     found.ok_or_else(|| LificError::NotFound(format!("issue {identifier} not found")))
 }
 
+/// All dependencies count for eligibility, even when the caller may not
+/// see their details. Cancelled blockers still hold until marked done.
+pub(super) const HAS_BLOCKER: &str = "EXISTS (
+    SELECT 1 FROM issue_relations ir
+    JOIN issues b ON b.id = ir.source_id
+    WHERE ir.target_id = i.id AND ir.relation_type = 'blocks'
+      AND b.status != 'done' AND b.deleted_at IS NULL
+)";
+
+pub(super) fn holding_wait_sql(today: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM issue_waits w WHERE w.issue_id = i.id AND {})",
+        super::waits::holding_predicate(today)
+    )
+}
+
+/// Broad workable filter for both issue lists and project totals. The
+/// authenticated account and optional worker own the claim, not a bot's
+/// effective user. Assignment and active status are independent filters.
+pub(super) fn workable_sql(
+    claimant: Option<&Claimant>,
+    values: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
+) -> String {
+    values.push(Box::new(super::waits::today_text()));
+    let wait = holding_wait_sql(&format!("?{}", values.len()));
+    values.push(Box::new(super::claims::now_text()));
+    let now = format!("?{}", values.len());
+    let holder = claimant.map(|c| {
+        values.push(Box::new(c.user_id));
+        values.push(Box::new(c.worker.clone()));
+        (
+            format!("?{}", values.len() - 1),
+            format!("?{}", values.len()),
+        )
+    });
+    let held = super::claims::held_by_other_sql(
+        "i",
+        &now,
+        holder.as_ref().map(|(u, w)| (u.as_str(), w.as_str())),
+    );
+    format!(
+        "i.status NOT IN ('done', 'cancelled') AND NOT {HAS_BLOCKER} AND NOT {wait} AND NOT {held}"
+    )
+}
+
 /// List issues with optional filters, discarding the `has_more` signal.
 pub fn list_issues(conn: &Connection, q: &ListIssuesQuery) -> Result<Vec<Issue>, LificError> {
     Ok(list_issues_page(conn, q)?.items)
@@ -386,46 +431,8 @@ pub fn list_issues_page(
             param_values.push(Box::new(user));
         }
     }
-    // LIF-484: a user wait, or a date wait before its earliest day, blocks
-    // exactly like an open blocking issue. "Today" is the server's local day
-    // (see `waits::today`), bound as a parameter.
-    let holding_wait = if q.workable == Some(true) || q.blocked == Some(true) {
-        param_values.push(Box::new(super::waits::today_text()));
-        format!(
-            "EXISTS (SELECT 1 FROM issue_waits w WHERE w.issue_id = i.id AND {})",
-            super::waits::holding_predicate(&format!("?{}", param_values.len()))
-        )
-    } else {
-        String::new()
-    };
     if q.workable == Some(true) {
-        conditions.push(
-            "NOT EXISTS (
-                SELECT 1 FROM issue_relations ir
-                JOIN issues blocker ON blocker.id = ir.source_id
-                WHERE ir.target_id = i.id
-                  AND ir.relation_type = 'blocks'
-                  AND blocker.status != 'done'
-                  AND blocker.deleted_at IS NULL
-            )"
-            .to_string(),
-        );
-        conditions.push(format!("NOT {holding_wait}"));
-        conditions.push("i.status NOT IN ('done', 'cancelled')".to_string());
-        // LIF-525: an issue someone else holds is not theirs to pick up.
-        param_values.push(Box::new(super::claims::now_text()));
-        let now = format!("?{}", param_values.len());
-        let held = match &q.claimant {
-            Some(claimant) => {
-                param_values.push(Box::new(claimant.user_id));
-                let user = format!("?{}", param_values.len());
-                param_values.push(Box::new(claimant.worker.clone()));
-                let worker = format!("?{}", param_values.len());
-                super::claims::held_by_other_sql("i", &now, Some((&user, &worker)))
-            }
-            None => super::claims::held_by_other_sql("i", &now, None),
-        };
-        conditions.push(format!("NOT {held}"));
+        conditions.push(workable_sql(q.claimant.as_ref(), &mut param_values));
     }
     // LIF-525: idle and recent activity count a claim as activity.
     if q.idle_before.is_some() || q.touched_since.is_some() {
@@ -441,16 +448,9 @@ pub fn list_issues_page(
         }
     }
     if q.blocked == Some(true) {
-        conditions.push(format!(
-            "(EXISTS (
-                SELECT 1 FROM issue_relations ir
-                JOIN issues b ON b.id = ir.source_id
-                WHERE ir.target_id = i.id
-                  AND ir.relation_type = 'blocks'
-                  AND b.status != 'done'
-                  AND b.deleted_at IS NULL
-            ) OR {holding_wait})"
-        ));
+        param_values.push(Box::new(super::waits::today_text()));
+        let wait = holding_wait_sql(&format!("?{}", param_values.len()));
+        conditions.push(format!("({HAS_BLOCKER} OR {wait})"));
     }
 
     if !conditions.is_empty() {

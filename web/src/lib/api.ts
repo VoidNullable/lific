@@ -3234,6 +3234,8 @@ export interface SinceSummary {
 export interface HomeOverview {
   open_total: number;
   age_buckets: AgeBucket[];
+  /** Ranked preview. Sum age_buckets.agent_ready for the full count. */
+  agent_queue: (Pick<Issue, "id" | "project_id" | "identifier" | "title" | "priority" | "created_at" | "updated_at"> & { score: number })[];
   /** Open count at the end of each of the last 91 days, oldest first. */
   open_trend: DayCount[];
   projects: ProjectPulse[];
@@ -3381,6 +3383,22 @@ export async function deleteSavedView(projectId: number, viewId: number) {
  *  plus the cursor to resume `/changes` from. */
 export async function getProjectIndex(projectId: number) {
   return request<IndexSnapshot>(`/projects/${projectId}/index`);
+}
+
+/** Point-in-time additions to the index. Never persist these in sync
+ *  storage: a lease may expire without a change to the issue row. */
+export type GraphIndex = IndexSnapshot & { relations: ProjectRelation[] };
+export type OverviewIndex = GraphIndex & {
+  counts: IssueStatusCounts;
+  work: Record<number, { blocked: boolean; waiting: boolean; claimed: boolean; ready: boolean; score: number }>;
+};
+
+export async function getOverviewIndex(projectId: number) {
+  return request<OverviewIndex>(`/projects/${projectId}/index?view=overview`);
+}
+
+export async function getGraphIndex(projectId: number) {
+  return request<GraphIndex>(`/projects/${projectId}/index?view=graph`);
 }
 
 /** Everything that changed above `since`, ascending by seq, tombstones

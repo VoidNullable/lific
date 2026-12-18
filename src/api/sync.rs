@@ -19,9 +19,10 @@ use crate::authz;
 use crate::db::queries::changes::{
     clamp_changes_limit, get_index, get_project_index, list_changes,
 };
+use crate::db::queries::{self, home};
 use crate::db::{
     DbPool,
-    models::{ChangesPage, IndexSnapshot},
+    models::{ChangesPage, IndexSnapshot, IssueStatusCounts, ProjectRelation},
 };
 use crate::error::LificError;
 
@@ -50,24 +51,73 @@ pub(super) async fn project_changes(
     with_read(&db, |conn| list_changes(conn, id, since, limit)).map(Json)
 }
 
-/// GET /api/projects/{id}/index
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum IndexView {
+    Graph,
+    Overview,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub(super) struct IndexQuery {
+    view: Option<IndexView>,
+}
+
+/// The plain sync snapshot is unchanged. Relations and availability are
+/// point-in-time reads, not replicated state: a claim can expire without
+/// advancing the issue cursor.
+#[derive(serde::Serialize)]
+pub(super) struct ProjectIndex {
+    #[serde(flatten)]
+    snapshot: IndexSnapshot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relations: Option<Vec<ProjectRelation>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work: Option<std::collections::HashMap<i64, home::WorkState>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    counts: Option<IssueStatusCounts>,
+}
+
+/// GET /api/projects/{id}/index[?view=graph|overview]
 pub(super) async fn project_index(
     State(db): State<DbPool>,
     Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
     Path(id): Path<i64>,
-) -> Result<Json<IndexSnapshot>, LificError> {
+    Query(q): Query<IndexQuery>,
+) -> Result<Json<ProjectIndex>, LificError> {
     authz::require_read(&db, &identity, id)?;
     // An anonymous reader gets the project's own watermark rather than the
     // instance-wide counter, so polling a published project cannot be used to
     // watch how often private projects are written to.
-    if identity.is_none() {
-        return with_read(&db, |conn| {
-            let tx = conn.unchecked_transaction()?;
-            get_project_index(&tx, id)
+    with_read(&db, |conn| {
+        // A graph edit or status transition cannot land between the nodes,
+        // edges and eligibility checks in this response.
+        let tx = conn.unchecked_transaction()?;
+        let snapshot = if identity.is_none() {
+            get_project_index(&tx, id)?
+        } else {
+            get_index(&tx, id)?
+        };
+        let relations = q
+            .view
+            .as_ref()
+            .map(|_| queries::list_project_relations(&tx, id))
+            .transpose()?;
+        let (work, counts) = match q.view {
+            Some(IndexView::Overview) => (
+                Some(home::project_work(&tx, id)?),
+                Some(queries::count_issues_by_status(&tx, id)?),
+            ),
+            _ => (None, None),
+        };
+        Ok(ProjectIndex {
+            snapshot,
+            relations,
+            work,
+            counts,
         })
-        .map(Json);
-    }
-    with_read(&db, |conn| get_index(conn, id)).map(Json)
+    })
+    .map(Json)
 }
 
 #[cfg(test)]
@@ -85,6 +135,167 @@ mod tests {
             .await,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn overview_and_graph_agree_with_filtered_lists_across_issue_pages() {
+        use crate::db::queries::claims::pin_now;
+        use rusqlite::params;
+        use serde_json::{Value, json};
+
+        let (db, _, lead, _, viewer, outsider, pid) = setup_membership_test();
+        let app = app_as_user(db.clone(), &viewer);
+        let _clock = pin_now("2026-12-18 12:00:00");
+        let path = format!("/api/projects/{pid}/index");
+        let overview = format!("{path}?view=overview");
+        let graph = format!("{path}?view=graph");
+        let other = app_as_user(db.clone(), &outsider);
+        assert!(!json_get(&other, &overview).await.status().is_success());
+        assert!(!json_get(&other, &graph).await.status().is_success());
+        let (target, held, source, human) = {
+            let conn = db.write().unwrap();
+            conn.execute(
+                "INSERT INTO modules(project_id,name) VALUES(?1,'Boundary')",
+                [pid],
+            )
+            .unwrap();
+            let module = conn.last_insert_rowid();
+            conn.execute(
+                "WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n < 502)
+                 INSERT INTO issues(project_id,sequence,sort_order,module_id,title,status)
+                 SELECT ?1,n,n,?2,'Row ' || n,CASE WHEN n BETWEEN 3 AND 500 THEN 'done' ELSE 'todo' END
+                 FROM nums", params![pid, module],
+            ).unwrap();
+            let id = |n: i64| {
+                crate::db::queries::resolve_identifier(&conn, &format!("MEM-{n}")).unwrap()
+            };
+            let (target, held, source, human) = (id(1), id(2), id(501), id(502));
+            conn.execute(
+                "INSERT INTO issue_relations VALUES(?1,?2,'blocks')",
+                [source, target],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO issue_assignees(issue_id) VALUES(?1)", [human])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO labels(project_id,name) VALUES(?1,'beyond')",
+                [pid],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO issue_labels(issue_id,label_id) VALUES(?1,?3),(?2,?3)",
+                [source, human, conn.last_insert_rowid()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO issue_claims(issue_id,user_id,worker,claimed_at,renewed_at,expires_at)
+                 VALUES(?1,?2,'worker-a','2026-12-18 12:00:00','2026-12-18 12:00:00','2026-12-18 12:10:00')",
+                [held, lead.id],
+            ).unwrap();
+            (target, held, source, human)
+        };
+        let edge = json!([{"source_id":source,"source_identifier":"MEM-501",
+                           "target_id":target,"target_identifier":"MEM-1","relation_type":"blocks"}]);
+        let plain = parse_json(json_get(&app, &path).await).await;
+        assert!(plain.get("work").is_none() && plain.get("relations").is_none());
+        for _ in 0..2 {
+            let body = parse_json(json_get(&app, &overview).await).await;
+            let issues = body["issues"].as_array().unwrap();
+            assert_eq!(issues.len(), 502);
+            assert!(issues.iter().all(|i| i.get("description").is_none()));
+            assert_eq!(body["counts"]["todo"], 4);
+            assert_eq!(body["counts"]["done"], 498);
+            let ids = |predicate: &dyn Fn(&Value) -> bool| {
+                let mut ids: Vec<_> = issues
+                    .iter()
+                    .filter(|i| predicate(i))
+                    .map(|i| i["id"].as_i64().unwrap())
+                    .collect();
+                ids.sort();
+                ids
+            };
+            let state = |i: &Value| &body["work"][i["id"].to_string()];
+            assert_eq!(
+                ids(&|i| i["status"] == "todo"),
+                [target, held, source, human]
+            );
+            assert_eq!(ids(&|i| i["needs_human"] == true), [human]);
+            assert_eq!(ids(&|i| i["labels"] == json!(["beyond"])), [source, human]);
+            assert_eq!(ids(&|i| state(i)["blocked"] == true), [target]);
+            assert_eq!(ids(&|i| state(i)["claimed"] == true), [held]);
+            assert_eq!(ids(&|i| state(i)["ready"] == true), [source]);
+            assert_eq!(body["relations"], edge);
+            let nodes = parse_json(json_get(&app, &graph).await).await;
+            assert_eq!(nodes["issues"], body["issues"]);
+            assert_eq!(nodes["relations"], edge);
+            let list =
+                format!("/api/issues?project_id={pid}&status=todo&assignee=none&workable=true");
+            let rows = parse_json(json_get(&app, &list).await).await;
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+            assert_eq!(rows[0]["identifier"], "MEM-501");
+        }
+        // A lease lapses without an edit to the issue or a sync event.
+        let _later = pin_now("2026-12-18 12:10:00");
+        let refreshed = parse_json(json_get(&app, &overview).await).await;
+        assert_eq!(refreshed["work"][held.to_string()]["ready"], true);
+        assert_eq!(refreshed["work"][held.to_string()]["blocked"], false);
+    }
+
+    #[tokio::test]
+    async fn external_blockers_and_waits_hold_without_exposing_a_private_endpoint() {
+        let (db, _, lead, _, viewer, outsider, pid) = setup_membership_test();
+        let app = app_as_user(db.clone(), &viewer);
+        let writer = app_as_user(db.clone(), &lead);
+        let target = seed_issue(&writer, pid, "Local").await["id"]
+            .as_i64()
+            .unwrap();
+        let waiting = seed_issue(&writer, pid, "Waiting").await["id"]
+            .as_i64()
+            .unwrap();
+        {
+            let conn = db.write().unwrap();
+            let hidden = crate::db::queries::create_project(
+                &conn,
+                &crate::db::models::CreateProject {
+                    name: "Private".into(),
+                    identifier: "HIDE".into(),
+                    lead_user_id: Some(outsider.id),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO issues(project_id,sequence,title) VALUES(?1,1,'Secret blocker')",
+                [hidden.id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO issue_relations VALUES(?1,?2,'blocks')",
+                [conn.last_insert_rowid(), target],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO issue_waits(issue_id,kind,user_id) VALUES(?1,'user',?2)",
+                [waiting, lead.id],
+            )
+            .unwrap();
+        }
+        for view in ["overview", "graph"] {
+            let path = format!("/api/projects/{pid}/index?view={view}");
+            let body = parse_json(json_get(&app, &path).await).await;
+            assert_eq!(body["relations"], serde_json::json!([]));
+            assert!(!body.to_string().contains("HIDE"));
+            assert!(!body.to_string().contains("Secret blocker"));
+            if view == "overview" {
+                for id in [target, waiting] {
+                    let work = &body["work"][id.to_string()];
+                    assert_eq!(work["blocked"], true);
+                    assert_eq!(work["waiting"], id == waiting);
+                    assert_eq!(work["claimed"], false);
+                    assert_eq!(work["ready"], false);
+                }
+            }
+        }
     }
 
     #[tokio::test]

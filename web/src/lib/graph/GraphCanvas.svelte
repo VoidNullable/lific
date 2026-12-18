@@ -61,6 +61,7 @@
   bind:edges
   {nodeTypes}
   fitView
+  onlyRenderVisibleElements
   fitViewOptions={opening}
   minZoom={0.1}
   maxZoom={2}

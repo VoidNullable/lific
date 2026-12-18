@@ -23,8 +23,7 @@
   import "@xyflow/svelte/dist/style.css";
   import {
     listProjects,
-    listIssues,
-    listProjectRelations,
+    getGraphIndex,
     linkIssues,
     unlinkIssues,
     reverseRelation as reverseRelationRequest,
@@ -33,6 +32,8 @@
     type ProjectRelation,
     type RelationType,
   } from "../lib/api";
+  import { toIssue } from "../lib/sync/adapt";
+  import { startAutoRefresh } from "../lib/autoRefresh.svelte";
   import { layoutGraph, layoutGrid } from "../lib/graph/layout";
   import GraphCanvas from "../lib/graph/GraphCanvas.svelte";
   import IssueHoverCard from "../lib/IssueHoverCard.svelte";
@@ -71,8 +72,8 @@
 
   // ── Data ──────────────────────────────────────────────────
   let project = $state<Project | null>(null);
-  let issues = $state<Issue[]>([]);
-  let relations = $state<ProjectRelation[]>([]);
+  let issues = $state.raw<Issue[]>([]);
+  let relations = $state.raw<ProjectRelation[]>([]);
   let loading = $state(true);
   let error = $state("");
   let showClosed = $state(false);
@@ -91,27 +92,51 @@
   async function loadProject(ident: string) {
     loading = true;
     error = "";
+    project = null;
+    menu = null;
     const projRes = await listProjects();
+    if (ident !== projectIdentifier) return;
     if (!projRes.ok) { error = projRes.error; loading = false; return; }
     const found = projRes.data.find((p) => p.identifier === ident);
     if (!found) { error = `Project ${ident} not found`; loading = false; return; }
     project = found;
     loadProjectRole(found.id); // role-gates editing affordances (LIF-234)
-    const ok = await reloadData();
+    await reloadData();
+    if (ident !== projectIdentifier) return;
     loading = false;
-    if (ok) revision++;
   }
 
+  $effect(() => startAutoRefresh({
+    refresh: async () => { await reloadData(); },
+    isBusy: () => loading || busy || !!menu,
+    shouldRefresh: (event) => event.type === "resync.required" || event.project_id === project?.id,
+    realtimeDebounceMs: 750,
+    realtimeMaxWaitMs: 5000,
+  }));
+
+  let requestId = 0;
   async function reloadData(): Promise<boolean> {
     if (!project) return false;
-    const [issueRes, relRes] = await Promise.all([
-      listIssues({ project_id: project.id, limit: 1000 }),
-      listProjectRelations(project.id),
-    ]);
-    if (!issueRes.ok) { error = issueRes.error; return false; }
-    if (!relRes.ok) { error = relRes.error; return false; }
-    issues = issueRes.data;
-    relations = relRes.data;
+    const id = project.id;
+    const request = ++requestId;
+    const res = await getGraphIndex(id);
+    if (request !== requestId || project?.id !== id) return false;
+    if (!res.ok || !res.data.relations) {
+      error = res.ok ? "The server did not return the project links." : res.error;
+      return false;
+    }
+    error = "";
+    const next = res.data;
+    // A focus refresh with no graph changes must preserve pan and zoom.
+    if (issues.length === next.issues.length && relations.length === next.relations.length &&
+        next.issues.every((row, n) => {
+          const prev = issues[n];
+          return prev.id === row.id && prev.identifier === row.identifier &&
+            prev.status === row.status && prev.title === row.title && prev.priority === row.priority;
+        }) && next.relations.every((r, n) => relationKey(r) === relationKey(relations[n]))) return true;
+    issues = next.issues.map((row) => toIssue(row, id));
+    relations = next.relations;
+    revision++;
     return true;
   }
 
@@ -196,10 +221,11 @@
     }
   }
 
+  const relationKey = (r: ProjectRelation) => `${r.source_id}:${r.target_id}:${r.relation_type}`;
   let relationByEdgeId = $derived(
     new Map(
       visibleRelations.map((r) => [
-        `${r.source_id}:${r.target_id}:${r.relation_type}`,
+        relationKey(r),
         r,
       ]),
     ),
@@ -210,7 +236,7 @@
     return visibleRelations.map((r) => {
       const { style, marker } = edgeStyle(r.relation_type);
       return {
-        id: `${r.source_id}:${r.target_id}:${r.relation_type}`,
+        id: relationKey(r),
         source: String(r.source_id),
         target: String(r.target_id),
         style,
@@ -333,8 +359,7 @@
       return;
     }
     const wasUnlinked = view === "unlinked";
-    await reloadData();
-    revision++;
+    if (!await reloadData()) return;
     toast(
       wasUnlinked
         ? `Linked — ${source.identifier} and ${target.identifier} moved to the Linked view.`
@@ -352,8 +377,7 @@
       toast(res.error, { kind: "error" });
       return;
     }
-    await reloadData();
-    revision++;
+    if (!await reloadData()) return;
     toast(`Removed the link between ${r.source_identifier} and ${r.target_identifier}.`, { kind: "success" });
   }
 
@@ -371,7 +395,6 @@
       return;
     }
     await reloadData();
-    revision++;
   }
 
   // ── Node hover preview (LIF-363 follow-up) ────────────────

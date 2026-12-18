@@ -73,6 +73,99 @@ fn set_status(conn: &Connection, id: i64, status: &str) {
 }
 
 #[test]
+fn an_old_idle_urgent_todo_outranks_a_fresh_one() {
+    let pool = crate::db::open_memory().unwrap();
+    let conn = pool.write().unwrap();
+    let pid = project(&conn, "AGE");
+    let fresh = issue(&conn, pid, "Fresh", Priority::Urgent, 0);
+    let old = issue(&conn, pid, "Older", Priority::Urgent, 40);
+    conn.execute(
+        "UPDATE issues SET status = 'todo', updated_at = datetime('now', CASE WHEN id = ?1 THEN '-30 days' ELSE '0 days' END)",
+        [old],
+    ).unwrap();
+    let queue = overview(&conn, &input(now())).unwrap().agent_queue;
+    assert_eq!((queue[0].id, queue[1].id), (old, fresh));
+    assert!(queue[0].score > queue[1].score);
+}
+
+#[test]
+fn queue_ranks_the_entire_visible_ready_pool_on_the_bucket_clock() {
+    let pool = crate::db::open_memory().unwrap();
+    let conn = pool.write().unwrap();
+    let pid = project(&conn, "POOL");
+    let hidden = project(&conn, "HIDE");
+    let me = user(&conn, "reader", None);
+    let at = "2026-12-18 12:00:00";
+    conn.execute(
+        "WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n < 506)
+         INSERT INTO issues(project_id, sequence, title, priority, status, created_at, updated_at)
+         SELECT ?1, n, 'Item ' || n,
+                CASE WHEN n <= 500 THEN 'high' WHEN n = 501 THEN 'medium' ELSE 'urgent' END,
+                CASE WHEN n = 502 THEN 'active' ELSE 'todo' END,
+                CASE WHEN n = 501 THEN datetime(?2, '-30 days') ELSE ?2 END,
+                CASE WHEN n = 501 THEN datetime(?2, '-30 days') ELSE ?2 END FROM nums",
+        params![pid, at],
+    )
+    .unwrap();
+    let external = issue(&conn, hidden, "Private", Priority::Urgent, 50);
+    conn.execute(
+        "INSERT INTO issue_waits(issue_id, kind, user_id)
+         SELECT id, 'user', ?2 FROM issues WHERE project_id = ?1 AND sequence = 503",
+        params![pid, me],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO issue_claims(issue_id, user_id, claimed_at, renewed_at, expires_at)
+         SELECT id, ?2, ?3, ?3, datetime(?3, '+10 minutes') FROM issues
+         WHERE project_id = ?1 AND sequence = 504",
+        params![pid, me, at],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO issue_relations SELECT ?2, id, 'blocks' FROM issues
+         WHERE project_id = ?1 AND sequence = 505",
+        params![pid, external],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO issue_assignees(issue_id) SELECT id FROM issues
+         WHERE project_id = ?1 AND sequence = 506",
+        [pid],
+    )
+    .unwrap();
+    let visible = HashSet::from([pid]);
+    let out = overview(
+        &conn,
+        &OverviewInput {
+            visible: Some(&visible),
+            user_id: Some(me),
+            ..input(parse_ts(at).unwrap())
+        },
+    )
+    .unwrap();
+    assert_eq!(out.open_total, 506);
+    assert_eq!(
+        out.age_buckets.iter().map(|b| b.agent_ready).sum::<i64>(),
+        501
+    );
+    assert_eq!(out.age_buckets[0].agent_ready, 500);
+    assert_eq!(out.age_buckets[2].agent_ready, 1);
+    let ids: Vec<_> = out
+        .agent_queue
+        .iter()
+        .map(|q| q.identifier.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "POOL-501", "POOL-1", "POOL-2", "POOL-3", "POOL-4", "POOL-5", "POOL-6"
+        ]
+    );
+    assert_eq!(out.agent_queue[0].score, 72.5);
+    assert_eq!(out.agent_queue[1].score, 68.75);
+}
+
+#[test]
 fn age_buckets_split_by_priority_and_who_can_pick_the_work_up() {
     let pool = crate::db::open_memory().unwrap();
     let conn = pool.write().unwrap();
