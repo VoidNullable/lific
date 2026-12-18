@@ -17,8 +17,10 @@
   import AttachComposer from "../lib/attachments/AttachComposer.svelte";
   import AttachTrigger from "../lib/attachments/AttachTrigger.svelte";
   import { createComposerAttachments } from "../lib/attachments/composer.svelte";
-  import { getContext, onDestroy } from "svelte";
+  import { getContext, onDestroy, tick } from "svelte";
+  import { readModelScope } from "../lib/sync/account";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
+  import { toast } from "../lib/toast/toast.svelte";
 
   // LIF-234: issue creation is maintainer-gated. A viewer who lands here
   // (e.g. via a stale link) gets a read-only notice instead of a form that
@@ -62,9 +64,9 @@
   // Draft fields
   let title = $state("");
   let description = $state("");
-  let status = $state(defaultStatus ?? "backlog");
+  let status = $state("backlog");
   let priority = $state("none");
-  let moduleId = $state<number | null>(defaultModuleId);
+  let moduleId = $state<number | null>(null);
   let selectedLabels = $state<string[]>([]);
 
   // Dropdown states
@@ -74,7 +76,93 @@
   let labelsOpen = $state(false);
 
   // Auto-resize
+  let titleEl = $state<HTMLTextAreaElement | null>(null);
   let descriptionEl = $state<HTMLTextAreaElement | null>(null);
+  let labelFieldEl = $state<HTMLDivElement | null>(null);
+
+  // ⌘ on Mac, Ctrl elsewhere, for the create shortcut hint.
+  const isMac =
+    typeof navigator !== "undefined" && /Mac|iP(hone|ad|od)/.test(navigator.platform);
+
+  // ── Draft ─────────────────────────────────────────────
+  // Leaving the form (the back link, a dock or sidebar tap, a palette jump)
+  // keeps what was typed for this tab, per project. Create and Discard are
+  // the only ways a draft ends. Uploaded attachments stay referenced in the
+  // description, and the server keeps an unlinked upload for 24h, so a
+  // restored draft still binds them on create.
+  const account = readModelScope();
+  const DRAFT_PREFIX = `lific:new-issue-draft:${account}`;
+  const RESTORE_EVENT = "lific:new-issue-draft-restore";
+  type Draft = {
+    title: string;
+    description: string;
+    status: string;
+    priority: string;
+    moduleId: number | null;
+    labels: string[];
+  };
+  // The project whose draft the fields hold; null until restored, so the
+  // save effect never writes the empty initial fields over a stored draft.
+  let draftFor = $state<number | null>(null);
+
+  function readDraft(project: number): Draft | null {
+    try {
+      const raw = sessionStorage.getItem(DRAFT_PREFIX + project);
+      if (!raw) return null;
+      const d = JSON.parse(raw);
+      if (!d || typeof d.title !== "string" || typeof d.description !== "string") return null;
+      return {
+        title: d.title,
+        description: d.description,
+        status: typeof d.status === "string" ? d.status : "backlog",
+        priority: typeof d.priority === "string" ? d.priority : "none",
+        moduleId: typeof d.moduleId === "number" ? d.moduleId : null,
+        labels: Array.isArray(d.labels) ? d.labels.filter((l: unknown) => typeof l === "string") : [],
+      };
+    } catch {
+      return null;
+    }
+  }
+  function writeDraft(project: number, d: Draft | null) {
+    try {
+      if (d) sessionStorage.setItem(DRAFT_PREFIX + project, JSON.stringify(d));
+      else sessionStorage.removeItem(DRAFT_PREFIX + project);
+    } catch {
+      // Storage full or blocked: the form still works, it just won't survive
+      // leaving the route.
+    }
+  }
+  function currentDraft(): Draft {
+    return { title, description, status, priority, moduleId, labels: selectedLabels };
+  }
+  const hasContent = $derived(title.trim().length > 0 || description.trim().length > 0);
+
+  function restoreDraft(project: number) {
+    // Always assign, so switching projects on a mounted form never carries
+    // one project's text into another's draft.
+    const d = readDraft(project);
+    title = d?.title ?? "";
+    description = d?.description ?? "";
+    priority = d?.priority ?? "none";
+    selectedLabels = d?.labels ?? [];
+    // A board column "+" or a module's "+ Issue" is the fresher intent.
+    status = defaultStatus ?? d?.status ?? "backlog";
+    moduleId = defaultModuleId ?? d?.moduleId ?? null;
+    draftFor = project;
+    tick().then(() => {
+      resizeTitle();
+      autoResize();
+    });
+  }
+
+  $effect(() => {
+    const project = draftFor;
+    if (!project) return;
+    const d = currentDraft();
+    // Track the label array's contents, not just its identity.
+    void d.labels.length;
+    writeDraft(project, d.title.trim() || d.description.trim() ? d : null);
+  });
 
   // LIF-418: the new-issue form had no attachment support at all - no drop, no
   // paste, no Attach button - so the only way to put a screenshot on a fresh
@@ -105,7 +193,8 @@
       },
     },
   });
-  onDestroy(() => attach.destroy());
+  let disposed = false;
+  onDestroy(() => { disposed = true; attach.destroy(); });
 
   const STATUSES = [
     { value: "backlog", label: "Backlog" },
@@ -124,8 +213,7 @@
   ];
 
   $effect(() => {
-    const id = projectIdentifier;
-    loadProject(id);
+    void loadProject(projectIdentifier);
   });
 
   async function loadProject(identifier: string) {
@@ -136,22 +224,39 @@
       loading = false;
       return;
     }
-    const found = projRes.data.find((p: Project) => p.identifier === identifier);
+    const found = projRes.data.find((p: Project) => p.identifier === identifier.toUpperCase());
     if (!found) {
       error = `Project ${identifier} not found`;
       loading = false;
       return;
     }
     project = found;
+    // Identifiers can be renamed or reused. Only the verified account and
+    // the immutable project id may select a stored draft.
+    restoreDraft(found.id);
     loadProjectRole(found.id); // LIF-234
 
     const [modRes, lblRes] = await Promise.all([
       listModules(found.id),
       listLabels(found.id),
     ]);
-    if (modRes.ok) modules = modRes.data;
-    if (lblRes.ok) labels = lblRes.data;
+    if (modRes.ok) {
+      modules = modRes.data;
+      // A restored draft can name a module deleted since.
+      if (moduleId != null && !modules.some((m) => m.id === moduleId)) moduleId = null;
+    }
+    if (lblRes.ok) {
+      labels = lblRes.data;
+      const known = new Set(labels.map((l) => l.name));
+      if (selectedLabels.some((l) => !known.has(l))) {
+        selectedLabels = selectedLabels.filter((l) => known.has(l));
+      }
+    }
     loading = false;
+    tick().then(() => {
+      resizeTitle();
+      autoResize();
+    });
   }
 
   function handleWindowClick() {
@@ -166,7 +271,9 @@
   let canSave = $derived(title.trim().length > 0 && !attach.uploads.pending);
 
   async function save() {
-    if (!project || !canSave) return;
+    if (!project || !canSave || saving || !canEdit) return;
+    const projectId = project.id;
+    const submitted = JSON.stringify(currentDraft());
     saving = true;
     error = "";
 
@@ -181,25 +288,143 @@
     });
 
     if (res.ok) {
-      navigate(`/${projectIdentifier}/issues/${res.data.identifier}`);
+      draftFor = null;
+      if (JSON.stringify(readDraft(projectId)) === submitted) writeDraft(projectId, null);
+      if (!disposed && readModelScope() === account) navigate(`/${projectIdentifier}/issues/${res.data.identifier}`);
     } else {
       error = res.error;
       saving = false;
     }
   }
 
+  // Back keeps the draft for later; Discard throws it away, with an Undo
+  // that brings it back rather than a confirm step in the way.
+  function back() {
+    navigate(`/${projectIdentifier}/issues`);
+  }
+
   function discard() {
+    if (!draftFor || saving) return;
+    const draftId = draftFor;
+    const project = projectIdentifier;
+    const snapshot = hasContent ? $state.snapshot(currentDraft()) : null;
+    draftFor = null;
+    writeDraft(draftId, null);
     // Leave nothing running behind us: in-flight transfers are aborted and
     // their chips (and object URLs) go with them.
     attach.destroy();
-    navigate(`/${projectIdentifier}/issues`);
+    navigate(`/${project}/issues`);
+    if (snapshot) {
+      toast("Draft discarded", {
+        kind: "info",
+        action: {
+          label: "Undo",
+          fn: () => {
+            if (readModelScope() !== account) return;
+            if (readDraft(draftId)) {
+              toast("A newer draft is already open for this project.", { kind: "info" });
+              return;
+            }
+            writeDraft(draftId, snapshot);
+            navigate(`/${project}/issues/new`);
+            // Already on a fresh form for this project: the route doesn't
+            // remount, so ask it to pick the draft up.
+            window.dispatchEvent(new CustomEvent(RESTORE_EVENT, { detail: draftId }));
+          },
+        },
+      });
+    }
+  }
+
+  function onRestoreRequest(e: Event) {
+    const id = (e as CustomEvent<number>).detail;
+    if (id === draftFor && !hasContent) restoreDraft(id);
+  }
+  $effect(() => {
+    window.addEventListener(RESTORE_EVENT, onRestoreRequest);
+    return () => window.removeEventListener(RESTORE_EVENT, onRestoreRequest);
+  });
+
+  function isSubmitKey(e: KeyboardEvent) {
+    return e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing;
+  }
+
+  // Titles are one line: Enter moves on to the description, ⌘/Ctrl+Enter
+  // creates. Wrapping keeps a long title readable while it is typed.
+  function onTitleKeydown(e: KeyboardEvent) {
+    if (isSubmitKey(e)) {
+      e.preventDefault();
+      void save();
+    } else if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      descriptionEl?.focus();
+    }
+  }
+  function onTitleInput() {
+    // A pasted multi-line title collapses to one line.
+    if (/[\r\n]/.test(title)) title = title.replace(/\s*[\r\n]+\s*/g, " ");
+    resizeTitle();
+  }
+  function resizeTitle() {
+    const el = titleEl;
+    if (!el) return;
+    el.style.height = "0";
+    el.style.height = el.scrollHeight + "px";
   }
 
   // The composer gets first refusal on Enter and Escape so the big-paste
   // offer can answer them. Everything else falls through to the textarea.
   function onDescriptionKeydown(e: KeyboardEvent) {
-    attach.handleKeydown(e);
+    if (attach.handleKeydown(e)) return;
+    if (isSubmitKey(e)) {
+      e.preventDefault();
+      void save();
+    }
   }
+
+  // Status / priority / module menus: keyboard reachable, and scrolled into
+  // view when they open near the bottom of a short screen.
+  function revealMenu(node: HTMLElement) {
+    requestAnimationFrame(() => {
+      node.scrollIntoView({ block: "nearest" });
+      const current =
+        node.querySelector<HTMLElement>("[aria-checked='true']") ??
+        node.querySelector<HTMLElement>("button");
+      current?.focus({ preventScroll: true });
+    });
+  }
+  function onMenuKeydown(e: KeyboardEvent, close: () => void) {
+    const items = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>("button")];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    let next = -1;
+    if (e.key === "ArrowDown") next = (at + 1) % items.length;
+    else if (e.key === "ArrowUp") next = (at - 1 + items.length) % items.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = items.length - 1;
+    else if (e.key === "Escape" || e.key === "Tab") {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      const trigger = (e.currentTarget as HTMLElement).parentElement?.querySelector<HTMLElement>("[aria-haspopup]");
+      close();
+      if (e.key === "Escape") trigger?.focus();
+      return;
+    }
+    if (next >= 0) {
+      e.preventDefault();
+      items[next]?.focus();
+    }
+  }
+
+  $effect(() => {
+    if (!labelsOpen) return;
+    requestAnimationFrame(() => {
+      labelFieldEl
+        ?.querySelector<HTMLElement>(".relative > .absolute.top-full")
+        ?.scrollIntoView({ block: "nearest" });
+    });
+  });
 
   function autoResize() {
     const el = descriptionEl;
@@ -236,7 +461,13 @@
   }
 </script>
 
-<svelte:window onclick={handleWindowClick} />
+<svelte:window
+  onclick={handleWindowClick}
+  onresize={() => {
+    resizeTitle();
+    autoResize();
+  }}
+/>
 
 {#if loading}
   <div class="h-full flex items-center justify-center">
@@ -283,17 +514,33 @@
       <div class="max-w-[960px] mx-auto flex flex-col md:flex-row gap-0 min-h-full">
         <!-- Main column -->
         <div class="flex-1 min-w-0 px-4 sm:px-6 md:px-8 py-6">
-          <!-- Title -->
-          <input
-            type="text"
+          {#if error}
+            <p
+              class="mb-4 text-body-sm text-[var(--error)] bg-[var(--error-bg,var(--bg-subtle))]
+                     rounded-md px-3 py-2 break-words"
+              role="alert"
+            >
+              Couldn't create the issue: {error}
+            </p>
+          {/if}
+
+          <!-- Title. One line of text, wrapped on screen so a long title
+               stays readable; Enter moves on to the description. -->
+          <textarea
             bind:value={title}
-            class="w-full text-title font-display tracking-tight
-                   bg-transparent border-none outline-none
-                   text-[var(--text)] py-1 mb-4
+            bind:this={titleEl}
+            rows="1"
+            class="block w-full text-title font-display tracking-tight
+                   bg-transparent border-none outline-none resize-none overflow-hidden
+                   text-[var(--text)] py-1 mb-4 break-words
                    placeholder:text-[var(--text-faint)]"
             placeholder="Issue title"
+            aria-label="Issue title"
+            enterkeyhint="next"
             autofocus
-          />
+            oninput={onTitleInput}
+            onkeydown={onTitleKeydown}
+          ></textarea>
 
           <!-- Description. Wrapped in the shared attach composer so drag,
                paste and the Attach button behave exactly as they do on the
@@ -307,6 +554,7 @@
                        bg-transparent border-none outline-none resize-none
                        p-0 m-0 font-[var(--font-body)] min-h-[120px]"
                 placeholder="Add a description... (markdown supported)"
+                aria-label="Description"
                 oninput={autoResize}
                 onkeydown={onDescriptionKeydown}
                 onpaste={(e) => attach.handlePaste(e)}
@@ -330,6 +578,8 @@
                   class="flex items-center gap-2 text-body-sm rounded-md
                          px-2 py-1 -mx-2 transition-colors w-full text-left
                          hover:bg-[var(--bg-subtle)] cursor-pointer"
+                  aria-haspopup="menu"
+                  aria-expanded={statusOpen}
                   onclick={(e) => {
                     e.stopPropagation();
                     statusOpen = !statusOpen;
@@ -347,6 +597,10 @@
                     class="absolute left-0 top-full mt-1 z-20 w-[180px]
                            bg-[var(--surface)] border border-[var(--border)]
                            rounded-md shadow-lg py-1"
+                    role="menu"
+                    tabindex="-1"
+                    use:revealMenu
+                    onkeydown={(e) => onMenuKeydown(e, () => (statusOpen = false))}
                     onclick={(e) => e.stopPropagation()}
                   >
                     {#each STATUSES as s}
@@ -356,6 +610,8 @@
                                {s.value === status
                           ? 'text-[var(--accent)] bg-[var(--accent-subtle)]'
                           : 'text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
+                        role="menuitemradio"
+                        aria-checked={s.value === status}
                         onclick={() => { status = s.value; statusOpen = false; }}
                       >
                         <StatusIcon status={s.value} size={14} />
@@ -375,6 +631,8 @@
                   class="flex items-center gap-2 text-body-sm rounded-md
                          px-2 py-1 -mx-2 transition-colors w-full text-left
                          hover:bg-[var(--bg-subtle)] cursor-pointer"
+                  aria-haspopup="menu"
+                  aria-expanded={priorityOpen}
                   onclick={(e) => {
                     e.stopPropagation();
                     priorityOpen = !priorityOpen;
@@ -394,6 +652,10 @@
                     class="absolute left-0 top-full mt-1 z-20 w-[180px]
                            bg-[var(--surface)] border border-[var(--border)]
                            rounded-md shadow-lg py-1"
+                    role="menu"
+                    tabindex="-1"
+                    use:revealMenu
+                    onkeydown={(e) => onMenuKeydown(e, () => (priorityOpen = false))}
                     onclick={(e) => e.stopPropagation()}
                   >
                     {#each PRIORITIES as p}
@@ -403,6 +665,8 @@
                                {p.value === priority
                           ? 'text-[var(--accent)] bg-[var(--accent-subtle)]'
                           : 'text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
+                        role="menuitemradio"
+                        aria-checked={p.value === priority}
                         onclick={() => { priority = p.value; priorityOpen = false; }}
                       >
                         <PriorityIcon priority={p.value} />
@@ -423,7 +687,9 @@
                     class="flex items-center gap-2 text-body-sm rounded-md
                            px-2 py-1 -mx-2 transition-colors w-full text-left
                            hover:bg-[var(--bg-subtle)] cursor-pointer"
-                    onclick={(e) => {
+                    aria-haspopup="menu"
+                  aria-expanded={moduleOpen}
+                  onclick={(e) => {
                       e.stopPropagation();
                       moduleOpen = !moduleOpen;
                       statusOpen = false;
@@ -431,7 +697,7 @@
                       labelsOpen = false;
                     }}
                   >
-                    <span class={moduleId ? "text-[var(--text)]" : "text-[var(--text-faint)]"}>
+                    <span class="min-w-0 break-words {moduleId ? 'text-[var(--text)]' : 'text-[var(--text-faint)]'}">
                       {moduleName(moduleId)}
                     </span>
                   </button>
@@ -441,23 +707,31 @@
                       class="absolute left-0 top-full mt-1 z-20 w-[180px]
                              bg-[var(--surface)] border border-[var(--border)]
                              rounded-md shadow-lg py-1"
-                      onclick={(e) => e.stopPropagation()}
+                      role="menu"
+                    tabindex="-1"
+                    use:revealMenu
+                    onkeydown={(e) => onMenuKeydown(e, () => (moduleOpen = false))}
+                    onclick={(e) => e.stopPropagation()}
                     >
                       <button
                         class="w-full px-3 py-1.5 text-left text-body-sm
                                text-[var(--text-faint)] hover:bg-[var(--bg-subtle)]
                                transition-colors"
+                        role="menuitemradio"
+                        aria-checked={moduleId === null}
                         onclick={() => { moduleId = null; moduleOpen = false; }}
                       >
                         None
                       </button>
                       {#each modules as mod}
                         <button
-                          class="w-full px-3 py-1.5 text-left text-body-sm
+                          class="w-full px-3 py-1.5 text-left text-body-sm break-words
                                  transition-colors
                                  {mod.id === moduleId
                             ? 'text-[var(--accent)] bg-[var(--accent-subtle)]'
                             : 'text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
+                          role="menuitemradio"
+                          aria-checked={mod.id === moduleId}
                           onclick={() => { moduleId = mod.id; moduleOpen = false; }}
                         >
                           {mod.name}
@@ -472,7 +746,7 @@
             <!-- Labels (shared with IssueDetail via LabelEditor). Always
                  shown — inline create lets you mint the project's first
                  label without leaving the new-issue form. -->
-            <div class="issue-meta-field">
+            <div class="issue-meta-field new-label-field" bind:this={labelFieldEl}>
               {@render sidebarField("Labels")}
               <LabelEditor
                 attached={selectedLabels}
@@ -495,44 +769,49 @@
 {/if}
 
 {#snippet topbarContent()}
-  <div class="flex items-center gap-3 px-6 py-2 w-full">
-    <div class="flex items-center gap-1.5 shrink-0">
-      <button
-        class="flex items-center gap-1.5 text-body-sm text-[var(--text-muted)]
-               hover:text-[var(--text)] transition-colors rounded px-1.5 py-0.5
-               hover:bg-[var(--bg-subtle)]"
-        onclick={discard}
-      >
-        <ArrowLeft size={14} />
-        Issues
-      </button>
-      <span class="text-[var(--text-faint)]">/</span>
-      <span class="text-body-sm text-[var(--text-muted)]">
-        New issue
-      </span>
-    </div>
+  <!-- Container queries, not viewport ones: the topbar's width depends on
+       the sidebar as much as on the screen. The breadcrumb tail goes first
+       on a narrow bar so Create never leaves the screen. -->
+  <div class="@container w-full min-w-0">
+    <div class="flex items-center gap-2 @[30rem]:gap-3 px-3 @[30rem]:px-6 py-2">
+      <div class="flex items-center gap-1.5 min-w-0">
+        <button
+          class="flex items-center gap-1.5 text-body-sm text-[var(--text-muted)] shrink-0
+                 hover:text-[var(--text)] transition-colors rounded px-1.5 py-0.5
+                 pointer-coarse:py-1.5 hover:bg-[var(--bg-subtle)]"
+          title="Back to issues. The draft stays here for later."
+          onclick={back}
+        >
+          <ArrowLeft size={14} />
+          Issues
+        </button>
+        <span class="text-[var(--text-faint)] @max-[27rem]:hidden">/</span>
+        <span class="text-body-sm text-[var(--text-muted)] truncate @max-[27rem]:hidden">
+          New issue
+        </span>
+      </div>
 
-    <div class="ml-auto flex items-center gap-2 shrink-0">
-      {#if error}
-        <span class="text-body-sm text-[var(--error)]">{error}</span>
-      {/if}
-      <button
-        class="text-body-sm text-[var(--text-muted)] px-2.5 py-1
-               rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
-        onclick={discard}
-      >
-        Discard
-      </button>
-      <button
-        class="text-body-sm font-medium text-[var(--accent-text)]
-               bg-[var(--accent)] px-2.5 py-1 rounded-md
-               hover:bg-[var(--accent-hover)] transition-colors
-               disabled:opacity-40 disabled:cursor-not-allowed"
-        disabled={!canSave || saving}
-        onclick={save}
-      >
-        {saving ? "Creating..." : "Create issue"}
-      </button>
+      <div class="ml-auto flex items-center gap-1 @[30rem]:gap-2 shrink-0">
+        <button
+          class="text-body-sm text-[var(--text-muted)] px-2.5 py-1 pointer-coarse:py-1.5
+                 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
+          disabled={saving}
+          onclick={discard}
+        >
+          Discard
+        </button>
+        <button
+          class="text-body-sm font-medium text-[var(--btn-success-text)]
+                 bg-[var(--btn-success)] px-2.5 py-1 pointer-coarse:py-1.5 rounded-md
+                 hover:bg-[var(--btn-success-hover)] transition-colors
+                 disabled:opacity-40 disabled:cursor-not-allowed"
+          title="{isMac ? '⌘' : 'Ctrl'}+Enter"
+          disabled={!canSave || saving}
+          onclick={save}
+        >
+          {saving ? "Creating..." : "Create issue"}
+        </button>
+      </div>
     </div>
   </div>
 {/snippet}
@@ -546,7 +825,7 @@
       onFiles={(files, source) => attach.enqueue(files, source)}
     />
     <span class="max-md:hidden pointer-coarse:hidden text-caption text-[var(--text-faint)]">
-      Markdown · drag, paste or attach files
+      Markdown · drag, paste or attach files · {isMac ? "⌘" : "Ctrl"}+Enter to create
     </span>
   </div>
 {/snippet}
@@ -565,3 +844,16 @@
     }
   }
 </script>
+
+<style>
+  /* Beside the form (md and up) the meta column is the screen's right edge
+     and narrower than the 240px label picker, so the picker opens leftward
+     instead of running off screen. Stacked below the form it keeps the
+     shared left alignment. */
+  @media (min-width: 768px) {
+    .new-label-field :global(.relative > .absolute.top-full) {
+      left: auto;
+      right: 0;
+    }
+  }
+</style>
