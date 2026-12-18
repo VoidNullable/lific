@@ -6,6 +6,9 @@ describe("project icons", () => {
     expect(Array.isArray(projectIcon("lucide:Terminal"))).toBe(true);
     expect(projectIcon("\u{1f680}")).toBe("\u{1f680}");
     expect(projectIcon("\u{1f469}\u200d\u{1f4bb}")).toBe("\u{1f469}\u200d\u{1f4bb}");
+    expect(projectIcon("👩🏽‍💻")).toBe("👩🏽‍💻");
+    expect(projectIcon("✌🏿")).toBe("✌🏿");
+    expect(projectIcon("👋🏽🏽")).toBeNull();
     expect(projectIcon("lific:logo")).toBe("lific:logo");
   });
 

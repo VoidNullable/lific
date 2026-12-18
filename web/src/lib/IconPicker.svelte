@@ -25,6 +25,7 @@
   } = $props();
 
   let open = $state(false);
+  let trigger: HTMLButtonElement;
   let tab = $state<"icons" | "emoji">("icons");
   let search = $state("");
   let searchEl = $state<HTMLInputElement | null>(null);
@@ -146,7 +147,6 @@
     if (open) {
       search = "";
       scrollTop = 0;
-      requestAnimationFrame(() => searchEl?.focus());
     }
   }
 
@@ -154,31 +154,41 @@
     if (!open && !anchor) return;
     open = false;
     search = "";
-    if (restoreFocus) anchor?.focus({ preventScroll: true });
+    if (restoreFocus) (anchor ?? trigger)?.focus({ preventScroll: true });
     onclose?.();
   }
 
   function mountPanel(node: HTMLElement) {
-    if (!anchor) return;
-    const button = anchor;
-    const layer = portal(node);
+    const button = anchor ?? trigger;
+    // Keep inline pickers inside their form for blur handling. A feature
+    // row may itself be clipped, so its picker uses the body portal.
+    const layer = anchor ? portal(node) : null;
+    const dock = document.querySelector<HTMLElement>("[data-mobile-dock]");
+    const viewport = window.visualViewport;
     function place() {
       const rect = button.getBoundingClientRect();
+      const start = (viewport?.offsetTop ?? 0) + 10;
+      const bottom = Math.min(start + (viewport?.height ?? innerHeight) - 20,
+        dock?.offsetHeight ? dock.getBoundingClientRect().top - 10 : Infinity);
+      node.style.maxHeight = `${Math.max(0, bottom - start)}px`;
       const height = node.offsetHeight;
-      const top = rect.bottom + 6 + height <= innerHeight - 10
-        ? rect.bottom + 6
-        : Math.max(10, rect.top - height - 6);
-      node.style.top = `${top}px`;
+      const top = rect.bottom + 6 + height <= bottom ? rect.bottom + 6 : rect.top - height - 6;
+      node.style.top = `${Math.max(start, Math.min(top, bottom - height))}px`;
       node.style.left = `${Math.max(10, Math.min(rect.left, innerWidth - node.offsetWidth - 10))}px`;
     }
     const observer = new ResizeObserver(place);
     observer.observe(node);
+    if (dock) observer.observe(dock);
     place();
+    // A settling flick can still move the list after the tap that opened
+    // the picker. Track its trigger instead of dismissing the dialog.
     const scrolled = (e: Event) => {
-      if (!node.contains(e.target as Node)) close();
+      if (e.target instanceof Node && e.target.contains(button)) place();
     };
     window.addEventListener("scroll", scrolled, true);
     window.addEventListener("resize", place);
+    viewport?.addEventListener("resize", place);
+    viewport?.addEventListener("scroll", place);
     if (innerWidth >= 640) searchEl?.focus({ preventScroll: true });
     else node.focus({ preventScroll: true });
     return {
@@ -186,7 +196,9 @@
         observer.disconnect();
         window.removeEventListener("scroll", scrolled, true);
         window.removeEventListener("resize", place);
-        layer.destroy();
+        viewport?.removeEventListener("resize", place);
+        viewport?.removeEventListener("scroll", place);
+        layer?.destroy();
       },
     };
   }
@@ -198,6 +210,7 @@
   <!-- Trigger button -->
   {#if !anchor}
     <button
+      bind:this={trigger}
       type="button"
       class="{size === 'lg' ? 'size-12 rounded-xl' : 'size-10 rounded-lg'} border border-[var(--border)] bg-[var(--bg-subtle)]
              flex items-center justify-center text-title
@@ -219,17 +232,12 @@
 
   <!-- Picker dropdown -->
   {#if open || anchor}
-    <!-- LIF-278: below sm the 320px panel anchors to the viewport (fixed,
-         edge-to-edge with margins) instead of the trigger — trigger-anchored
-         absolute positioning pushed it off a 360px screen whenever the
-         trigger sat right of center. -->
     <div
       use:mountPanel
       role="dialog"
       tabindex="-1"
       aria-label="Choose icon"
-      class="{anchor ? 'fixed z-[100] max-w-[calc(100vw-20px)] max-h-[calc(100dvh-20px)] flex flex-col' :
-              'absolute left-0 top-full mt-2 z-30 max-sm:fixed max-sm:inset-x-3 max-sm:top-16 max-sm:w-auto max-sm:mt-0'} w-[320px]
+      class="icon-panel fixed z-[100] max-w-[calc(100vw-20px)] flex flex-col w-[320px]
               bg-[var(--surface)] border border-[var(--border)]
               rounded-xl shadow-lg overflow-hidden"
       onclick={(e) => e.stopPropagation()}
@@ -283,7 +291,7 @@
 
       <!-- Virtualized grid -->
       <div
-        class="overflow-y-auto"
+        class="icon-grid overflow-y-auto overscroll-contain"
         style="height: {Math.min(VIEWPORT_H, tab === 'icons' ? iconVirt.totalH + 16 : emojiVirt.totalH + 16)}px;"
         bind:this={scrollContainer}
         onscroll={onScroll}
@@ -402,3 +410,12 @@
     {emoji}
   {/if}
 {/snippet}
+
+<style>
+  /* The virtualizer advances exactly ROW_H pixels per row, independent
+     of font scale. Let all eight columns narrow on small screens. */
+  .icon-grid .grid { row-gap: 0; }
+  .icon-grid .grid button { width: 100%; height: 36px; }
+  .icon-panel { overflow-y: auto; overscroll-behavior: contain; }
+  .icon-grid { min-height: 52px; }
+</style>
