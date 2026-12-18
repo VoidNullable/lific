@@ -43,9 +43,11 @@
   import { onDestroy, setContext, untrack, tick } from "svelte";
   import { Ellipsis, ArrowUp, ArrowDown, Settings2 } from "lucide-svelte";
   import { ensurePresence } from "./planning/shared/presence.svelte";
-  import { projectViews } from "./dock/views";
+  import { currentLeaf, projectViewGroups, type DockSection } from "./dock/views";
+  import { onPhoneMenuBack } from "./dock/phoneBack";
   import { loadPins, pinnedProjects, pinsKey, returnPath } from "./dock/projects";
   import DesktopDock from "./dock/DesktopDock.svelte";
+  import DockFlyout from "./dock/DockFlyout.svelte";
   import MobileHeader from "./dock/MobileHeader.svelte";
   import MobileDock from "./dock/MobileDock.svelte";
   import { peekState } from "./issues/peek.svelte";
@@ -55,7 +57,7 @@
   import { toast } from "./toast/toast.svelte";
   import ContextMenu from "./ContextMenu.svelte"; // LIF-248
   import { commandPaletteState } from "./commandPaletteState.svelte";
-  import { toggleShortcutHelp } from "./shortcutHelpState.svelte";
+  import { shortcutHelpState, toggleShortcutHelp } from "./shortcutHelpState.svelte";
   import { isTypingContext } from "./shortcuts";
   import { loadProjectRole } from "./projectRole.svelte"; // LIF-234
   import { startAutoRefresh } from "./autoRefresh.svelte";
@@ -84,11 +86,8 @@
   // summon it (LIF-192).
   let palette = $state<{ openPalette: () => void } | null>(null);
 
-  // LIF-349: below md, navigation is a separate full-screen surface
-  // (MobileNav) rather than this sidebar squeezed into a 230px drawer.
-  // Layout still owns the open flag so route changes can dismiss it, and
-  // holds the instance so the header can open it already drilled into the
-  // current project.
+  // Projects owns the full-screen phone switcher. The three compact
+  // section menus are shared between the phone dock and the desktop rail.
   let navOpen = $state(false);
   let mobileNav = $state<{ openAt: (p: Project | null) => void; navigateTo: (path: string) => void } | null>(null);
 
@@ -195,6 +194,7 @@
   // The rail remains present when the contextual column folds away.
   let sidebarCollapsed = $state(loadSidebarCollapsed());
   function toggleSidebar() {
+    dismissMenu(false);
     sidebarCollapsed = !sidebarCollapsed;
     saveSidebarCollapsed(sidebarCollapsed);
   }
@@ -241,7 +241,7 @@
   // that), and this toggle works both ways.
   $effect(() => {
     function onKey(e: KeyboardEvent) {
-      if (mobileNavState.open || switchOpen || e.defaultPrevented) return;
+      if (mobileNavState.open || switchOpen || dockMenu || e.defaultPrevented) return;
       if (
         e.key === "?" &&
         !isTypingContext() &&
@@ -381,6 +381,7 @@
   ));
 
   function openProjects(trigger: HTMLElement) {
+    dismissMenu(false);
     switchTrigger = trigger;
     switchQuery = "";
     switchOpen = true;
@@ -725,6 +726,7 @@
     }
     // Drag, rename and pin changes inside the switcher aren't navigation.
     untrack(() => {
+      dismissMenu(false);
       closeProjects(false);
       void refreshProjects();
       void refreshCounts();
@@ -1212,9 +1214,6 @@
   $effect(() => {
     for (const id of expandedProjects) void ensurePresence(id);
   });
-  $effect(() => {
-    if (activeRecentProjectId !== null) void ensurePresence(activeRecentProjectId);
-  });
 
   // ── Mobile header context (LIF-349) ─────────────────────────
   // Focus alone doesn't mean a software keyboard opened. Moving controls
@@ -1244,6 +1243,53 @@
       (p) => p.identifier.toLowerCase() === (activeProject ?? "").toLowerCase(),
     ) ?? null,
   );
+
+  let dockMenu = $state.raw<{
+    section: DockSection;
+    trigger: HTMLButtonElement;
+    projectId: number;
+  } | null>(null);
+  const openMenu = $derived(dockMenu?.section ?? null);
+
+  function dismissMenu(restoreFocus: boolean) {
+    if (!dockMenu) return;
+    const { trigger } = dockMenu;
+    if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
+    dockMenu = null;
+  }
+
+  function onMenu(section: DockSection, trigger: HTMLButtonElement) {
+    if (!activeProjectRecord) return;
+    if (dockMenu?.trigger === trigger) return dismissMenu(true);
+    dockMenu = { section, trigger, projectId: activeProjectRecord.id };
+  }
+
+  function menuDestination(path: string) {
+    if (!dockMenu || dockMenu.projectId !== activeProjectRecord?.id) return;
+    dismissMenu(path === route);
+    if (path !== route) navigate(path);
+  }
+
+  $effect(() => {
+    if (!dockMenu) return;
+    if (activeProjectRecord?.id !== dockMenu.projectId || navOpen || switchOpen ||
+        commandPaletteState.open || shortcutHelpState.open || contextMenuState.open || peekState.open) {
+      dismissMenu(false);
+    }
+  });
+
+  $effect(() => {
+    if (!openMenu) return;
+    const desktop = matchMedia("(min-width: 48rem)");
+    const dismiss = () => dismissMenu(false);
+    desktop.addEventListener("change", dismiss);
+    const stop = !desktop.matches ? onPhoneMenuBack(() => dismissMenu(true)) : null;
+    return () => {
+      stop?.();
+      desktop.removeEventListener("change", dismiss);
+    };
+  });
+
   // The collapsed folder, outermost first, that hides the current project.
   let hiddenActiveFolder = $derived(
     activeProjectRecord ? hidingFolder(treeIndex, { kind: "project", id: activeProjectRecord.id }, collapsedGroups) : null,
@@ -1264,6 +1310,7 @@
       settings: "Settings",
       issues: "Issues",
       board: "Board",
+      graph: "Graph",
       modules: "Modules",
       pages: "Pages",
       conventions: "Conventions",
@@ -1278,9 +1325,8 @@
   });
   const phone = $derived({
     route, navigate, project: activeProjectRecord, section: mobileSection,
-    signedOut, open: navOpen, inboxCount, assignedCount, activeAgents,
+    signedOut, open: navOpen, openMenu, onMenu, inboxCount, assignedCount, activeAgents,
     onProjects: () => mobileNav?.openAt(null),
-    onMore: () => mobileNav?.openAt(activeProjectRecord),
     onSearch: () => palette?.openPalette(),
   });
   const recentLinks = $derived.by(() => {
@@ -1341,7 +1387,7 @@
       <span aria-hidden="true" class="absolute invisible h-0 pointer-events-none" style="width: 1rem"
         use:observeSidebarFontSize={(size) => sidebarFontSize = size}></span>
       <DesktopDock
-        {route} {navigate} {user} {signedOut} {shortcuts} {projectHref}
+        {route} {navigate} {user} {signedOut} {shortcuts} {projectHref} {openMenu} {onMenu}
         project={activeProjectRecord}
         collapsed={sidebarCollapsed} onToggle={toggleSidebar}
         onProjects={openProjects} onSearch={() => palette?.openPalette()}
@@ -1437,8 +1483,9 @@
               <!-- Sub-nav: indented under the project with a vertical guide
                    line, matching the tree language used in Pages. -->
               <div id={`project-nav-${project.id}`} hidden={!open} class="project-subnav flex flex-col">
-                {#snippet subItem(href: string, label: string, Icon: typeof List, alsoActiveOn?: string)}
-                  {@const active = isActive(href) || (alsoActiveOn !== undefined && isActive(alsoActiveOn))}
+                {#snippet subItem(slug: string, label: string, Icon: typeof List)}
+                  {@const href = `/${project.identifier}/${slug}`}
+                  {@const active = isProjectActive && currentLeaf(route) === slug}
                   <a href={`#${href}`} use:navLink={switchTo} aria-current={active ? "page" : undefined}
                     class="sidebar-destination w-full h-8 flex items-center gap-2.5 px-2 rounded-md
                            text-left text-body-sm transition-colors"
@@ -1448,11 +1495,18 @@
                   </a>
                 {/snippet}
                 {#if open}
-                  {#each projectViews(project) as view (view.slug)}
-                    {@render subItem(`/${project.identifier}/${view.slug}`, view.label, view.icon)}
+                  {#each projectViewGroups(project) as group (group.slug)}
+                    {#if group.slug !== "overview"}
+                      <span class="sidebar-section-label px-2 pt-2 pb-1 text-micro font-semibold uppercase text-[var(--text-faint)]">
+                        {group.label}
+                      </span>
+                    {/if}
+                    {#each group.views as view (view.slug)}
+                      {@render subItem(view.slug, view.label, view.icon)}
+                    {/each}
                   {/each}
                   {#if !signedOut}
-                    {@render subItem(`/${project.identifier}/settings`, "Settings", Settings2)}
+                    {@render subItem("settings", "Settings", Settings2)}
                   {/if}
                 {/if}
               </div>
@@ -1707,6 +1761,16 @@
       <MobileDock {...phone} />
     </div>
   </div>
+
+  <!-- Keep a closing instance's trigger stable through focus restoration,
+       even if the user has already switched to a different button. -->
+  {#each dockMenu ? [dockMenu] : [] as menu (menu)}
+    {#if activeProjectRecord && activeProjectRecord.id === menu.projectId}
+      <DockFlyout section={menu.section} trigger={menu.trigger}
+        project={activeProjectRecord} {route} {signedOut}
+        navigate={menuDestination} dismiss={dismissMenu} />
+    {/if}
+  {/each}
 
   <!-- LIF-349: the phone's navigation surface. Mounted as a sibling of the
        app shell (not inside it) because it covers the whole viewport rather

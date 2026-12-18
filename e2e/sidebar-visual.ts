@@ -43,7 +43,8 @@ export async function sidebarContrast(page: Page, selector = "aside") {
     }
     // An emoji paints in its own colors, so CSS text color says nothing about it.
     const pictograph = /^[\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d\ufe0f\s]+$/u;
-    const rows = [...root.querySelectorAll<HTMLElement>("*")].filter(el =>
+    // The root itself counts, so one menu row can be measured on its own.
+    const rows = [root as HTMLElement, ...root.querySelectorAll<HTMLElement>("*")].filter(el =>
       el.getClientRects().length && !el.closest('[hidden], [inert]') &&
       [...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent?.trim() && !pictograph.test(n.textContent)),
     ).map(el => ({
@@ -76,8 +77,9 @@ export async function checkSidebarContrast(page: Page, directory: string) {
   const results = [];
   const dock = "aside.desktop-sidebar [data-dock]";
   const panel = "[data-project-switcher]";
-  const selected = page.locator(`${dock} a[data-dock-view][aria-current="page"]`);
-  const neutral = page.locator(`${dock} a[data-dock-view="board"]`);
+  // The current destination may be a link (Overview) or a menu button.
+  const selected = page.locator(`${dock} [data-dock-view][aria-current="page"]`);
+  const neutral = page.locator(`${dock} [data-dock-view="library"]`);
   for (const theme of ["light", "dark"]) for (const accent of accents) {
     await appearance(page, theme, accent);
     await neutral.hover();
@@ -108,9 +110,55 @@ export async function checkSidebarContrast(page: Page, directory: string) {
   }
   await page.keyboard.press("Escape");
   await page.locator(panel).waitFor({ state: "hidden" });
+  const menus = await checkMenuContrast(page, `${dock} [data-dock-menu-trigger]`);
   await Bun.write(resolve(directory, "sidebar-contrast.json"), JSON.stringify(results, null, 2));
+  await Bun.write(resolve(directory, "sidebar-menu-contrast.json"), JSON.stringify(menus, null, 2));
   console.table(results.map(({ theme, accent, minimumText, selectedText, avatarText, marker }) =>
     ({ theme, accent, minimumText: minimumText.toFixed(2), selectedText: selectedText?.toFixed(2), avatarText: avatarText?.toFixed(2), marker: marker.toFixed(2) })));
+}
+
+/** Text contrast of one element's own text, its weakest run. */
+function textContrast(page: Page, selector: string) {
+  return sidebarContrast(page, selector).then(r => r.minimumText);
+}
+
+/** Every dock menu in every theme and accent: readable rows, a readable
+ *  current leaf, and Planning's populated rows set apart from unused ones.
+ *  `triggers` selects the three menu triggers (desktop rows, strip tiles or
+ *  phone tabs). Planning expects the fixture's populated Plans and unused
+ *  Features. Leaves each menu closed. */
+export async function checkMenuContrast(page: Page, triggers: string, themes = ["light", "dark"], accentList = accents) {
+  const results = [];
+  for (const theme of themes) for (const accent of accentList) {
+    await appearance(page, theme, accent);
+    for (const section of ["issues", "planning", "library"]) {
+      const trigger = page.locator(`${triggers}[data-dock-menu-trigger="${section}"]`);
+      await trigger.click();
+      const selector = `[data-dock-menu="${section}"]`;
+      await page.locator(selector).waitFor();
+      if (section === "planning") await page.waitForFunction(() => document.querySelector('[data-dock-menu] [data-dock-leaf="features"]')?.tagName === "BUTTON");
+      await page.mouse.move(1, 1);
+      await page.waitForTimeout(180);
+      const result: Record<string, unknown> = { theme, accent, section, ...await sidebarContrast(page, selector) };
+      assert.ok((result.minimumText as number) >= 4.5, JSON.stringify(result));
+      const current = page.locator(`${selector} [data-dock-leaf][aria-current="page"]`);
+      if (await current.count()) {
+        const id = await current.getAttribute("data-dock-leaf");
+        result.current = await textContrast(page, `${selector} [data-dock-leaf="${id}"]`);
+        assert.ok((result.current as number) >= 4.5, JSON.stringify(result));
+      }
+      if (section === "planning") {
+        result.populated = await textContrast(page, `${selector} [data-dock-leaf="plans"]`);
+        result.unused = await textContrast(page, `${selector} [data-dock-leaf="features"]`);
+        assert.ok((result.unused as number) >= 4.5, `Unused rows stay readable: ${JSON.stringify(result)}`);
+        assert.ok((result.populated as number) > (result.unused as number), `Populated rows stand out from unused ones: ${JSON.stringify(result)}`);
+      }
+      results.push(result);
+      await page.keyboard.press("Escape");
+      await page.locator(selector).waitFor({ state: "hidden" });
+    }
+  }
+  return results;
 }
 
 export async function loadVisualFonts(page: Page) {
@@ -148,6 +196,26 @@ export async function desktopScreenshots(page: Page, directory: string, widths: 
       await appearance(page, theme);
     }
   }
+  // Each dock menu, open beside its row and beside the collapsed strip.
+  for (const collapsed of [false, true]) {
+    if (collapsed) await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
+    for (const theme of ["light", "dark"]) {
+      await appearance(page, theme);
+      for (const section of ["issues", "planning", "library"]) {
+        await page.locator(`aside.desktop-sidebar [data-dock-menu-trigger="${section}"]`).click();
+        const menu = page.locator(`[data-dock-menu="${section}"]`);
+        await menu.waitFor();
+        await page.mouse.move(900, 100);
+        await page.waitForTimeout(180);
+        await page.screenshot({ path: resolve(directory, `desktop-menu-${collapsed ? "strip" : "column"}-${section}-${theme}.png`) });
+        assert.deepEqual(await noSidewaysScroll(page, `[data-dock-menu="${section}"]`), [], "Menus must not scroll horizontally");
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "hidden" });
+      }
+    }
+    if (collapsed) await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
+  }
+  await appearance(page, "light");
   // The project browser over the dock, with several projects expanded.
   await page.locator("aside.desktop-sidebar [data-dock-switch]").click();
   const panel = page.locator('[data-project-switcher][role="dialog"]');
@@ -224,4 +292,31 @@ export async function mobileVisualChecks(page: Page, directory: string, screensh
     }
     await page.keyboard.press("Escape"); await depth(1);
   }
+  await page.keyboard.press("Escape"); await depth(0);
+  await appearance(page, "light");
+
+  // The dock menus above the phone tabs: contrast in every theme and accent,
+  // then touch targets and screenshots at every text size and density.
+  const tabs = "[data-mobile-dock] [data-dock-tab]";
+  const menus = await checkMenuContrast(page, tabs);
+  await Bun.write(resolve(directory, "mobile-menu-contrast.json"), JSON.stringify(menus, null, 2));
+  const viewport = page.viewportSize()!;
+  for (const theme of ["light", "dark"]) for (const scale of ["sm", "md", "lg"]) for (const compact of [false, true]) {
+    await appearance(page, theme, "indigo", scale, compact);
+    for (const section of ["issues", "planning", "library"]) {
+      const trigger = page.locator(`${tabs}[data-dock-menu-trigger="${section}"]`);
+      await trigger.click();
+      const selector = `[data-dock-menu="${section}"]`;
+      await page.locator(selector).waitFor();
+      await touchGeometry(page, selector);
+      const box = (await page.locator(selector).boundingBox())!;
+      const tab = (await trigger.boundingBox())!;
+      assert.ok(box.x >= 0 && box.x + box.width <= viewport.width && box.y >= 0, `${section} menu stays on screen`);
+      assert.ok(box.y + box.height <= tab.y + 1, `${section} menu sits above its tab`);
+      if (screenshots) await page.screenshot({ path: resolve(directory, `mobile-menu-${section}-${theme}-${scale}-${compact ? "compact" : "comfortable"}.png`) });
+      await page.keyboard.press("Escape");
+      await page.locator(selector).waitFor({ state: "hidden" });
+    }
+  }
+  await appearance(page, "light");
 }

@@ -1,11 +1,14 @@
 <script lang="ts">
-  // LIF-552: the desktop Dock. A fixed icon strip (workspace and project
-  // shortcuts) beside a column of the current project's views. Collapsed, the
-  // column folds into the strip, so every view stays one click away. Layout
-  // owns the aside, its width, the resize handle and every menu this opens.
+  // LIF-552, LIF-574: the desktop Dock. A fixed icon strip (workspace and
+  // project shortcuts) beside a column of the current project's four
+  // destinations: Overview links straight to its page, while Issues, Planning
+  // and Library are buttons that ask Layout to open their flyout menu.
+  // Collapsed, the column folds into the strip, so every destination stays
+  // one click away. Layout owns the aside, its width, the resize handle, the
+  // flyout and every other menu this opens.
   import { untrack, type Snippet } from "svelte";
   import {
-    Bot, ChevronsUpDown, Ellipsis, HelpCircle, Home, Inbox, LogIn, Monitor, Moon,
+    Bot, ChevronRight, ChevronsUpDown, Ellipsis, HelpCircle, Home, Inbox, LogIn, Monitor, Moon,
     PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Sun, UserCheck,
   } from "lucide-svelte";
   import type { AuthUser, Project } from "../api";
@@ -15,7 +18,7 @@
   import { loginRouteFor } from "../loginRedirect";
   import { themePreference, resolvedTheme } from "../theme";
   import { toggleShortcutHelp } from "../shortcutHelpState.svelte";
-  import { projectViews, type ProjectView } from "./views";
+  import { dockItems, dockSection, type DockSection, type OpenDockMenu } from "./views";
 
   let {
     route,
@@ -36,6 +39,8 @@
     assignedCount,
     activeAgents,
     recents,
+    openMenu,
+    onMenu,
   }: {
     route: string;
     navigate: (path: string) => void;
@@ -55,6 +60,10 @@
     assignedCount: number | null;
     activeAgents: number | null;
     recents?: Snippet;
+    /** The section whose flyout is open, if any. */
+    openMenu: DockSection | null;
+    /** Opens (or, from the open trigger, toggles) a section's flyout. */
+    onMenu: OpenDockMenu;
   } = $props();
 
   const modKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
@@ -69,18 +78,15 @@
     return `/${p.identifier}/${slug}`;
   }
 
-  let views = $derived(project ? projectViews(project) : []);
-  const groupLabels: Record<ProjectView["group"], string | null> = {
-    work: null,
-    planning: "Planning",
-    library: "Library",
-    activity: null,
-  };
-  let groups = $derived(
-    (["work", "planning", "library", "activity"] as const)
-      .map((group) => ({ group, items: views.filter((v) => v.group === group) }))
-      .filter((g) => g.items.length > 0),
-  );
+  // One parent is current at a time: the destination the route belongs to,
+  // details and Insights or Conventions included. An open menu is shown
+  // apart from it, so opening Library from an issue never looks like a move.
+  let section = $derived(dockSection(route));
+  type DockItem = (typeof dockItems)[number];
+  function openSection(e: MouseEvent & { currentTarget: HTMLButtonElement }, s: DockSection) {
+    hideTip();
+    onMenu(s, e.currentTarget);
+  }
 
   let themePref = $derived($themePreference);
   let themeResolved = $derived($resolvedTheme);
@@ -101,12 +107,14 @@
   // positioned inside either would be clipped or trapped. One tooltip lives
   // at the end of <body> and follows the hovered or focused strip control.
   // Touch taps skip it: the tap itself navigates.
-  let tipState = $state<{ text: string; top: number; left: number } | null>(null);
+  let tipState = $state<{ text: string; top: number; left: number; node: HTMLElement } | null>(null);
   function tip(node: HTMLElement, text: string) {
     let label = text;
     const show = () => {
+      // The open trigger's flyout sits where the tip would; never cover it.
+      if (!label || node.getAttribute("aria-expanded") === "true") return;
       const r = node.getBoundingClientRect();
-      tipState = { text: label, top: r.top + r.height / 2, left: r.right + 8 };
+      tipState = { text: label, top: r.top + r.height / 2, left: r.right + 8, node };
     };
     const hide = () => { if (tipState !== null) tipState = null; };
     // Blur and destroy can run inside Svelte's teardown, where writing state
@@ -122,7 +130,10 @@
     node.addEventListener("click", hide);
     node.addEventListener("keydown", key);
     return {
-      update(next: string) { label = next; },
+      update(next: string) {
+        label = next;
+        if (tipState?.node === node && tipState.text !== next) tipState = { ...tipState, text: next };
+      },
       destroy() {
         node.removeEventListener("pointerenter", enter);
         node.removeEventListener("pointerleave", hide);
@@ -136,6 +147,10 @@
   }
   // A strip that scrolls under a still pointer would leave the tip behind.
   function hideTip() { if (tipState !== null) tipState = null; }
+  // A flyout opening (from a click, a key or Layout) takes the tip's place.
+  $effect(() => {
+    if (openMenu) untrack(hideTip);
+  });
 
   // The column eases in when the dock expands, not on every page load.
   let enter = $state(false);
@@ -164,14 +179,46 @@
   {/if}
 {/snippet}
 
-{#snippet viewRow(v: ProjectView, p: Project)}
-  {@const href = viewHref(p, v.slug)}
-  <a href={`#${href}`} use:navLink={navigate} aria-current={on(href) ? "page" : undefined}
-    data-dock-view={v.slug}
-    class="dock-row sidebar-destination">
-    <v.icon size={16} class="shrink-0" />
-    <span class="min-w-0 flex-1 truncate">{v.label}</span>
-  </a>
+<!-- Overview navigates; the other three open their menu. Buttons, not links,
+     so a click never moves the page and the mouse never has to hover. -->
+{#snippet destination(item: DockItem, p: Project, tile: boolean)}
+  {@const current = section === item.slug}
+  {#if item.slug !== "overview"}
+    {@const s = item.slug}
+    {@const expanded = openMenu === s}
+    <button type="button"
+      class={tile ? "dock-tile dock-menu-tile sidebar-destination" : "dock-row dock-menu-row sidebar-destination"}
+      data-dock-view={s} data-dock-menu-trigger={s}
+      aria-haspopup="menu" aria-expanded={expanded}
+      aria-current={current ? "page" : undefined}
+      aria-label={tile ? item.label : undefined}
+      data-open={expanded || undefined}
+      use:tip={tile ? item.label : ""}
+      onclick={(e) => openSection(e, s)}>
+      {#if tile}
+        <item.icon size={18} />
+        <ChevronRight size={10} strokeWidth={2.5} class="dock-tile-caret" aria-hidden="true" />
+      {:else}
+        <item.icon size={16} class="shrink-0" />
+        <span class="min-w-0 flex-1 truncate">{item.label}</span>
+        <ChevronRight size={14} class="dock-row-caret shrink-0" aria-hidden="true" />
+      {/if}
+    </button>
+  {:else}
+    {@const href = viewHref(p, item.slug)}
+    <a href={`#${href}`} use:navLink={navigate}
+      class={tile ? "dock-tile sidebar-destination" : "dock-row sidebar-destination"}
+      data-dock-view={item.slug} aria-current={current ? "page" : undefined}
+      aria-label={tile ? item.label : undefined}
+      use:tip={tile ? item.label : ""}>
+      {#if tile}
+        <item.icon size={18} />
+      {:else}
+        <item.icon size={16} class="shrink-0" />
+        <span class="min-w-0 flex-1 truncate">{item.label}</span>
+      {/if}
+    </a>
+  {/if}
 {/snippet}
 
 <div class="dock sidebar-theme" data-dock data-collapsed={collapsed || undefined}>
@@ -207,18 +254,9 @@
       {#if collapsed && project}
         <!-- The column, folded: the current project's views as icons. -->
         <nav class="dock-stack" aria-label={`${project.name} views`}>
-          {#each groups as g, i (g.group)}
-            {#if i > 0}<span class="dock-gap" aria-hidden="true"></span>{/if}
-            {#each g.items as v (v.slug)}
-              {@const href = viewHref(project, v.slug)}
-              <a href={`#${href}`} use:navLink={navigate} use:tip={v.label} aria-label={v.label}
-                aria-current={on(href) ? "page" : undefined} data-dock-view={v.slug}
-                class="dock-tile sidebar-destination">
-                <v.icon size={18} />
-              </a>
-            {/each}
-          {/each}
+          {#each dockItems as item (item.slug)}{@render destination(item, project, true)}{/each}
           {#if !signedOut}
+            <span class="dock-gap" aria-hidden="true"></span>
             {@const href = `/${project.identifier}/settings`}
             <a href={`#${href}`} use:navLink={navigate} use:tip={"Project settings"} aria-label="Project settings"
               aria-current={on(href) ? "page" : undefined} data-dock-view="settings"
@@ -309,14 +347,8 @@
 
       <div class="dock-scroll">
         {#if project}
-          <nav aria-label={`${project.name} views`}>
-            {#each groups as g (g.group)}
-              {#if g.group === "activity"}<hr class="dock-column-rule" />{/if}
-              {#if groupLabels[g.group]}
-                <div class="dock-label">{groupLabels[g.group]}</div>
-              {/if}
-              {#each g.items as v (v.slug)}{@render viewRow(v, project)}{/each}
-            {/each}
+          <nav class="dock-views" aria-label={`${project.name} views`}>
+            {#each dockItems as item (item.slug)}{@render destination(item, project, false)}{/each}
           </nav>
           {#if recents}{@render recents()}{/if}
         {:else}
@@ -607,6 +639,35 @@
   .dock-row > :global(svg) { color: var(--text-faint); }
   .dock .dock-row[aria-current="page"] { color: var(--sidebar-accent); font-weight: 600; }
   .dock .dock-row[aria-current="page"] > :global(svg) { color: var(--sidebar-accent); }
+  .dock-views { padding-top: 0.125rem; }
+  .dock-row > :global(.dock-row-caret) {
+    margin-right: -0.25rem;
+    color: var(--text-faint);
+    transition: transform 150ms var(--ease-out-expo), color 120ms;
+  }
+  @media (hover: hover) {
+    .dock-menu-row:hover > :global(.dock-row-caret) { color: var(--text-muted); }
+  }
+  /* Open is not current: the open row holds a quiet fill and its caret turns
+     toward the flyout, while the accent stays on the route's destination. */
+  .dock .dock-menu-row[data-open] { background: var(--sidebar-hover); color: var(--text); }
+  .dock .dock-menu-row[data-open][aria-current="page"] { color: var(--sidebar-accent); }
+  .dock .dock-menu-row[data-open] > :global(.dock-row-caret) { color: var(--text-muted); transform: translateX(2px); }
+  .dock .dock-menu-row[aria-current="page"] > :global(.dock-row-caret) { color: var(--sidebar-accent); }
+  .dock-menu-tile > :global(.dock-tile-caret) {
+    position: absolute;
+    right: 0.0625rem;
+    top: 50%;
+    translate: 0 -50%;
+    color: var(--text-faint);
+    opacity: 0.8;
+    transition: transform 150ms var(--ease-out-expo);
+  }
+  .dock .dock-menu-tile[aria-current] > :global(.dock-tile-caret) { color: var(--sidebar-accent); }
+  .dock .dock-menu-tile[data-open]:not([aria-current]) { color: var(--text); background: var(--sidebar-hover); }
+  .dock .dock-menu-tile[data-open] > :global(.dock-tile-caret) { transform: translateX(1px); opacity: 1; }
+  .dock .dock-menu-tile[data-open][aria-current] { box-shadow: inset 0 0 0 1px var(--sidebar-accent); }
+  .dock .dock-menu-row[data-open][aria-current="page"] { box-shadow: inset 0 0 0 1px var(--sidebar-guide); }
   .dock-row-mark { flex: none; display: grid; place-items: center; width: 1rem; min-height: 1rem; }
   .dock-row-mark .dock-initials { width: 1.125rem; height: 1.125rem; font-size: 0.5625rem; }
   .dock-label {
@@ -618,11 +679,6 @@
     color: var(--text-faint);
   }
   .dock-label-first { padding-top: 0.25rem; }
-  .dock-column-rule {
-    margin: 0.625rem 0.5rem;
-    border: 0;
-    border-top: 1px solid var(--sidebar-guide);
-  }
   .dock-empty {
     padding: 0.25rem 0.625rem 0.5rem;
     font-size: var(--text-caption);
@@ -659,10 +715,12 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .dock-tile, .dock-icon-button { transition: none; }
+    .dock-tile, .dock-icon-button, .dock-row > :global(.dock-row-caret), .dock-menu-tile > :global(.dock-tile-caret) { transition: none; }
     .dock-tile:active, .dock-icon-button:active { transform: none; }
     .dock-column[data-enter], .dock-tip { animation: none; }
   }
   :global(html[data-motion="reduced"]) .dock-tile:active,
-  :global(html[data-motion="reduced"]) .dock-icon-button:active { transform: none; }
+  :global(html[data-motion="reduced"]) .dock-icon-button:active,
+  :global(html[data-motion="reduced"]) .dock-row > :global(.dock-row-caret),
+  :global(html[data-motion="reduced"]) .dock-menu-tile > :global(.dock-tile-caret) { transform: none; transition: none; }
 </style>

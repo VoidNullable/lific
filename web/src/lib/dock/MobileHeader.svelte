@@ -11,8 +11,12 @@
    * reader (no palette, no inbox), so both are left out rather than shown
    * dead. Inside the workspace the dock already carries Inbox with its
    * count, so the header leaves it to the dock instead of repeating it.
+   *
+   * LIF-574: inside a project a gear at the far right opens the project's
+   * settings, since the phone dock has no room for them. A signed-out
+   * reader cannot change settings, so it is left out for them.
    */
-  import { ChevronDown, Inbox, Search } from "lucide-svelte";
+  import { ChevronDown, Inbox, Search, Settings } from "lucide-svelte";
   import ProjectIcon from "../ProjectIcon.svelte";
   import { navLink } from "../navLink";
   import type { Project } from "../api";
@@ -35,7 +39,6 @@
     section?: string | null;
     signedOut?: boolean;
     onProjects: () => void;
-    onMore?: () => void;
     onSearch: () => void;
     /** Whether the Projects panel is open. */
     open?: boolean;
@@ -54,6 +57,12 @@
   let onOverview = $derived(slug === "overview");
   let workspaceTitle = $derived(section ?? (route === "/" ? "Home" : "Lific"));
   let showInbox = $derived(!signedOut && project !== null);
+  let settingsHref = $derived(project && !signedOut ? `/${project.identifier}/settings` : null);
+  let onSettings = $derived(
+    settingsHref !== null &&
+      (route.toLowerCase() === settingsHref.toLowerCase() ||
+        route.toLowerCase().startsWith(settingsHref.toLowerCase() + "/")),
+  );
   let inboxLabel = $derived(
     inboxCount ? `Inbox, ${inboxCount >= 50 ? "50 or more" : inboxCount} waiting` : "Inbox",
   );
@@ -114,7 +123,7 @@
   {#if !signedOut}
     <button
       type="button"
-      class="header-action size-11 shrink-0 grid place-items-center rounded-lg"
+      class="header-action shrink-0 grid place-items-center rounded-lg"
       aria-label="Search"
       onclick={onSearch}
     >
@@ -123,7 +132,7 @@
   {/if}
   {#if showInbox}
     <a
-      class="header-action relative size-11 shrink-0 grid place-items-center rounded-lg"
+      class="header-action relative shrink-0 grid place-items-center rounded-lg"
       href="#/inbox"
       aria-label={inboxLabel}
       aria-current={route === "/inbox" ? "page" : undefined}
@@ -133,6 +142,18 @@
       {#if inboxCount}
         <span class="header-dot" aria-hidden="true"></span>
       {/if}
+    </a>
+  {/if}
+  {#if settingsHref}
+    <a
+      class="header-action shrink-0 grid place-items-center rounded-lg"
+      href={`#${settingsHref}`}
+      aria-label="Project settings"
+      aria-current={onSettings ? "page" : undefined}
+      data-project-settings
+      use:navLink={navigate}
+    >
+      <Settings size={20} />
     </a>
   {/if}
 </header>
@@ -159,6 +180,13 @@
     .header-switch:hover {
       background: var(--sidebar-hover);
     }
+  }
+  /* Three actions sit beside the title in a project. At large text sizes a
+     rem-sized target would starve the title, so each stays between 44px and
+     48px: always a full thumb target, never more than one needs. */
+  .header-action {
+    width: clamp(44px, 2.75rem, 48px);
+    height: clamp(44px, 2.75rem, 48px);
   }
   .header-action[aria-current="page"] {
     color: var(--sidebar-accent);

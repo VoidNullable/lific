@@ -7,10 +7,14 @@
 // This checks the client's per-session ordering contract, not server isolation.
 //
 // Desktop: the dock (aside.desktop-sidebar [data-dock]) holds the workspace,
-// the current project's views and pinned project shortcuts. The project tree,
+// the current project's four destinations (Overview, then Issues, Planning
+// and Library, which open a grouped [data-dock-menu] flyout of
+// [data-dock-leaf] links beside their [data-dock-menu-trigger]) and pinned
+// project shortcuts. The project tree,
 // its folders, menus and drag and drop live in the project browser
 // ([data-project-switcher], a dialog), opened from [data-dock-switch] or the
-// strip's [data-dock-browse]. Phone: MobileNav and the bottom dock.
+// strip's [data-dock-browse]. Phone: MobileNav and the bottom dock, whose
+// Issues, Planning and Library tabs open the same flyout above the tab.
 import { strict as assert } from "node:assert";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -66,8 +70,21 @@ const server = await createServer({
 const stamp = "2026-09-10T12:00:00Z";
 const longName = "The extraordinarily long project name that must not hide its actions";
 const longTitle = "Investigate the extraordinarily long sidebar regression title with enough detail to wrap across several lines";
-// The dock's views for a project without Features or Milestones, in order.
-const destinations = ["overview", "issues", "board", "graph", "plans", "modules", "pages", "files", "conventions", "activity", "insights"];
+// The dock's four permanent project destinations. Overview is a link; the
+// other three open a grouped menu ([data-dock-menu]) beside their trigger.
+const dockViews = ["overview", "issues", "planning", "library"];
+type Section = "issues" | "planning" | "library";
+const menus: Record<Section, string[]> = {
+  issues: ["issues", "board", "graph"],
+  planning: ["plans", "modules", "features", "milestones"],
+  library: ["pages", "files", "activity"],
+};
+const labels: Record<Section, string> = { issues: "Issues", planning: "Planning", library: "Library" };
+/** The project browser's direct links for one project. Insights lives in
+ *  Overview and Conventions in Pages, so neither is listed. Features and
+ *  Milestones follow Modules once the project uses them. */
+const browserViews = (key: string, optional: string[] = []) =>
+  ["overview", "issues", "board", "graph", "plans", "modules", ...optional, "pages", "files", "activity", "settings"].map(v => `#/${key}/${v}`);
 type Call = { method: string; path: string; query: string; body: any };
 type Gate = { method: string; path: string; status: number; release: () => void; promise: Promise<void> };
 type Item = { kind: "folder" | "project"; id: number };
@@ -90,6 +107,11 @@ class API {
   root: Item[] = [folder(11), folder(12), project(4)];
   nextFolder = 13;
   seenMoves = 0;
+  /** The caller's project role. `lead` may create planning records. */
+  role: "viewer" | "maintainer" | "lead" | null = "lead";
+  counts = { plans: 1, modules: 1, features: 0, milestones: 0 };
+  /** Projects whose feature list is not empty. */
+  featureProjects = new Set<number>();
   calls: Call[] = [];
   unexpected: string[] = [];
   expectedConsole = new Set<string>();
@@ -236,7 +258,12 @@ class API {
           this.folders.delete(id);
           data = { deleted: true };
         } else if (/^\/projects\/\d+\/my-role$/.test(path) && method === "GET") {
-          data = { role: "owner", is_admin: false };
+          data = { role: this.role, is_admin: false };
+        } else if (/^\/projects\/\d+\/planning-counts$/.test(path) && method === "GET") {
+          data = this.counts;
+        } else if (path === "/features" && method === "GET" && this.featureProjects.has(Number(url.searchParams.get("project_id")))) {
+          const projectId = Number(url.searchParams.get("project_id"));
+          data = [{ id: projectId * 100, project_id: projectId, name: "Fixture feature", status: "active", created_at: stamp, updated_at: stamp }];
         } else if (["/issues", "/modules", "/pages", "/plans"].includes(path) && method === "GET") {
           const projectId = Number(url.searchParams.get("project_id"));
           const project = this.projects.find(p => p.id === projectId);
@@ -246,7 +273,7 @@ class API {
             status: "active", updated_at: stamp, created_at: stamp,
           }];
         } else if (path === "/instance" && method === "GET") data = { web_auto_login: false, auth_mode: "passwords" };
-        // Ordinary projects: no features or milestones, so no sidebar rows for them.
+        // Ordinary projects: no features or milestones, so no browser rows for them.
         else if (["/auth/bots", "/folders", "/features", "/milestones"].includes(path) && method === "GET") data = [];
         else if (path === "/issues/attention" && method === "GET") {
           const issue = (id: number) => ({ id, project_id: 1, identifier: `ONE-${id}`, title: "Needs you", status: "todo", priority: "medium", updated_at: stamp, created_at: stamp, labels: [] });
@@ -276,9 +303,10 @@ const allGates: Gate[] = [];
 /** `aside` is the desktop dock's container; `panel` the project browser in it. */
 type Session = { page: Page; api: API; aside: Locator; dock: Locator; panel: Locator; context: BrowserContext };
 
-async function session(options: { route?: string; mobile?: boolean; collapsed?: number[]; api?: API; height?: number } = {}): Promise<Session> {
+async function session(options: { route?: string; mobile?: boolean; collapsed?: number[]; api?: API; height?: number; width?: number } = {}): Promise<Session> {
   const api = options.api ?? new API();
-  const context = await browser.newContext({ viewport: options.mobile ? { width: 390, height: 844 } : { width: 1280, height: options.height ?? 1000 }, reducedMotion: "reduce", colorScheme: "light" });
+  const viewport = options.mobile ? { width: options.width ?? 390, height: options.height ?? 844 } : { width: options.width ?? 1280, height: options.height ?? 1000 };
+  const context = await browser.newContext({ viewport, reducedMotion: "reduce", colorScheme: "light" });
   await api.attach(context);
   if (options.collapsed) await context.addInitScript(ids => {
     if (location.protocol !== "http:") return;
@@ -344,6 +372,28 @@ async function attr(el: Locator, name: string, value: string | null) {
 }
 const menuItem = (page: Page, name: string) => page.getByRole("menuitem", { name, exact: true });
 const storedCollapsed = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("lific:sidebar:collapsed-groups")!) as number[]);
+
+/** A dock menu: the flyout Layout mounts once, beside the shell. */
+const flyout = (page: Page, section?: Section) => page.locator(section ? `[data-dock-menu="${section}"]` : "[data-dock-menu]");
+const slugs = (items: Locator, name: string) => items.evaluateAll((els, name) => els.map(el => el.getAttribute(name)), name);
+/** The leaves marked current, by slug. */
+const currentLeaves = (menu: Locator) => slugs(menu.locator('[data-dock-leaf][aria-current="page"]'), "data-dock-leaf");
+const tag = (el: Locator) => el.evaluate(el => el.tagName);
+const focusedInside = (el: Locator) => el.evaluate(el => el.contains(document.activeElement));
+const isFocused = (el: Locator) => el.evaluate(el => document.activeElement === el);
+/** Open `section`'s menu from `trigger` with a click; no hover needed. */
+async function openMenu(page: Page, trigger: Locator, section: Section) {
+  await trigger.click();
+  const menu = flyout(page, section);
+  await menu.waitFor({ state: "visible" });
+  await attr(trigger, "aria-expanded", "true");
+  return menu;
+}
+/** The menu is gone and its trigger says so. */
+async function menuClosed(page: Page, trigger: Locator) {
+  await flyout(page).waitFor({ state: "hidden" });
+  await attr(trigger, "aria-expanded", "false");
+}
 
 /** Open the project browser from the current-project switch or the strip. */
 async function browse(s: Session, via: "switch" | "strip" = "switch") {
@@ -547,10 +597,25 @@ try {
     assert.equal(new URL(page.url()).hash, "#/ONE/overview");
     await attr(panel.locator("#project-nav-1"), "hidden", "");
     await attr(panel.locator("#project-nav-2"), "hidden", null);
+    // The browser keeps every view as a direct link, in menu order, without
+    // the Insights and Conventions duplicates.
+    assert.deepEqual(await slugs(panel.locator("#project-nav-2 a"), "href"), browserViews("TWO"));
+    assert.equal(await panel.locator("#project-nav-2 [data-dock-menu-trigger], #project-nav-2 [aria-haspopup]").count(), 0, "No menus inside the browser");
     // A project's own views in the browser go straight there.
     await panel.locator('#project-nav-2 a[href="#/TWO/board"]').click();
     await page.waitForURL("**/#/TWO/board");
     await panel.waitFor({ state: "hidden" });
+  });
+
+  await test("the browser lists Features after Modules once a project uses them", async () => {
+    const api = new API(); api.featureProjects.add(1);
+    const s = await session({ api, route: "/ONE/overview" }); const { page, panel } = s;
+    await browse(s, "switch");
+    await panel.getByRole("button", { name: "Expand One", exact: true }).click();
+    await called(api, 1, "GET", "/features");
+    await settle(s);
+    await page.waitForFunction(() => !!document.querySelector('#project-nav-1 a[href="#/ONE/features"]'));
+    assert.deepEqual(await slugs(panel.locator("#project-nav-1 a"), "href"), browserViews("ONE", ["features"]));
   });
 
   await test("dock shortcuts return to each project's last safe place and follow pins", async () => {
@@ -881,10 +946,24 @@ try {
 
   await test("stable destinations and cached recents across slow failed refreshes", async () => {
     const s = await session({ route: "/ONE/issues" }); const { page, dock, api } = s;
-    const views = dock.locator("a.dock-row[data-dock-view]:not([data-dock-view=settings])");
-    assert.deepEqual(await views.evaluateAll(els => els.map(el => el.getAttribute("data-dock-view"))), destinations);
-    const board = dock.locator('[data-dock-view="board"]');
-    const boardY = (await board.boundingBox())!.y;
+    const views = dock.locator(".dock-row[data-dock-view]:not([data-dock-view=settings])");
+    assert.deepEqual(await slugs(views, "data-dock-view"), dockViews);
+    // Overview is a link; the rest are menu buttons, never navigation by themselves.
+    assert.equal(await tag(dock.locator('.dock-row[data-dock-view="overview"]')), "A");
+    for (const section of ["issues", "planning", "library"] as const) {
+      const trigger = dock.locator(`.dock-row[data-dock-view="${section}"]`);
+      assert.equal(await tag(trigger), "BUTTON", section);
+      assert.equal(await trigger.getAttribute("data-dock-menu-trigger"), section);
+      assert.equal(await trigger.getAttribute("aria-haspopup"), "menu");
+      assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+      assert.match((await trigger.innerText()).trim(), new RegExp(`^${labels[section]}`));
+    }
+    // Insights and Conventions are not permanent destinations.
+    assert.equal(await dock.locator('[data-dock-view="insights"], [data-dock-view="conventions"], a[href="#/ONE/insights"], a[href="#/ONE/conventions"]').count(), 0);
+    // Each view's records count toward the destination that owns it.
+    const owner: Record<string, string> = { issues: "issues", modules: "planning", pages: "library", plans: "planning" };
+    const planningRow = dock.locator('[data-dock-view="planning"]');
+    const planningY = (await planningRow.boundingBox())!.y;
     for (const section of ["issues", "modules", "pages", "plans"]) {
       await routeTo(page, `/ONE/${section}`);
       const toggle = dock.getByRole("button", { name: `Recent ${section}`, exact: true });
@@ -893,18 +972,20 @@ try {
       await attr(recent, "aria-busy", "false");
       assert.equal(await recent.locator("a").count(), 1);
       const before = await recent.locator("a").allTextContents();
-      assert.ok((await toggle.boundingBox())!.y > (await dock.locator('[data-dock-view="insights"]').boundingBox())!.y, "Recents follow the views");
-      assert.equal((await board.boundingBox())!.y, boardY);
+      assert.ok((await toggle.boundingBox())!.y > (await dock.locator('[data-dock-view="library"]').boundingBox())!.y, "Recents follow the views");
+      await attr(dock.locator(`[data-dock-view="${owner[section]}"]`), "aria-current", "page");
+      assert.equal(await dock.locator('[data-dock-view][aria-current="page"]').count(), 1, "One current destination");
+      assert.equal((await planningRow.boundingBox())!.y, planningY);
       const gate = held(api, "GET", `/${section}`, 409);
       await routeTo(page, `/ONE/${section}/${section === "issues" ? "ONE-1" : "10"}`);
-      await attr(dock.locator(`[data-dock-view="${section}"]`), "aria-current", "page");
+      await attr(dock.locator(`[data-dock-view="${owner[section]}"]`), "aria-current", "page");
       await attr(recent, "aria-busy", "true");
       assert.deepEqual(await recent.locator("a").allTextContents(), before);
       gate.release();
       await attr(recent, "aria-busy", "false");
       assert.deepEqual(await recent.locator("a").allTextContents(), before);
       await attr(recent.locator("a").first(), "aria-current", "page");
-      assert.equal((await board.boundingBox())!.y, boardY);
+      assert.equal((await planningRow.boundingBox())!.y, planningY);
     }
     // Another project never shows the previous project's recents, even while loading.
     const gate = held(api, "GET", "/issues");
@@ -968,10 +1049,170 @@ try {
     await page.keyboard.press("Tab"); await recent.focus();
     assert.equal(await recent.evaluate(el => el.matches(":focus-visible")), true);
     // Do not blur or force-click: that would conceal the pointer interception.
-    await dock.locator('a.dock-row[data-dock-view="insights"]').click();
-    await page.waitForURL("**/#/ONE/insights");
+    const library = dock.locator('.dock-row[data-dock-menu-trigger="library"]');
+    await openMenu(page, library, "library");
+    await library.click(); await menuClosed(page, library);
+    await dock.locator('a.dock-row[data-dock-view="overview"]').click();
+    await page.waitForURL("**/#/ONE/overview");
     await s.aside.locator('[data-dock-project="3"]').click();
     await page.waitForURL("**/#/LONG/overview");
+  });
+
+  await test("grouped dock menus open beside their trigger, mark the current leaf and dismiss cleanly", async () => {
+    const s = await session({ route: "/ONE/board" }); const { page, dock } = s;
+    const trigger = (section: Section) => dock.locator(`.dock-row[data-dock-menu-trigger="${section}"]`);
+    await attr(trigger("issues"), "aria-current", "page");
+    assert.equal(await flyout(page).count(), 0, "No menu until one is asked for");
+
+    // A click opens it, labelled, with each leaf a real link in fixed order.
+    const issues = await openMenu(page, trigger("issues"), "issues");
+    assert.equal(await issues.getAttribute("role"), "menu");
+    assert.equal(await issues.getAttribute("aria-label"), "Issues");
+    assert.deepEqual(await slugs(issues.locator("[data-dock-leaf]"), "data-dock-leaf"), menus.issues);
+    assert.deepEqual(await slugs(issues.locator("[data-dock-leaf]"), "href"), menus.issues.map(v => `#/ONE/${v}`));
+    assert.deepEqual(await slugs(issues.locator("[data-dock-leaf]"), "role"), ["menuitem", "menuitem", "menuitem"]);
+    assert.match((await issues.locator('[data-dock-leaf="issues"]').innerText()).trim(), /^List/);
+    assert.deepEqual(await currentLeaves(issues), ["board"]);
+    // Compact, beside the row it came from, inside the window.
+    const t = (await trigger("issues").boundingBox())!, m = (await issues.boundingBox())!;
+    assert.ok(m.x >= t.x + t.width - 8, `Beside the trigger: ${JSON.stringify({ t, m })}`);
+    assert.ok(m.y < t.y + t.height && m.y + m.height > t.y, "Level with the trigger");
+    assert.ok(m.width >= 160 && m.width <= 260, `A narrow menu, not a panel: ${m.width}`);
+    assert.ok(m.x + m.width <= 1280 && m.y >= 0 && m.y + m.height <= 1000, "Inside the window");
+    const rows = await issues.locator("[data-dock-leaf]").evaluateAll(els => els.map(el => el.getBoundingClientRect().height));
+    assert.ok(rows.every(h => h >= 34 && h <= 40), `Desktop rows are 36 to 38px: ${rows}`);
+    assert.equal(await issues.locator("h1, h2, h3, h4, [role=heading]").count(), 0, "No headings inside a menu");
+
+    // The same trigger closes it; another trigger switches to its menu.
+    await trigger("issues").click(); await menuClosed(page, trigger("issues"));
+    await openMenu(page, trigger("issues"), "issues");
+    const planning = await openMenu(page, trigger("planning"), "planning");
+    await flyout(page, "issues").waitFor({ state: "hidden" });
+    await attr(trigger("issues"), "aria-expanded", "false");
+    assert.equal(await planning.getAttribute("aria-label"), "Planning");
+    // Escape closes it and gives focus back to its trigger.
+    await page.keyboard.press("Escape"); await menuClosed(page, trigger("planning"));
+    assert.equal(await isFocused(trigger("planning")), true, "Escape returns focus to the trigger");
+    // A click outside closes it without navigating.
+    const library = await openMenu(page, trigger("library"), "library");
+    assert.equal(await library.getAttribute("aria-label"), "Library");
+    assert.deepEqual(await slugs(library.locator("[data-dock-leaf]"), "data-dock-leaf"), menus.library);
+    await page.mouse.click(900, 500); await menuClosed(page, trigger("library"));
+    assert.equal(new URL(page.url()).hash, "#/ONE/board");
+
+    // Keyboard: Enter opens with focus inside, arrows move, Escape comes back.
+    await trigger("issues").focus(); await page.keyboard.press("Enter");
+    await flyout(page, "issues").waitFor();
+    await page.waitForFunction(() => !!document.activeElement?.closest("[data-dock-menu]"));
+    const first = await page.evaluate(() => document.activeElement?.getAttribute("data-dock-leaf"));
+    await page.keyboard.press("ArrowDown");
+    assert.notEqual(await page.evaluate(() => document.activeElement?.getAttribute("data-dock-leaf")), first, "Arrow keys move between leaves");
+    assert.equal(await focusedInside(flyout(page, "issues")), true);
+    await page.keyboard.press("Escape"); await menuClosed(page, trigger("issues"));
+    assert.equal(await isFocused(trigger("issues")), true);
+
+    // Choosing a leaf goes there and closes the menu.
+    await (await openMenu(page, trigger("issues"), "issues")).locator('[data-dock-leaf="graph"]').click();
+    await page.waitForURL("**/#/ONE/graph"); await menuClosed(page, trigger("issues"));
+    await attr(trigger("issues"), "aria-current", "page");
+
+    // The current leaf follows deep links, Insights belongs to Overview and
+    // Conventions to Pages.
+    for (const [route, view, section, leaf] of [
+      ["/ONE/issues/ONE-1", "issues", "issues", "issues"],
+      ["/ONE/issues/new", "issues", "issues", "issues"],
+      ["/ONE/issues?status=closed", "issues", "issues", "issues"],
+      ["/ONE/plans/10", "planning", "planning", "plans"],
+      ["/ONE/modules/10", "planning", "planning", "modules"],
+      ["/ONE/conventions", "library", "library", "pages"],
+      ["/ONE/pages/10", "library", "library", "pages"],
+      ["/ONE/activity", "library", "library", "activity"],
+      ["/ONE/insights", "overview", "issues", null],
+    ] as const) {
+      await routeTo(page, route);
+      await attr(dock.locator(`[data-dock-view="${view}"]`), "aria-current", "page");
+      assert.equal(await dock.locator('[data-dock-view][aria-current="page"]').count(), 1, route);
+      const menu = await openMenu(page, trigger(section), section);
+      await page.waitForFunction(({ section, leaf }) => {
+        const current = [...document.querySelectorAll(`[data-dock-menu="${section}"] [data-dock-leaf][aria-current="page"]`)].map(el => el.getAttribute("data-dock-leaf"));
+        return JSON.stringify(current) === JSON.stringify(leaf ? [leaf] : []);
+      }, { section, leaf });
+      assert.deepEqual(await currentLeaves(menu), leaf ? [leaf] : [], route);
+      await page.keyboard.press("Escape"); await menuClosed(page, trigger(section));
+    }
+    // Any navigation closes an open menu, such as Back.
+    await openMenu(page, trigger("library"), "library");
+    await page.goBack(); await menuClosed(page, trigger("library"));
+  });
+
+  await test("planning menu shows counts, first-create rows only for editors, and recovers a failed read", async () => {
+    const api = new API(); api.counts = { plans: 3, modules: 12, features: 0, milestones: 0 };
+    const s = await session({ api, route: "/ONE/overview" }); const { page, dock } = s;
+    const trigger = dock.locator('.dock-row[data-dock-menu-trigger="planning"]');
+    const menu = await openMenu(page, trigger, "planning");
+    const leaf = (slug: string) => menu.locator(`[data-dock-leaf="${slug}"]`);
+    await called(api, 1, "GET", "/projects/1/planning-counts");
+    assert.deepEqual(await slugs(menu.locator("[data-dock-leaf]"), "data-dock-leaf"), menus.planning);
+    // Populated rows are links with their totals; unused rows offer a first create.
+    await page.waitForFunction(() => document.querySelector('[data-dock-menu] [data-dock-leaf="features"]')?.tagName === "BUTTON");
+    for (const [slug, count] of [["plans", "3"], ["modules", "12"]]) {
+      assert.equal(await tag(leaf(slug)), "A", slug);
+      assert.equal(await leaf(slug).getAttribute("href"), `#/ONE/${slug}`);
+      assert.match((await leaf(slug).innerText()).replace(/\s+/g, " "), new RegExp(`${count}$`), `${slug} shows its total`);
+    }
+    for (const slug of ["features", "milestones"]) {
+      assert.equal(await tag(leaf(slug)), "BUTTON", slug);
+      assert.equal(await leaf(slug).getAttribute("role"), "menuitem");
+    }
+    // The first-create form opens in place and writes nothing until submitted.
+    const writes = () => api.calls.filter(c => c.method !== "GET").length;
+    const before = writes();
+    await leaf("features").click();
+    const form = flyout(page, "planning").getByRole("dialog");
+    await form.waitFor();
+    const input = form.getByRole("textbox");
+    await page.waitForFunction(() => !!document.activeElement?.closest("[data-dock-menu] [role=dialog]"));
+    await input.fill("Draft feature");
+    assert.equal(writes(), before, "Opening and typing never write");
+    await page.mouse.click(900, 500); await menuClosed(page, trigger);
+    assert.equal(writes(), before, "Dismissing a draft never writes");
+    assert.equal(new URL(page.url()).hash, "#/ONE/overview");
+    // A populated row goes to its directory.
+    await (await openMenu(page, trigger, "planning")).locator('[data-dock-leaf="modules"]').click();
+    await page.waitForURL("**/#/ONE/modules"); await menuClosed(page, trigger);
+
+    // A viewer gets plain links to the read-only lists, no create rows.
+    const viewerAPI = new API(); viewerAPI.role = "viewer"; viewerAPI.counts = { plans: 0, modules: 2, features: 0, milestones: 0 };
+    const viewer = await session({ api: viewerAPI, route: "/ONE/overview" });
+    const viewerTrigger = viewer.dock.locator('.dock-row[data-dock-menu-trigger="planning"]');
+    const viewerMenu = await openMenu(viewer.page, viewerTrigger, "planning");
+    await called(viewerAPI, 1, "GET", "/projects/1/planning-counts");
+    await settle(viewer);
+    for (const slug of menus.planning) {
+      const item = viewerMenu.locator(`[data-dock-leaf="${slug}"]`);
+      assert.equal(await tag(item), "A", `${slug} is a link for a viewer`);
+      assert.equal(await item.getAttribute("href"), `#/ONE/${slug}`);
+    }
+    await viewerMenu.locator('[data-dock-leaf="features"]').click();
+    await viewer.page.waitForURL("**/#/ONE/features"); await menuClosed(viewer.page, viewerTrigger);
+    assert.equal(viewerAPI.calls.filter(c => c.method !== "GET").length, 0);
+
+    // A failed count read never pretends the project is empty: every row is
+    // still a link, and a retry fetches again.
+    const failingAPI = new API(); failingAPI.failingGets.add("/projects/1/planning-counts");
+    const failing = await session({ api: failingAPI, route: "/ONE/overview" });
+    const failingTrigger = failing.dock.locator('.dock-row[data-dock-menu-trigger="planning"]');
+    const failingMenu = await openMenu(failing.page, failingTrigger, "planning");
+    await called(failingAPI, 1, "GET", "/projects/1/planning-counts");
+    const retry = failingMenu.getByRole("menuitem", { name: /retry/i }).or(failingMenu.getByRole("button", { name: /retry/i }));
+    await retry.waitFor();
+    for (const slug of menus.planning) assert.equal(await tag(failingMenu.locator(`[data-dock-leaf="${slug}"]`)), "A", `${slug} stays a link`);
+    failingAPI.failingGets.delete("/projects/1/planning-counts");
+    const reads = failingAPI.calls.filter(c => c.path === "/projects/1/planning-counts").length;
+    await retry.click();
+    await called(failingAPI, reads + 1, "GET", "/projects/1/planning-counts");
+    await failing.page.waitForFunction(() => document.querySelector('[data-dock-menu] [data-dock-leaf="features"]')?.tagName === "BUTTON");
+    await retry.waitFor({ state: "detached" });
   });
 
   await test("text-scaled default preserves pixel preference and resize semantics", async () => {
@@ -1054,12 +1295,21 @@ try {
     await assigned.click(); await page.waitForURL("**/#/assigned");
     await page.getByRole("tooltip").waitFor({ state: "detached" });
 
-    // Collapsed in a project, its views fold into the strip.
+    // Collapsed in a project, the same four destinations fold into the strip,
+    // and the menus open beside the tile.
     await aside.locator('[data-dock-project="1"]').click();
     await page.waitForURL("**/#/ONE/issues");
-    const board = dock.locator('a[data-dock-view="board"]');
-    await board.click(); await page.waitForURL("**/#/ONE/board");
-    await attr(board, "aria-current", "page");
+    assert.deepEqual(await slugs(dock.locator(".dock-tile[data-dock-view]"), "data-dock-view"), [...dockViews, "settings"]);
+    await attr(dock.locator('.dock-tile[data-dock-view="issues"]'), "aria-current", "page");
+    const planning = dock.locator('.dock-tile[data-dock-menu-trigger="planning"]');
+    const menu = await openMenu(page, planning, "planning");
+    const tile = (await planning.boundingBox())!, box = (await menu.boundingBox())!;
+    assert.ok(box.x >= tile.x + tile.width - 2, "The menu opens beside the strip, not over it");
+    assert.ok(box.y < tile.y + tile.height && box.y + box.height > tile.y, "and level with its tile");
+    await menu.locator('[data-dock-leaf="modules"]').click();
+    await page.waitForURL("**/#/ONE/modules");
+    await menuClosed(page, planning);
+    await attr(planning, "aria-current", "page");
     await attr(aside.locator('[data-dock-project="1"]'), "aria-current", "true");
     // The browser still opens from the strip.
     await browse(s, "strip");
@@ -1099,7 +1349,7 @@ try {
   await test("native modified dock and browser links", async () => {
     const s = await session({ route: "/ONE/issues" }); const { page, dock, panel } = s;
     await dock.getByRole("button", { name: "Recent issues", exact: true }).click();
-    const links = [s.aside.locator('[data-dock-project="2"]'), dock.locator('a.dock-row[data-dock-view="board"]'),
+    const links = [s.aside.locator('[data-dock-project="2"]'), dock.locator('a.dock-row[data-dock-view="overview"]'),
       dock.locator(".recent-link").first(), dock.locator("[data-dock-account]")];
     await withNativeLinkDiagnostics(page, async openPopup => {
       const check = async (link: Locator) => {
@@ -1115,6 +1365,20 @@ try {
         }
       };
       for (const link of links) await check(link);
+      // A menu's leaves are real links: a new-tab gesture opens the view and
+      // leaves this tab where it was.
+      const trigger = dock.locator('.dock-row[data-dock-menu-trigger="issues"]');
+      for (const gesture of ["ctrl", "middle"] as const) {
+        if (!await flyout(page, "issues").isVisible()) await openMenu(page, trigger, "issues");
+        const leaf = flyout(page, "issues").locator('[data-dock-leaf="board"]');
+        await openPopup(leaf, gesture, async popup => {
+          await ready(popup);
+          assert.equal(new URL(popup.url()).hash, "#/ONE/board");
+          assert.equal(new URL(page.url()).hash, "#/ONE/issues");
+          await settle({ page: popup, api: s.api });
+        });
+      }
+      if (await flyout(page).isVisible()) { await page.keyboard.press("Escape"); await menuClosed(page, trigger); }
       await browse(s, "strip");
       await panel.getByRole("button", { name: "Expand One", exact: true }).click();
       await check(panel.locator('a[title="Two"]'));
@@ -1547,6 +1811,17 @@ try {
     for (const key of ["Control+k", "Control+p", "Meta+k", "Meta+p"]) await page.keyboard.press(key);
     assert.equal(await page.evaluate(() => (window as any).fixture.palette()), false);
     await rootPane.getByRole("button", { name: "Open One navigation", exact: true }).click(); await depth(2);
+    // A project's drilldown: Overview first and direct, then each menu's
+    // leaves under its own heading. No Insights or Conventions duplicates.
+    const projectLinks = projectPane.locator("nav a");
+    assert.deepEqual(await slugs(projectLinks, "href"), ["overview", ...menus.issues, "plans", "modules", ...menus.library].map(v => `#/ONE/${v}`));
+    assert.equal(await projectLinks.first().evaluate(el => !el.closest("section, [role=group]")), true, "Overview stands alone");
+    for (const section of ["issues", "planning", "library"] as const) {
+      const group = projectPane.getByRole("region", { name: labels[section], exact: true });
+      const expected = section === "planning" ? ["plans", "modules"] : menus[section];
+      assert.deepEqual(await slugs(group.locator("a"), "href"), expected.map(v => `#/ONE/${v}`), section);
+    }
+    assert.equal(await projectPane.getByRole("link", { name: "List", exact: true }).getAttribute("href"), "#/ONE/issues");
     await page.goBack(); await depth(1);
     await page.goForward(); await depth(2);
     await projectPane.getByRole("link", { name: "Board", exact: true }).click();
@@ -1572,20 +1847,73 @@ try {
     await page.waitForFunction(() => (window as any).fixture.palette());
     await page.keyboard.press("Escape");
 
-    // The thumb dock: Projects opens the navigator; in a project, its tabs go
-    // to its views and More opens the rest of them.
+    // The thumb dock: Projects opens the navigator; in a project, Overview
+    // goes there and the other three open their menu above the tab.
     await tabs.locator('[data-dock-tab="projects"]').click(); await depth(1);
     await attr(tabs.locator('[data-dock-tab="projects"]'), "aria-expanded", "true");
     await rootPane.getByRole("button", { name: "Open Two navigation", exact: true }).waitFor();
     await page.keyboard.press("Escape"); await depth(0); await closed();
     await routeTo(page, "/ONE/board");
-    await tabs.locator('[data-dock-tab="issues"]').click();
-    await page.waitForURL("**/#/ONE/issues");
-    await attr(tabs.locator('[data-dock-tab="issues"]'), "aria-current", "page");
-    await tabs.locator('[data-dock-tab="more"]').click();
-    await page.waitForFunction(() => !!document.querySelector("[data-mobile-project]:not([inert])"));
-    await projectPane.getByRole("link", { name: "Pages", exact: true }).click();
-    await page.waitForURL("**/#/ONE/pages"); await closed();
+    const tab = (id: string) => tabs.locator(`[data-dock-tab="${id}"]`);
+    assert.deepEqual(await slugs(tabs.locator("[data-dock-tab]"), "data-dock-tab"), ["projects", ...dockViews]);
+    assert.equal(await tabs.locator('[data-dock-tab="more"]').count(), 0, "More is gone");
+    await attr(tab("issues"), "aria-current", "page");
+    assert.notEqual(await tab("issues").getAttribute("data-selected"), null, "Board selects the Issues tab");
+    for (const section of ["issues", "planning", "library"]) {
+      assert.equal(await tab(section).getAttribute("data-dock-menu-trigger"), section);
+      assert.equal(await tab(section).getAttribute("aria-haspopup"), "menu");
+    }
+    // Project settings stay one tap away, in the header.
+    assert.ok(await page.locator('[data-mobile-header] a[href="#/ONE/settings"]').isVisible(), "Project settings from the phone header");
+    await tab("overview").click();
+    await page.waitForURL("**/#/ONE/overview");
+    await attr(tab("overview"), "aria-current", "page");
+    assert.equal(await tab("issues").getAttribute("aria-current"), null);
+
+    // A menu sits just above its tab, inside the screen, with touch-size rows.
+    const issues = await openMenu(page, tab("issues"), "issues");
+    const t = (await tab("issues").boundingBox())!, m = (await issues.boundingBox())!;
+    assert.ok(m.y + m.height <= t.y + 1 && m.y + m.height >= t.y - 24, `Just above the tab: ${JSON.stringify({ t, m })}`);
+    assert.ok(m.x >= 0 && m.x + m.width <= 390, "Clamped to the screen");
+    const rows = await issues.locator("[data-dock-leaf]").evaluateAll(els => els.map(el => el.getBoundingClientRect().height));
+    assert.ok(rows.every(h => h >= 44 && h <= 50), `Touch rows are 46 to 48px: ${rows}`);
+    assert.deepEqual(await currentLeaves(issues), []);
+    // Back closes the flyout and cancels the traversal. Wait for the
+    // dismissal, not a page load: this action must not navigate.
+    await page.evaluate(() => history.back());
+    await menuClosed(page, tab("issues"));
+    assert.equal(new URL(page.url()).hash, "#/ONE/overview");
+    // Choosing a leaf goes there; Back then returns to the page before it.
+    await (await openMenu(page, tab("issues"), "issues")).locator('[data-dock-leaf="board"]').click();
+    await page.waitForURL("**/#/ONE/board"); await menuClosed(page, tab("issues"));
+    await attr(tab("issues"), "aria-current", "page");
+    await page.goBack(); await page.waitForURL("**/#/ONE/overview");
+    assert.equal(await flyout(page).count() === 0 || !await flyout(page).isVisible(), true, "Back does not reopen a menu");
+    // Another tab switches menus; Projects and a tap elsewhere close it.
+    await openMenu(page, tab("planning"), "planning");
+    await openMenu(page, tab("library"), "library");
+    await flyout(page, "planning").waitFor({ state: "hidden" });
+    await tab("projects").click(); await depth(1);
+    await menuClosed(page, tab("library"));
+    await page.keyboard.press("Escape"); await depth(0); await closed();
+    await openMenu(page, tab("library"), "library");
+    await page.mouse.click(200, 300); await menuClosed(page, tab("library"));
+    assert.equal(new URL(page.url()).hash, "#/ONE/overview");
+    await (await openMenu(page, tab("library"), "library")).locator('[data-dock-leaf="pages"]').click();
+    await page.waitForURL("**/#/ONE/pages"); await menuClosed(page, tab("library"));
+    await attr(tab("library"), "aria-current", "page");
+  });
+
+  await test("a 320px phone keeps every dock menu on screen", async () => {
+    const s = await session({ mobile: true, width: 320, height: 640, route: "/ONE/issues" }); const { page } = s;
+    for (const section of ["issues", "planning", "library"] as const) {
+      const trigger = page.locator(`[data-mobile-dock] [data-dock-tab="${section}"]`);
+      const menu = await openMenu(page, trigger, section);
+      const box = (await menu.boundingBox())!;
+      assert.ok(box.x >= 0 && box.x + box.width <= 320 && box.y >= 0, `${section} menu on screen: ${JSON.stringify(box)}`);
+      assert.ok(await menu.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "No sideways scroll");
+      await page.keyboard.press("Escape"); await menuClosed(page, trigger);
+    }
   });
 
   console.log(`Sidebar: ${passed} passed, ${failures.length} failed. Screenshots: ${shotDir}`);

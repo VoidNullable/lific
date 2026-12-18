@@ -158,14 +158,14 @@ try {
   assert.equal(await projectPane.getAttribute("inert"), null);
   const popupReady = page.context().waitForEvent("page");
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
-  await projectPane.getByRole("link", { name: "Issues", exact: true }).click({ modifiers: [modifier] });
+  await projectPane.getByRole("link", { name: "List", exact: true }).click({ modifiers: [modifier] });
   const popup = await popupReady;
   await popup.waitForLoadState();
   assert.equal(new URL(popup.url()).hash, "#/ONE/issues");
   await popup.close();
   await depth(2);
   assert.equal(await panel.getAttribute("inert"), null);
-  await projectPane.getByRole("link", { name: "Issues", exact: true }).click();
+  await projectPane.getByRole("link", { name: "List", exact: true }).click();
   await page.waitForFunction(() => location.hash === "#/ONE/issues");
   await closed();
   await page.goBack(); await depth(0);
@@ -296,15 +296,17 @@ try {
   await page.waitForFunction(() => location.hash === '#/ONE/issues/ONE-7');
   await closed();
 
-  // More: direct entry lands on the project's views, grouped, every
-  // destination kept. Back unwinds to Projects, then out.
+  // The switcher offers the same groups as the main dock. Features and
+  // Milestones have not yet been used in this fixture.
   await page.locator('#direct').click(); await depth(2);
-  for (const name of ['Work', 'Planning', 'Library', 'Activity']) {
+  for (const name of ['Issues', 'Planning', 'Library']) {
     await projectPane.getByRole('heading', { name, exact: true }).waitFor();
   }
-  assert.deepEqual(await projectPane.getByRole('region', { name: 'Work', exact: true }).getByRole('link').allInnerTexts(), ['Overview', 'Issues', 'Board', 'Graph']);
-  assert.deepEqual(await projectPane.getByRole('region', { name: 'Library', exact: true }).getByRole('link').allInnerTexts(), ['Modules', 'Pages', 'Files', 'Conventions']);
-  assert.equal(await projectPane.locator('a[href]').count(), 11);
+  assert.equal(await projectPane.getByRole('link', { name: 'Overview', exact: true }).getAttribute('href'), '#/ONE/overview');
+  assert.deepEqual(await projectPane.getByRole('region', { name: 'Issues', exact: true }).getByRole('link').allInnerTexts(), ['List', 'Board', 'Graph']);
+  assert.deepEqual(await projectPane.getByRole('region', { name: 'Planning', exact: true }).getByRole('link').allInnerTexts(), ['Plans', 'Modules']);
+  assert.deepEqual(await projectPane.getByRole('region', { name: 'Library', exact: true }).getByRole('link').allInnerTexts(), ['Pages', 'Files', 'Activity']);
+  assert.equal(await projectPane.locator('a[href]').count(), 9);
   await projectPane.getByRole('button', { name: 'Projects', exact: true }).click(); await depth(1);
   assert.equal(await active(), 'Open One navigation');
   await pins.getByRole('button', { name: 'Back', exact: true }).click();

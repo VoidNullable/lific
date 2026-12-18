@@ -1,44 +1,38 @@
 <script lang="ts">
   /*
-   * LIF-553: the phone's thumb dock (below md). It sits in flow at the
-   * bottom of the app column, under the content, so nothing scrolls behind
-   * it and nothing needs padding to clear it.
+   * LIF-553, LIF-574: the phone's thumb dock (below md). It sits in flow at
+   * the bottom of the app column, under the content, so nothing scrolls
+   * behind it and nothing needs padding to clear it.
    *
    * Projects is always first, set apart by a hairline: it opens the
-   * full-screen Projects panel and stays selected while that panel is up.
-   * Inside a project the rest are Overview, Issues, Plans and More; More
-   * opens the project's other views and is the selected tab whenever you
-   * are on one of them (Board, Pages, a Feature...). In the workspace the
-   * rest are Home, Inbox, Assigned and Agents; a signed-out reader has no
-   * inbox, assignments or agents, so only Home remains.
+   * full-screen Projects panel. Inside a project the rest are Overview (a
+   * direct link) and Issues, Planning and Library, which each open a small
+   * menu just above the tab (Layout mounts it). Those three carry an up
+   * caret beside their mark so they read as menus, not destinations. In the
+   * workspace the rest are Home, Inbox, Assigned and Agents; a signed-out
+   * reader has no inbox, assignments or agents, so only Home remains.
    *
-   * Height comes from --dock-bottom (66px plus the bottom safe area, or 0
+   * Two states stay apart: the filled pill marks where you are (the route),
+   * an outlined pill and a flipped caret mark the menu or panel that is open.
+   *
+   * Height comes from --dock-bottom (4.125rem plus the bottom safe area, or 0
    * when the keyboard is up or on wider screens). At 0 the dock collapses
    * and goes inert so its links leave the tab order too.
    */
-  import {
-    Bot,
-    Ellipsis,
-    FolderKanban,
-    Home,
-    Inbox,
-    LayoutDashboard,
-    List,
-    ListChecks,
-    UserCheck,
-  } from "lucide-svelte";
+  import { Bot, ChevronUp, FolderKanban, Home, Inbox, UserCheck } from "lucide-svelte";
   import { navLink } from "../navLink";
   import type { Project } from "../api";
+  import { dockItems, dockSection, type DockSection, type OpenDockMenu } from "./views";
 
   let {
     route,
     navigate,
     project,
-    section = null,
     signedOut = false,
     onProjects,
-    onMore,
     open = false,
+    openMenu = null,
+    onMenu,
     inboxCount = null,
     assignedCount = null,
     activeAgents = null,
@@ -50,10 +44,12 @@
     section?: string | null;
     signedOut?: boolean;
     onProjects: () => void;
-    onMore: () => void;
     onSearch?: () => void;
     /** Whether the Projects panel is open. */
     open?: boolean;
+    /** The section whose menu is open, or null. */
+    openMenu?: DockSection | null;
+    onMenu: OpenDockMenu;
     inboxCount?: number | null;
     assignedCount?: number | null;
     activeAgents?: number | null;
@@ -69,24 +65,15 @@
     live?: number | null;
   };
 
-  // Where the route sits inside the current project, or null outside it.
-  let slug = $derived.by(() => {
-    if (!project) return null;
+  // Whether the route sits inside the current project.
+  let inProject = $derived.by(() => {
+    if (!project) return false;
     const prefix = `/${project.identifier}`.toLowerCase();
     const lower = route.toLowerCase();
-    if (lower !== prefix && !lower.startsWith(prefix + "/")) return null;
-    return lower.slice(prefix.length + 1).split(/[/?]/)[0] || "overview";
+    return lower === prefix || lower.startsWith(prefix + "/") || lower.startsWith(prefix + "?");
   });
 
-  let tabs = $derived.by<Tab[]>(() => {
-    if (project) {
-      const base = `/${project.identifier}`;
-      return [
-        { id: "overview", label: "Overview", href: `${base}/overview`, icon: LayoutDashboard },
-        { id: "issues", label: "Issues", href: `${base}/issues`, icon: List },
-        { id: "plans", label: "Plans", href: `${base}/plans`, icon: ListChecks },
-      ];
-    }
+  let workspaceTabs = $derived.by<Tab[]>(() => {
     const home: Tab = { id: "home", label: "Home", href: "/", icon: Home };
     if (signedOut) return [home];
     return [
@@ -101,31 +88,15 @@
     return route === path || route.startsWith(path + "/") || route.startsWith(path + "?");
   }
 
-  // Projects and More open the same panel (at its root, or at this
-  // project's views), so remember which tab opened it while it is up.
-  let opener = $state<"projects" | "more" | null>(null);
-  $effect(() => {
-    if (!open) opener = null;
-  });
-  let openedBy = $derived(open ? (opener ?? "projects") : null);
-
-  // The selected tab. The open panel takes the selection; inside a project
-  // anything that is not Overview, Issues or Plans belongs to More.
-  let routeTab = $derived.by<string | null>(() => {
-    if (project) {
-      if (slug === null) return null;
-      if (slug === "overview" || slug === "issues" || slug === "plans") return slug;
-      return "more";
-    }
+  // The tab the route belongs to. Menus and the Projects panel never take
+  // it: they show as open instead.
+  let current = $derived.by<string | null>(() => {
+    // A bare project route ("/LIF") lands on Overview.
+    if (project) return inProject ? (dockSection(route) ?? (/^\/[^/?#]+\/?(?:[?#]|$)/.test(route) ? "overview" : null)) : null;
     if (route === "/" || route === "") return "home";
     for (const id of ["inbox", "assigned", "agents"]) if (under(`/${id}`)) return id;
     return null;
   });
-  let current = $derived(openedBy ?? routeTab);
-
-  let moreLabel = $derived(
-    routeTab === "more" && section ? `More views, now on ${section}` : "More views",
-  );
 
   function countText(n: number) {
     return n >= 50 ? "50+" : String(n);
@@ -150,13 +121,10 @@
       type="button"
       class="dock-tab"
       data-dock-tab="projects"
-      data-selected={current === "projects" || undefined}
+      data-open={open || undefined}
       aria-haspopup="dialog"
-      aria-expanded={openedBy === "projects"}
-      onclick={() => {
-        opener = "projects";
-        onProjects();
-      }}
+      aria-expanded={open}
+      onclick={onProjects}
     >
       <span class="dock-pill"><FolderKanban size={20} aria-hidden="true" /></span>
       <span class="dock-label">Projects</span>
@@ -164,51 +132,73 @@
 
     <span class="dock-divider" aria-hidden="true"></span>
 
-    {#each tabs as tab (tab.id)}
-      <a
-        class="dock-tab"
-        data-dock-tab={tab.id}
-        data-selected={current === tab.id || undefined}
-        href={`#${tab.href}`}
-        aria-current={current === tab.id ? "page" : undefined}
-        use:navLink={navigate}
-      >
-        <span class="dock-pill">
-          <tab.icon size={20} aria-hidden="true" />
+    {#if project}
+      {@const base = `/${project.identifier}`}
+      {#each dockItems as item (item.slug)}
+        {@const selected = current === item.slug}
+        {#if item.slug === "overview"}
+          <a
+            class="dock-tab"
+            data-dock-tab="overview"
+            data-selected={selected || undefined}
+            href={`#${base}/overview`}
+            aria-current={selected ? "page" : undefined}
+            use:navLink={navigate}
+          >
+            <span class="dock-pill"><item.icon size={20} aria-hidden="true" /></span>
+            <span class="dock-label">{item.label}</span>
+          </a>
+        {:else}
+          {@const menu = item.slug}
+          {@const expanded = openMenu === menu}
+          <button
+            type="button"
+            class="dock-tab"
+            data-dock-tab={menu}
+            data-dock-menu-trigger={menu}
+            data-selected={selected || undefined}
+            data-open={expanded || undefined}
+            aria-haspopup="menu"
+            aria-expanded={expanded}
+            aria-current={selected ? "page" : undefined}
+            onclick={(e) => onMenu(menu, e.currentTarget)}
+          >
+            <span class="dock-pill">
+              <item.icon size={20} aria-hidden="true" />
+              <ChevronUp size={12} strokeWidth={2.5} class="dock-caret" aria-hidden="true" />
+            </span>
+            <span class="dock-label">{item.label}</span>
+          </button>
+        {/if}
+      {/each}
+    {:else}
+      {#each workspaceTabs as tab (tab.id)}
+        <a
+          class="dock-tab"
+          data-dock-tab={tab.id}
+          data-selected={current === tab.id || undefined}
+          href={`#${tab.href}`}
+          aria-current={current === tab.id ? "page" : undefined}
+          use:navLink={navigate}
+        >
+          <span class="dock-pill">
+            <tab.icon size={20} aria-hidden="true" />
+            {#if tab.count}
+              <span class="dock-badge" data-tone={tab.tone} aria-hidden="true">{countText(tab.count)}</span>
+            {/if}
+            {#if tab.live}
+              <span class="dock-live" aria-hidden="true"></span>
+            {/if}
+          </span>
+          <span class="dock-label">{tab.label}</span>
           {#if tab.count}
-            <span class="dock-badge" data-tone={tab.tone} aria-hidden="true">{countText(tab.count)}</span>
+            <span class="sr-only">, {tab.count >= 50 ? "50 or more" : tab.count} waiting</span>
           {/if}
           {#if tab.live}
-            <span class="dock-live" aria-hidden="true"></span>
+            <span class="sr-only">, {tab.live} active</span>
           {/if}
-        </span>
-        <span class="dock-label">{tab.label}</span>
-        {#if tab.count}
-          <span class="sr-only">, {tab.count >= 50 ? "50 or more" : tab.count} waiting</span>
-        {/if}
-        {#if tab.live}
-          <span class="sr-only">, {tab.live} active</span>
-        {/if}
-      </a>
-    {/each}
-
-    {#if project}
-      <button
-        type="button"
-        class="dock-tab"
-        data-dock-tab="more"
-        data-selected={current === "more" || undefined}
-        aria-haspopup="dialog"
-        aria-expanded={openedBy === "more"}
-        aria-label={moreLabel}
-        onclick={() => {
-          opener = "more";
-          onMore();
-        }}
-      >
-        <span class="dock-pill"><Ellipsis size={20} aria-hidden="true" /></span>
-        <span class="dock-label">More</span>
-      </button>
+        </a>
+      {/each}
     {/if}
   </div>
 </nav>
@@ -307,6 +297,43 @@
     transform: none;
   }
 
+  /* Open (its menu or the Projects panel is up): an outlined pill, so it never
+     reads as the page you are on. When it is also the current tab the fill
+     stays and the ring sits on top of it. */
+  .dock-tab[data-open] {
+    color: var(--text);
+  }
+  .dock-tab[data-open] .dock-pill::before {
+    background: var(--sidebar-hover);
+    box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--text) 24%, transparent);
+    opacity: 1;
+    transform: none;
+  }
+  .dock-tab[data-open][data-selected] .dock-pill::before {
+    background: var(--sidebar-selected);
+    box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--sidebar-accent) 55%, transparent);
+  }
+
+  /* The menu tabs' up caret rides beside the mark without moving it off
+     centre, so every icon in the row lines up. It flips while open. */
+  .dock-pill :global(.dock-caret) {
+    position: absolute;
+    top: 50%;
+    left: calc(50% + 0.75rem);
+    margin-top: -6px;
+    color: var(--text-faint);
+    transition:
+      transform 160ms var(--ease-out-expo),
+      color 160ms var(--ease-out-expo);
+  }
+  .dock-tab[data-selected] .dock-pill :global(.dock-caret),
+  .dock-tab[data-open] .dock-pill :global(.dock-caret) {
+    color: currentColor;
+  }
+  .dock-tab[data-open] .dock-pill :global(.dock-caret) {
+    transform: rotate(180deg);
+  }
+
   .dock-label {
     max-width: 100%;
     overflow: hidden;
@@ -364,7 +391,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .dock-pill,
-    .dock-pill::before {
+    .dock-pill::before,
+    .dock-pill :global(.dock-caret) {
       transition: none;
     }
   }

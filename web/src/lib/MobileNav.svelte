@@ -53,7 +53,7 @@
   } from "lucide-svelte";
   import { signInRoute } from "./signedOut";
   import { ensurePresence } from "./planning/shared/presence.svelte";
-  import { projectViews, type ProjectView } from "./dock/views";
+  import { currentLeaf, projectViewGroups } from "./dock/views";
   import { fuzzyMatch } from "./fuzzy";
   import type { AuthUser, Project, ProjectGroup } from "./api";
   import { NEW_GROUP } from "./projectGroups";
@@ -616,32 +616,11 @@
       .join("");
   }
 
-  // A project's views, grouped the way the docked project column groups
-  // them. Overview, Issues and Plans are also tabs on the phone dock; this
-  // pane still lists every view so nothing depends on the dock alone.
-  // Features and Milestones appear once the project has one. Learn that for
-  // the current project before More opens, so the Planning group does not
-  // grow under the reader's thumb.
+  // Jump from Projects straight to a view in a different project.
   $effect(() => {
     if (viewProject) void ensurePresence(viewProject.id);
   });
-  $effect(() => {
-    const current = projects.find(isCurrent);
-    if (current) void ensurePresence(current.id);
-  });
-  const groupLabels: Record<ProjectView["group"], string> = {
-    work: "Work",
-    planning: "Planning",
-    library: "Library",
-    activity: "Activity",
-  };
-  let viewGroups = $derived.by(() => {
-    if (!viewProject) return [];
-    const views = projectViews(viewProject);
-    return (Object.keys(groupLabels) as ProjectView["group"][])
-      .map((group) => ({ group, label: groupLabels[group], views: views.filter((v) => v.group === group) }))
-      .filter((g) => g.views.length > 0);
-  });
+  const viewGroups = $derived(viewProject ? projectViewGroups(viewProject) : []);
 </script>
 
 <svelte:window onkeydown={onKeydown} onfocusin={onFocusin} />
@@ -1119,17 +1098,21 @@
           class="mobile-destinations flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pt-2
                  pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         >
-          {#each viewGroups as section (section.group)}
-            <section class="mobile-view-group" aria-labelledby="mobile-views-{section.group}">
-              <h3
-                id="mobile-views-{section.group}"
-                class="sidebar-section-label px-3 pt-3 pb-1 text-micro font-semibold uppercase text-[var(--text-faint)]"
-              >
-                {section.label}
-              </h3>
+          {#each viewGroups as section (section.slug)}
+            {@const standalone = section.slug === "overview"}
+            <svelte:element this={standalone ? "div" : "section"} class="mobile-view-group"
+              aria-labelledby={standalone ? undefined : `mobile-views-${section.slug}`}>
+              {#if !standalone}
+                <h3
+                  id="mobile-views-{section.slug}"
+                  class="sidebar-section-label px-3 pt-3 pb-1 text-micro font-semibold uppercase text-[var(--text-faint)]"
+                >
+                  {section.label}
+                </h3>
+              {/if}
               {#each section.views as dest (dest.slug)}
                 {@const href = `/${project.identifier}/${dest.slug}`}
-                {@const active = isActive(href)}
+                {@const active = isCurrent(project) && currentLeaf(route) === dest.slug}
                 <a
                   class="sidebar-destination w-full min-h-[52px] flex items-center gap-3 px-3 rounded-lg text-left text-body-lg transition-colors"
                   href={"#" + href}
@@ -1140,7 +1123,7 @@
                   <span class="flex-1">{dest.label}</span>
                 </a>
               {/each}
-            </section>
+            </svelte:element>
           {/each}
         </nav>
       {:else if level === 1}
