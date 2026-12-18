@@ -19,6 +19,9 @@
   import SubTabs from "../lib/SubTabs.svelte";
   import { loadSubTab, saveSubTab } from "../lib/subtab";
   import { getContext } from "svelte";
+  import { fly } from "svelte/transition";
+  import { expoOut } from "svelte/easing";
+  import { motionReduced } from "../lib/theme";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
 
   // LIF-234: plans are content — creation is maintainer-gated.
@@ -182,6 +185,12 @@
     if (project) saveSubTab("plans", String(project.id), id);
   }
 
+  // Svelte's `autofocus` skips a field while the "Plan" button that opened
+  // it still has focus, so take focus explicitly once the field exists.
+  function focusField(node: HTMLInputElement) {
+    queueMicrotask(() => node.isConnected && node.focus());
+  }
+
   function startCreate() {
     creating = true;
     createTitle = "";
@@ -239,28 +248,32 @@
 
 {#snippet planCard(plan: Plan)}
   {@const frac = plan.step_count > 0 ? plan.done_count / plan.step_count : 0}
+  <!-- Hairline rows, as on the project overview. A long title gets two lines
+       before it clips; the full title is on hover and on the plan itself. -->
   <button
-    class="group flex items-center gap-3.5 p-3 rounded-xl bg-[var(--surface)]
-           shadow-[0_1px_2px_rgba(0,0,0,0.06)]
-           hover:shadow-[0_6px_16px_rgba(0,0,0,0.10)]
-           transition motion-safe:hover:-translate-y-0.5 text-left"
+    class="plan-row group flex items-center gap-3 px-2 py-2.5 -mx-2 rounded-lg text-left
+           hover:bg-[var(--bg-subtle)] transition-colors
+           focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-[-2px]"
+    style="width: calc(100% + 1rem)"
+    title={plan.title}
     onclick={() => navigate(`/${projectIdentifier}/plans/${plan.id}`)}
   >
-    <ProgressRing value={frac} size={40} stroke={4} color="var(--success)">
+    <ProgressRing value={frac} size={34} stroke={3} color="var(--success)">
       {#snippet label()}
         {#if plan.step_count > 0}
           <span class="text-micro font-semibold tabular-nums text-[var(--text)] leading-none">
             {Math.round(frac * 100)}
           </span>
         {:else}
-          <ListChecks size={15} class="text-[var(--text-faint)]" />
+          <ListChecks size={14} class="text-[var(--text-faint)]" />
         {/if}
       {/snippet}
     </ProgressRing>
     <div class="flex-1 min-w-0">
-      <div class="text-body text-[var(--text)] truncate">{plan.title}</div>
-      <div class="text-caption text-[var(--text-faint)] font-mono">
-        {plan.identifier}{plan.anchor_identifier ? ` · anchor ${plan.anchor_identifier}` : ""}
+      <div class="text-body text-[var(--text)] line-clamp-2 [overflow-wrap:anywhere]">{plan.title}</div>
+      <div class="mt-0.5 flex flex-wrap gap-x-1.5 text-caption text-[var(--text-faint)] font-mono">
+        <span>{plan.identifier}</span>
+        {#if plan.anchor_identifier}<span>· anchor {plan.anchor_identifier}</span>{/if}
       </div>
     </div>
     <div class="text-caption text-[var(--text-muted)] tabular-nums shrink-0">
@@ -269,22 +282,31 @@
   </button>
 {/snippet}
 
+{#snippet planRows(items: Plan[])}
+  <div class="flex flex-col border-t border-[var(--border)]">
+    {#each items as plan (plan.id)}
+      <div class="border-b border-[var(--border)]">
+        {@render planCard(plan)}
+      </div>
+    {/each}
+  </div>
+{/snippet}
+
 <div class="h-full flex flex-col">
   <div class="flex-1 overflow-y-auto">
     {#if loading}
-      <!-- LIF-281: mirrors the plan-card shape (40px ring + title/identifier
-           + done/total fraction) inside the exact loaded wrapper + group
-           frame. Verified against the current card markup (gap-3.5 p-3
-           rounded-xl, ring size 40 → size-10, text-micro group header). -->
-      <div class="max-w-[860px] mx-auto px-6 py-6">
+      <!-- LIF-281: mirrors the plan row (34px ring + title/identifier
+           + done/total fraction, hairline dividers) inside the exact loaded
+           wrapper, so nothing shifts when the list lands. -->
+      <div class="max-w-[860px] mx-auto px-4 sm:px-6 py-5 sm:py-6">
         <div class="mb-2 flex items-center gap-1.5">
           <Skeleton variant="bar" class="h-2.5 w-16" />
           <Skeleton variant="bar" class="h-2.5 w-4" />
         </div>
-        <div class="flex flex-col gap-2">
+        <div class="flex flex-col border-t border-[var(--border)]">
           {#each [0, 1, 2] as i (i)}
-            <div class="flex items-center gap-3.5 p-3 rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
-              <Skeleton variant="circle" class="size-10 shrink-0" />
+            <div class="flex items-center gap-3 py-2.5 border-b border-[var(--border)]">
+              <Skeleton variant="circle" class="size-[34px] shrink-0" />
               <div class="flex-1 min-w-0 flex flex-col gap-2">
                 <Skeleton variant="bar" class="h-3.5 w-1/2" />
                 <Skeleton variant="bar" class="h-2.5 w-24" />
@@ -310,25 +332,37 @@
         </button>
       </ErrorState>
     {:else}
-      <div class="max-w-[860px] mx-auto px-6 py-6">
+      <div class="max-w-[860px] mx-auto px-4 sm:px-6 py-5 sm:py-6">
         <SubTabs tabs={tabs} active={activeTab} onselect={selectTab} />
 
-        <div class="pt-6">
+        <div class="pt-5 sm:pt-6">
           {#if creating && canCreateInTab}
-            <div class="mb-6 flex items-center gap-3 p-3 rounded-xl border-l-2 border-l-[var(--btn-success)] bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
-              <ListChecks size={16} class="text-[var(--btn-success)]" />
+            <div
+              class="mb-5 flex items-center gap-2.5 py-2 pl-3 pr-2 rounded-lg border border-[var(--accent)] bg-[var(--surface)]"
+              in:fly={{ y: -4, duration: motionReduced() ? 0 : 160, easing: expoOut }}
+            >
+              <ListChecks size={16} class="shrink-0 text-[var(--text-faint)]" />
               <input
-                class="flex-1 bg-transparent outline-none text-body text-[var(--text)]"
+                class="flex-1 min-w-0 bg-transparent outline-none text-body text-[var(--text)]"
                 placeholder="Plan title…"
+                aria-label="New plan title"
                 bind:value={createTitle}
-                autofocus
+                use:focusField
                 onkeydown={(e) => {
                   if (e.key === "Enter") commitCreate();
                   if (e.key === "Escape") creating = false;
                 }}
               />
               <button
-                class="text-body-sm font-medium text-[var(--btn-success)] hover:underline disabled:opacity-50"
+                class="shrink-0 text-caption text-[var(--text-muted)] px-2 py-1 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
+                onclick={() => (creating = false)}
+              >
+                Cancel
+              </button>
+              <button
+                class="shrink-0 text-caption font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)]
+                       px-2.5 py-1 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors
+                       disabled:opacity-50 disabled:cursor-not-allowed"
                 disabled={createSaving || !createTitle.trim()}
                 onclick={commitCreate}
               >
@@ -362,10 +396,28 @@
               {/if}
             </div>
           {:else if activeTab !== "all" && selectedPlans.length === 0 && !creating}
-            <div class="flex flex-col items-center py-16 gap-2 text-center">
+            <div class="flex flex-col items-center py-14 gap-2 px-4 text-center">
               <p class="text-heading font-medium text-[var(--text)]">
                 {activeTab === "active" ? "No active plans" : activeTab === "done" ? "No completed plans" : "No archived plans"}
               </p>
+              <p class="text-body-sm text-[var(--text-muted)] max-w-[360px]">
+                {activeTab === "active"
+                  ? "Every plan here is done or archived. Start a new one for the next goal."
+                  : activeTab === "done"
+                    ? "A plan lands here once its last step is checked off."
+                    : "Set a plan's status to Archived to put it aside without deleting it."}
+              </p>
+              {#if canEdit && activeTab === "active"}
+                <button
+                  class="flex items-center gap-1.5 mt-2 text-body-sm font-medium
+                         text-[var(--btn-success-text)] bg-[var(--btn-success)]
+                         px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
+                  onclick={startCreate}
+                >
+                  <Plus size={15} />
+                  New plan
+                </button>
+              {/if}
             </div>
           {:else if activeTab === "all"}
             {#each grouped as group (group.status)}
@@ -374,19 +426,11 @@
                   {STATUS_LABEL[group.status] ?? group.status}
                   <span class="ml-1 tabular-nums">{group.items.length}</span>
                 </h2>
-                <div class="flex flex-col gap-2">
-                  {#each group.items as plan (plan.id)}
-                    {@render planCard(plan)}
-                  {/each}
-                </div>
+                {@render planRows(group.items)}
               </div>
             {/each}
           {:else}
-            <div class="flex flex-col gap-2">
-              {#each selectedPlans as plan (plan.id)}
-                {@render planCard(plan)}
-              {/each}
-            </div>
+            {@render planRows(selectedPlans)}
           {/if}
         </div>
       </div>

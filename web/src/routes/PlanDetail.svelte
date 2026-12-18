@@ -30,6 +30,10 @@
   import { recordRecent } from "../lib/home/recents"; // LIF-237
   import { openPeek } from "../lib/issues/peek.svelte"; // LIF-248
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
+  import { openContextMenu, type ContextMenuItem } from "../lib/contextMenuState.svelte";
+  import { motionReduced } from "../lib/theme";
+  import { fly } from "svelte/transition";
+  import { expoOut } from "svelte/easing";
   import {
     Check,
     Plus,
@@ -38,6 +42,11 @@
     ChevronRight,
     ChevronDown,
     ArrowUpRight,
+    AlignLeft,
+    Ellipsis,
+    Link2,
+    Pencil,
+    Unlink,
   } from "lucide-svelte";
 
   let {
@@ -215,6 +224,7 @@
   }
 
   function startAddChild(stepId: number) {
+    if (stepId !== -1) expand(stepId);
     addingChildOf = stepId;
     childTitle = "";
   }
@@ -351,6 +361,58 @@
     navigate(`/${projectIdentifier}/issues/${identifier}`);
   }
 
+  // Every step action in one menu: the "…" button on phones and narrow
+  // columns, and a right-click anywhere on a step row. It also carries the
+  // actions that otherwise need a mouse (rename is a double-click).
+  function stepMenuItems(step: PlanStep): ContextMenuItem[] {
+    const hasBody = step.description.trim().length > 0;
+    return [
+      { label: "Rename", icon: Pencil, action: () => startEditTitle(step) },
+      { label: hasBody ? "Edit details" : "Add details", icon: AlignLeft, action: () => startEditDesc(step) },
+      { label: "Add sub-step", icon: Plus, action: () => startAddChild(step.id) },
+      step.issue_identifier
+        ? { label: `Unlink ${step.issue_identifier}`, icon: Unlink, action: () => void detachIssue(step) }
+        : { label: "Link an issue…", icon: Link2, action: () => attachIssue(step) },
+      { label: "Delete step", icon: Trash2, action: () => void removeStep(step) },
+    ];
+  }
+
+  function openStepMenu(e: MouseEvent, step: PlanStep) {
+    if (!canEdit) return;
+    // Text fields keep the browser's own menu (spellcheck, paste).
+    if (e.target instanceof HTMLElement && e.target.closest("input, textarea, a")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const trigger = e.currentTarget instanceof HTMLElement && e.type === "click" ? e.currentTarget : null;
+    const r = trigger?.getBoundingClientRect();
+    openContextMenu(r ? r.right : e.clientX, r ? r.bottom + 4 : e.clientY, stepMenuItems(step), trigger);
+  }
+
+  // Esc cancels the field and must not also reach DocumentDetail's
+  // "Esc goes back to the list" shortcut once the field is gone.
+  function escape(e: KeyboardEvent, cancel: () => void) {
+    e.preventDefault();
+    cancel();
+  }
+
+  // Svelte's `autofocus` only fires when nothing else has focus, but these
+  // fields open from a focused button or the row menu, which hands focus
+  // back to its trigger first. Take focus once the field is in the page.
+  function focusField(node: HTMLInputElement | HTMLTextAreaElement) {
+    queueMicrotask(() => {
+      if (!node.isConnected) return;
+      node.focus({ preventScroll: true });
+      node.scrollIntoView({ block: "nearest" });
+      if (node instanceof HTMLTextAreaElement) node.setSelectionRange(node.value.length, node.value.length);
+    });
+  }
+
+  // Revealed content settles in from just above; nothing animates on the way
+  // out, so a collapse never delays the next click.
+  function reveal(node: Element) {
+    return fly(node, { y: -4, duration: motionReduced() ? 0 : 160, easing: expoOut });
+  }
+
   let progress = $derived(plan && plan.step_count > 0 ? plan.done_count / plan.step_count : 0);
 
   // 4.0: which Feature or Milestone picker the "…" menu opened.
@@ -388,6 +450,7 @@
   menuItems={linkMenuItems((kind) => (planningPicking = kind))}
   {activity}
   {bodyContent}
+  {belowTitle}
   {sidebar}
   layout="two-column"
 />
@@ -413,33 +476,56 @@
       </div>
     {/if}
 
-    <div class="flex flex-col gap-0.5 mt-2">
-      {#each plan.steps as step (step.id)}
-        {@render stepNode(step, 0)}
-      {/each}
-    </div>
+    <div class="step-tree mt-2">
+      <div role="list" aria-label="Steps">
+        {#each plan.steps as step (step.id)}
+          {@render stepNode(step, 0)}
+        {/each}
+      </div>
 
-    {#if canEdit}
-      {#if addingChildOf === -1}
-        <div class="flex items-center gap-2 py-1 mt-2 pl-1">
-          <input
-            class="flex-1 bg-transparent outline-none text-body text-[var(--text)] border-b border-[var(--accent)]"
-            placeholder="Step title…"
-            bind:value={childTitle}
-            autofocus
-            onkeydown={(e) => { if (e.key === "Enter") commitAddChild(); if (e.key === "Escape") addingChildOf = null; }}
-            onblur={commitAddChild}
-          />
-        </div>
-      {:else}
-        <button
-          class="mt-3 flex items-center gap-1.5 text-body-sm text-[var(--text-muted)] hover:text-[var(--text)]"
-          onclick={() => startAddChild(-1)}
-        >
-          <Plus size={14} /> Add step
-        </button>
+      {#if plan.steps.length === 0 && addingChildOf !== -1}
+        <p class="py-2 text-body-sm text-[var(--text-muted)]">
+          {canEdit ? "No steps yet. Add the first one, then nest sub-steps under it." : "No steps yet."}
+        </p>
       {/if}
-    {/if}
+
+      {#if canEdit}
+        {#if addingChildOf === -1}
+          <div class="step-row step-new" in:reveal>
+            <span class="step-gutter" aria-hidden="true"></span>
+            <span class="step-gutter" aria-hidden="true"><Plus size={14} /></span>
+            <input
+              class="step-input text-body"
+              placeholder="Step title…"
+              aria-label="New step title"
+              bind:value={childTitle}
+              use:focusField
+              onkeydown={(e) => { if (e.key === "Enter") commitAddChild(); if (e.key === "Escape") escape(e, () => (addingChildOf = null)); }}
+              onblur={commitAddChild}
+            />
+          </div>
+        {:else}
+          <button class="step-add text-body-sm" onclick={() => startAddChild(-1)}>
+            <span class="step-gutter" aria-hidden="true"></span>
+            <span class="step-gutter" aria-hidden="true"><Plus size={14} /></span>
+            Add step
+          </button>
+        {/if}
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet belowTitle(openDetails: () => void, docked: boolean)}
+  {#if plan && !docked}
+    <!-- When the details are a drawer, this strip says what it holds. -->
+    <button type="button" class="plan-strip" aria-label="Open plan details" onclick={openDetails}>
+      <span class="size-2 rounded-full shrink-0 {plan.status === 'active' ? 'bg-[var(--accent)]' : plan.status === 'done' ? 'bg-[var(--success)]' : 'bg-[var(--text-faint)]'}"></span>
+      <span class="capitalize">{plan.status}</span>
+      <span class="plan-strip-bar" aria-hidden="true"><span style="width: {progress * 100}%"></span></span>
+      <span class="tabular-nums">{plan.done_count}/{plan.step_count}</span>
+      {#if plan.anchor_identifier}<span class="font-mono text-[var(--text-faint)]">{plan.anchor_identifier}</span>{/if}
+    </button>
   {/if}
 {/snippet}
 
@@ -447,135 +533,158 @@
   {@const prov = provenance(step)}
   {@const expanded = isExpanded(step)}
   {@const hasBody = step.description.trim().length > 0}
-  <div class="flex flex-col">
-    <div class="group flex items-start gap-2 py-1 rounded-md hover:bg-[var(--bg-subtle)]" style="padding-left: min({depth * 1.5}rem, 25%)">
-      <!-- caret -->
-      <button
-        class="mt-0.5 size-4 shrink-0 flex items-center justify-center text-[var(--text-faint)] hover:text-[var(--text)]"
-        onclick={() => toggleExpand(step.id)}
-        title={expanded ? "Collapse" : "Expand"}
-      >
-        {#if expanded}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
-      </button>
+  {@const hasChildren = step.children.length > 0}
+  {@const editingDesc = canEdit && editingDescOf === step.id}
+  <div class="plan-step" role="listitem">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="step-row" oncontextmenu={(e) => openStepMenu(e, step)}>
+      {#if hasChildren || hasBody}
+        <button
+          class="step-gutter step-caret"
+          onclick={() => toggleExpand(step.id)}
+          title={expanded ? "Collapse" : "Expand"}
+          aria-expanded={expanded}
+          aria-label="{expanded ? 'Collapse' : 'Expand'} {step.title}"
+        >
+          {#if expanded}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
+        </button>
+      {:else}
+        <span class="step-gutter" aria-hidden="true"></span>
+      {/if}
 
       <!-- checkbox (LIF-234: static for viewers — done state still shows) -->
       <button
-        class="mt-0.5 size-4 shrink-0 rounded border flex items-center justify-center transition-colors
-               {step.done
-                 ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-text)]'
-                 : 'border-[var(--border-strong)]'}
-               {canEdit && !step.done ? 'hover:border-[var(--accent)]' : ''}
-               {canEdit ? '' : 'cursor-default'}"
+        class="step-gutter step-check {canEdit ? '' : 'cursor-default'}"
         onclick={() => { if (canEdit) toggleDone(step); }}
         title={canEdit ? (step.done ? "Mark not done" : "Mark done") : (step.done ? "Done" : "Not done")}
+        aria-pressed={step.done}
+        aria-label="{step.done ? 'Done' : 'Not done'}: {step.title}"
       >
-        {#if step.done}<Check size={11} />{/if}
+        <span class="step-box {step.done ? 'step-box-done' : ''}">
+          {#if step.done}<Check size={11} />{/if}
+        </span>
       </button>
 
-      <!-- title + meta -->
-      <div class="flex-1 min-w-0">
-        <div class="flex items-center gap-2">
-          {#if editingTitleOf === step.id}
-            <input
-              class="flex-1 bg-transparent outline-none text-body text-[var(--text)] border-b border-[var(--accent)]"
-              bind:value={titleDraft}
-              autofocus
-              onkeydown={(e) => { if (e.key === "Enter") commitEditTitle(); if (e.key === "Escape") editingTitleOf = null; }}
-              onblur={commitEditTitle}
-            />
-          {:else}
-            <button
-              class="text-left text-body truncate {step.done ? 'text-[var(--text-faint)] line-through' : 'text-[var(--text)]'} {canEdit ? '' : 'cursor-default'}"
-              ondblclick={() => { if (canEdit) startEditTitle(step); }}
-              title={canEdit ? "Double-click to rename" : undefined}
-            >
-              {step.title}
-            </button>
-          {/if}
+      <div class="step-main">
+        <div class="step-line {canEdit ? 'step-line-editable' : ''}">
+          <div class="step-heading">
+            {#if editingTitleOf === step.id}
+              <input
+                class="step-input text-body"
+                aria-label="Step title"
+                bind:value={titleDraft}
+                use:focusField
+                onkeydown={(e) => { if (e.key === "Enter") commitEditTitle(); if (e.key === "Escape") escape(e, () => (editingTitleOf = null)); }}
+                onblur={commitEditTitle}
+              />
+            {:else}
+              <button
+                class="step-title text-body {step.done ? 'step-title-done' : ''} {canEdit ? '' : 'cursor-default'}"
+                ondblclick={() => { if (canEdit) startEditTitle(step); }}
+                onkeydown={(e) => { if (canEdit && e.key === "F2") { e.preventDefault(); startEditTitle(step); } }}
+                title={canEdit ? "Double-click to rename" : undefined}
+              >
+                {step.title}
+              </button>
+            {/if}
 
-          {#if prov}
-            <button
-              class="shrink-0 text-micro font-mono px-1.5 py-0.5 rounded inline-flex items-center gap-1
-                     {prov.tone === 'warn'
-                       ? 'text-[var(--warning)] bg-[var(--warning-bg)]'
-                       : prov.tone === 'muted'
-                         ? 'text-[var(--text-faint)] bg-[var(--bg-subtle)]'
-                         : 'text-[var(--accent)] bg-[var(--accent-subtle)]'}"
-              title="Shift-click to preview"
-              onclick={(e) => step.issue_identifier && openIssueChip(e, step.issue_identifier)}
-            >
-              {prov.text}<ArrowUpRight size={10} />
-            </button>
-          {/if}
+            {#if prov}
+              <button
+                class="step-chip text-micro {prov.tone === 'warn'
+                  ? 'text-[var(--warn-text)] bg-[color-mix(in_srgb,var(--warn)_14%,transparent)]'
+                  : prov.tone === 'muted'
+                    ? 'text-[var(--text-faint)] bg-[var(--bg-subtle)]'
+                    : 'text-[var(--accent)] bg-[var(--accent-subtle)]'}"
+                title="Shift-click to preview"
+                onclick={(e) => step.issue_identifier && openIssueChip(e, step.issue_identifier)}
+              >
+                <span class="truncate">{prov.text}</span><ArrowUpRight size={10} class="shrink-0" />
+              </button>
+            {/if}
+          </div>
 
           <!-- row actions (LIF-234: hidden for viewers) -->
-          {#if canEdit}
-          <!-- LIF-275: pointer-coarse keeps step actions reachable on touch. -->
-          <div class="ml-auto flex items-center gap-0.5 opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity shrink-0">
-            {#if step.issue_identifier}
-              <button class="p-1 rounded text-[var(--text-faint)] hover:text-[var(--text)] text-micro" title="Detach issue" onclick={() => detachIssue(step)}>unlink</button>
-            {:else}
-              <button class="p-1 rounded text-[var(--text-faint)] hover:text-[var(--text)] text-micro" title="Link an issue" onclick={() => attachIssue(step)}>link</button>
-            {/if}
-            <button class="p-1 rounded text-[var(--text-faint)] hover:text-[var(--text)]" title="Add sub-step" onclick={() => startAddChild(step.id)}><Plus size={13} /></button>
-            <button class="p-1 rounded text-[var(--text-faint)] hover:text-[var(--error)]" title="Delete step" onclick={() => removeStep(step)}><X size={13} /></button>
-          </div>
+          {#if canEdit && editingTitleOf !== step.id}
+            <!-- Wide column with a mouse: revealed over the line end on hover
+                 or keyboard focus. Phones and narrow columns: one "…" menu. -->
+            <div class="step-actions">
+              {#if !hasBody}
+                <button class="step-action" title="Add details" onclick={() => startEditDesc(step)}><AlignLeft size={13} /></button>
+              {/if}
+              {#if step.issue_identifier}
+                <button class="step-action" title="Detach issue" onclick={() => detachIssue(step)}><Unlink size={13} /></button>
+              {:else}
+                <button class="step-action" title="Link an issue" onclick={() => attachIssue(step)}><Link2 size={13} /></button>
+              {/if}
+              <button class="step-action" title="Add sub-step" onclick={() => startAddChild(step.id)}><Plus size={13} /></button>
+              <button class="step-action step-action-danger" title="Delete step" onclick={() => removeStep(step)}><X size={13} /></button>
+              <button class="step-action" title="More step actions" aria-haspopup="menu" onclick={(e) => openStepMenu(e, step)}><Ellipsis size={13} /></button>
+            </div>
+            <button
+              class="step-more"
+              title="Step actions"
+              aria-label="Actions for {step.title}"
+              aria-haspopup="menu"
+              onclick={(e) => openStepMenu(e, step)}
+            >
+              <Ellipsis size={15} />
+            </button>
           {/if}
         </div>
 
-        {#if expanded}
+        {#if expanded && (hasBody || editingDesc)}
           <!-- description body -->
-          <div class="mt-1 mb-1">
+          <div class="mt-1 mb-1" in:reveal>
             {#if !canEdit}
               <!-- LIF-234: viewer — render markdown read-only, no edit CTA. -->
-              {#if hasBody}
-                <div class="prose-step"><Markdown content={step.description} /></div>
-              {/if}
-            {:else if editingDescOf === step.id}
+              <div class="prose-step"><Markdown content={step.description} /></div>
+            {:else if editingDesc}
               <textarea
-                class="w-full bg-transparent outline-none text-body-sm leading-relaxed text-[var(--text)]
-                       border border-[var(--border)] rounded-md p-2 resize-y min-h-[80px]"
+                class="step-textarea text-body-sm"
+                aria-label="Step details"
                 bind:value={descDraft}
-                autofocus
+                use:focusField
                 placeholder="Describe this step… (markdown supported)"
-                onkeydown={(e) => { if (e.key === 'Escape') cancelEditDesc(); if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); commitEditDesc(); } }}
+                onkeydown={(e) => { if (e.key === 'Escape') escape(e, cancelEditDesc); if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); commitEditDesc(); } }}
               ></textarea>
-              <div class="flex items-center gap-2 mt-1">
-                <button class="text-caption font-medium text-[var(--accent-text)] bg-[var(--accent)] px-2 py-1 rounded-md hover:bg-[var(--accent-hover)]" onclick={commitEditDesc}>Save</button>
-                <button class="text-caption text-[var(--text-muted)] px-2 py-1 rounded-md hover:bg-[var(--bg-subtle)]" onclick={cancelEditDesc}>Cancel</button>
+              <div class="flex flex-wrap items-center gap-2 mt-1.5">
+                <button class="step-save" onclick={commitEditDesc}>Save</button>
+                <button class="step-cancel" onclick={cancelEditDesc}>Cancel</button>
                 <span class="max-md:hidden pointer-coarse:hidden text-micro text-[var(--text-faint)] ml-auto">Markdown · Esc to cancel · ⌘S to save</span>
               </div>
-            {:else if hasBody}
+            {:else}
               <button class="block w-full text-left prose-step" onclick={() => startEditDesc(step)} title="Click to edit">
                 <Markdown content={step.description} />
               </button>
-            {:else}
-              <button class="text-body-sm italic text-[var(--text-faint)] hover:text-[var(--text-muted)]" onclick={() => startEditDesc(step)}>
-                Add details…
-              </button>
             {/if}
-          </div>
-        {/if}
-
-        {#if addingChildOf === step.id}
-          <div class="flex items-center gap-2 py-1">
-            <input
-              class="flex-1 bg-transparent outline-none text-body text-[var(--text)] border-b border-[var(--accent)]"
-              placeholder="Sub-step title…"
-              bind:value={childTitle}
-              autofocus
-              onkeydown={(e) => { if (e.key === "Enter") commitAddChild(); if (e.key === "Escape") addingChildOf = null; }}
-              onblur={commitAddChild}
-            />
           </div>
         {/if}
       </div>
     </div>
 
-    {#if expanded}
-      {#each step.children as child (child.id)}
-        {@render stepNode(child, depth + 1)}
-      {/each}
+    {#if (expanded && hasChildren) || addingChildOf === step.id}
+      <div class="step-children {depth >= 2 ? 'step-children-deep' : ''}" role="list" in:reveal>
+        {#if expanded}
+          {#each step.children as child (child.id)}
+            {@render stepNode(child, depth + 1)}
+          {/each}
+        {/if}
+        {#if addingChildOf === step.id}
+          <div class="step-row step-new" role="listitem" in:reveal>
+            <span class="step-gutter" aria-hidden="true"></span>
+            <span class="step-gutter" aria-hidden="true"><Plus size={14} /></span>
+            <input
+              class="step-input text-body"
+              placeholder="Sub-step title…"
+              aria-label="New sub-step title"
+              bind:value={childTitle}
+              use:focusField
+              onkeydown={(e) => { if (e.key === "Enter") commitAddChild(); if (e.key === "Escape") escape(e, () => (addingChildOf = null)); }}
+              onblur={commitAddChild}
+            />
+          </div>
+        {/if}
+      </div>
     {/if}
   </div>
 {/snippet}
@@ -670,3 +779,260 @@
 {/snippet}
 
 <svelte:window onclick={() => (statusOpen = false)} />
+
+<style>
+  /* The tree measures its own column, so a docked sidebar or the details
+     aside narrows the indents the same way a phone does. */
+  .step-tree {
+    container: steps / inline-size;
+    --gutter: 1.25rem;
+    --indent: 0.75rem;
+  }
+  @media (pointer: coarse) {
+    .step-tree { --gutter: 1.5rem; }
+  }
+  @container steps (width < 30rem) {
+    .step-children { --indent: 0.375rem; }
+    .step-children-deep { margin-left: 0; padding-left: 0.1875rem; }
+  }
+
+  .step-row {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 0.25rem;
+    padding: 0.25rem 0.25rem 0.25rem 0;
+    border-radius: 6px;
+    transition: background-color 120ms var(--ease-out-expo);
+  }
+  /* Hover tints only where hover exists, so a tapped row does not stay lit. */
+  @media (hover: hover) {
+    .step-row:hover { background: var(--bg-subtle); }
+  }
+
+  /* A guide line under each parent's caret; past the third level the indent
+     tightens so a deep step keeps room for its title. */
+  .step-children {
+    margin-left: calc(var(--gutter) / 2 - 0.5px);
+    padding-left: var(--indent);
+    border-left: 1px solid var(--border);
+  }
+  .step-children-deep {
+    margin-left: 0.125rem;
+    padding-left: 0.25rem;
+  }
+
+  .step-gutter {
+    flex-shrink: 0;
+    width: var(--gutter);
+    height: 1.375rem;
+    display: grid;
+    place-items: center;
+    border-radius: 4px;
+    color: var(--text-faint);
+  }
+  .step-caret { transition: color 120ms var(--ease-out-expo); }
+  .step-caret:hover { color: var(--text); }
+  .step-box {
+    width: 1rem;
+    height: 1rem;
+    display: grid;
+    place-items: center;
+    border-radius: 4px;
+    border: 1px solid color-mix(in srgb, var(--text-faint) 70%, transparent);
+    color: var(--accent-text);
+    transition:
+      background-color 160ms var(--ease-out-expo),
+      border-color 160ms var(--ease-out-expo),
+      transform 120ms var(--ease-out-expo);
+  }
+  .step-check:not(.cursor-default):hover .step-box { border-color: var(--accent); }
+  .step-check:not(.cursor-default):active .step-box { transform: scale(0.88); }
+  .step-box-done { background: var(--accent); border-color: var(--accent); }
+
+  .step-main { flex: 1; min-width: 0; }
+  .step-line { display: flex; align-items: flex-start; gap: 0.25rem; }
+  .step-heading {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 0.5rem;
+    row-gap: 0.125rem;
+    min-height: 1.375rem;
+  }
+  /* Titles wrap in full, long identifiers included: a step is read, not
+     skimmed, and a truncated one at depth 6 was unreadable. */
+  .step-title {
+    min-width: 0;
+    max-width: 100%;
+    text-align: left;
+    color: var(--text);
+    line-height: 1.375rem;
+    overflow-wrap: anywhere;
+  }
+  .step-title-done { color: var(--text-faint); text-decoration: line-through; }
+  .step-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-width: 100%;
+    min-width: 0;
+    padding: 0.0625rem 0.375rem;
+    border-radius: 4px;
+    font-family: var(--font-mono);
+  }
+
+  .step-input {
+    flex: 1;
+    min-width: 0;
+    width: 100%;
+    background: transparent;
+    outline: none;
+    color: var(--text);
+    line-height: 1.375rem;
+    border-bottom: 1px solid var(--accent);
+  }
+  .step-new .step-gutter { color: var(--accent); }
+
+  .step-textarea {
+    display: block;
+    width: 100%;
+    min-height: 5rem;
+    resize: vertical;
+    padding: 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    line-height: 1.6;
+    outline: none;
+  }
+  .step-textarea:focus { border-color: var(--accent); }
+  .step-save,
+  .step-cancel {
+    min-height: 1.75rem;
+    padding: 0 0.625rem;
+    border-radius: 6px;
+    font-size: 0.8125rem;
+    transition: background-color 120ms var(--ease-out-expo);
+  }
+  .step-save { font-weight: 500; color: var(--btn-success-text); background: var(--btn-success); }
+  .step-save:hover { background: var(--btn-success-hover); }
+  .step-cancel { color: var(--text-muted); }
+  .step-cancel:hover { background: var(--bg-subtle); }
+  @media (pointer: coarse) {
+    .step-save, .step-cancel { min-height: 2.25rem; padding: 0 0.875rem; }
+  }
+
+  /* Mouse in a wide column: actions appear at the end of the title line on
+     hover or keyboard focus, in space the title leaves free. */
+  .step-actions {
+    position: absolute;
+    top: 0.25rem;
+    right: 0.25rem;
+    display: flex;
+    gap: 0.125rem;
+    background: var(--bg-subtle);
+    border-radius: 6px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms var(--ease-out-expo);
+  }
+  /* Reserve the actions' width so hovering never hides a title or the
+     issue chip under them. */
+  .step-line-editable .step-heading { padding-right: 8rem; }
+  .step-row:hover .step-actions,
+  .step-line:focus-within .step-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .step-action,
+  .step-more {
+    display: grid;
+    place-items: center;
+    border-radius: 4px;
+    color: var(--text-faint);
+    transition: color 120ms var(--ease-out-expo), background-color 120ms var(--ease-out-expo);
+  }
+  .step-action { width: 1.5rem; height: 1.375rem; }
+  .step-action:hover { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); }
+  .step-action-danger:hover { color: var(--error); }
+  .step-more {
+    display: none;
+    flex-shrink: 0;
+    width: 1.75rem;
+    height: 1.375rem;
+  }
+  @media (hover: hover) {
+    .step-more:hover { color: var(--text); background: var(--bg-subtle); }
+  }
+
+  /* Touch, or a column too narrow to cover a title line: one menu button,
+     always visible, instead of hover-only icons. */
+  @media (pointer: coarse) {
+    .step-actions { display: none; }
+    .step-line-editable .step-heading { padding-right: 0; }
+    .step-more { display: grid; width: 2rem; height: 1.75rem; margin-top: -0.1875rem; }
+  }
+  @container steps (width < 30rem) {
+    .step-actions { display: none; }
+    .step-line-editable .step-heading { padding-right: 0; }
+    .step-more { display: grid; }
+  }
+
+  .step-add {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    width: 100%;
+    margin-top: 0.5rem;
+    padding: 0.25rem 0.25rem 0.25rem 0;
+    border-radius: 6px;
+    color: var(--text-muted);
+    text-align: left;
+    transition: color 120ms var(--ease-out-expo), background-color 120ms var(--ease-out-expo);
+  }
+  @media (hover: hover) {
+    .step-add:hover { color: var(--text); background: var(--bg-subtle); }
+  }
+  .step-add .step-gutter { color: inherit; }
+
+  .step-tree :is(button, input):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  /* The ring hugs the visible box, not the wider tap column around it. */
+  .step-tree .step-check:focus-visible { outline: none; }
+  .step-check:focus-visible .step-box { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* Long identifiers in step notes wrap instead of running off the column;
+     code blocks keep their own horizontal scroll. */
+  .prose-step :global(:not(pre) > code) { overflow-wrap: anywhere; white-space: normal; }
+  .prose-step :global(pre) { max-width: 100%; overflow-x: auto; }
+  .step-row :is(.step-title, .prose-step):focus-visible { outline-offset: 2px; }
+
+  .plan-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem 0.625rem;
+    margin: -0.25rem 0 1rem;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+    text-align: left;
+  }
+  .plan-strip-bar {
+    width: 4rem;
+    height: 0.375rem;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    overflow: hidden;
+  }
+  .plan-strip-bar > span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+
+  /* Durations are already zeroed app-wide under reduced motion; the press
+     scale is a transform, so drop it too. */
+  :global(html[data-motion="reduced"]) .step-check:active .step-box { transform: none; }
+</style>
