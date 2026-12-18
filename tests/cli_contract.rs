@@ -402,8 +402,8 @@ fn tool_prints_text_to_a_pipe_and_fails_on_a_tool_error() {
 }
 
 /// `lific tool` ends with an error, and makes no call, when the arguments
-/// cannot be sent. 63 nested steps used to leave the run waiting for an
-/// answer that never came.
+/// cannot be sent or have the wrong type. 63 nested steps used to leave the
+/// run waiting for an answer that never came.
 #[test]
 fn tool_refuses_a_bad_call_before_making_it_and_never_waits() {
     let tmp = private_tempdir();
@@ -436,4 +436,16 @@ fn tool_refuses_a_bad_call_before_making_it_and_never_waits() {
         "]}".repeat(62)
     );
     refused(&["create_plan", "--args", &deep], "nested too deeply");
+    refused(
+        &["create_issue", "project=APP", "title=Typed", "labels=[1]"],
+        "labels[0] takes a string, got 1",
+    );
+    refused(
+        &[
+            "update_issue",
+            "--args",
+            r#"{"identifier":"APP-1","claim":"yes"}"#,
+        ],
+        "claim takes true or false",
+    );
 }

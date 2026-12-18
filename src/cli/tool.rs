@@ -207,6 +207,7 @@ pub async fn run(
                 let (key, value) = typed_pair(pair, schema)?;
                 call_arguments.insert(key, value);
             }
+            check_fields("", &call_arguments, schema, schema)?;
             let mut result = session
                 .request(
                     "tools/call",
@@ -291,9 +292,13 @@ fn render_list(tools: &[Value]) -> String {
 }
 
 /// A parameter's type in words: `string`, `integer`, `list of string`.
-fn type_label(property: &Value) -> String {
+fn type_label(property: &Value, root: &Value) -> String {
+    let property = narrowed(property, root);
     match schema_type(property) {
-        Some("array") => match property.get("items").and_then(schema_type) {
+        Some("array") => match property
+            .get("items")
+            .and_then(|items| schema_type(narrowed(items, root)))
+        {
             Some(item) => format!("list of {item}"),
             None => "list".to_owned(),
         },
@@ -336,7 +341,7 @@ fn render_description(tool: &Value) -> String {
     let mut rows: Vec<(&str, String, &str)> = properties
         .iter()
         .map(|(key, property)| {
-            let mut kind = type_label(property);
+            let mut kind = type_label(property, schema);
             if required.contains(&key.as_str()) {
                 kind.push_str(", required");
             }
@@ -441,16 +446,187 @@ fn base_arguments(
     }
 }
 
-/// The JSON type a schema property declares, ignoring `null` in a union.
-fn schema_type(property: &Value) -> Option<&str> {
-    match property.get("type")? {
-        Value::String(kind) => Some(kind),
-        Value::Array(kinds) => kinds
-            .iter()
-            .filter_map(Value::as_str)
-            .find(|kind| *kind != "null"),
-        _ => None,
+/// The schema `schema` stands for: a `$ref` into the tool's `$defs`,
+/// followed. Bounded, so a schema that names itself cannot hold up a run.
+fn deref<'a>(mut schema: &'a Value, root: &'a Value) -> &'a Value {
+    for _ in 0..8 {
+        let target = schema
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|reference| reference.strip_prefix("#/$defs/"))
+            .and_then(|name| root.get("$defs")?.get(name));
+        match target {
+            Some(target) => schema = target,
+            None => break,
+        }
     }
+    schema
+}
+
+/// The alternatives of a union other than `null`, and whether `null` is one.
+fn alternatives(schema: &Value) -> Option<(Vec<&Value>, bool)> {
+    let all = schema
+        .get("anyOf")
+        .or_else(|| schema.get("oneOf"))?
+        .as_array()?;
+    let real: Vec<&Value> = all
+        .iter()
+        .filter(|branch| branch.get("type") != Some(&json!("null")))
+        .collect();
+    let nullable = real.len() < all.len();
+    Some((real, nullable))
+}
+
+/// The schema a value is typed by: `schema` with each `$ref` followed and
+/// each union narrowed to its first alternative that is not `null`.
+fn narrowed<'a>(mut schema: &'a Value, root: &'a Value) -> &'a Value {
+    for _ in 0..8 {
+        schema = deref(schema, root);
+        match alternatives(schema).and_then(|(real, _)| real.first().copied()) {
+            Some(first) => schema = first,
+            None => break,
+        }
+    }
+    schema
+}
+
+/// The JSON types a schema names.
+fn kinds(schema: &Value) -> Vec<&str> {
+    match schema.get("type") {
+        Some(Value::String(kind)) => vec![kind],
+        Some(Value::Array(kinds)) => kinds.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The JSON type a [`narrowed`] schema declares, ignoring `null`.
+fn schema_type(schema: &Value) -> Option<&str> {
+    kinds(schema).into_iter().find(|kind| *kind != "null")
+}
+
+/// Everything `schema` takes, in the words of an error message.
+fn options(schema: &Value, root: &Value) -> Vec<String> {
+    let schema = deref(schema, root);
+    if let Some((real, _)) = alternatives(schema) {
+        return real
+            .iter()
+            .flat_map(|branch| options(branch, root))
+            .collect();
+    }
+    let plain = |value: &Value| {
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned)
+    };
+    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+        return values.iter().map(plain).collect();
+    }
+    if let Some(value) = schema.get("const") {
+        return vec![plain(value)];
+    }
+    kinds(schema)
+        .into_iter()
+        .filter(|kind| *kind != "null")
+        .map(|kind| match kind {
+            "string" => "a string",
+            "integer" => "a whole number",
+            "number" => "a number",
+            "boolean" => "true or false",
+            "array" => "a list",
+            "object" => "an object",
+            other => other,
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+fn mismatch(path: &str, value: &Value, schema: &Value, root: &Value) -> String {
+    let takes = match options(schema, root).split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => "another value".to_owned(),
+    };
+    format!("{path} takes {takes}, got {value}")
+}
+
+/// Refuse `value` where it is not what `schema` describes: its type, at any
+/// depth, and a fixed set of values. `path` names the value in the error.
+/// Only what the schema states is checked, so nothing the server takes is
+/// refused here.
+fn check(path: &str, value: &Value, schema: &Value, root: &Value) -> Result<(), String> {
+    let schema = deref(schema, root);
+    if let Some((real, nullable)) = alternatives(schema) {
+        if nullable && value.is_null() {
+            return Ok(());
+        }
+        return match real.as_slice() {
+            // The one real alternative says where in the value it differs.
+            [only] => check(path, value, only, root),
+            _ if real
+                .iter()
+                .any(|branch| check(path, value, branch, root).is_ok()) =>
+            {
+                Ok(())
+            }
+            _ => Err(mismatch(path, value, schema, root)),
+        };
+    }
+    let fixed = schema
+        .get("enum")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .or_else(|| schema.get("const").map(std::slice::from_ref));
+    let kinds = kinds(schema);
+    let fits = |kind: &&str| match *kind {
+        "string" => value.is_string(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        "null" => value.is_null(),
+        _ => true,
+    };
+    if fixed.is_some_and(|fixed| !fixed.contains(value))
+        || !(kinds.is_empty() || kinds.iter().any(fits))
+    {
+        return Err(mismatch(path, value, schema, root));
+    }
+    match value {
+        Value::Array(items) => {
+            if let Some(item) = schema.get("items") {
+                for (index, value) in items.iter().enumerate() {
+                    check(&format!("{path}[{index}]"), value, item, root)?;
+                }
+            }
+            Ok(())
+        }
+        Value::Object(fields) => check_fields(&format!("{path}."), fields, schema, root),
+        _ => Ok(()),
+    }
+}
+
+/// [`check`] each field of an object that `schema` describes. A field it
+/// does not describe is left to the server, which answers with the names it
+/// takes, and so is a missing one: the server knows spellings the schema
+/// does not list. `null` for an optional field is that field left out.
+fn check_fields(
+    prefix: &str,
+    fields: &Map<String, Value>,
+    schema: &Value,
+    root: &Value,
+) -> Result<(), String> {
+    let required = schema.get("required").and_then(Value::as_array);
+    for (key, value) in fields {
+        let Some(property) = schema.get("properties").and_then(|all| all.get(key)) else {
+            continue;
+        };
+        let optional = !required.is_some_and(|required| required.iter().any(|name| name == key));
+        if !(optional && value.is_null()) {
+            check(&format!("{prefix}{key}"), value, property, root)?;
+        }
+    }
+    Ok(())
 }
 
 /// Split `key=value` and type the value by the tool's input schema.
@@ -465,15 +641,22 @@ fn typed_pair(pair: &str, schema: &Value) -> Result<(String, Value), String> {
     let property = schema
         .get("properties")
         .and_then(|properties| properties.get(key));
-    Ok((key.to_owned(), typed_value(key, raw, property)?))
+    Ok((key.to_owned(), typed_value(key, raw, property, schema)?))
 }
 
 /// A parameter not in the schema stays a string: the server answers it with
-/// the parameters it does take.
-fn typed_value(key: &str, raw: &str, property: Option<&Value>) -> Result<Value, String> {
+/// the parameters it does take. A JSON value is taken as it is; the whole
+/// call is checked once its arguments are together.
+fn typed_value(
+    key: &str,
+    raw: &str,
+    property: Option<&Value>,
+    root: &Value,
+) -> Result<Value, String> {
     let Some(property) = property else {
         return Ok(Value::String(raw.to_owned()));
     };
+    let property = narrowed(property, root);
     let trimmed = raw.trim();
     match schema_type(property) {
         Some("string") => Ok(Value::String(raw.to_owned())),
@@ -493,7 +676,7 @@ fn typed_value(key: &str, raw: &str, property: Option<&Value>) -> Result<Value, 
             )),
         },
         Some("array") => super::split_csv(trimmed)
-            .map(|item| typed_value(key, item, property.get("items")))
+            .map(|item| typed_value(key, item, property.get("items"), root))
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array),
         _ => Ok(serde_json::from_str(trimmed).unwrap_or_else(|_| Value::String(raw.to_owned()))),
@@ -514,9 +697,27 @@ mod tests {
                 "labels": {"type": "array", "items": {"type": "string"}},
                 "ids": {"type": "array", "items": {"type": "integer"}},
                 "due": {"type": ["string", "null"]},
-                "steps": {"anyOf": [{"type": "array"}, {"type": "null"}]}
+                "steps": {"anyOf": [{"type": "array"}, {"type": "null"}]},
+                "kind": {"$ref": "#/$defs/Kind"},
+                "tree": {"type": "array", "items": {"$ref": "#/$defs/Node"}},
+                "anything": {}
             },
-            "required": ["identifier"]
+            "required": ["identifier"],
+            "$defs": {
+                "Kind": {"oneOf": [
+                    {"type": "string", "enum": ["comment", "decision"]},
+                    {"type": "string", "const": "verification"}
+                ]},
+                "Node": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string"},
+                        "done": {"type": "boolean"},
+                        "tree": {"type": "array", "items": {"$ref": "#/$defs/Node"}}
+                    },
+                    "required": ["title"]
+                }
+            }
         })
     }
 
@@ -531,7 +732,76 @@ mod tests {
         assert_eq!(typed("claim_minutes=90"), Ok(json!(90)));
         assert_eq!(typed("due=2027-01-31"), Ok(json!("2027-01-31")));
         assert_eq!(typed("steps=[1,2]"), Ok(json!([1, 2])));
-        assert_eq!(typed("steps=plain"), Ok(json!("plain")));
+        assert_eq!(typed("steps=plain"), Ok(json!(["plain"])));
+        assert_eq!(typed("kind=123"), Ok(json!("123")));
+        assert_eq!(typed("anything=[1,2]"), Ok(json!([1, 2])));
+        assert_eq!(typed("anything=plain"), Ok(json!("plain")));
+    }
+
+    fn checked(arguments: Value) -> Result<(), String> {
+        check_fields("", arguments.as_object().unwrap(), &schema(), &schema())
+    }
+
+    #[test]
+    fn json_arguments_are_checked_against_the_schema_at_any_depth() {
+        for (arguments, error) in [
+            (
+                json!({"claim": "yes"}),
+                r#"claim takes true or false, got "yes""#,
+            ),
+            (
+                json!({"claim_minutes": 1.5}),
+                "claim_minutes takes a whole number, got 1.5",
+            ),
+            (json!({"labels": [1]}), "labels[0] takes a string, got 1"),
+            (
+                json!({"labels": "bug"}),
+                r#"labels takes a list, got "bug""#,
+            ),
+            (
+                json!({"labels": ["bug", null]}),
+                "labels[1] takes a string, got null",
+            ),
+            (
+                json!({"identifier": null}),
+                "identifier takes a string, got null",
+            ),
+            (json!({"due": 7}), "due takes a string, got 7"),
+            (
+                json!({"kind": "verdict"}),
+                r#"kind takes comment, decision or verification, got "verdict""#,
+            ),
+            (
+                json!({"tree": [{"title": "a", "tree": [{"title": "b", "done": 1}]}]}),
+                "tree[0].tree[0].done takes true or false, got 1",
+            ),
+            (
+                json!({"tree": [{"title": null}]}),
+                "tree[0].title takes a string, got null",
+            ),
+            (
+                json!({"tree": ["a"]}),
+                r#"tree[0] takes an object, got "a""#,
+            ),
+        ] {
+            assert_eq!(checked(arguments), Err(error.to_owned()));
+        }
+    }
+
+    #[test]
+    fn the_check_passes_what_the_schema_allows_or_does_not_describe() {
+        for arguments in [
+            json!({"identifier": "APP-42", "claim": true, "claim_minutes": 90}),
+            // `null` for an optional parameter is the parameter left out.
+            json!({"claim": null, "labels": null, "due": null, "steps": null, "kind": null}),
+            json!({"kind": "verification", "labels": [], "anything": {"a": [1, "b"]}}),
+            json!({"tree": [{"title": "a", "done": null, "tree": [{"title": "b"}]}]}),
+            // Unknown and missing names are the server's to explain.
+            json!({"colour": 1, "tree": [{"name": 1}]}),
+            json!({}),
+        ] {
+            assert_eq!(checked(arguments.clone()), Ok(()), "{arguments}");
+        }
     }
 
     #[test]
@@ -664,6 +934,10 @@ mod tests {
         assert_eq!(parameters[0], "identifier");
         assert!(text.contains("list of string"), "{text}");
         assert!(text.contains("string, required"), "{text}");
+        // A parameter typed through `$ref` or a union shows its real type.
+        assert!(text.contains("kind           string"), "{text}");
+        assert!(text.contains("tree           list of object"), "{text}");
+        assert!(text.contains("steps          list"), "{text}");
     }
 
     fn call(name: &str, arguments: &[&str]) -> ToolAction {
@@ -1269,5 +1543,143 @@ mod tests {
         let (failed, remote_json, _) = remote_with(&base, &served.key, read(), true).await.unwrap();
         assert!(failed);
         assert_eq!(local_json, remote_json);
+    }
+
+    /// A JSON value is checked like a plain one, whether it comes as a
+    /// `key=[…]` pair or in `--args`, and at any depth.
+    #[tokio::test]
+    async fn a_json_value_of_the_wrong_type_is_refused_before_the_call() {
+        let pool = database();
+        let refused = |action: ToolAction| {
+            let pool = pool.clone();
+            async move { local(&pool, action).await.unwrap_err() }
+        };
+        let error = refused(call(
+            "create_issue",
+            &["project=TOOL", "title=Typed", "labels=[1]"],
+        ))
+        .await;
+        assert!(error.contains("labels[0] takes a string, got 1"), "{error}");
+        let error = refused(call_json(
+            "update_issue",
+            &json!({"identifier": "TOOL-1", "claim": "yes"}),
+        ))
+        .await;
+        assert!(
+            error.contains(r#"claim takes true or false, got "yes""#),
+            "{error}"
+        );
+        let error = refused(call_json(
+            "create_plan",
+            &json!({"project": "TOOL", "title": "Plan", "steps": [
+                {"title": "One", "steps": [{"title": "Two", "done": "no"}]}
+            ]}),
+        ))
+        .await;
+        assert!(
+            error.contains(r#"steps[0].steps[0].done takes true or false, got "no""#),
+            "{error}"
+        );
+        let error = refused(call_json(
+            "create_issue",
+            &json!({"project": "TOOL", "issues": ["First"]}),
+        ))
+        .await;
+        assert!(error.contains("issues[0] takes an object"), "{error}");
+        let error = refused(call(
+            "add_comment",
+            &["identifier=TOOL-1", "content=Hello", "kind=verdict"],
+        ))
+        .await;
+        assert!(error.contains("kind takes comment or decision"), "{error}");
+        let error = refused(call(
+            "list_comments",
+            &["identifier=TOOL-1", "kind=verdict"],
+        ))
+        .await;
+        assert!(
+            error.contains("kind takes comment, decision or verification"),
+            "{error}"
+        );
+        let error = refused(call_json("update_issue", &json!({"identifier": null}))).await;
+        assert!(
+            error.contains("identifier takes a string, got null"),
+            "{error}"
+        );
+
+        // Nothing was called: the project is as empty as it was.
+        let (_, out, _) = local(&pool, call("list_issues", &["project=TOOL"]))
+            .await
+            .unwrap();
+        assert!(out.contains("No issues found"), "{out}");
+    }
+
+    /// The check never refuses what the server takes: `null` for an optional
+    /// parameter, a spelling only the server knows, and a parameter it does
+    /// not have, which it answers with the ones it does.
+    #[tokio::test]
+    async fn arguments_the_server_accepts_or_explains_still_reach_it() {
+        let pool = database();
+        let (failed, out, err) = local(
+            &pool,
+            call_json(
+                "create_issue",
+                &json!({"project": "TOOL", "title": "Spelt", "description": "old text",
+                        "labels": null, "issues": null, "status": null}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(!failed && out.contains("TOOL-1"), "{out}{err}");
+        let (failed, out, err) = local(
+            &pool,
+            call_json(
+                "edit_issue",
+                &json!({"identifier": "TOOL-1", "oldString": "old", "newString": "new"}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(!failed, "{out}{err}");
+        let (failed, out, err) = local(
+            &pool,
+            call_json(
+                "create_plan",
+                &json!({"project": "TOOL", "title": "Plan", "steps": [
+                    {"title": "One", "issue": null, "done": true, "steps": [{"title": "Two"}]}
+                ]}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(!failed && out.contains("Two"), "{out}{err}");
+        let (failed, out, err) = local(
+            &pool,
+            call("list_comments", &["identifier=TOOL-1", "kind=verification"]),
+        )
+        .await
+        .unwrap();
+        assert!(!failed, "{out}{err}");
+
+        let (failed, _, err) = local(
+            &pool,
+            call("get_issue", &["identifier=TOOL-1", "comments=all"]),
+        )
+        .await
+        .unwrap();
+        assert!(
+            failed && err.contains("Did you mean `include_comments`?"),
+            "{err}"
+        );
+        let (failed, _, err) = local(
+            &pool,
+            call_json(
+                "create_plan",
+                &json!({"project": "TOOL", "steps": [{"name": "One"}]}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(failed && !err.trim().is_empty(), "{err}");
     }
 }

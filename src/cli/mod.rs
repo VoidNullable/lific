@@ -1103,7 +1103,8 @@ pub enum ToolAction {
     ///
     /// Arguments are key=value pairs, typed by the tool's parameters:
     /// numbers and true/false become JSON numbers and booleans, a list takes
-    /// a,b,c or a JSON array, and [] is an empty list. For example:
+    /// a,b,c or a JSON array, and [] is an empty list. A value of the wrong
+    /// type is refused before the call, also inside --args. For example:
     /// `lific tool call update_issue identifier=APP-42 status=done`
     Call {
         /// Tool name (e.g. update_issue)
