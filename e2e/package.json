@@ -31,6 +31,8 @@
     "planning-milestones": "bun planning-milestones.ts",
     "planning-checks": "bun planning-checks.ts",
     "planning-overview": "bun planning-overview.ts",
+    "dock-quality": "bun dock-quality.ts",
+    "dock-preview": "bun dock-preview.ts",
     "shots:landing": "bun shots/landing.ts"
   },
   "devDependencies": {
