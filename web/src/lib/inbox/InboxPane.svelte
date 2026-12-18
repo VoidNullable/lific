@@ -1,3 +1,9 @@
+<script lang="ts" module>
+  /** Unsent replies by issue id, kept while the app is open so moving to
+   *  the next row (or away from the inbox) does not throw a draft away. */
+  const drafts = new Map<number, string>();
+</script>
+
 <script lang="ts">
   // The reading pane: the selected inbox issue without leaving the inbox.
   // Why it is here, its waits, the description, the latest comments and a
@@ -85,15 +91,21 @@
     }
   }
 
-  // A new issue in the pane starts with an empty reply box.
+  // A new issue in the pane starts with its own draft, empty if none.
   let replyFor = 0;
   $effect(() => {
     if (issue.id !== replyFor) {
       replyFor = issue.id;
-      reply = "";
+      reply = drafts.get(issue.id) ?? "";
       laterOpen = false;
     }
   });
+
+  function setReply(text: string) {
+    reply = text;
+    if (text.trim()) drafts.set(issue.id, text);
+    else drafts.delete(issue.id);
+  }
 
   async function send() {
     const text = reply.trim();
@@ -106,6 +118,7 @@
       toast(`Couldn't comment on ${issue.identifier}: ${res.error}`, { kind: "error" });
       return;
     }
+    drafts.delete(id);
     if (id === issue.id) {
       reply = "";
       comments = [...comments, res.data].slice(-COMMENTS_SHOWN);
@@ -292,7 +305,7 @@
         }}
       >
         <textarea
-          bind:value={reply}
+          bind:value={() => reply, setReply}
           rows="2"
           placeholder="Reply to {issue.identifier}…"
           aria-label="Reply"
@@ -352,13 +365,14 @@
     opacity: 0.45;
   }
   .pane-btn-primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--accent-text);
+    background: var(--btn-success);
+    border-color: var(--btn-success);
+    color: var(--btn-success-text);
   }
   @media (hover: hover) {
     .pane-btn-primary:hover:not(:disabled) {
-      background: var(--accent-hover);
+      background: var(--btn-success-hover);
+      border-color: var(--btn-success-hover);
     }
   }
   .pane-icon {

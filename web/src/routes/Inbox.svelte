@@ -124,6 +124,18 @@
   let activeId = $state<number | null>(null);
   let searchEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLElement | null>(null);
+  let tablistEl = $state<HTMLElement | null>(null);
+  let scrollerEl = $state<HTMLElement | null>(null);
+  let headEl = $state<HTMLElement | null>(null);
+
+  // The tab strip scrolls sideways on phones: keep the chosen tab in view,
+  // including one picked with the number keys or a stat button.
+  $effect(() => {
+    const tab = view.tab;
+    tablistEl
+      ?.querySelector<HTMLElement>(`[data-tab="${tab}"]`)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
 
   // The reading pane needs room: from lg up, and only when it is turned on.
   let wide = $state(typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches);
@@ -441,6 +453,12 @@
     view.tab = tab;
     checked = new Set();
     keptUnread = new Set();
+    // A new tab starts at its first row, not wherever the last one was.
+    if (paneMode) {
+      if (listEl) listEl.scrollTop = 0;
+    } else if (scrollerEl && headEl) {
+      scrollerEl.scrollTop = Math.min(scrollerEl.scrollTop, headEl.offsetHeight);
+    }
   }
 
   function clearFilters() {
@@ -535,7 +553,7 @@
 <svelte:window onkeydown={onKeydown} />
 
 {#snippet topbarContent()}
-  <div class="flex items-center gap-2 px-6 py-2 w-full">
+  <div class="hidden md:flex items-center gap-2 px-6 py-2 w-full">
     <InboxIcon size={14} class="shrink-0 text-[var(--text-faint)]" />
     <span class="text-body-sm font-medium text-[var(--text)]">Inbox</span>
     {#if stats.unread > 0}
@@ -546,7 +564,17 @@
   </div>
 {/snippet}
 
-<div class="h-full flex flex-col min-h-0">
+{#snippet selectText(o: { label: string }, prefix?: string)}
+  <span class="min-w-0 truncate text-body-sm text-[var(--text)]">
+    {#if prefix}<span class="hidden @3xl/inbox:inline text-[var(--text-faint)]">{prefix}</span>{/if}
+    {o.label}
+  </span>
+{/snippet}
+{#snippet projectSelected(o: { label: string })}{@render selectText(o)}{/snippet}
+{#snippet sortSelected(o: { label: string })}{@render selectText(o, "Sort ")}{/snippet}
+{#snippet groupSelected(o: { label: string })}{@render selectText(o, "Group ")}{/snippet}
+
+<div class="@container/inbox h-full flex flex-col min-h-0">
   {#if loading}
     <div class="max-w-[960px] w-full mx-auto px-6 md:px-8 py-8 md:py-10">
       <WorkspaceSkeleton groups={[3, 2, 2]} />
@@ -561,9 +589,19 @@
       </button>
     </ErrorState>
   {:else}
+    <!-- Without the reading pane the whole page scrolls as one, so the
+         header and toolbar give their height back to the list on phones
+         and short windows; the tabs stay pinned. With the pane, the list
+         and the pane scroll on their own under a fixed header. -->
+    <div
+      class="flex-1 min-h-0 flex flex-col
+             {paneMode ? '' : 'overflow-y-auto scroll-pt-12'} {!paneMode && checked.size > 0 ? 'scroll-pb-16' : ''}"
+      data-testid="inbox-scroller"
+      bind:this={scrollerEl}
+    >
     <!-- Header: title, the inbox at a glance, and the toolbar. -->
-    <div class="shrink-0 border-b border-[var(--border)]">
-      <div class="px-4 sm:px-6 pt-5 sm:pt-6 pb-3 flex items-start sm:items-end gap-4">
+    <div class="shrink-0" bind:this={headEl}>
+      <div class="inbox-head px-4 sm:px-6 pb-3 flex items-start sm:items-end gap-4">
         <div class="flex-1 min-w-0">
           <h1 class="font-display text-title tracking-tight text-[var(--text)] leading-none flex items-baseline gap-2.5">
             Inbox
@@ -613,6 +651,7 @@
               type="button"
               class="tool-btn"
               aria-pressed={view.pane}
+              aria-label="Reading pane"
               onclick={() => (view.pane = !view.pane)}
               title={view.pane ? "Hide the reading pane" : "Show the reading pane"}
             >
@@ -621,9 +660,16 @@
           {/if}
         </div>
       </div>
+    </div>
 
       <!-- Tabs -->
-      <div class="px-4 sm:px-6 flex items-end gap-1 overflow-x-auto no-scrollbar" role="tablist" aria-label="Inbox views">
+      <div
+        class="shrink-0 px-4 sm:px-6 flex items-end gap-1 overflow-x-auto no-scrollbar border-b border-[var(--border)]
+               {paneMode ? '' : 'sticky top-0 z-20 bg-[var(--bg)]'}"
+        role="tablist"
+        aria-label="Inbox views"
+        bind:this={tablistEl}
+      >
         {#each TABS as t, i (t.key)}
           <button
             type="button"
@@ -641,11 +687,11 @@
           </button>
         {/each}
       </div>
-    </div>
 
     <!-- Toolbar: search, project, sort, grouping. -->
+    <!-- Narrow: search on its own line, the three pickers share the next. -->
     <div class="shrink-0 px-4 sm:px-6 py-2 flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[var(--bg)]">
-      <label class="relative flex-1 min-w-[160px] max-w-[320px]">
+      <label class="relative basis-full @lg/inbox:basis-0 flex-1 min-w-0 @lg/inbox:min-w-[8rem] @lg/inbox:max-w-[20rem]">
         <Search size={13} class="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-faint)] pointer-events-none" />
         <input
           bind:this={searchEl}
@@ -673,20 +719,14 @@
                    text-[0.625rem] font-mono text-[var(--text-muted)] pointer-events-none">/</kbd>
         {/if}
       </label>
-      <div class="w-[160px]">
-        <Select size="sm" options={projectOptions} value={projectFilter} onchange={(o) => (projectFilter = o.value as number | null)} />
+      <div class="flex-[1.2_1_0%] min-w-0 @lg/inbox:flex-none @lg/inbox:w-[8.5rem] @3xl/inbox:w-[10rem]" title="Project">
+        <Select size="sm" options={projectOptions} value={projectFilter} renderSelected={projectSelected} onchange={(o) => (projectFilter = o.value as number | null)} />
       </div>
-      <div class="flex items-center gap-1.5 text-caption text-[var(--text-faint)]">
-        <span class="hidden sm:inline">Sort</span>
-        <div class="w-[104px]">
-          <Select size="sm" options={SORTS} value={view.sort} onchange={(o) => (view.sort = o.value as SortBy)} />
-        </div>
+      <div class="flex-1 min-w-0 @lg/inbox:flex-none @lg/inbox:w-[6.5rem] @3xl/inbox:w-[8.5rem]" title="Sort by">
+        <Select size="sm" options={SORTS} value={view.sort} renderSelected={sortSelected} onchange={(o) => (view.sort = o.value as SortBy)} />
       </div>
-      <div class="flex items-center gap-1.5 text-caption text-[var(--text-faint)]">
-        <span class="hidden sm:inline">Group</span>
-        <div class="w-[124px]">
-          <Select size="sm" options={GROUPS} value={view.group} onchange={(o) => (view.group = o.value as GroupBy)} />
-        </div>
+      <div class="flex-1 min-w-0 @lg/inbox:flex-none @lg/inbox:w-[7.5rem] @3xl/inbox:w-[10rem]" title="Group by">
+        <Select size="sm" options={GROUPS} value={view.group} renderSelected={groupSelected} onchange={(o) => (view.group = o.value as GroupBy)} />
       </div>
       {#if filtered}
         <button type="button" class="text-caption text-[var(--text-muted)] hover:text-[var(--text)] inline-flex items-center gap-1" onclick={clearFilters}>
@@ -695,9 +735,17 @@
       {/if}
     </div>
 
-    <div class="flex-1 min-h-0 flex">
+    <div class="flex {paneMode ? 'flex-1 min-h-0' : 'flex-1 shrink-0'}">
       <!-- The list -->
-      <div class="@container flex-1 min-w-0 overflow-y-auto" bind:this={listEl}>
+      <!-- While rows are checked the bulk bar sticks to the bottom edge. It
+           sits in the flow, so the last row scrolls clear of it, and scroll
+           padding keeps the j/k cursor out from under it. -->
+      <div
+        class="@container flex-1 min-w-0 flex flex-col
+               {paneMode ? 'overflow-y-auto' : ''} {paneMode && checked.size > 0 ? 'scroll-pb-16' : ''}"
+        bind:this={listEl}
+      >
+        <div class="flex-1">
         {#if visible.length === 0}
           <div class="flex flex-col items-center justify-center text-center py-16 px-6 gap-3" data-testid="inbox-empty">
             {#if filtered}
@@ -723,7 +771,7 @@
                   <h2>
                     <button
                       type="button"
-                      class="w-full flex items-center gap-2 px-2 py-1 rounded-md text-left hover:bg-[var(--bg-subtle)] transition-colors"
+                      class="w-full flex items-center gap-2 px-2 py-1 pointer-coarse:py-2 rounded-md text-left hover:bg-[var(--bg-subtle)] transition-colors"
                       aria-expanded={!isCollapsed}
                       onclick={() => toggleGroup(g.key)}
                     >
@@ -736,7 +784,7 @@
                         {@const Icon = REASON_ICON[g.reason]}
                         <Icon size={13} class="text-[var(--text-muted)]" />
                       {/if}
-                      <span class="text-caption font-semibold text-[var(--text)] truncate">{g.label}</span>
+                      <span class="text-caption font-semibold text-[var(--text)] truncate" title={g.label}>{g.label}</span>
                       <span class="text-micro tabular-nums text-[var(--text-faint)]">{g.entries.length}</span>
                       {#if unreadInGroup > 0}
                         <span class="text-micro tabular-nums text-[var(--accent)]">{unreadInGroup} unread</span>
@@ -779,6 +827,45 @@
             {/if}
           </div>
         {/if}
+        </div>
+
+        <!-- Bulk actions for checked rows -->
+        {#if checked.size > 0}
+          <div class="sticky bottom-0 z-30 flex justify-center px-2 pt-1 pb-3 pointer-events-none">
+            <div
+              class="bulk-in pointer-events-auto max-w-full flex items-center gap-0.5 p-1 pl-3 rounded-xl
+                     bg-[var(--surface)] border border-[var(--border)] shadow-lg text-body-sm"
+              data-testid="inbox-bulk"
+              role="toolbar"
+              aria-label="Selected issues"
+            >
+              <span class="font-medium tabular-nums text-[var(--text)] pr-1.5 whitespace-nowrap">{checked.size}<span class="bulk-count-label">{" selected"}</span></span>
+              <button type="button" class="bulk-btn" onclick={selectAllShown}>
+                {order.every((e) => checked.has(e.issue.id)) ? "None" : "All"}
+              </button>
+              <span class="w-px h-5 shrink-0 bg-[var(--border)]"></span>
+              <button
+                type="button"
+                class="bulk-btn"
+                aria-label={checkedEntries.some(unreadOf) ? "Mark read" : "Mark unread"}
+                onclick={() => toggleRead(checkedEntries)}
+              >
+                {#if checkedEntries.some(unreadOf)}<MailOpen size={13} /><span class="bulk-label">Read</span>{:else}<Mail size={13} /><span class="bulk-label">Unread</span>{/if}
+              </button>
+              {#if today}
+                <button type="button" class="bulk-btn" aria-label="Put off until tomorrow" onclick={() => void later(checkedEntries, addDays(today, 1))}>
+                  <Clock size={13} /><span class="bulk-label">Tomorrow</span>
+                </button>
+              {/if}
+              <button type="button" class="bulk-btn" aria-label="Mark done" onclick={() => setStatus(checkedEntries, "done")}>
+                <CircleCheck size={13} /><span class="bulk-label">Done</span>
+              </button>
+              <button type="button" class="bulk-btn" aria-label="Clear selection" onclick={() => (checked = new Set())}>
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+        {/if}
       </div>
 
       <!-- The reading pane -->
@@ -808,32 +895,7 @@
         </aside>
       {/if}
     </div>
-
-    <!-- Bulk actions for checked rows -->
-    {#if checked.size > 0}
-      <div class="bulk-in fixed bottom-12 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 p-1 pl-3 rounded-xl
-                  bg-[var(--surface)] border border-[var(--border)] shadow-lg text-body-sm" data-testid="inbox-bulk">
-        <span class="font-medium tabular-nums text-[var(--text)] pr-2">{checked.size} selected</span>
-        <button type="button" class="bulk-btn" onclick={selectAllShown}>
-          {order.every((e) => checked.has(e.issue.id)) ? "None" : "All"}
-        </button>
-        <span class="w-px h-5 bg-[var(--border)]"></span>
-        <button type="button" class="bulk-btn" onclick={() => toggleRead(checkedEntries)}>
-          {#if checkedEntries.some(unreadOf)}<MailOpen size={13} /> Read{:else}<Mail size={13} /> Unread{/if}
-        </button>
-        {#if today}
-          <button type="button" class="bulk-btn" onclick={() => void later(checkedEntries, addDays(today, 1))}>
-            <Clock size={13} /> Tomorrow
-          </button>
-        {/if}
-        <button type="button" class="bulk-btn" onclick={() => setStatus(checkedEntries, "done")}>
-          <CircleCheck size={13} /> Done
-        </button>
-        <button type="button" class="bulk-btn" aria-label="Clear selection" onclick={() => (checked = new Set())}>
-          <X size={13} />
-        </button>
-      </div>
-    {/if}
+    </div>
 
     <!-- Keyboard hint bar -->
     <div
@@ -844,10 +906,11 @@
       <span><kbd class="hint-kbd">Enter</kbd> open</span>
       <span><kbd class="hint-kbd">U</kbd> read</span>
       <span><kbd class="hint-kbd">E</kbd> done</span>
-      <span><kbd class="hint-kbd">L</kbd> tomorrow</span>
-      <span><kbd class="hint-kbd">X</kbd> select</span>
-      <span><kbd class="hint-kbd">1</kbd>…<kbd class="hint-kbd">6</kbd> tabs</span>
-      <span><kbd class="hint-kbd">/</kbd> search</span>
+      <!-- Narrower windows drop the secondary hints; "all shortcuts" stays. -->
+      <span class="hidden @2xl/inbox:block"><kbd class="hint-kbd">L</kbd> tomorrow</span>
+      <span class="hidden @2xl/inbox:block"><kbd class="hint-kbd">X</kbd> select</span>
+      <span class="hidden @4xl/inbox:block"><kbd class="hint-kbd">1</kbd>…<kbd class="hint-kbd">6</kbd> tabs</span>
+      <span class="hidden @4xl/inbox:block"><kbd class="hint-kbd">/</kbd> search</span>
       <span><kbd class="hint-kbd">?</kbd> all shortcuts</span>
     </div>
   {/if}
@@ -964,8 +1027,48 @@
       background: var(--bg-subtle);
     }
   }
+  @media (pointer: coarse) {
+    .bulk-btn {
+      height: 2.5rem;
+      min-width: 2.25rem;
+      justify-content: center;
+    }
+  }
+  /* A narrow list keeps the bulk bar to icons, so it fits a 320px phone. */
+  .bulk-label {
+    display: none;
+  }
+  @container (min-width: 28rem) {
+    .bulk-label {
+      display: inline;
+    }
+  }
+  .bulk-count-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  @container (min-width: 20rem) {
+    .bulk-count-label {
+      position: static;
+      width: auto;
+      height: auto;
+      clip-path: none;
+    }
+  }
   .bulk-in {
     animation: popover-in 160ms var(--ease-out-expo);
+  }
+  .inbox-head {
+    padding-top: 1rem;
+  }
+  @media (min-width: 640px) and (min-height: 760px) {
+    .inbox-head {
+      padding-top: 1.5rem;
+    }
   }
   .hint-kbd {
     display: inline-grid;
