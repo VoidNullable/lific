@@ -84,6 +84,8 @@ mod tests {
         assert_eq!(body["age_buckets"].as_array().unwrap().len(), 5);
         assert_eq!(body["age_buckets"][0]["urgent"], 1);
         assert_eq!(body["age_buckets"][0]["agent_ready"], 1);
+        assert_eq!(body["agent_queue"][0]["title"], "Open");
+        assert!(body["agent_queue"][0].get("description").is_none());
         assert_eq!(body["open_trend"].as_array().unwrap().len(), 91);
         assert_eq!(body["projects"][0]["project_id"], project_id);
         assert_eq!(body["since"]["people_opened"], 1);

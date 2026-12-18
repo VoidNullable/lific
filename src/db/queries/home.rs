@@ -21,6 +21,8 @@ use serde::Serialize;
 use crate::db::models::IssueClaim;
 use crate::error::LificError;
 
+const QUEUE_ROWS: usize = 7;
+
 /// Days in the open-work trend, ending today.
 pub const TREND_DAYS: i64 = 90;
 /// Days in the caller's closure heatmap: twelve weeks, ending today.
@@ -43,6 +45,9 @@ pub struct HomeOverview {
     pub open_total: i64,
     /// Open issues by days since created, youngest bucket first.
     pub age_buckets: Vec<AgeBucket>,
+    /// Highest ranked unclaimed work. The full count is the sum of the
+    /// agent_ready buckets, incremented in the same pass.
+    pub agent_queue: Vec<QueueIssue>,
     /// Open issues at the end of each of the last [`TREND_DAYS`] + 1 days.
     pub open_trend: Vec<DayCount>,
     /// Open count and most recent audit entry per project that has either.
@@ -55,6 +60,73 @@ pub struct HomeOverview {
     /// LIF-525: open issues someone holds a live claim on, most recently
     /// claimed first.
     pub claims: Vec<ClaimedIssue>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QueueIssue {
+    pub id: i64,
+    pub project_id: i64,
+    pub identifier: String,
+    pub title: String,
+    pub priority: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub score: f64,
+}
+
+/// Priority, age and idle time in whole UTC days, as on Project Overview.
+fn importance(priority: &str, status: &str, age: i64, idle: i64) -> f64 {
+    let weight = match priority {
+        "urgent" => 100.,
+        "high" => 55.,
+        "medium" => 25.,
+        "low" => 10.,
+        _ => 4.,
+    };
+    let multiplier = match status {
+        "todo" => 1.25,
+        "active" => 1.15,
+        _ => 1.,
+    };
+    (weight + age as f64 * 0.5 + idle as f64 * 0.6) * multiplier
+}
+
+fn days_since(now: NaiveDateTime, timestamp: &str) -> i64 {
+    parse_ts(timestamp).map_or(0, |date| (now - date).num_days().max(0))
+}
+
+/// The team queue never recommends someone's live claim, including the
+/// reader's own. A claim alone does not make the issue blocked.
+pub(super) fn team_holds_sql() -> String {
+    format!(
+        "{}, {}, {}",
+        super::issues::HAS_BLOCKER,
+        super::issues::holding_wait_sql("?1"),
+        super::claims::held_by_other_sql("i", "?2", None)
+    )
+}
+
+#[derive(Debug, Serialize)]
+pub struct TeamHolds {
+    pub blocked: bool,
+    pub waiting: bool,
+    pub claimed: bool,
+}
+
+impl TeamHolds {
+    pub(super) fn read(row: &rusqlite::Row, offset: usize) -> rusqlite::Result<Self> {
+        let blocker: bool = row.get(offset)?;
+        let waiting = row.get(offset + 1)?;
+        Ok(Self {
+            blocked: blocker || waiting,
+            waiting,
+            claimed: row.get(offset + 2)?,
+        })
+    }
+
+    pub(super) fn ready(&self, status: &str, needs_human: bool) -> bool {
+        matches!(status, "todo" | "backlog") && !needs_human && !self.blocked && !self.claimed
+    }
 }
 
 /// LIF-525: an open issue under a live claim, with its holder.
@@ -140,45 +212,33 @@ pub fn overview(conn: &Connection, input: &OverviewInput) -> Result<HomeOverview
         .collect();
     let mut open_by_project: HashMap<i64, i64> = HashMap::new();
     let mut open_total = 0;
+    let mut agent_queue: Vec<QueueIssue> = Vec::with_capacity(QUEUE_ROWS + 1);
 
     let today_text = super::waits::today_text();
     let mut stmt = conn.prepare(&format!(
         "SELECT i.project_id, i.priority, i.status, i.created_at,
                 EXISTS (SELECT 1 FROM issue_assignees a WHERE a.issue_id = i.id),
-                EXISTS (SELECT 1 FROM issue_relations ir
-                          JOIN issues b ON b.id = ir.source_id
-                         WHERE ir.target_id = i.id AND ir.relation_type = 'blocks'
-                           AND b.status != 'done' AND b.deleted_at IS NULL)
-                OR EXISTS (SELECT 1 FROM issue_waits w
-                            WHERE w.issue_id = i.id AND {})
-                OR {}
-           FROM issues i
+                {}, i.id, i.updated_at, p.identifier, i.sequence, i.title
+           FROM issues i JOIN projects p ON p.id = i.project_id
           WHERE i.deleted_at IS NULL AND i.status NOT IN ('done', 'cancelled')",
-        super::waits::holding_predicate("?1"),
-        super::claims::held_by_other_sql("i", "?2", None),
+        team_holds_sql(),
     ))?;
     let now_text = input.now.format("%Y-%m-%d %H:%M:%S").to_string();
-    let rows = stmt.query_map(params![today_text, now_text], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, bool>(4)?,
-            row.get::<_, bool>(5)?,
-        ))
-    })?;
-    for row in rows {
-        // `taken`: blocked, held by a wait, or under a live claim.
-        let (project_id, priority, status, created_at, needs_human, taken) = row?;
+    let mut rows = stmt.query(params![today_text, now_text])?;
+    while let Some(row) = rows.next()? {
+        let project_id = row.get(0)?;
         if !visible(Some(project_id)) {
             continue;
         }
+        let priority: String = row.get(1)?;
+        let status: String = row.get(2)?;
+        let created_at: String = row.get(3)?;
+        let needs_human: bool = row.get(4)?;
+        let holds = TeamHolds::read(row, 5)?;
         open_total += 1;
         *open_by_project.entry(project_id).or_default() += 1;
 
-        let age =
-            parse_ts(&created_at).map_or(0, |created| (input.now - created).num_days().max(0));
+        let age = days_since(input.now, &created_at);
         let index = AGE_BUCKETS
             .iter()
             .position(|(_, bound)| bound.is_none_or(|limit| age < limit))
@@ -194,14 +254,40 @@ pub fn overview(conn: &Connection, input: &OverviewInput) -> Result<HomeOverview
         }
         if needs_human {
             bucket.needs_human += 1;
-        } else if !taken && status != "active" {
+        } else if holds.ready(&status, needs_human) {
             bucket.agent_ready += 1;
+            let id = row.get(8)?;
+            let updated_at: String = row.get(9)?;
+            let score = importance(&priority, &status, age, days_since(input.now, &updated_at));
+            // Rank every eligible row, retaining only the seven best. The
+            // stable issue id breaks ties regardless of the query plan.
+            let rank =
+                agent_queue.partition_point(|q| q.score > score || (q.score == score && q.id < id));
+            if rank < QUEUE_ROWS {
+                let project: String = row.get(10)?;
+                let sequence: i64 = row.get(11)?;
+                agent_queue.insert(
+                    rank,
+                    QueueIssue {
+                        id,
+                        project_id,
+                        identifier: format!("{project}-{sequence}"),
+                        title: row.get(12)?,
+                        priority,
+                        created_at,
+                        updated_at,
+                        score,
+                    },
+                );
+                agent_queue.truncate(QUEUE_ROWS);
+            }
         }
     }
 
     Ok(HomeOverview {
         open_total,
         age_buckets: buckets,
+        agent_queue,
         open_trend: open_trend(conn, &visible, input.now, tz, today)?,
         projects: project_pulse(conn, &visible, open_by_project)?,
         since: match input.since {
