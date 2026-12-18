@@ -7,7 +7,7 @@
   // Reads emit no realtime events, so the page also polls every 30 seconds;
   // mutation events refresh it sooner, debounced.
 
-  import { getContext, onMount } from "svelte";
+  import { onMount } from "svelte";
   import { Settings as SettingsIcon } from "lucide-svelte";
   import { getAgentActivity, type AgentActivity, type AgentWindow } from "../lib/api";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
@@ -27,15 +27,6 @@
   } from "../lib/agents/activity";
 
   let { navigate }: { navigate: (path: string) => void } = $props();
-
-  const topbarCtx = getContext<{
-    set: (s: import("svelte").Snippet | undefined) => void;
-  } | undefined>("lific:topbar");
-
-  $effect(() => {
-    topbarCtx?.set(topbarContent);
-    return () => topbarCtx?.set(undefined);
-  });
 
   const WINDOW_KEY = "lific:agent-activity-window";
 
@@ -117,12 +108,6 @@
   let busyAgents = $derived(data ? data.agents.filter((a) => totalOf(a.counts) > 0).length : 0);
 </script>
 
-{#snippet topbarContent()}
-  <div class="flex items-center gap-3 px-6 py-2 w-full">
-    <span class="text-body-sm font-medium text-[var(--text)]">Agent activity</span>
-  </div>
-{/snippet}
-
 {#snippet sectionHeading(title: string, count?: number)}
   <div class="flex items-center gap-2.5 mb-4">
     <h2 class="text-[1.35rem] font-semibold tracking-tight text-[var(--aa-text)]">{title}</h2>
@@ -139,7 +124,7 @@
     <!-- ── HEADER + WINDOW ──────────────────────────────── -->
     <header class="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-[var(--aa-line)]">
       <div class="min-w-0">
-        <h1 class="text-[1.9rem] font-semibold tracking-tight leading-tight text-[var(--aa-text)]">Agent activity</h1>
+        <h1 class="max-md:sr-only text-[1.9rem] font-semibold tracking-tight leading-tight text-[var(--aa-text)]">Agent activity</h1>
         <p class="text-[0.95rem] text-[var(--aa-text-2)] mt-1">
           {WINDOW_SUBTITLE[win]}{#if data && !loading && total > 0}<span class="text-[var(--aa-text-3)]">
               &nbsp;·&nbsp;{total} {total === 1 ? "action" : "actions"} by {busyAgents}

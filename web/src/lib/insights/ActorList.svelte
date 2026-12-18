@@ -42,8 +42,8 @@
           {initials(n)}
         </span>
         <div class="flex-1 min-w-0">
-          <div class="flex items-center gap-1.5">
-            <span class="text-body-sm text-[var(--text)] truncate font-medium">{ownedName(n, a.owner_username)}</span>
+          <div class="flex flex-wrap items-center gap-x-1.5">
+            <span class="text-body-sm text-[var(--text)] font-medium min-w-0 [overflow-wrap:anywhere]">{ownedName(n, a.owner_username)}</span>
             {#if a.is_bot}
               <span
                 class="text-micro font-semibold uppercase tracking-wider px-1 py-px rounded

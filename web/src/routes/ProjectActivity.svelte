@@ -82,12 +82,21 @@
     loadProject(id);
   });
 
+  // Every project load takes a ticket. A response that comes back after the
+  // route moved to another project (or reloaded) belongs to the old ticket
+  // and is dropped, so one project's entries never land in another's feed.
+  let ticket = 0;
+
   async function loadProject(ident: string) {
+    const mine = ++ticket;
     loading = true;
+    loadingMore = false;
     error = "";
     items = [];
     actors = [];
+    project = null;
     const projRes = await listProjects();
+    if (mine !== ticket) return;
     if (!projRes.ok) { error = projRes.error; loading = false; return; }
     const found = projRes.data.find((p) => p.identifier === ident);
     if (!found) { error = `Project ${ident} not found`; loading = false; return; }
@@ -97,9 +106,13 @@
       listProjectActivity(found.id, PAGE_SIZE, 0),
       listProjectActivityActors(found.id),
     ]);
+    if (mine !== ticket) return;
     if (feedRes.ok) {
       items = feedRes.data.items;
       hasMore = feedRes.data.has_more;
+    } else {
+      // Not "No activity yet": the feed could not be read.
+      error = feedRes.error;
     }
     if (actorRes.ok) actors = actorRes.data;
     loading = false;
@@ -107,8 +120,10 @@
 
   async function loadMore() {
     if (!project || loadingMore) return;
+    const mine = ticket;
     loadingMore = true;
     const res = await listProjectActivity(project.id, PAGE_SIZE, items.length);
+    if (mine !== ticket) return;
     if (res.ok) {
       const known = new Set(items.map((a) => a.id));
       items = [...items, ...res.data.items.filter((a) => !known.has(a.id))];
@@ -120,10 +135,12 @@
   // Background poll: prepend fresh entries + refresh actor counts.
   async function refreshFeed() {
     if (!project) return;
+    const mine = ticket;
     const [feedRes, actorRes] = await Promise.all([
       listProjectActivity(project.id, PAGE_SIZE, 0),
       listProjectActivityActors(project.id),
     ]);
+    if (mine !== ticket) return;
     if (feedRes.ok) {
       const known = new Set(items.map((a) => a.id));
       const fresh = feedRes.data.items.filter((a) => !known.has(a.id));
@@ -304,7 +321,25 @@
     const key = s.actor_user_id;
     filterActor = filterActor === key ? undefined : key;
     expandedId = null;
+    actorsOpen = false;
   }
+
+  /** Enter and Space open a row, as a click does; keys on the link inside it
+   *  stay with the link. */
+  function rowKey(e: KeyboardEvent, id: number) {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      toggleExpand(id);
+    }
+  }
+
+  // Below the two-pane width the actor list sits above the feed, folded
+  // behind one row so it does not push the feed off a phone screen.
+  let actorsOpen = $state(false);
+  let activeActor = $derived(
+    filterActor === undefined ? undefined : actors.find((s) => s.actor_user_id === filterActor),
+  );
 </script>
 
 {#snippet entityIcon(type: string, size: number)}
@@ -330,7 +365,7 @@
 {/snippet}
 
 {#snippet topbarContent()}
-  <div class="flex items-center gap-3 px-6 py-2 w-full">
+  <div class="flex items-center gap-2 sm:gap-3 px-4 sm:px-6 py-2 w-full min-w-0">
     <div class="flex items-center gap-1.5 shrink-0">
       <button
         class="text-body-sm font-mono font-medium text-[var(--text-muted)]
@@ -354,19 +389,20 @@
     </div>
 
     {#if filterActor !== undefined}
-      {@const active = actors.find((s) => s.actor_user_id === filterActor)}
-      <div class="flex items-center gap-1.5">
+      <div class="flex items-center gap-1.5 min-w-0">
         <span
-          class="flex items-center gap-1.5 text-caption font-medium
+          class="flex items-center gap-1 min-w-0 text-caption font-medium
                  text-[var(--accent)] bg-[var(--accent-subtle)]
-                 pl-2.5 pr-1 py-0.5 rounded-full"
+                 pl-2.5 pr-0.5 py-0.5 rounded-full"
         >
-          {active ? actorStatName(active) : "?"} only
+          <span class="truncate">{activeActor ? actorStatName(activeActor) : "?"}</span>
+          <span class="shrink-0">only</span>
           <button
-            class="size-4 flex items-center justify-center rounded-full
+            class="size-5 shrink-0 flex items-center justify-center rounded-full
                    hover:bg-[var(--accent)] hover:text-[var(--accent-text)]
                    transition-colors"
             title="Clear actor filter"
+            aria-label="Clear actor filter"
             onclick={() => { filterActor = undefined; }}
           >
             ×
@@ -378,7 +414,7 @@
 {/snippet}
 
 <div class="h-full flex flex-col">
-  <div class="flex-1 overflow-y-auto">
+  <div class="flex-1 min-h-0 overflow-y-auto @container">
     {#if loading}
       <!-- LIF-281: feed-shaped skeleton. Mirrors the loaded two-pane frame
            (px-8 py-6 max-w-[1280px] wrapper, lg:w-[260px] actor rail), the
@@ -387,7 +423,7 @@
            (px-2.5 py-2, size-6 avatar + two text lines + trailing count).
            Corrects drift from the earlier LIF-246 skeleton (rail was 280px,
            header lacked the divider, rows lacked padding + trailing count). -->
-      <div class="flex flex-col lg:flex-row gap-8 px-8 py-6 max-w-[1280px] mx-auto items-start">
+      <div class="flex flex-col @4xl:flex-row gap-5 @4xl:gap-8 px-4 @lg:px-8 py-6 max-w-[1280px] mx-auto items-start">
         <div class="flex-1 min-w-0 w-full">
           <!-- Day header: label + count + divider, matching the sticky row. -->
           <div class="-mx-2 px-2 py-1.5 mb-1 flex items-center gap-2">
@@ -405,7 +441,7 @@
             {/each}
           </div>
         </div>
-        <aside class="w-full lg:w-[260px] shrink-0">
+        <aside class="w-full @4xl:w-[260px] shrink-0 order-first @4xl:order-none">
           <div class="flex items-center gap-2 mb-3">
             <Skeleton variant="bar" class="h-2.5 w-16" />
             <Skeleton variant="bar" class="h-2.5 w-4" />
@@ -444,13 +480,18 @@
         <History size={32} class="text-[var(--text-faint)]" />
         <p class="text-body-lg text-[var(--text-muted)]">No activity yet</p>
         <p class="text-body-sm text-[var(--text-faint)] leading-relaxed">
-          Every change in this project lands here — who did it, what
-          changed, and whether it came through the web UI, an agent over
-          MCP, the API, or the CLI.
+          Every change in this project lands here: who made it, what changed,
+          and whether it came from the web, an agent over MCP, the API or the CLI.
         </p>
+        <button
+          class="mt-1 text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
+          onclick={() => navigate(`/${projectIdentifier}/issues`)}
+        >
+          Go to Issues
+        </button>
       </div>
     {:else}
-      <div class="flex flex-col lg:flex-row gap-8 px-8 py-6 max-w-[1280px] mx-auto items-start">
+      <div class="flex flex-col @4xl:flex-row gap-5 @4xl:gap-8 px-4 @lg:px-8 py-6 max-w-[1280px] mx-auto items-start">
         <!-- ── FEED ──────────────────────────────────────── -->
         <div class="flex-1 min-w-0 w-full">
           {#each dayGroups as group (group.label)}
@@ -475,7 +516,6 @@
               {#each group.entries as a (a.id)}
                 {@const isOpen = expandedId === a.id}
                 {@const dest = entityDestination(a)}
-                <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
                 <div
                   class="rounded-md transition-colors
                          {isOpen
@@ -483,14 +523,18 @@
                     : 'hover:bg-[var(--bg-subtle)] border border-transparent'}"
                 >
                   <div
-                    class="flex items-center gap-2.5 px-2.5 py-1.5 cursor-pointer"
+                    class="flex items-center gap-2.5 px-2.5 py-1.5 cursor-pointer rounded-md
+                           focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:-outline-offset-2"
                     role="button"
                     tabindex="0"
+                    aria-expanded={isOpen}
                     onclick={() => toggleExpand(a.id)}
+                    onkeydown={(e) => rowKey(e, a.id)}
                   >
                     {@render entityIcon(a.entity_type, 14)}
 
-                    <div class="flex-1 min-w-0 text-body-sm leading-relaxed text-[var(--text-muted)] truncate">
+                    <!-- Two lines before the ellipsis; the row opens to the full record. -->
+                    <div class="flex-1 min-w-0 text-body-sm leading-relaxed text-[var(--text-muted)] line-clamp-2 [overflow-wrap:anywhere]">
                       <span class="font-medium text-[var(--text)]">{actorName(a)}</span>
                       {#if a.actor_is_bot}
                         <span
@@ -732,8 +776,29 @@
         </div>
 
         <!-- ── ACTOR RAIL ────────────────────────────────── -->
-        <aside class="w-full lg:w-[260px] shrink-0 lg:sticky lg:top-6">
-          <div class="flex items-center gap-2 mb-3">
+        <aside class="w-full @4xl:w-[260px] shrink-0 @4xl:sticky @4xl:top-6 order-first @4xl:order-none">
+          <!-- Narrow: one row that unfolds the list, above the feed. -->
+          <button
+            class="@4xl:hidden w-full flex items-center gap-2 px-2.5 py-2 rounded-md
+                   border border-[var(--border)] hover:bg-[var(--bg-subtle)] transition-colors text-left"
+            aria-expanded={actorsOpen}
+            aria-controls="activity-actors"
+            onclick={() => (actorsOpen = !actorsOpen)}
+          >
+            <span class="text-micro font-semibold uppercase tracking-widest text-[var(--text-muted)]">
+              Actors
+            </span>
+            <span class="text-micro text-[var(--text-faint)] tabular-nums">{actors.length}</span>
+            <span class="flex-1 min-w-0 truncate text-caption text-[var(--text-muted)] text-right">
+              {activeActor ? `${actorStatName(activeActor)} only` : "Everyone"}
+            </span>
+            <ChevronDown
+              size={14}
+              class="shrink-0 text-[var(--text-faint)] transition-transform duration-150 motion-reduce:transition-none
+                     {actorsOpen ? 'rotate-180' : ''}"
+            />
+          </button>
+          <div class="hidden @4xl:flex items-center gap-2 mb-3">
             <span
               class="text-micro font-semibold uppercase tracking-widest
                      text-[var(--text-muted)]"
@@ -745,7 +810,10 @@
             </span>
           </div>
 
-          <div class="flex flex-col gap-0.5">
+          <div
+            id="activity-actors"
+            class="{actorsOpen ? 'flex mt-1.5' : 'hidden'} @4xl:flex @4xl:mt-0 flex-col gap-0.5"
+          >
             {#each actors as s (s.actor_user_id)}
               {@const name = actorStatName(s)}
               {@const active = filterActor === s.actor_user_id}
@@ -756,6 +824,7 @@
                   ? 'bg-[var(--accent-subtle)]'
                   : 'hover:bg-[var(--bg-subtle)]'}"
                 title="{active ? 'Clear filter' : `Show only ${name}`} · most via {s.top_transport}"
+                aria-pressed={active}
                 onclick={() => toggleActorFilter(s)}
               >
                 <div class="flex items-center gap-2.5">
@@ -769,8 +838,8 @@
                     {initials(s.display_name || s.username || "system")}
                   </span>
                   <div class="flex-1 min-w-0">
-                    <div class="flex items-center gap-1.5">
-                      <span class="text-body-sm text-[var(--text)] truncate font-medium">
+                    <div class="flex flex-wrap items-center gap-x-1.5">
+                      <span class="text-body-sm text-[var(--text)] min-w-0 [overflow-wrap:anywhere] font-medium">
                         {name}
                       </span>
                       {#if s.is_bot}

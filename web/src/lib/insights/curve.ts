@@ -1,5 +1,5 @@
 // LIF-240 — smooth SVG path helpers for the Insights trend chart. No chart
-// library: a Catmull-Rom-to-Bezier conversion is enough to turn a handful
+// library: a monotone cubic Bezier is enough to turn a handful
 // of weekly data points into a pleasant curve without external deps.
 
 export interface Point {
@@ -7,24 +7,38 @@ export interface Point {
   y: number;
 }
 
-/** Smooth "M ... C ..." path through every point via Catmull-Rom splines
- *  converted to cubic Beziers (endpoints clamped by repeating the first/
- *  last point). Degrades to a single "M" for 0-1 points. */
+/** Smooth "M ... C ..." path through every point as a monotone cubic
+ *  (Fritsch-Carlson tangents, the same rule as d3's curveMonotoneX). Unlike
+ *  a Catmull-Rom spline it never overshoots between points, so a run of
+ *  zero weeks stays on the baseline instead of dipping below 0 next to a
+ *  spike. Points must be sorted by x. Degrades to "M" for one point. */
 export function smoothPath(points: Point[]): string {
-  if (points.length === 0) return "";
-  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
+  const n = points.length;
+  if (n === 0) return "";
+  const p = points;
+  if (n === 1) return `M ${p[0].x} ${p[0].y}`;
+  if (n === 2) return `M ${p[0].x} ${p[0].y} L ${p[1].x} ${p[1].y}`;
 
-  let d = `M ${points[0].x} ${points[0].y}`;
-  for (let i = 0; i < points.length - 1; i++) {
-    const p0 = points[i === 0 ? 0 : i - 1];
-    const p1 = points[i];
-    const p2 = points[i + 1];
-    const p3 = points[i + 2 < points.length ? i + 2 : points.length - 1];
-    const cp1x = p1.x + (p2.x - p0.x) / 6;
-    const cp1y = p1.y + (p2.y - p0.y) / 6;
-    const cp2x = p2.x - (p3.x - p1.x) / 6;
-    const cp2y = p2.y - (p3.y - p1.y) / 6;
-    d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
+  const h: number[] = [];
+  const s: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    h.push(p[i + 1].x - p[i].x);
+    s.push(h[i] ? (p[i + 1].y - p[i].y) / h[i] : 0);
+  }
+  const t: number[] = new Array(n).fill(0);
+  for (let i = 1; i < n - 1; i++) {
+    const a = s[i - 1];
+    const b = s[i];
+    const blend = (a * h[i] + b * h[i - 1]) / (h[i - 1] + h[i]);
+    t[i] = (Math.sign(a) + Math.sign(b)) * Math.min(Math.abs(a), Math.abs(b), 0.5 * Math.abs(blend)) || 0;
+  }
+  t[0] = (3 * s[0] - t[1]) / 2;
+  t[n - 1] = (3 * s[n - 2] - t[n - 2]) / 2;
+
+  let d = `M ${p[0].x} ${p[0].y}`;
+  for (let i = 0; i < n - 1; i++) {
+    const third = h[i] / 3;
+    d += ` C ${p[i].x + third} ${p[i].y + third * t[i]}, ${p[i + 1].x - third} ${p[i + 1].y - third * t[i + 1]}, ${p[i + 1].x} ${p[i + 1].y}`;
   }
   return d;
 }

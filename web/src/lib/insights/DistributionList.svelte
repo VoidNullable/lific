@@ -30,13 +30,14 @@
             {@render icon(item.key)}
           </span>
         {/if}
+        <!-- Long names (modules) wrap rather than hide behind an ellipsis. -->
         <span
-          class="text-body-sm text-[var(--text-muted)] w-[92px] truncate shrink-0"
-          title={item.label}
+          class="text-body-sm leading-snug text-[var(--text-muted)] basis-[36%] max-w-[10rem] min-w-[5.5rem]
+                 shrink-0 break-words [overflow-wrap:anywhere]"
         >
           {item.label}
         </span>
-        <div class="flex-1 h-2 rounded-full bg-[var(--bg-subtle)] overflow-hidden min-w-0">
+        <div class="flex-1 h-2 rounded-full bg-[var(--bg-subtle)] overflow-hidden min-w-8">
           <div
             class="h-full rounded-full transition-[width] duration-300 {item.count > 0
               ? 'bg-[var(--accent)]'
@@ -44,7 +45,7 @@
             style="width: {item.count > 0 ? Math.max(3, (item.count / max) * 100) : 0}%"
           ></div>
         </div>
-        <span class="text-caption tabular-nums text-[var(--text-faint)] w-7 text-right shrink-0">
+        <span class="text-caption tabular-nums text-[var(--text-faint)] min-w-7 text-right shrink-0">
           {item.count}
         </span>
       </div>
