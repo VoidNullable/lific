@@ -939,14 +939,21 @@
   <!-- Folder pane: docked from lg, a drawer below it. -->
   {#if !error}
     {#if foldersOpen}
-      <button class="lg:hidden fixed inset-0 z-40 bg-black/40" aria-label="Close folders" onclick={() => (foldersOpen = false)}></button>
+      <button class="lg:hidden fixed inset-0 z-40 bg-black/40" tabindex="-1" aria-label="Dismiss folder drawer" onclick={() => (foldersOpen = false)}></button>
     {/if}
     <aside
-      class="w-[272px] lg:w-[232px] shrink-0 overflow-y-auto border-r border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-4
-             max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-50 max-lg:shadow-2xl max-lg:transition-transform max-lg:duration-200
-             {foldersOpen ? 'max-lg:translate-x-0' : 'max-lg:-translate-x-full'}"
+      class="w-[min(272px,85vw)] lg:w-[232px] shrink-0 overflow-y-auto overscroll-contain border-r border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-4
+             max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-50 max-lg:shadow-2xl
+             max-lg:pt-[max(1rem,env(safe-area-inset-top))] max-lg:pb-[max(1rem,env(safe-area-inset-bottom))]
+             max-lg:transition-[translate,visibility] max-lg:duration-200 max-lg:ease-[var(--ease-out-expo)] motion-reduce:transition-none
+             {foldersOpen ? 'max-lg:translate-x-0' : 'max-lg:-translate-x-full max-lg:invisible'}"
       aria-label="Folders"
     >
+      <div class="lg:hidden flex items-center justify-between pl-2 mb-1 text-body-sm font-medium">
+        Folders
+        <button class="size-11 grid place-items-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
+          aria-label="Close folders" onclick={() => (foldersOpen = false)}><X size={16} /></button>
+      </div>
       {#if loading}
         <div class="flex flex-col gap-2 px-2">
           {#each [0, 1, 2, 3] as i (i)}<Skeleton variant="bar" class="h-4 w-3/4" />{/each}
@@ -976,7 +983,13 @@
   {/if}
 
   <div class="flex-1 min-w-0 flex flex-col min-h-0">
-    <div class="flex-1 overflow-y-auto min-h-0 @container" bind:this={listEl} data-testid="pages-list">
+    <!-- The bulk bar floats over the list's foot; the padding lets the last
+         rows scroll out from under it. -->
+    <div
+      class="flex-1 overflow-y-auto min-h-0 @container {view.selected.size > 0 && canEdit ? 'pb-28' : ''}"
+      bind:this={listEl}
+      data-testid="pages-list"
+    >
       {#if loading}
         <div class="flex flex-col">
           {#each [0, 1, 2, 3, 4, 5] as i (i)}
@@ -1247,12 +1260,14 @@
   <!-- Reading pane, or the page activity while nothing is open. -->
   {#if !error}
     {#if pulseOpen}
-      <button class="xl:hidden fixed inset-0 z-40 bg-black/40" aria-label="Close activity" onclick={() => (pulseOpen = false)}></button>
+      <button class="xl:hidden fixed inset-0 z-40 bg-black/40" tabindex="-1" aria-label="Dismiss activity drawer" onclick={() => (pulseOpen = false)}></button>
     {/if}
     <aside
       class="w-[min(340px,88vw)] xl:w-[clamp(300px,32%,440px)] shrink-0 border-l border-[var(--border)] bg-[var(--surface)] min-h-0 flex flex-col
-             max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-50 max-xl:shadow-2xl max-xl:transition-transform max-xl:duration-200
-             {pulseOpen ? 'max-xl:translate-x-0' : 'max-xl:translate-x-full'}"
+             max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-50 max-xl:shadow-2xl
+             max-xl:pt-[env(safe-area-inset-top)] max-xl:pb-[env(safe-area-inset-bottom)]
+             max-xl:transition-[translate,visibility] max-xl:duration-200 max-xl:ease-[var(--ease-out-expo)] motion-reduce:transition-none
+             {pulseOpen ? 'max-xl:translate-x-0' : 'max-xl:translate-x-full max-xl:invisible'}"
       aria-label={paneRow ? "Page preview" : "Page activity"}
     >
       {#if paneRow && wide}

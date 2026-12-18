@@ -152,9 +152,10 @@
             <button
               type="button"
               data-testid="conventions-use-template"
-              class="text-body-sm font-medium text-[var(--accent-text)] bg-[var(--accent)]
-                     px-3.5 py-1.5 rounded-md hover:opacity-90 transition-opacity
-                     focus-visible:outline-none focus-visible:shadow-[0_0_0_3px_var(--accent-subtle)]
+              class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)]
+                     px-3.5 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors
+                     focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--btn-success)] focus-visible:ring-offset-1
+                     focus-visible:ring-offset-[var(--bg)]
                      disabled:opacity-50 disabled:cursor-not-allowed"
               disabled={busy}
               onclick={() => void start()}

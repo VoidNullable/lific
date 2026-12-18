@@ -271,7 +271,9 @@
   </div>
 
   <!-- ── Tier 2 ── -->
-  <div class="flex items-stretch gap-3 px-3 md:px-6 h-11 border-b border-[var(--border)]">
+  <!-- Below sm the Filter and Display popovers hang from this bar's right
+       edge rather than their buttons, so they stay on screen. -->
+  <div class="relative flex items-stretch gap-3 px-3 md:px-6 h-11 border-b border-[var(--border)]">
     <!-- What the list shows. Below lg the folder pane is a drawer and this
          opens it. -->
     {#snippet scopeIcon()}
@@ -301,7 +303,7 @@
     </div>
 
     <div class="shrink-0 flex items-center gap-1">
-      <div class="relative">
+      <div class="sm:relative">
         <Tooltip content={view.filterOpen ? null : "Filter  ·  F"} placement="bottom">
           <button
             class="{toolBtn} {view.filterOpen || nFilters > 0
@@ -330,7 +332,8 @@
             role="dialog"
             aria-label="Filter pages"
             tabindex="-1"
-            class="popover-in origin-top-right absolute right-0 top-full mt-1.5 z-30 w-[min(320px,calc(100vw-1.5rem))]
+            class="popover-in origin-top-right absolute right-3 sm:right-0 top-full mt-1.5 z-30 w-[min(320px,calc(100vw-1.5rem))]
+                   max-h-[calc(100dvh-10rem-var(--dock-bottom,0px))] overflow-y-auto overscroll-contain
                    bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-lg p-3 flex flex-col gap-4"
             onclick={(e) => e.stopPropagation()}
             data-testid="pages-filter"
@@ -402,7 +405,7 @@
         {/if}
       </div>
 
-      <div class="relative">
+      <div class="sm:relative">
         <Tooltip content={view.displayOpen ? null : "Display"} placement="bottom">
           <button
             class="{toolBtn} {view.displayOpen ? 'text-[var(--text)] bg-[var(--bg-subtle)]' : 'text-[var(--text-muted)] hover:text-[var(--text)]'}"
@@ -425,7 +428,8 @@
             role="dialog"
             aria-label="Display options"
             tabindex="-1"
-            class="popover-in origin-top-right absolute right-0 top-full mt-1.5 z-30 w-[min(300px,calc(100vw-1.5rem))]
+            class="popover-in origin-top-right absolute right-3 sm:right-0 top-full mt-1.5 z-30 w-[min(300px,calc(100vw-1.5rem))]
+                   max-h-[calc(100dvh-10rem-var(--dock-bottom,0px))] overflow-y-auto overscroll-contain
                    bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-lg p-3 flex flex-col gap-4"
             onclick={(e) => e.stopPropagation()}
             data-testid="pages-display"
@@ -462,7 +466,7 @@
 
       <Tooltip content="Activity" placement="bottom">
         <button
-          class="max-sm:hidden xl:hidden size-7 grid place-items-center rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]"
+          class="xl:hidden size-7 grid place-items-center rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]"
           aria-label="Show recent activity"
           onclick={(e) => { e.stopPropagation(); onOpenPulse(); }}
         >

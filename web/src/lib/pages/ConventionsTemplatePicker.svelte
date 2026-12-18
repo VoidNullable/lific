@@ -67,8 +67,8 @@
          choices above it when there is not. -->
     <div
       bind:this={groupEl}
-      class="choices min-w-0 flex gap-1.5 overflow-x-auto overscroll-x-contain -mx-1 px-1 pb-1
-             @[44rem]:flex-col @[44rem]:gap-0.5 @[44rem]:overflow-visible @[44rem]:mx-0 @[44rem]:px-0 @[44rem]:pb-0
+      class="choices min-w-0 flex flex-wrap gap-1.5
+             @[44rem]:flex-col @[44rem]:flex-nowrap @[44rem]:gap-0.5
              @[44rem]:sticky @[44rem]:top-3 @[44rem]:self-start"
       role="radiogroup"
       aria-label={label}
@@ -123,12 +123,12 @@
       data-template={current?.key}
     >
       <header
-        class="doc-head z-[1] flex items-center gap-3 border-b border-[var(--border)] pb-3 mb-5
+        class="doc-head z-[1] flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--border)] pb-3 mb-5
                {action ? 'sticky top-0 pt-3 -mt-3' : ''}"
       >
-        <div class="min-w-0 flex-1">
+        <div class="min-w-[min(100%,13rem)] flex-1">
           {#if current}
-            <h2 class="text-heading font-medium text-[var(--text)] leading-tight truncate">{templateName(current)}</h2>
+            <h2 class="text-heading font-medium text-[var(--text)] leading-tight break-words">{templateName(current)}</h2>
             <p class="text-caption text-[var(--text-muted)] mt-0.5">
               {current.key === "empty"
                 ? "An empty page"
@@ -199,8 +199,5 @@
   .excerpt {
     -webkit-mask-image: linear-gradient(to bottom, #000 60%, transparent);
     mask-image: linear-gradient(to bottom, #000 60%, transparent);
-  }
-  .choices {
-    scrollbar-width: none;
   }
 </style>
