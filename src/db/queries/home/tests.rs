@@ -73,6 +73,22 @@ fn set_status(conn: &Connection, id: i64, status: &str) {
 }
 
 #[test]
+fn an_old_idle_urgent_todo_outranks_a_fresh_one() {
+    let pool = crate::db::open_memory().unwrap();
+    let conn = pool.write().unwrap();
+    let pid = project(&conn, "AGE");
+    let fresh = issue(&conn, pid, "Fresh", Priority::Urgent, 0);
+    let old = issue(&conn, pid, "Older", Priority::Urgent, 40);
+    conn.execute(
+        "UPDATE issues SET status = 'todo', updated_at = datetime('now', CASE WHEN id = ?1 THEN '-30 days' ELSE '0 days' END)",
+        [old],
+    ).unwrap();
+    let queue = overview(&conn, &input(now())).unwrap().agent_queue;
+    assert_eq!((queue[0].id, queue[1].id), (old, fresh));
+    assert!(queue[0].score > queue[1].score);
+}
+
+#[test]
 fn queue_ranks_the_entire_visible_ready_pool_on_the_bucket_clock() {
     let pool = crate::db::open_memory().unwrap();
     let conn = pool.write().unwrap();
