@@ -6,6 +6,7 @@
   // import), and the irreversible actions sit together at the end.
   import {
     listProjects,
+    getIssueCounts,
     listIssues,
     listUsers,
     me,
@@ -87,11 +88,12 @@
   let renaming = $state(false);
   let leadValue = $state("");
   let lastLead = $state<number | null>(null);
-  let showDeleteSection = $state(false);
+  let deleteTotal = $state<number | null>(null);
   let deleteConfirmText = $state("");
   let deleting = $state(false);
   let deleteError = $state("");
-  let showArchiveSection = $state(false);
+  let archiveTotal = $state<number | null>(null);
+  let counting = $state<"archive" | "delete" | null>(null);
   let archiving = $state(false);
   let archiveError = $state("");
   let exportError = $state("");
@@ -105,7 +107,10 @@
   async function loadAll(ident: string) {
     loading = true;
     error = "";
+    archiveTotal = deleteTotal = counting = null;
+    archiveError = deleteError = deleteConfirmText = "";
     const projRes = await listProjects();
+    if (ident !== projectIdentifier) return;
     if (!projRes.ok) { error = projRes.error; loading = false; return; }
     const found = projRes.data.find((p: Project) => p.identifier === ident);
     if (!found) { error = `Project ${ident} not found`; loading = false; return; }
@@ -391,10 +396,30 @@
     }
   }
 
-  const total = $derived(issues.length);
+  // Count when the warning opens. A failed read must leave the action
+  // closed, with its original button available to retry.
+  async function openWarning(action: "archive" | "delete") {
+    if (!project || counting) return;
+    const id = project.id;
+    counting = action;
+    if (action === "archive") archiveError = "";
+    else deleteError = "";
+    const res = await getIssueCounts(id);
+    if (project?.id !== id || counting !== action) return;
+    counting = null;
+    if (!res.ok || !Number.isSafeInteger(res.data.total) || res.data.total < 0) {
+      const message = `Couldn't count this project's issues. ${res.ok ? "Try again." : res.error}`;
+      if (action === "archive") archiveError = message;
+      else deleteError = message;
+      return;
+    }
+    if (action === "archive") archiveTotal = res.data.total;
+    else deleteTotal = res.data.total;
+  }
+
   let deleteReady = $derived(project != null && deleteConfirmText === project.identifier);
   async function handleDelete() {
-    if (!project || !deleteReady) return;
+    if (!project || deleteTotal === null || !deleteReady) return;
     deleting = true; deleteError = "";
     const res = await deleteProject(project.id);
     if (res.ok) navigate("/");
@@ -402,7 +427,7 @@
   }
 
   async function handleArchive() {
-    if (!project || archiving) return;
+    if (!project || archiveTotal === null || archiving) return;
     archiving = true; archiveError = "";
     const res = await archiveProject(project.id);
     if (res.ok) {
@@ -857,17 +882,19 @@
                   </p>
                 </div>
                 <div class="flex-1 min-w-0">
-                  {#if !showArchiveSection}
+                  {#if archiveTotal === null}
                     <button
                       class="text-body-sm text-[var(--error)] border border-[var(--error)] px-3 py-1.5 rounded-md hover:bg-[var(--error-bg)] transition-colors"
-                      onclick={() => { showArchiveSection = true; }}
+                      disabled={counting !== null}
+                      onclick={() => openWarning("archive")}
                     >
-                      Archive this project
+                      {counting === "archive" ? "Counting issues…" : "Archive this project"}
                     </button>
                   {:else}
                     <p class="text-caption text-[var(--text-muted)] mb-2 leading-relaxed">
-                      <strong class="font-mono">{project.identifier}</strong> and its <strong>{total}</strong> issue{total !== 1 ? "s" : ""},
-                      pages, plans and attachments disappear for everyone until it is unarchived. It comes back private, with its
+                      <strong class="font-mono">{project.identifier}</strong> and its <strong>{archiveTotal}</strong> issue{archiveTotal !== 1 ? "s" : ""} outside the trash,
+                      pages, plans and attachments disappear for everyone until it is unarchived. The archive also includes the trash.
+                      It comes back private, with its
                       members and history. Page revision history, saved views and repository bindings are not kept.
                     </p>
                     <div class="flex items-center gap-2">
@@ -881,7 +908,7 @@
                       </button>
                       <button class="text-body-sm text-[var(--text-muted)] px-2 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
                               disabled={archiving}
-                              onclick={() => { showArchiveSection = false; archiveError = ""; }}>
+                              onclick={() => { archiveTotal = null; archiveError = ""; }}>
                         Cancel
                       </button>
                     </div>
@@ -899,16 +926,18 @@
                   </p>
                 </div>
                 <div class="flex-1 min-w-0">
-                  {#if !showDeleteSection}
+                  {#if deleteTotal === null}
                     <button
                       class="text-body-sm text-[var(--error)] border border-[var(--error)] px-3 py-1.5 rounded-md hover:bg-[var(--error-bg)] transition-colors"
-                      onclick={() => { showDeleteSection = true; }}
+                      disabled={counting !== null}
+                      onclick={() => openWarning("delete")}
                     >
-                      Delete this project
+                      {counting === "delete" ? "Counting issues…" : "Delete this project"}
                     </button>
                   {:else}
                     <p class="text-caption text-[var(--text-muted)] mb-2 leading-relaxed">
-                      Deletes all <strong>{total}</strong> issue{total !== 1 ? "s" : ""}, modules, labels, folders, pages and plans.
+                      Deletes the entire project, including <strong>{deleteTotal}</strong> issue{deleteTotal !== 1 ? "s" : ""} outside the trash,
+                      everything in the trash, modules, labels, folders, pages and plans.
                       Type <strong class="font-mono">{project.identifier}</strong> to confirm.
                     </p>
                     <div class="flex items-center gap-2 flex-wrap">
@@ -928,12 +957,12 @@
                         {deleting ? "Deleting…" : "Delete permanently"}
                       </button>
                       <button class="text-body-sm text-[var(--text-muted)] px-2 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
-                              onclick={() => { showDeleteSection = false; deleteConfirmText = ""; deleteError = ""; }}>
+                              onclick={() => { deleteTotal = null; deleteConfirmText = ""; deleteError = ""; }}>
                         Cancel
                       </button>
                     </div>
-                    {#if deleteError}<p class="text-caption text-[var(--error)] mt-1.5" role="alert">{deleteError}</p>{/if}
                   {/if}
+                  {#if deleteError}<p class="text-caption text-[var(--error)] mt-1.5" role="alert">{deleteError}</p>{/if}
                 </div>
               </div>
             </div>
