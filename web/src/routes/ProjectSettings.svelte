@@ -7,7 +7,6 @@
   import {
     listProjects,
     getIssueCounts,
-    listIssues,
     listUsers,
     me,
     getInstance,
@@ -19,7 +18,6 @@
     assignProjectGroup,
     type Project,
     type ProjectGroup,
-    type Issue,
     type UserSummary,
   } from "../lib/api";
   import {
@@ -75,7 +73,6 @@
   let project = $state<Project | null>(null);
   let loading = $state(true);
   let error = $state("");
-  let issues = $state<Issue[]>([]);
   let users = $state<UserSummary[]>([]);
 
   let draftName = $state("");
@@ -123,8 +120,7 @@
     leadValue = found.lead_user_id == null ? "" : String(found.lead_user_id);
     lastLead = found.lead_user_id;
 
-    const [issuesRes, usersRes, meRes, instanceRes] = await Promise.all([
-      listIssues({ project_id: found.id, limit: 1000 }),
+    const [usersRes, meRes, instanceRes] = await Promise.all([
       listUsers(),
       // Who is signed in, and whether this instance signs in without a
       // password: both decide how a refused lead assignment recovers.
@@ -133,7 +129,6 @@
     ]);
     if (meRes.ok) currentUserId = meRes.data.id;
     if (instanceRes.ok) webAutoLogin = instanceRes.data.web_auto_login;
-    if (issuesRes.ok) issues = issuesRes.data;
     if (usersRes.ok) users = usersRes.data;
     await loadGroups();
     loading = false;
@@ -141,15 +136,6 @@
       await tick();
       document.getElementById(`settings-${section}`)?.scrollIntoView({ block: "start" });
     }
-  }
-
-  // LIF-357: LabelManager only needs usage counts refreshed, and those come
-  // from `issues` alone. Reloading everything would flash the skeleton
-  // under an open label editor.
-  async function refreshLabelUsage() {
-    if (!project) return;
-    const res = await listIssues({ project_id: project.id, limit: 1000 });
-    if (res.ok) issues = res.data;
   }
 
   function markSaved() {
@@ -759,9 +745,7 @@
           <LabelManager
             showHeading={false}
             projectId={project.id}
-            {issues}
             canEdit={projectRole.canEdit}
-            onChange={refreshLabelUsage}
             onOpenLabel={openLabelInIssues}
           />
         </section>

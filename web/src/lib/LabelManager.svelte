@@ -16,11 +16,10 @@
     updateLabel,
     deleteLabel,
     mergeLabel,
-    listPages,
+    getProjectIndex,
     type Label,
-    type Issue,
-    type Page,
   } from "./api";
+  import { startAutoRefresh } from "./autoRefresh.svelte";
   import { Tag, Trash2, Plus, ArrowRight, Search } from "lucide-svelte";
   import ColorPicker from "./ColorPicker.svelte";
   import Skeleton from "./Skeleton.svelte";
@@ -28,8 +27,6 @@
 
   let {
     projectId,
-    issues = [],
-    onChange,
     onOpenLabel,
     canEdit = true,
     showHeading = true,
@@ -37,10 +34,6 @@
     projectId: number;
     /** False when the parent titles the section itself; the toolbar stays. */
     showHeading?: boolean;
-    /** Project issues, used for per-label usage counts. */
-    issues?: Issue[];
-    /** Fired after any create/update/delete/merge so the parent can refresh. */
-    onChange?: () => void;
     /** Navigate to the issue list filtered by this label (#1). */
     onOpenLabel?: (name: string) => void;
     /** LIF-234: when false (a viewer on this project), the
@@ -51,7 +44,8 @@
   } = $props();
 
   let labels = $state<Label[]>([]);
-  let pages = $state<Page[]>([]);
+  let usage = $state.raw(new Map<string, { issues: number; pages: number }>());
+  let loadError = $state("");
   let loading = $state(true);
   let err = $state("");
 
@@ -88,37 +82,38 @@
     { name: "design", color: "#7C3AED" },
   ];
 
-  $effect(() => {
-    projectId;
-    init();
-  });
+  $effect(() => { loadUsage(projectId); });
+  $effect(() => startAutoRefresh({
+    refresh: () => loadUsage(projectId, false),
+    isBusy: () => loading || creating || busyId !== null || editingId !== null || confirmingId !== null,
+    shouldRefresh: (event) => event.type === "resync.required" || event.project_id === projectId,
+    realtimeDebounceMs: 750,
+    realtimeMaxWaitMs: 5000,
+  }));
 
-  async function init() {
-    loading = true;
-    err = "";
-    const [lr, pr] = await Promise.all([listLabels(projectId), listPages(projectId)]);
-    if (lr.ok) labels = lr.data;
-    else err = lr.error;
-    if (pr.ok) pages = pr.data;
+  // Use one fresh, body-free index for both kinds of membership, including
+  // closed issues. Publish the new labels and counts together after edits.
+  let requestId = 0;
+  async function loadUsage(id: number, initial = true) {
+    const request = ++requestId;
+    if (initial) loading = true;
+    const [lr, index] = await Promise.all([listLabels(id), getProjectIndex(id)]);
+    if (request !== requestId || id !== projectId) return;
     loading = false;
-  }
-  async function reloadPages() {
-    const pr = await listPages(projectId);
-    if (pr.ok) pages = pr.data;
-  }
-
-  // Usage across both issues and pages (labels attach to both — LIF-105).
-  let usage = $derived.by(() => {
+    if (!lr.ok) { loadError = lr.error; return; }
+    if (!index.ok) { loadError = index.error; return; }
     const m = new Map<string, { issues: number; pages: number }>();
     const bump = (n: string, k: "issues" | "pages") => {
       const e = m.get(n) ?? { issues: 0, pages: 0 };
       e[k]++;
       m.set(n, e);
     };
-    for (const i of issues) for (const n of i.labels) bump(n, "issues");
-    for (const p of pages) for (const n of p.labels) bump(n, "pages");
-    return m;
-  });
+    for (const i of index.data.issues) for (const n of i.labels) bump(n, "issues");
+    for (const p of index.data.pages) for (const n of p.labels) bump(n, "pages");
+    labels = lr.data;
+    usage = m;
+    loadError = "";
+  }
   function usageTotal(name: string): number {
     const e = usage.get(name);
     return e ? e.issues + e.pages : 0;
@@ -167,7 +162,6 @@
         newColor = DEFAULT_LABEL_COLOR;
         colorTouched = false;
       }
-      onChange?.();
     } else {
       err = r.error;
     }
@@ -185,8 +179,7 @@
     const prev = l.color;
     labels = labels.map((x) => (x.id === l.id ? { ...x, color } : x));
     const r = await updateLabel(l.id, { color });
-    if (r.ok) onChange?.();
-    else {
+    if (!r.ok) {
       err = r.error;
       labels = labels.map((x) => (x.id === l.id ? { ...x, color: prev } : x));
     }
@@ -208,8 +201,7 @@
     err = "";
     const r = await updateLabel(l.id, { name });
     if (r.ok) {
-      labels = labels.map((x) => (x.id === l.id ? r.data : x));
-      onChange?.();
+      await loadUsage(projectId);
     } else {
       err = r.error;
     }
@@ -226,10 +218,8 @@
     const r = await deleteLabel(id);
     busyId = null;
     if (r.ok) {
-      labels = labels.filter((l) => l.id !== id);
       confirmingId = null;
-      await reloadPages();
-      onChange?.();
+      await loadUsage(projectId);
     } else {
       err = r.error;
     }
@@ -241,11 +231,9 @@
     const r = await mergeLabel(sourceId, mergeInto);
     busyId = null;
     if (r.ok) {
-      labels = labels.filter((l) => l.id !== sourceId);
       confirmingId = null;
       mergeInto = null;
-      await reloadPages();
-      onChange?.();
+      await loadUsage(projectId);
     } else {
       err = r.error;
     }
@@ -356,6 +344,11 @@
           <Skeleton variant="bar" class="h-3 w-16 shrink-0" />
         </div>
       {/each}
+    {:else if loadError}
+      <div class="px-4 py-2 text-caption text-[var(--error)]" role="alert">
+        Couldn't load label usage. {loadError}
+        <button class="underline" onclick={() => loadUsage(projectId)}>Try again</button>
+      </div>
     {:else if labels.length === 0 && !canEdit}
       <div class="px-4 py-6 text-center text-body-sm text-[var(--text-faint)]">No labels yet.</div>
     {:else if labels.length === 0}
