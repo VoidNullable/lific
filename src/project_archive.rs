@@ -13,9 +13,9 @@ use crate::db::{self, DbPool};
 use crate::error::LificError;
 use crate::storage::{AttachmentStore, valid_sha256};
 
-/// Format 3 preserves number high-water marks even after rows are purged.
-/// Formats 1 and 2 still import: see [`upgrade_manifest`].
-const VERSION: u32 = 3;
+/// Format 4 appends the optional icon to Feature rows. Older archives
+/// still import: see [`upgrade_manifest`].
+const VERSION: u32 = 4;
 
 /// Imported marks must leave room for future allocations.
 const MAX_NUMBER_HIGH_WATER: i64 = 1_000_000_000;
@@ -239,7 +239,7 @@ const SPECS: &[Spec] = &[
     // every other account ID here; `verifier` is the stored name snapshot.
     Spec {
         name: "features",
-        columns: "id,project_id,sequence,module_id,title,description,status,created_at,updated_at",
+        columns: "id,project_id,sequence,module_id,title,description,status,created_at,updated_at,emoji",
         scope: "project_id = ?1",
     },
     Spec {
@@ -1270,6 +1270,13 @@ fn upgrade_manifest(m: &mut Manifest) {
     }
     if matches!(m.format_version, 1 | 2) {
         m.number_high_water.get_or_insert_with(Default::default);
+    }
+    if matches!(m.format_version, 1..=3) {
+        for table in m.tables.iter_mut().filter(|t| t.name == "features") {
+            for row in &mut table.rows {
+                row.push(Value::Null);
+            }
+        }
         m.format_version = VERSION;
     }
 }

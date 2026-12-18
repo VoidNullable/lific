@@ -72,6 +72,7 @@ fn feature(conn: &Connection, title: &str, issue_ids: Vec<i64>, plan_ids: Vec<i6
         &CreateFeature {
             project_id: 10,
             title: title.into(),
+            emoji: Some("lucide:Wallet".into()),
             description: String::new(),
             module_id: Some(3),
             issue_ids,
@@ -376,6 +377,7 @@ fn features_and_milestones_survive_a_round_trip_into_unrelated_ids() {
     // email Issue still in its own Module.
     let refunds = by_title(&after["features"], "Refunds");
     assert_eq!(refunds["identifier"], "SHOP-FEAT-1");
+    assert_eq!(refunds["emoji"], "lucide:Wallet");
     assert_eq!(refunds["module_name"], "Billing");
     assert_eq!(refunds["issues"][1]["module_name"], "Email");
     assert_eq!(refunds["plans"][0]["identifier"], "SHOP-PLAN-1");
@@ -505,6 +507,7 @@ fn features_and_milestones_survive_a_round_trip_into_unrelated_ids() {
         &CreateFeature {
             project_id: project,
             title: "Next".into(),
+            emoji: None,
             description: String::new(),
             module_id: None,
             issue_ids: vec![],
@@ -749,6 +752,34 @@ fn write_raw(path: &Path, manifest: &Value) {
 }
 
 #[test]
+fn format_three_features_import_without_an_icon() {
+    let (source, dir, _store) = tests::fixture();
+    let conn = source.write().unwrap();
+    conn.execute_batch(
+        "INSERT INTO projects(id,name,identifier) VALUES(10,'Legacy','LEG');
+         INSERT INTO features(project_id,sequence,title) VALUES(10,1,'Checkout');",
+    )
+    .unwrap();
+    let mut legacy = serde_json::to_value(collect_manifest(&conn, "LEG").unwrap()).unwrap();
+    legacy["format_version"] = 3.into();
+    let table = legacy["tables"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|t| t["name"] == "features")
+        .unwrap();
+    table["rows"][0].as_array_mut().unwrap().truncate(9);
+    let path = dir.path().join("legacy-icons.tar.gz");
+    write_raw(&path, &legacy);
+    let (dest, _dest_dir, store) = tests::fixture();
+    import(&dest, &store, &path, "owner").unwrap();
+    let records = delivery(&dest.read().unwrap(), "LEG");
+    let feature = by_title(&records["features"], "Checkout");
+    assert_eq!(feature["identifier"], "LEG-FEAT-1");
+    assert!(feature["emoji"].is_null());
+}
+
+#[test]
 fn archives_from_before_features_and_milestones_import_without_seeding_either() {
     let (source, dir, _store) = tests::fixture();
     source
@@ -819,6 +850,7 @@ fn archives_from_before_features_and_milestones_import_without_seeding_either() 
             &CreateFeature {
                 project_id: project,
                 title: "First".into(),
+                emoji: None,
                 description: String::new(),
                 module_id: None,
                 issue_ids: vec![],

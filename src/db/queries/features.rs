@@ -61,7 +61,7 @@ const FEATURE_COLUMNS: &str = "f.id, f.project_id, f.sequence, p.identifier, f.m
             AND i.status NOT IN ('done', 'cancelled')),
         (SELECT COUNT(*) FROM feature_plans fp
            JOIN plans pl ON pl.id = fp.plan_id
-          WHERE fp.feature_id = f.id AND pl.project_id = f.project_id)";
+          WHERE fp.feature_id = f.id AND pl.project_id = f.project_id), f.emoji";
 
 const FEATURE_FROM: &str = "FROM features f
          JOIN projects p ON p.id = f.project_id
@@ -85,6 +85,7 @@ fn row_to_feature(row: &rusqlite::Row<'_>) -> rusqlite::Result<Feature> {
         issue_count: row.get(11)?,
         open_issue_count: row.get(12)?,
         plan_count: row.get(13)?,
+        emoji: row.get(14)?,
         issues: Vec::new(),
         plans: Vec::new(),
     })
@@ -242,6 +243,14 @@ fn validate_title(title: &str) -> Result<String, LificError> {
     Ok(trimmed.to_string())
 }
 
+fn feature_icon(value: Option<&str>) -> Result<Option<&str>, LificError> {
+    let icon = value.map(str::trim).filter(|s| !s.is_empty());
+    if icon.is_some_and(|s| s.len() > 128 || s.chars().any(char::is_control)) {
+        return Err(LificError::BadRequest("invalid feature icon".into()));
+    }
+    Ok(icon)
+}
+
 fn validate_status(status: &str) -> Result<(), LificError> {
     if FEATURE_STATUSES.contains(&status) {
         Ok(())
@@ -344,14 +353,15 @@ pub fn create_feature_as(
             super::number_sequences::Entity::Feature,
         )?;
         conn.execute(
-            "INSERT INTO features (project_id, sequence, module_id, title, description)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO features (project_id, sequence, module_id, title, description, emoji)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 input.project_id,
                 sequence,
                 input.module_id,
                 title,
-                unescape_text(&input.description)
+                unescape_text(&input.description),
+                feature_icon(input.emoji.as_deref())?
             ],
         )?;
         let id = conn.last_insert_rowid();
@@ -395,6 +405,12 @@ pub fn update_feature_as(
 ) -> Result<Feature, LificError> {
     let project_id = feature_project_id(conn, id)?;
     super::audited_edit(conn, "update_feature", || {
+        if let Some(emoji) = &input.emoji {
+            conn.execute(
+                "UPDATE features SET emoji = ?1 WHERE id = ?2",
+                params![feature_icon(emoji.as_deref())?, id],
+            )?;
+        }
         if let Some(ref title) = input.title {
             conn.execute(
                 "UPDATE features SET title = ?1 WHERE id = ?2",

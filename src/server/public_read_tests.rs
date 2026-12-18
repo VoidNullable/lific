@@ -131,6 +131,7 @@ fn deploy() -> Deployed {
             &CreateFeature {
                 project_id: published,
                 title: "Public feature".into(),
+                emoji: None,
                 description: String::new(),
                 module_id: None,
                 issue_ids: vec![issue.id],
@@ -143,6 +144,7 @@ fn deploy() -> Deployed {
             &CreateFeature {
                 project_id: private,
                 title: "classified feature".into(),
+                emoji: None,
                 description: String::new(),
                 module_id: None,
                 issue_ids: vec![private_issue.id],

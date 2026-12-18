@@ -434,6 +434,7 @@ fn a_feature_link_adds_only_the_issues_chosen_from_it() {
         &CreateFeature {
             project_id: f.project,
             title: "Refunds".into(),
+            emoji: None,
             description: String::new(),
             module_id: None,
             issue_ids: vec![retry.id, receipts.id],

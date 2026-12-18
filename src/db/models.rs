@@ -1759,6 +1759,8 @@ pub struct Feature {
     pub module_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub module_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
     pub title: String,
     pub description: String,
     /// `active` or `archived`.
@@ -1811,6 +1813,8 @@ pub struct FeaturePlan {
 pub struct CreateFeature {
     pub project_id: i64,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
     #[serde(default)]
     pub description: String,
     pub module_id: Option<i64>,
@@ -1823,6 +1827,8 @@ pub struct CreateFeature {
 #[derive(Debug, Default, Deserialize)]
 pub struct UpdateFeature {
     pub title: Option<String>,
+    #[serde(default, deserialize_with = "crate::db::models::deserialize_nullable")]
+    pub emoji: Option<Option<String>>,
     pub description: Option<String>,
     pub status: Option<String>,
     /// Tristate home Module: absent = unchanged, null = none, id = set.
@@ -2079,6 +2085,8 @@ pub struct MilestoneFeature {
     pub id: i64,
     pub identifier: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
     pub status: String,
     /// Issues chosen from this Feature that are still in scope.
     pub chosen_count: i64,

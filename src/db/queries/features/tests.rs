@@ -95,6 +95,7 @@ fn feature(conn: &Connection, project_id: i64, title: &str, module_id: Option<i6
         &CreateFeature {
             project_id,
             title: title.into(),
+            emoji: None,
             description: String::new(),
             module_id,
             issue_ids: vec![],
@@ -323,6 +324,7 @@ fn links_stay_inside_the_features_project() {
         &CreateFeature {
             project_id: f.project,
             title: "Mixed".into(),
+            emoji: None,
             description: String::new(),
             module_id: None,
             issue_ids: vec![foreign_issue.id],
@@ -473,6 +475,7 @@ fn edits_validate_and_lists_filter() {
         &CreateFeature {
             project_id: f.project,
             title: "".into(),
+            emoji: None,
             description: String::new(),
             module_id: None,
             issue_ids: vec![],
@@ -486,6 +489,7 @@ fn edits_validate_and_lists_filter() {
         refunds.id,
         &UpdateFeature {
             title: Some(" Refunds and returns ".into()),
+            emoji: Some(Some("lucide:Wallet".into())),
             description: Some("Customers can return part of a payment.".into()),
             status: Some("archived".into()),
             module_id: Some(None),
@@ -493,6 +497,7 @@ fn edits_validate_and_lists_filter() {
     )
     .unwrap();
     assert_eq!(updated.title, "Refunds and returns");
+    assert_eq!(updated.emoji.as_deref(), Some("lucide:Wallet"));
     assert_eq!(updated.status, "archived");
     assert_eq!(updated.module_id, None);
 
@@ -550,6 +555,7 @@ fn edits_and_links_are_audited_on_the_feature() {
         refunds.id,
         &UpdateFeature {
             module_id: Some(Some(f.billing)),
+            emoji: Some(Some("💰".into())),
             ..Default::default()
         },
     )
@@ -579,6 +585,7 @@ fn edits_and_links_are_audited_on_the_feature() {
             "SHOP-FEAT-1 create - - Refunds",
             "SHOP-FEAT-1 attach issue - SHOP-1",
             "SHOP-FEAT-1 attach plan - SHOP-PLAN-1",
+            "SHOP-FEAT-1 update emoji - 💰",
             "SHOP-FEAT-1 update module - Billing",
             "SHOP-FEAT-1 detach issue SHOP-1 -",
             "SHOP-FEAT-1 detach plan SHOP-PLAN-1 -",
@@ -616,6 +623,6 @@ fn edits_and_links_are_audited_on_the_feature() {
         None,
     )
     .unwrap();
-    assert_eq!(feed.items.len(), 8);
+    assert_eq!(feed.items.len(), 9);
     assert!(feed.items.iter().all(|a| a.entity_type == "feature"));
 }

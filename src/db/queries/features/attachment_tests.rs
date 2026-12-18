@@ -81,6 +81,7 @@ fn new_feature(
         &CreateFeature {
             project_id,
             title: "Refunds".into(),
+            emoji: None,
             description,
             module_id: None,
             issue_ids: vec![],
@@ -273,6 +274,7 @@ fn an_unattributed_write_refuses_rather_than_losing_a_file() {
         &CreateFeature {
             project_id: f.project,
             title: "Refunds".into(),
+            emoji: None,
             description: embed(&[shot]),
             module_id: None,
             issue_ids: vec![],
@@ -294,6 +296,7 @@ fn an_unattributed_write_refuses_rather_than_losing_a_file() {
         &CreateFeature {
             project_id: f.project,
             title: "Refunds".into(),
+            emoji: None,
             description: "Partial refunds. See `/api/attachments/99999` for nothing.".into(),
             module_id: None,
             issue_ids: vec![],

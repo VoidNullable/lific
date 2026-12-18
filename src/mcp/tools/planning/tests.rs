@@ -235,12 +235,24 @@ fn a_feature_keeps_its_plans_and_linked_work_across_plans_without_moving_issues(
             action: "create".into(),
             project: Some("SHOP".into()),
             title: Some("Refunds".into()),
+            emoji: Some("🪙".into()),
             description: Some("Customers return all or part of a payment.".into()),
             module: Some("Billing".into()),
             ..Default::default()
         },
     ));
     assert!(refunds.starts_with("Created SHOP-FEAT-1"), "{refunds}");
+    assert!(get_feature(&m, "SHOP-FEAT-1").contains("Icon: 🪙"));
+    ok(feature(
+        &m,
+        ManageFeatureInput {
+            action: "update".into(),
+            identifier: Some("SHOP-FEAT-1".into()),
+            emoji: Some(String::new()),
+            ..Default::default()
+        },
+    ));
+    assert!(!get_feature(&m, "SHOP-FEAT-1").contains("Icon:"));
     ok(feature(
         &m,
         ManageFeatureInput {

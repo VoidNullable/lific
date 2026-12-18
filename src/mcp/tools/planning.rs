@@ -56,6 +56,9 @@ pub struct ManageFeatureInput {
     pub project: Option<String>,
     #[schemars(description = "Name of the capability")]
     pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Emoji or lucide:Name icon; \"\" clears it on update")]
+    pub emoji: Option<String>,
     #[schemars(description = "What it does today (markdown)")]
     pub description: Option<String>,
     #[schemars(description = "Home module name; \"\" clears. Linked issues keep their own")]
@@ -316,6 +319,9 @@ fn write_feature(
         feature.title
     )?;
     write!(output, "Status: {}", feature.status)?;
+    if let Some(emoji) = &feature.emoji {
+        write!(output, " | Icon: {emoji}")?;
+    }
     if let Some(module) = &feature.module_name {
         write!(output, " | Home module: {module}")?;
     }
@@ -752,6 +758,9 @@ impl LificMcp {
                 if let Some(module) = feature.module_name {
                     let _ = write!(detail, ", home module {module}");
                 }
+                if let Some(emoji) = feature.emoji {
+                    let _ = write!(detail, ", icon {emoji}");
+                }
                 (feature.identifier, feature.status, feature.title, detail)
             })
             .collect()
@@ -979,6 +988,7 @@ impl LificMcp {
                     &models::CreateFeature {
                         project_id: pid,
                         title: title.to_string(),
+                        emoji: emoji_for_create(&input.emoji),
                         description: input.description.clone().unwrap_or_default(),
                         module_id,
                         issue_ids: resolve_issues(conn, issues)?
@@ -1028,6 +1038,7 @@ impl LificMcp {
                 let update = self.read(|conn| {
                     Ok(models::UpdateFeature {
                         title: input.title.clone(),
+                        emoji: emoji_for_update(&input.emoji),
                         description: input.description.clone(),
                         status: input.status.clone(),
                         module_id: match input.module.as_deref().map(str::trim) {
@@ -1038,12 +1049,14 @@ impl LificMcp {
                     })
                 })?;
                 if update.title.is_none()
+                    && update.emoji.is_none()
                     && update.description.is_none()
                     && update.status.is_none()
                     && update.module_id.is_none()
                 {
                     return Err(
-                        "Nothing to update: pass title, description, status or module.".into(),
+                        "Nothing to update: pass title, emoji, description, status or module."
+                            .into(),
                     );
                 }
                 let feature = self.transaction(|conn| {

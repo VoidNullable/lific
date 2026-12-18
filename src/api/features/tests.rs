@@ -102,6 +102,7 @@ async fn feature_routes_create_read_link_and_delete() {
         json!({
             "project_id": project_id,
             "title": "Refunds",
+            "emoji": "lucide:Wallet",
             "description": "Customers can return all or part of a payment.",
             "module_id": billing,
             "issue_ids": [retry_id],
@@ -110,6 +111,7 @@ async fn feature_routes_create_read_link_and_delete() {
     )
     .await;
     assert_eq!(refunds["identifier"], "TST-FEAT-1");
+    assert_eq!(refunds["emoji"], "lucide:Wallet");
     assert_eq!(refunds["module_name"], "Billing");
     assert_eq!(refunds["issues"][0]["identifier"], retry["identifier"]);
     assert_eq!(refunds["plans"][0]["identifier"], "TST-PLAN-1");
@@ -147,6 +149,7 @@ async fn feature_routes_create_read_link_and_delete() {
     let by_issue =
         ok_json(json_get(&app, &format!("/api/features?issue_id={retry_id}")).await).await;
     assert_eq!(titles(&by_issue), ["Refunds"]);
+    assert_eq!(by_issue[0]["emoji"], "lucide:Wallet");
     let by_plan =
         ok_json(json_get(&app, &format!("/api/features?plan_id={shared_id}")).await).await;
     assert_eq!(titles(&by_plan), ["Receipts", "Refunds"]);
@@ -171,6 +174,20 @@ async fn feature_routes_create_read_link_and_delete() {
     .await;
     assert_eq!(updated["title"], "Refunds and returns");
     assert_eq!(updated["module_id"], Value::Null);
+    assert_eq!(updated["emoji"], "lucide:Wallet");
+    for emoji in [json!("🪙"), Value::Null] {
+        let changed = ok_json(
+            json_put(
+                &app,
+                &format!("/api/features/{refunds_id}"),
+                json!({"emoji": emoji}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(changed["emoji"], emoji);
+        assert_eq!(changed["issue_count"], 2);
+    }
 
     let unlinked = ok_json(
         json_delete(
@@ -215,6 +232,8 @@ async fn feature_routes_create_read_link_and_delete() {
         [
             "detach plan",
             "detach issue",
+            "update emoji",
+            "update emoji",
             "update module",
             "update title",
             "attach issue",
@@ -336,6 +355,7 @@ async fn reads_follow_project_access_and_writes_need_maintainer() {
             &crate::db::models::CreateFeature {
                 project_id,
                 title: "Refunds".into(),
+                emoji: None,
                 description: String::new(),
                 module_id: None,
                 issue_ids: vec![],

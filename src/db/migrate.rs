@@ -406,6 +406,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "feature attachments",
         include_str!("../../migrations/083_feature_attachments.sql"),
     ),
+    (
+        84,
+        "feature icons",
+        include_str!("../../migrations/084_feature_icons.sql"),
+    ),
 ];
 
 /// The migration whose data step runs in Rust: it rewrites stored page
@@ -1049,6 +1054,7 @@ mod tests {
             &CreateFeature {
                 project_id: 1,
                 title: "Refunds".into(),
+                emoji: None,
                 description: String::new(),
                 module_id: Some(5),
                 issue_ids: vec![10],

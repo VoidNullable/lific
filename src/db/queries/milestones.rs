@@ -265,7 +265,7 @@ pub fn get_milestone(conn: &Connection, id: i64) -> Result<Milestone, LificError
                     AND i.deleted_at IS NULL AND i.project_id = ?2
                   WHERE mi.milestone_id = mf.milestone_id
                     AND mi.source = 'feature' AND mi.source_id = f.id),
-                mf.created_at
+                mf.created_at, f.emoji
          FROM milestone_features mf
          JOIN features f ON f.id = mf.feature_id
          JOIN projects fp ON fp.id = f.project_id
@@ -281,6 +281,7 @@ pub fn get_milestone(conn: &Connection, id: i64) -> Result<Milestone, LificError
                 status: row.get(3)?,
                 chosen_count: row.get(4)?,
                 linked_at: row.get(5)?,
+                emoji: row.get(6)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
