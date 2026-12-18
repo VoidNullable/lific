@@ -69,6 +69,7 @@
   import { isSignedOut } from "../lib/signedOut";
   import SignInButton from "../lib/SignInButton.svelte";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
+  import { refreshOnClaimExpiry } from "../lib/serverClock.svelte";
   import { toast } from "../lib/toast/toast.svelte";
 
   const topbarCtx = getContext<{
@@ -196,6 +197,11 @@
         (typeof event.project_id === "number" && event.project_id === project?.id),
     }),
   );
+  $effect(() => {
+    if (overview && !loading && !error && !editingName && !editingDesc) {
+      return refreshOnClaimExpiry(overview.claims, () => load(projectIdentifier, false));
+    }
+  });
 
   /** The delivery band's Milestones (LIF-515); empty for most projects. */
   const delivery = new DeliveryState();
@@ -259,17 +265,19 @@
   const WORK_CAP = 8;
 
   const work = $derived.by(() => {
-    const scored = openIssues
-      .map((issue) => ({ issue, hold: index!.work[issue.id], blockers: blockersOf.get(issue.id) ?? [] }))
-      .sort((a, b) => b.hold.score - a.hold.score || a.issue.id - b.issue.id);
+    const rows = openIssues.map((issue) => ({
+      issue, hold: index!.work[issue.id], blockers: blockersOf.get(issue.id) ?? [],
+    }));
+    type Row = (typeof rows)[number];
+    const rank = (a: Row, b: Row) => b.hold.score - a.hold.score || a.issue.id - b.issue.id;
     return {
-      attention: scored,
-      progress: scored
+      attention: [...rows].sort(rank),
+      progress: rows
         .filter((s) => s.issue.status === "active")
-        .sort((a, b) => a.issue.updated_at.localeCompare(b.issue.updated_at)),
-      ready: scored.filter((s) => s.hold.ready),
-      person: scored.filter((s) => !!s.issue.needs_human),
-      blocked: scored.filter((s) => s.hold.blocked),
+        .sort((a, b) => a.issue.updated_at.localeCompare(b.issue.updated_at) || rank(a, b)),
+      ready: rows.filter((s) => s.hold.ready).sort(rank),
+      person: rows.filter((s) => !!s.issue.needs_human).sort(rank),
+      blocked: rows.filter((s) => s.hold.blocked).sort(rank),
     };
   });
 

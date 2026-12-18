@@ -40,7 +40,7 @@
   import HeatBar from "../lib/home/HeatBar.svelte";
   import ClaimChip from "../lib/issues/ClaimChip.svelte"; // LIF-525
   import { liveClaim } from "../lib/issues/claims";
-  import { ensureServerClock, serverNow } from "../lib/serverClock.svelte";
+  import { refreshOnClaimExpiry, serverNow } from "../lib/serverClock.svelte";
   import { recordHomeVisit } from "../lib/home/lastVisit";
   import { ageLabel, daysSince, heat } from "../lib/issues/importance";
   import { idColumnWidth } from "../lib/issues/idColumn";
@@ -123,21 +123,21 @@
     }),
   );
 
+  let loadId = 0;
   async function loadData(initial = true) {
+    const request = ++loadId;
     if (initial) {
       loading = true;
       error = "";
     }
 
     const [meRes, projRes] = await Promise.all([me(), listProjects()]);
+    if (request !== loadId) return;
     if (!meRes.ok) {
-      if (initial) {
-        error = meRes.error;
-        loading = false;
-      }
+      error = meRes.error;
+      loading = false;
       return;
     }
-    error = "";
     user = meRes.data;
     if (projRes.ok) projects = projRes.data;
 
@@ -146,11 +146,13 @@
       getHomeOverview(sinceIso),
       listAllPages(),
     ]);
+    if (request !== loadId) return;
     if (!overviewRes.ok || !overviewRes.data.agent_queue) {
       error = overviewRes.ok ? "Agent queue unavailable." : overviewRes.error;
       loading = false;
       return;
     }
+    error = "";
     attention = attentionRes.ok ? attentionRes.data : null;
     overview = overviewRes.data;
     allPages = pagesRes.ok ? pagesRes.data : [];
@@ -160,6 +162,7 @@
     const feeds = await Promise.all(
       activeProjectIds.slice(0, 3).map((pid) => listProjectActivity(pid, 8, 0)),
     );
+    if (request !== loadId) return;
     const combined = feeds.flatMap((f) => (f.ok ? f.data.items : []));
     combined.sort((a, b) => b.ts.localeCompare(a.ts));
     activityItems = combined.slice(0, 8);
@@ -192,14 +195,13 @@
   const agentQueue = $derived(overview?.agent_queue ?? []);
   const agentTotal = $derived(overview?.age_buckets.reduce((n, b) => n + b.agent_ready, 0) ?? 0);
 
-  // LIF-525: claimed issues are out of the queue (the pool is `workable`,
-  // which leaves them out); they are listed under it with their holder.
+  // This team queue excludes all live claims, even the reader's own.
   // Checked on the server's clock (see lib/issues/claims.ts).
   let liveClaims = $derived(
     (overview?.claims ?? []).filter((held) => liveClaim(held.claim, serverNow(activityNow))),
   );
   $effect(() => {
-    if (overview?.claims.length) ensureServerClock(activityNow);
+    if (overview && !loading && !error) return refreshOnClaimExpiry(overview.claims, () => loadData(false));
   });
 
   // ── Only you (LIF-506) ───────────────────────────────────────
