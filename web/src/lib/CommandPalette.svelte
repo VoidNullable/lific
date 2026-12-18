@@ -182,7 +182,16 @@
     return { query, key: it ? flatKey(it) : null, idx: selectedIdx };
   }
 
+  // Where focus goes back to when the palette is dismissed (Esc, the close
+  // button, the scrim, the toggle chord). A pick navigates or runs an action
+  // that may focus something of its own, so it never restores.
+  let returnFocus: HTMLElement | null = null;
+
   async function show() {
+    if (!open) {
+      const active = document.activeElement;
+      returnFocus = active instanceof HTMLElement && active !== document.body ? active : null;
+    }
     const generation = ++openingGeneration;
     const restore =
       lastSession && Date.now() - lastSession.at < RESTORE_WINDOW_MS ? lastSession : null;
@@ -207,7 +216,7 @@
     void ensureCatalog();
   }
 
-  function hide() {
+  function hide(restoreFocus = false) {
     if (open) lastSession = { ...rootSnapshot(), scope, at: Date.now() };
     openingGeneration++;
     open = false;
@@ -215,6 +224,18 @@
     // A response that lands after the palette closes must not repopulate it.
     cancelSearch();
     mode = { type: "root" };
+    const target = restoreFocus ? returnFocus : null;
+    returnFocus = null;
+    if (target) {
+      // Once the overlay is gone focus has fallen to <body>; put it back on
+      // the launcher or row that opened the palette, if it still exists.
+      void tick().then(() => {
+        const active = document.activeElement;
+        if (target.isConnected && (!active || active === document.body || !active.isConnected)) {
+          target.focus({ preventScroll: true });
+        }
+      });
+    }
   }
 
   // LIF-192: let the sidebar's "Jump to…" button summon the palette.
@@ -225,7 +246,7 @@
   /** Esc / backspace-on-empty: submenu/prompt step back; root closes. */
   function stepBack() {
     if (mode.type === "root") {
-      hide();
+      hide(true);
       return;
     }
     if ((mode.type === "submenu" || mode.type === "prompt") && mode.parent) {
@@ -282,7 +303,7 @@
     if ((e.metaKey || e.ctrlKey) && ["k", "p"].includes(e.key.toLowerCase())) {
       if (shortcutHelpState.open || mobileNavState.open) return;
       e.preventDefault();
-      if (open) hide();
+      if (open) hide(true);
       else void show();
       return;
     }
@@ -291,8 +312,39 @@
       e.preventDefault();
       e.stopPropagation();
       stepBack();
+      return;
+    }
+    // The palette is modal. The input owns Tab (it cycles the scope); from
+    // the scope chip or the close button, Tab returns to the input rather
+    // than walking into the page behind the scrim.
+    if (e.key === "Tab" && e.target !== inputEl) {
+      e.preventDefault();
+      inputEl?.focus();
     }
   }
+
+  // A software keyboard shrinks the visual viewport but not the layout
+  // viewport that `position: fixed` follows, so the bottom of the results
+  // would sit under the keys. While open, pin the overlay to what is
+  // actually visible. Pinch zoom also shrinks it; leave that alone.
+  let visibleBox = $state<{ top: number; height: number } | null>(null);
+  $effect(() => {
+    if (!open) return;
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const sync = () => {
+      const keyboard = Math.abs(vv.scale - 1) < 0.01 && vv.height < window.innerHeight - 1;
+      visibleBox = keyboard ? { top: Math.round(vv.offsetTop), height: Math.round(vv.height) } : null;
+    };
+    sync();
+    vv.addEventListener("resize", sync);
+    vv.addEventListener("scroll", sync);
+    return () => {
+      vv.removeEventListener("resize", sync);
+      vv.removeEventListener("scroll", sync);
+      visibleBox = null;
+    };
+  });
 
   // ── Catalog: projects × (modules, folders), session-cached ──
 
@@ -1745,9 +1797,10 @@
 {#if open}
   <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
   <div
-    class="fixed inset-0 z-[100] bg-black/25 flex items-start justify-center
-           sm:pt-[14dvh] sm:px-4"
-    onclick={hide}
+    class="palette-scrim fixed inset-0 z-[100] bg-black/25 flex items-start justify-center
+           sm:pt-[14dvh] sm:px-4 sm:pb-4"
+    style={visibleBox ? `top: ${visibleBox.top}px; bottom: auto; height: ${visibleBox.height}px` : undefined}
+    onclick={() => hide(true)}
   >
     <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
     <!-- LIF-227: full-screen on phones rather than a bottom sheet. The sheet
@@ -1759,10 +1812,14 @@
          them — which is also what every native search surface does. -->
     <div
       data-command-palette
-      class="command-palette w-full h-full flex flex-col bg-[var(--surface)]
-             border-[var(--border)] shadow-[0_16px_48px_rgba(0,0,0,0.28)] overflow-hidden
-             sm:h-auto sm:border sm:rounded-xl
+      class="command-palette palette-panel w-full h-full flex flex-col bg-[var(--surface)]
+             border-[var(--border)] shadow-[0_16px_48px_rgba(0,0,0,0.28)] overflow-hidden outline-none
+             sm:h-auto sm:max-h-full sm:border sm:rounded-xl
              {wide && mode.type !== 'prompt' ? 'sm:max-w-[880px]' : 'sm:max-w-[640px]'}"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Search and commands"
+      tabindex="-1"
       onclick={(e) => e.stopPropagation()}
     >
       <!-- Input row -->
@@ -1781,7 +1838,7 @@
           bind:this={inputEl}
           bind:value={query}
           type="text"
-          class="flex-1 bg-transparent border-0 outline-none text-body-lg
+          class="flex-1 min-w-0 bg-transparent border-0 outline-none text-body-lg
                  text-[var(--text)] placeholder:text-[var(--text-faint)]"
           placeholder={mode.type === "prompt"
             ? (mode.action.prompt?.placeholder ?? "Type a value…")
@@ -1809,7 +1866,7 @@
           class="sm:hidden size-11 -mr-2 shrink-0 grid place-items-center rounded-lg
                  text-[var(--text-muted)] active:bg-[var(--bg-subtle)] transition-colors"
           aria-label="Close search"
-          onclick={hide}
+          onclick={() => hide(true)}
         >
           <X size={20} />
         </button>
@@ -1817,7 +1874,9 @@
 
       <!-- Results -->
       {#if mode.type !== "prompt"}
-      <div class="flex-1 min-h-0 flex sm:flex-none">
+      <!-- On wider screens the list keeps its 420px cap but may shrink
+           when the window (or the space above a keyboard) is shorter. -->
+      <div class="flex-1 min-h-0 flex sm:flex-initial">
       <div
         class="flex-1 min-w-0 min-h-0 overflow-y-auto overscroll-contain py-1
                pb-[env(safe-area-inset-bottom)] sm:pb-1 sm:max-h-[420px]"
@@ -1905,9 +1964,11 @@
 {/if}
 
 {#snippet row(it: FlatItem, flatIdx: number)}
+  <!-- Phones have no preview pane to disclose a cut title, so rows there
+       wrap to two lines and keep a full touch target. -->
   <button
-    class="palette-row mx-1.5 w-[calc(100%-0.75rem)] h-9 flex items-center gap-2.5 px-2.5
-           rounded-md text-left"
+    class="palette-row mx-1.5 w-[calc(100%-0.75rem)] min-h-11 py-1.5 sm:min-h-0 sm:h-9 sm:py-0
+           flex items-center gap-2.5 px-2.5 rounded-md text-left"
     role="option"
     aria-selected={flatIdx === selectedIdx}
     data-flat-idx={flatIdx}
@@ -1935,7 +1996,7 @@
         {/if}
       </span>
       <span
-        class="flex-1 min-w-0 text-body text-[var(--text)] truncate
+        class="palette-title flex-1 min-w-0 text-body text-[var(--text)]
                {c.status !== undefined || c.priority !== undefined ? 'capitalize' : ''}"
       >
         {@render marked(c.title)}
@@ -1951,7 +2012,7 @@
       <span class="size-4 grid place-items-center shrink-0 text-[var(--text-faint)]">
         <Icon size={14} />
       </span>
-      <span class="flex-1 min-w-0 text-body text-[var(--text)] truncate">
+      <span class="palette-title flex-1 min-w-0 text-body text-[var(--text)]">
         {@render marked(a.title)}
       </span>
       {#if a.hint}
@@ -1999,7 +2060,7 @@
         </span>
       {/if}
       <span
-        class="min-w-0 truncate text-body text-[var(--text)]
+        class="palette-title min-w-0 text-body text-[var(--text)]
                {r.snippet ? 'shrink max-sm:flex-1' : 'flex-1'}"
       >
         {@render marked(r.title)}
@@ -2104,3 +2165,45 @@
     {/if}
   </aside>
 {/snippet}
+
+<style>
+  /* One line beside the preview pane; two on phones, where the row is the
+     only place the title can be read. Long unbroken names break anywhere. */
+  .palette-title {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  @media (width < 40rem) {
+    .palette-title {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  /* Entrance only: closing is immediate so nothing lingers over the page
+     and input is never held up. html[data-motion="reduced"] (app.css)
+     shortens both to nothing. */
+  .palette-scrim {
+    animation: palette-fade 120ms var(--ease-out-expo);
+  }
+  .palette-panel {
+    animation: palette-rise 160ms var(--ease-out-expo);
+  }
+  @media (width < 40rem) {
+    /* Full screen on phones: a fade, no movement under the keyboard. */
+    .palette-panel {
+      animation-name: palette-fade;
+    }
+  }
+  @keyframes palette-fade {
+    from { opacity: 0; }
+  }
+  @keyframes palette-rise {
+    from { opacity: 0; transform: translateY(-6px) scale(0.985); }
+  }
+</style>

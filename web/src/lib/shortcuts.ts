@@ -71,6 +71,8 @@ export const SHORTCUTS: ShortcutEntry[] = [
   { keys: "C", label: "New issue", scope: "list" },
   { keys: "Enter", label: "In the composer: create and start the next one", scope: "list" },
   { keys: "⌘ Enter", label: "In the composer: create and open it", scope: "list" },
+  { keys: "Enter", label: "New issue: move from title to description", scope: "list" },
+  { keys: "⌘ Enter", label: "New issue: create and open it", scope: "list" },
   { keys: "F", label: "Open filters", scope: "list" },
   { keys: "/", label: "Focus search", scope: "list" },
   { keys: "Esc", label: "Clear focus / selection / close a popover", scope: "list" },
