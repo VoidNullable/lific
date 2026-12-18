@@ -594,13 +594,13 @@
 </script>
 
 {#snippet topbarContent()}
-  <div class="flex items-center gap-3 px-6 py-2 w-full">
+  <div class="hidden md:flex items-center gap-3 px-6 py-2 w-full">
     <span class="text-body-sm font-medium text-[var(--text)]">Settings</span>
   </div>
 {/snippet}
 
-<div class="flex-1 overflow-y-auto">
-  <div class="w-full max-w-[1000px] mx-auto px-6 py-10 md:py-12">
+<div class="@container flex-1 overflow-y-auto">
+  <div class="w-full max-w-[1000px] mx-auto px-4 @3xl:px-10 pt-6 pb-24 @3xl:pt-10">
     {#if loading}
       <!-- LIF-281: structural skeleton replacing the bare centered spinner.
            The tab bar (SettingsTabs: border-b + mb-8) always renders in both
@@ -664,7 +664,7 @@
         <section class="mb-8 animate-reveal delay-100">
           <h1 class="font-display text-title tracking-tight text-[var(--text)] leading-none">Instance</h1>
           <p class="text-body text-[var(--text-muted)] mt-2">
-            Settings for the Lific instance at <span class="font-mono text-[var(--text)]">{host}</span>.
+            Settings for the Lific instance at <span class="font-mono text-[var(--text)] [overflow-wrap:anywhere]">{host}</span>.
             Changes apply immediately.
           </p>
         </section>
@@ -673,7 +673,7 @@
           role="tablist"
           aria-label="Instance settings sections"
           tabindex="-1"
-          class="inline-flex gap-1 p-1 mb-8 rounded-xl bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)] animate-reveal delay-100"
+          class="inline-flex flex-wrap gap-1 p-1 mb-8 rounded-xl bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)] animate-reveal delay-100"
           onkeydown={onTabKey}
         >
           {#each TABS as t (t.id)}
@@ -713,7 +713,7 @@
             (reauthFor !== null && reauthFor.kind !== "settings") ||
             reauthBusy
           }
-          class="rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] p-5 animate-reveal delay-250"
+          class="min-w-0 rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] p-4 @md:p-5 animate-reveal delay-250"
         >
           <div class="flex items-center gap-2 mb-5">
             <SlidersHorizontal size={15} class="text-[var(--text-muted)]" />
@@ -740,7 +740,7 @@
                  (green = open/permissive, amber = gated) + an icon. -->
             <div>
               <span class="block text-micro font-semibold uppercase tracking-widest text-[var(--text)] mb-1.5">Sign-ups</span>
-              <div class="inline-flex gap-1 p-1 rounded-xl bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]">
+              <div class="inline-flex flex-wrap gap-1 p-1 rounded-xl bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]">
                 <button
                   type="button"
                   aria-pressed={fSignups}
@@ -832,7 +832,7 @@
                  ~3.4:1 on the light surface and would fail AA. -->
             <div class="pt-6 mt-1 border-t border-[var(--border)]">
               <span class="block text-micro font-semibold uppercase tracking-widest text-[var(--text)] mb-1.5">Single-user mode</span>
-              <div class="inline-flex gap-1 p-1 rounded-xl bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]">
+              <div class="inline-flex flex-wrap gap-1 p-1 rounded-xl bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]">
                 <button
                   type="button"
                   aria-pressed={!fAutoLogin}
@@ -1018,18 +1018,21 @@
             {/if}
 
             {#each users as u, i (u.id)}
-              <div class="flex items-center gap-3 px-4 py-3 {i > 0 ? 'border-t border-[var(--border)]' : ''} {u.is_active ? '' : 'opacity-60'}">
+              <!-- Wraps on a narrow page so the badges and a destructive
+                   confirm move to their own line instead of squeezing the
+                   name to nothing. -->
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 {i > 0 ? 'border-t border-[var(--border)]' : ''} {u.is_active ? '' : 'opacity-60'}">
                 <div class="size-8 shrink-0 rounded-full bg-[var(--accent)] text-[var(--accent-text)] grid place-items-center text-micro font-semibold tracking-wide">
                   {initials(u.display_name || u.username)}
                 </div>
-                <div class="flex-1 min-w-0">
-                  <div class="text-body text-[var(--text)] truncate leading-tight">
+                <div class="flex-1 min-w-[8rem]">
+                  <div class="text-body text-[var(--text)] truncate leading-tight" title={u.display_name || u.username}>
                     {u.display_name || u.username}
                     {#if u.id === user?.id}
                       <span class="text-caption text-[var(--text-faint)]">(you)</span>
                     {/if}
                   </div>
-                  <div class="text-caption font-mono text-[var(--text-faint)] truncate leading-tight mt-0.5">@{u.username}</div>
+                  <div class="text-caption font-mono text-[var(--text-faint)] truncate leading-tight mt-0.5" title="@{u.username}">@{u.username}</div>
                 </div>
                 {#if !u.is_active}
                   <span class="text-micro font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded-full shrink-0 text-[var(--warn-text)] bg-[color-mix(in_oklab,var(--warn)_15%,var(--bg))]">
@@ -1044,7 +1047,7 @@
                 >
                   {u.is_admin ? "Admin" : "Member"}
                 </span>
-                <span class="hidden sm:block text-caption text-[var(--text-faint)] tabular-nums shrink-0 w-[5.5rem] text-right">
+                <span class="hidden @xl:block text-caption text-[var(--text-faint)] tabular-nums shrink-0 w-[5.5rem] text-right">
                   <TimeAgo date={u.created_at} />
                 </span>
 
@@ -1053,7 +1056,7 @@
                      and another admin (or the CLI) can always do it. -->
                 {#if u.id !== user?.id}
                   {#if pending?.id === u.id}
-                    <div class="flex items-center gap-1.5 shrink-0">
+                    <div class="flex items-center gap-1.5 shrink-0 ml-auto">
                       <button
                         class="text-caption font-medium text-[var(--error-text)] bg-[var(--error)] px-2 py-1 rounded-md
                                hover:opacity-90 transition-opacity disabled:opacity-40"
@@ -1075,7 +1078,7 @@
                       </button>
                     </div>
                   {:else}
-                    <div class="flex items-center gap-1 shrink-0">
+                    <div class="flex items-center gap-1 shrink-0 ml-auto">
                       {#if u.is_admin}
                         <button
                           class="size-7 grid place-items-center rounded-md text-[var(--text-muted)]
@@ -1156,15 +1159,15 @@
             {:else}
               {#each archived as a, i (a.id)}
                 <div class="px-4 py-3 {i > 0 ? 'border-t border-[var(--border)]' : ''}">
-                  <div class="flex items-center gap-3">
+                  <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
                     <span class="text-micro font-mono font-semibold px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-muted)] shrink-0">
                       {a.identifier}
                     </span>
-                    <div class="flex-1 min-w-0">
-                      <div class="text-body text-[var(--text)] truncate leading-tight">
+                    <div class="flex-1 min-w-[8rem]">
+                      <div class="text-body text-[var(--text)] truncate leading-tight" title={a.name}>
                         {#if a.emoji}<span class="mr-1">{a.emoji}</span>{/if}{a.name}
                       </div>
-                      <div class="text-caption text-[var(--text-faint)] truncate leading-tight mt-0.5">
+                      <div class="text-caption text-[var(--text-faint)] leading-snug mt-0.5">
                         {a.issue_count} issue{a.issue_count === 1 ? "" : "s"} · {a.page_count} page{a.page_count === 1 ? "" : "s"} ·
                         {formatBytes(a.size_bytes)} · archived <TimeAgo date={a.archived_at} />{#if a.archived_by_name}{" "}by {a.archived_by_name}{/if}
                       </div>
@@ -1177,7 +1180,7 @@
                     {/if}
                     <button
                       class="flex items-center gap-1.5 text-body-sm text-[var(--text)] border border-[var(--border)] px-3 py-1.5 rounded-md
-                             hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                             hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0 ml-auto"
                       disabled={unarchivingId !== null || !a.file_present}
                       onclick={() => unarchive(a)}
                     >

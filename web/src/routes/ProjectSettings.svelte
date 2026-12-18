@@ -99,8 +99,22 @@
 
   $effect(() => {
     const id = projectIdentifier;
+    // The route reuses this component across projects. An open confirm or a
+    // typed new identifier belongs to the project it was opened on, so it
+    // must not follow a switch to another project's settings.
+    resetDangerDrafts();
     loadAll(id);
   });
+
+  function resetDangerDrafts() {
+    newIdent = "";
+    identError = "";
+    showDeleteSection = false;
+    deleteConfirmText = "";
+    deleteError = "";
+    showArchiveSection = false;
+    archiveError = "";
+  }
 
   async function loadAll(ident: string) {
     loading = true;
@@ -487,8 +501,8 @@
 {/snippet}
 
 {#snippet row(label: string, help: string, control: import("svelte").Snippet, forId?: string)}
-  <div class="flex flex-col sm:flex-row sm:items-start gap-2 sm:gap-8 px-4 py-4 border-t border-[var(--border)] first:border-t-0">
-    <div class="sm:w-52 shrink-0">
+  <div class="flex flex-col @xl:flex-row @xl:items-start gap-2 @xl:gap-8 px-4 py-4 border-t border-[var(--border)] first:border-t-0">
+    <div class="@xl:w-52 shrink-0">
       {#if forId}
         <label for={forId} class="block text-body-sm font-medium text-[var(--text)]">{label}</label>
       {:else}
@@ -508,9 +522,9 @@
 {/snippet}
 
 {#if loading}
-  <div class="h-full overflow-y-auto">
-    <div class="max-w-[1100px] mx-auto px-4 md:px-10 py-8 flex gap-10">
-      <div class="hidden lg:flex w-44 shrink-0 flex-col gap-3 pt-1">
+  <div class="@container h-full overflow-y-auto">
+    <div class="max-w-[1100px] mx-auto px-4 @3xl:px-10 py-8 flex gap-10">
+      <div class="hidden @4xl:flex w-44 shrink-0 flex-col gap-3 pt-1">
         {#each [0, 1, 2, 3, 4] as i (i)}<Skeleton variant="bar" class="h-3.5 w-24" />{/each}
       </div>
       <div class="flex-1 min-w-0 flex flex-col gap-3">
@@ -535,21 +549,24 @@
     </button>
   </ErrorState>
 {:else}
-  <div class="relative h-full overflow-y-auto" bind:this={scroller}>
-    <div class="max-w-[1100px] mx-auto px-4 md:px-10 pt-8 pb-24 lg:flex lg:gap-12">
+  <!-- The page is its own size container, so the rail and the rows follow
+       the width left beside the dock rather than the viewport's. -->
+  <div class="@container relative h-full overflow-y-auto" bind:this={scroller}>
+    <div class="max-w-[1100px] mx-auto px-4 @3xl:px-10 pt-6 @3xl:pt-8 pb-24 @4xl:flex @4xl:gap-12">
       <!-- Section index: a sticky column on wide screens, a scrolling row
            of chips above the content on narrow ones. -->
-      <nav aria-label="Settings sections" class="settings-nav lg:w-44 lg:shrink-0">
-        <ul class="flex lg:flex-col gap-1 overflow-x-auto lg:overflow-visible pb-3 lg:pb-0 -mx-1 px-1
+      <nav aria-label="Settings sections" class="settings-nav @4xl:w-44 @4xl:shrink-0">
+        <ul class="flex @4xl:flex-col gap-1 overflow-x-auto @4xl:overflow-visible pb-3 @4xl:pb-0 -mx-1 px-1
                    [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {#each sections as s (s.id)}
             <li class="shrink-0">
               <button
                 class="w-full text-left whitespace-nowrap px-2.5 py-1.5 rounded-md text-body-sm transition-colors
+                       outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]
                        {activeSection === s.id
                   ? 'bg-[var(--bg-subtle)] text-[var(--text)] font-medium'
                   : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]'}
-                       {s.id === 'danger' ? 'lg:mt-3' : ''}"
+                       {s.id === 'danger' ? '@4xl:mt-3' : ''}"
                 aria-current={activeSection === s.id ? "true" : undefined}
                 onclick={() => jump(s.id)}
               >
@@ -571,7 +588,7 @@
         <!-- ── GENERAL ─────────────────────────────────────── -->
         <section id="settings-general" class="scroll-mt-6" aria-labelledby="settings-general-heading">
           {@render sectionHead("general", "General", "How the project shows up everywhere in Lific.")}
-          <div class="rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
+          <div class="@container rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
             {#snippet iconControl()}
               {#if canManage}
                 <IconPicker value={project!.emoji ?? ""} onchange={(v) => saveField("emoji", v || null)} />
@@ -779,7 +796,7 @@
         <section id="settings-data" class="scroll-mt-6 flex flex-col gap-8" aria-labelledby="settings-data-heading">
           <div>
             {@render sectionHead("data", "Import and export")}
-            <div class="rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
+            <div class="@container rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
               {#snippet exportControl()}
                 <div class="flex items-center gap-3 flex-wrap">
                   <button class="toolbar-pill" onclick={exportProject} disabled={exporting}>
@@ -808,10 +825,10 @@
               <AlertTriangle size={16} class="text-[var(--error)]" />
               <h2 id="settings-danger-heading" class="text-[1.15rem] font-semibold tracking-tight text-[var(--error)]">Danger zone</h2>
             </div>
-            <div class="danger rounded-xl border overflow-hidden">
+            <div class="@container danger rounded-xl border overflow-hidden">
               <!-- Change identifier -->
-              <div class="px-4 py-4 flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-8">
-                <div class="sm:w-52 shrink-0">
+              <div class="px-4 py-4 flex flex-col @xl:flex-row @xl:items-start gap-3 @xl:gap-8">
+                <div class="@xl:w-52 shrink-0">
                   <p class="text-body-sm font-medium text-[var(--text)]">Change identifier</p>
                   <p class="text-caption text-[var(--text-muted)] mt-0.5 leading-relaxed">
                     Re-keys every issue, page and plan. References to <span class="font-mono">{project.identifier}-NNN</span>
@@ -819,7 +836,7 @@
                   </p>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <div class="flex items-center gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
                     <input
                       bind:value={newIdent}
                       aria-label="New identifier"
@@ -839,7 +856,7 @@
                     </button>
                   </div>
                   {#if newIdent.trim() && newIdent.trim().toUpperCase() !== project.identifier}
-                    <p class="text-caption text-[var(--text-muted)] mt-1.5 font-mono">
+                    <p class="text-caption text-[var(--text-muted)] mt-1.5 font-mono [overflow-wrap:anywhere]">
                       {project.identifier}-1 becomes {newIdent.trim().toUpperCase()}-1
                     </p>
                   {/if}
@@ -848,8 +865,8 @@
               </div>
 
               <!-- Archive -->
-              <div class="danger-rule px-4 py-4 flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-8">
-                <div class="sm:w-52 shrink-0">
+              <div class="danger-rule px-4 py-4 flex flex-col @xl:flex-row @xl:items-start gap-3 @xl:gap-8">
+                <div class="@xl:w-52 shrink-0">
                   <p class="text-body-sm font-medium text-[var(--text)]">Archive project</p>
                   <p class="text-caption text-[var(--text-muted)] mt-0.5 leading-relaxed">
                     Packs the project into one file on the server and removes it from Lific. An instance admin can
@@ -870,7 +887,7 @@
                       pages, plans and attachments disappear for everyone until it is unarchived. It comes back private, with its
                       members and history. Page revision history, saved views and repository bindings are not kept.
                     </p>
-                    <div class="flex items-center gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
                       <button
                         class="text-body-sm font-medium text-[var(--error-text)] bg-[var(--error)] px-3 py-1.5 rounded-md
                                hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed"
@@ -891,8 +908,8 @@
               </div>
 
               <!-- Delete -->
-              <div class="danger-rule px-4 py-4 flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-8">
-                <div class="sm:w-52 shrink-0">
+              <div class="danger-rule px-4 py-4 flex flex-col @xl:flex-row @xl:items-start gap-3 @xl:gap-8">
+                <div class="@xl:w-52 shrink-0">
                   <p class="text-body-sm font-medium text-[var(--text)]">Delete project</p>
                   <p class="text-caption text-[var(--text-muted)] mt-0.5 leading-relaxed">
                     Permanently deletes the project and everything in it. There is no undo.
@@ -951,7 +968,8 @@
   .danger-rule {
     border-top: 1px solid color-mix(in oklab, var(--error) 18%, transparent);
   }
-  @media (min-width: 1024px) {
+  /* Matches the @4xl rail breakpoint (56rem of the page container). */
+  @container (min-width: 56rem) {
     .settings-nav ul {
       position: sticky;
       top: 2rem;
