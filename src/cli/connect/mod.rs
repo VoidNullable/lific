@@ -562,33 +562,34 @@ fn choose_owner(pool: &DbPool, requested_user: Option<&str>) -> Result<OwnerChoi
     let conn = pool.read().map_err(|e| e.to_string())?;
 
     if let Some(username) = requested_user {
-        let u = crate::db::queries::users::get_user_by_username(&conn, username)
-            .map_err(|_| format!("user '{username}' not found"))?;
-        return Ok(OwnerChoice::User(u.id));
+        let user = crate::db::queries::users::get_user_by_username(&conn, username)
+            .map_err(|_| "could not resolve --user; choose an existing human account")?;
+        if user.is_bot || !user.is_active {
+            return Err("pass --user <username> for an active human account".into());
+        }
+        return Ok(OwnerChoice::User(user.id));
     }
 
     let users = crate::db::queries::users::list_users(&conn).map_err(|e| e.to_string())?;
     let humans: Vec<_> = users.iter().filter(|u| !u.is_bot).collect();
 
-    match humans.len() {
-        0 => Ok(OwnerChoice::FreshInstall),
-        1 => Ok(OwnerChoice::User(humans[0].id)),
+    // A deactivated account does not turn an existing instance into a fresh
+    // install. Never issue an unbound credential on its behalf.
+    let owner = match humans.as_slice() {
+        [] => return Ok(OwnerChoice::FreshInstall),
+        [only] => *only,
         _ => {
-            // Prefer a single admin if there's exactly one; otherwise require
-            // an explicit choice rather than guessing (and risk a key that sees
-            // nothing under enforcement, or is owned by the wrong person).
-            let admins: Vec<_> = humans.iter().filter(|u| u.is_admin).collect();
-            if admins.len() == 1 {
-                Ok(OwnerChoice::User(admins[0].id))
-            } else {
-                Err(
-                    "multiple users exist — pass --user <username> to choose which user owns the \
-                     connection's API key (it inherits that user's project access)."
-                        .into(),
-                )
+            let mut admins = humans.iter().copied().filter(|u| u.is_admin);
+            match (admins.next(), admins.next()) {
+                (Some(only), None) => only,
+                _ => return Err("multiple users exist; pass --user <username> to choose the owner of the connection".into()),
             }
         }
+    };
+    if !owner.is_active {
+        return Err("pass --user <username> for an active human account".into());
     }
+    Ok(OwnerChoice::User(owner.id))
 }
 
 // ── The run ──────────────────────────────────────────────────
@@ -619,6 +620,9 @@ pub fn run(
                 .into(),
         );
     }
+    if args.key.as_ref().is_some_and(|key| key.trim().is_empty()) {
+        return Err("--key cannot be empty".into());
+    }
 
     let stdin_tty = std::io::stdin().is_terminal();
 
@@ -645,10 +649,28 @@ pub fn run(
         }
     }
 
+    if args.user.is_some() && (args.key.is_some() || args.oauth) {
+        return Err("--user chooses the owner of a new key; omit --key and --oauth".into());
+    }
     let target = target_url(&args, cfg)?;
     let selected = resolve_clients_inner(&args.clients, stdin_tty, base, args.scope, |d| {
         interactive_picker(d, &target)
     })?;
+
+    // A client that drops LIFIC_TOKEN would run as the operator even with a
+    // valid owner. Refuse the selection before changing any registration.
+    if args.stdio
+        && let Some(client) = selected
+            .iter()
+            .filter_map(|id| clients::find_client(id))
+            .find(|spec| spec.stdio_env_key.is_none())
+    {
+        return Err(format!(
+            "cannot configure {} with --stdio: its Lific adapter cannot pass LIFIC_TOKEN. \
+             Use the remote HTTP transport for this client.",
+            client.display
+        ));
+    }
 
     // Resolve how per-tool credentials are minted (once — owner selection is
     // run-wide). Both remote and stdio (LIFIC-18) mint a bot + key per tool;
@@ -657,22 +679,7 @@ pub fn run(
     // never touches the DB.
     let needs_minting = !args.oauth && !args.dry_run;
     let key_source = if needs_minting {
-        // For stdio (LIFIC-18), a bot+key is optional: if the owner can't be
-        // resolved unambiguously (no --user on a multi-user box), degrade to a
-        // plain operator stdio config rather than aborting the run — a stdio
-        // session with no token already runs as the operator. Remote still
-        // hard-fails: a remote config without a key is genuinely misconfigured.
-        match resolve_key_source(&args, pool) {
-            Ok(src) => Some(src),
-            Err(e) if args.stdio => {
-                eprintln!(
-                    "warning: skipping agent identity for stdio config ({e}); \
-                     it will run as the operator until you reconnect with --user <name>."
-                );
-                None
-            }
-            Err(e) => return Err(e),
-        }
+        Some(resolve_key_source(&args, pool)?)
     } else if args.dry_run && !args.oauth {
         // Dry-run still reports an origin so output matches a real run's shape.
         Some(KeySource::Provided(
@@ -2205,47 +2212,57 @@ mod tests {
     }
 
     #[test]
-    fn run_stdio_with_ambiguity_degrades_to_plain_config_not_error() {
-        // LIFIC-19 review fix: a non-interactive `--stdio` on a multi-user box
-        // (no --user) must NOT hard-fail just because the agent owner can't be
-        // resolved. A stdio config with no token runs as the operator, which is
-        // the documented LIFIC-18 fallback — so the run succeeds and writes a
-        // plain (token-less) stdio config.
+    fn stdio_owner_failures_preserve_the_registration_and_bound_token() {
         let guard = tmp();
         let dir = guard.path();
         let b = base(dir);
         let pool = db::open_memory().unwrap();
-        seed_user(&pool, "a", false);
-        seed_user(&pool, "b", false); // two humans, no single owner, no --user
+        seed_user(&pool, "alice", false);
+        seed_user(&pool, "bob", false);
         let mut cfg = Config::default();
         cfg.database.path = dir.join("mydb.db");
         let mut a = args(&["opencode"], Scope::Project);
         a.stdio = true;
         a.key = None;
 
-        let result = run(&a, &cfg, &pool, &b).unwrap();
-        // The run succeeds and the config is written.
-        let oc = result.outcomes.iter().find(|o| o.id == "opencode").unwrap();
-        assert_eq!(oc.action.as_deref(), Some("created"));
+        a.user = Some("alice".into());
+        run(&a, &cfg, &pool, &b).unwrap();
+        let path = b.project.join("opencode.json");
+        let before = std::fs::read(&path).unwrap();
+        let config: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        let token = config["mcp"]["lific"]["environment"]["LIFIC_TOKEN"]
+            .as_str()
+            .unwrap();
+        a.skip_agents = false;
+        for owner in [Some("alcie"), None, Some("opencode-alice")] {
+            a.user = owner.map(String::from);
+            let error = run(&a, &cfg, &pool, &b).unwrap_err();
+            assert!(error.contains("--user"), "{error}");
+            assert!(std::fs::read(&path).unwrap() == before);
+            assert!(!b.project.join("AGENTS.md").exists());
+            let agent = crate::auth::resolve_api_key_user(&pool, token)
+                .unwrap()
+                .unwrap();
+            assert_eq!(agent.username, "opencode-alice");
+        }
+    }
 
-        // Plain stdio config: command present, but NO token (no env field,
-        // because no owner resolved → no LIFIC_TOKEN to bind).
-        let written = std::fs::read_to_string(b.project.join("opencode.json")).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&written).unwrap();
-        assert_eq!(v["mcp"]["lific"]["type"], "local");
-        assert_eq!(
-            v["mcp"]["lific"]["command"],
-            serde_json::json!([
-                "lific",
-                "--db",
-                dir.join("mydb.db").display().to_string(),
-                "mcp"
-            ])
-        );
-        assert!(
-            v["mcp"]["lific"].get("environment").is_none(),
-            "ambiguous-owner stdio must write no token env field"
-        );
+    #[test]
+    fn stdio_rejects_a_missing_token_carrier_or_blank_key_before_any_write() {
+        let guard = tmp();
+        let b = base(guard.path());
+        let pool = db::open_memory().unwrap();
+        seed_user(&pool, "alice", true);
+        let mut a = args(&["opencode", "cursor"], Scope::Project);
+        a.stdio = true;
+        a.key = None;
+        let error = run(&a, &Config::default(), &pool, &b).unwrap_err();
+        assert!(error.contains("LIFIC_TOKEN"), "{error}");
+        a.clients.pop();
+        a.key = Some("  ".into());
+        assert!(run(&a, &Config::default(), &pool, &b).is_err());
+        assert!(!b.project.join("opencode.json").exists());
+        assert!(!crate::auth::has_any_keys(&pool));
     }
 
     // ── --oauth mode (LIF-259) ───────────────────────────────

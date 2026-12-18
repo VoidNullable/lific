@@ -151,11 +151,11 @@ Without a terminal, `connect` defaults to the remote transport, and you must nam
 | --- | --- |
 | `--client <CLIENT>` | Configures this tool. Repeat it for several. |
 | `--scope <SCOPE>` | `global` (the default) writes the tool's user-level configuration. `project` writes the configuration in the current repository. |
-| `--stdio` | Has the tool start `lific --db <PATH> mcp` itself. The tool's key is written into its environment as `LIFIC_TOKEN`. |
+| `--stdio` | Has the tool start `lific --db <PATH> mcp` itself. Requires a client that can pass `LIFIC_TOKEN`: OpenCode, Claude Code or Codex. |
 | `--oauth` | Writes a remote entry with no key and lets the tool sign in with OAuth. Creates no bot or key. Tools that cannot do OAuth are skipped with a note. Cannot be combined with `--stdio` or `--key`. |
 | `--url <URL>` | The remote MCP address. Defaults to `server.public_url` plus `/mcp`, or `http://127.0.0.1:<port>/mcp`. |
 | `--key <API_KEY>` | Writes this key for every selected tool instead of creating new ones. |
-| `--user <USERNAME>` | The person who owns the new bots. The bots get that person's project access. |
+| `--user <USERNAME>` | The active human account whose project access the new bots inherit. Required when Lific cannot pick a single owner. Omit when using `--key` or `--oauth`. |
 | `--yes` | Skips confirmation prompts. |
 | `--dry-run` | Shows what would be written and creates nothing. |
 | `--skip-agents` | Leaves `./AGENTS.md` alone. Otherwise `connect` adds or updates a Lific section in it. |

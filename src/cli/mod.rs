@@ -405,7 +405,7 @@ pub enum Command {
 
         /// Write the local stdio form (`lific --db <db> mcp`) instead of a
         /// remote HTTP server. The server does not need to be running; the
-        /// tool's key is passed as `LIFIC_TOKEN`.
+        /// tool must support `LIFIC_TOKEN` (opencode, claude-code or codex).
         #[arg(long)]
         stdio: bool,
 
@@ -424,8 +424,8 @@ pub enum Command {
         #[arg(long)]
         key: Option<String>,
 
-        /// User who should own the minted connection key (it inherits their
-        /// project access).
+        /// Active human owner of the new bot. Required when no single
+        /// owner can be chosen. Omit with --key or --oauth.
         #[arg(long)]
         user: Option<String>,
 

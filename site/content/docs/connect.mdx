@@ -42,7 +42,7 @@ several servers with separate credentials and explicit write destinations.
 
 With `--oauth`, Claude Desktop, Goose and Crush are skipped with a note, and the rest of the run continues. Claude Desktop's OAuth path is its Settings > Connectors screen, not a configuration file, so add Lific there. Goose and Crush have no confirmed OAuth support; connect them with the default API key mode.
 
-The last column matters for `--stdio`. A client whose MCP schema has no environment field gets the launch command alone, and that session runs as the operator rather than as its own agent.
+For `--stdio`, choose clients that can pass `LIFIC_TOKEN`. If a selected client cannot pass it, Lific stops before changing any registration. Use remote HTTP for that client. Running `lific mcp` yourself without a token still starts a local operator session.
 
 Claude Desktop global paths: `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `~/.config/Claude/claude_desktop_config.json` on Linux, `%APPDATA%\Claude\claude_desktop_config.json` on Windows.
 
@@ -55,7 +55,7 @@ Every entry is named `lific`. The shape follows each client's own configuration 
 - Codex uses TOML and references the key through `bearer_token_env_var = "LIFIC_API_KEY"`. See [Codex environment variable](#codex-environment-variable) below for the required export step. The key is never written into the file or into your shell startup files.
 - Claude Desktop does not support remote MCP servers natively. Its entry launches `npx -y mcp-remote <url>` with the bearer header as an argument.
 
-In stdio mode, the entry runs `lific --db <absolute-db-path> mcp` and carries the minted token in the client's environment field as `LIFIC_TOKEN`. The field name follows the client: `environment` for OpenCode, `env` for Claude Code and Codex. The other clients get the launch command alone, as the table above notes.
+In stdio mode, the entry runs `lific --db <absolute-db-path> mcp` and passes `LIFIC_TOKEN` in the client's environment field: `environment` for OpenCode, `env` for Claude Code and Codex.
 
 Writes are merge-preserving. Unrelated keys and sibling MCP server entries remain in place. Only the `lific` entry is inserted or replaced. If an existing configuration file fails to parse, `lific connect` leaves the file unchanged and reports the failure with the entry contents for manual editing.
 
@@ -77,7 +77,7 @@ Without a terminal, `--client` is required. `--json` switches the output to JSON
 
 When `--key` is not supplied, `lific connect` mints one credential per selected client in both remote and stdio mode. The plaintext value is embedded in the written configuration and is not otherwise persisted by connect. On a server with human accounts, the minted key belongs to a bot user named `{tool}-{owner}`, so the connected tool acts as itself and inherits that owner's project access. Re-running rotates the existing active key for the same tool. Disconnecting or deleting a bot revokes its OAuth tokens as well.
 
-The owner is the only human account, or the only administrator when there are several humans. Otherwise pass `--user <username>`. Without it, a remote run fails, and a stdio run warns and writes an entry with no `LIFIC_TOKEN`, which runs as the operator until you reconnect with `--user`. On a server with no human accounts yet, each client gets a plain key named after its id, bound to no user.
+Lific picks the only human account, or the only administrator when there are several humans. Otherwise pass `--user <username>` to choose the owner. Both stdio and remote setup stop if the owner is ambiguous, missing, a bot or inactive. Existing registrations and keys stay valid. An instance with no human accounts and no explicit `--user` still issues an unassigned operator key per client.
 
 `--oauth` mints nothing; the client obtains its own token. Use `--key <key>` to reuse an existing key verbatim instead of minting new ones.
 
