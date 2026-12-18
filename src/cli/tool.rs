@@ -96,8 +96,19 @@ impl Session {
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, Box<dyn Error>> {
         self.next_id += 1;
         let id = self.next_id;
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
-            .await?;
+        // Allow a keyed HTTP create its single retry, or the initial binding
+        // lookup plus initialize. Notifications never reset this deadline.
+        let timeout = super::mcp_proxy::HTTP_TIMEOUT * 2 + std::time::Duration::from_secs(5);
+        tokio::time::timeout(timeout, async {
+            self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+                .await?;
+            self.receive(method, id).await
+        })
+        .await
+        .map_err(|_| format!("timed out waiting for the MCP reply to {method}"))?
+    }
+
+    async fn receive(&mut self, method: &str, id: i64) -> Result<Value, Box<dyn Error>> {
         loop {
             let line = self
                 .output
@@ -124,13 +135,23 @@ impl Session {
                     .map_or_else(|| error.to_string(), str::to_owned);
                 return Err(text.into());
             }
-            if message.get("id") != Some(&json!(id)) {
+            if message.get("id") != Some(&json!(id)) || message["jsonrpc"] != "2.0" {
                 return Err(unexpected().into());
             }
-            return match message.get_mut("result") {
-                Some(result) => Ok(result.take()),
-                None => Err(unexpected().into()),
+            let result = &message["result"];
+            let valid = match method {
+                "tools/list" => result["tools"].is_array(),
+                "tools/call" => {
+                    result["content"].is_array()
+                        && result.get("isError").is_none_or(Value::is_boolean)
+                }
+                "resources/read" => result["contents"].is_array(),
+                _ => result.is_object(),
             };
+            if !valid {
+                return Err(format!("invalid MCP result for {method}").into());
+            }
+            return Ok(message["result"].take());
         }
     }
 
@@ -177,20 +198,19 @@ pub async fn run(
     let tools = listed
         .get("tools")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .ok_or("invalid MCP tool list")?;
 
     match action {
         ToolAction::List => {
             if json_output {
-                writeln!(out, "{}", serde_json::to_string_pretty(&tools)?)?;
+                writeln!(out, "{}", serde_json::to_string_pretty(tools)?)?;
             } else {
-                write!(out, "{}", render_list(&tools))?;
+                write!(out, "{}", render_list(tools))?;
             }
             Ok(false)
         }
         ToolAction::Describe { name } => {
-            let tool = find_tool(&tools, name)?;
+            let tool = find_tool(tools, name)?;
             if json_output {
                 writeln!(out, "{}", serde_json::to_string_pretty(tool)?)?;
             } else {
@@ -201,7 +221,7 @@ pub async fn run(
         ToolAction::Call {
             name, arguments, ..
         } => {
-            let tool = find_tool(&tools, name)?;
+            let tool = find_tool(tools, name)?;
             let schema = tool.get("inputSchema").unwrap_or(&Value::Null);
             for pair in arguments {
                 let (key, value) = typed_pair(pair, schema)?;
@@ -1470,6 +1490,8 @@ mod tests {
     async fn a_reply_that_is_not_an_answer_to_the_request_fails_it() {
         for reply in [
             "{}",
+            r#"{"jsonrpc":"2.0","id":1,"result":null}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
             r#"{"jsonrpc":"2.0","id":7,"result":{}}"#,
             r#"{"jsonrpc":"2.0","id":1}"#,
             "<html>502 Bad Gateway</html>",
@@ -1477,6 +1499,28 @@ mod tests {
             let error = answered_with(&[reply]).await.unwrap_err();
             assert!(error.contains("MCP"), "{reply}: {error}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_stays_open_without_answering_times_out() {
+        let (mut session, _reader, _writer) = pipe();
+        let err = session.request("tools/list", json!({})).await.unwrap_err();
+        assert!(err.to_string().contains("timed out"));
+    }
+
+    #[tokio::test]
+    async fn a_null_tool_result_cannot_report_a_successful_write() {
+        let (mut session, _reader, mut writer) = pipe();
+        writer
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":null}\n")
+            .await
+            .unwrap();
+        let error = session.request("tools/call", json!({})).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("invalid MCP result for tools/call")
+        );
     }
 
     #[tokio::test]

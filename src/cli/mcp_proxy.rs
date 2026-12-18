@@ -155,6 +155,8 @@ fn is_json_rpc_error(body: &str) -> bool {
     })
 }
 
+pub(super) const HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Sends one raw JSON-RPC request body to the remote and returns its raw
 /// response body. Abstracted so the pump can be tested without a server.
 ///
@@ -679,6 +681,12 @@ where
             // remote, and the client deserves an error carrying its own id
             // rather than a garbage frame.
             Ok(body) => match serde_json::from_str::<Value>(&body) {
+                // A stateless POST has only one response. Forwarding a
+                // notification as that response would strand the caller.
+                Ok(value) if value.get("method").is_some() => encode(&internal_error_response(
+                    &id,
+                    "remote MCP endpoint returned a method instead of a response",
+                )),
                 Ok(value) if is_initialize => augment_initialize(&value, bound).unwrap_or(body),
                 Ok(value) if is_tools_list => {
                     keyable.extend(op_key_tools(&value));
@@ -787,7 +795,7 @@ async fn connect(
     // the agent like a tracker that stopped answering, with no error to show.
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(120))
+        .timeout(HTTP_TIMEOUT)
         .build()?;
     // Resolved before the pump, so the very first `initialize` already knows
     // the answer and no request is ever forwarded against a stale binding.
@@ -875,6 +883,17 @@ mod tests {
     }
 
     const REQUEST: &str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}"#;
+
+    #[tokio::test]
+    async fn notification_only_http_reply_fails_the_original_request() {
+        let remote = MockForwarder::replying(
+            r#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info"}}"#,
+        );
+        let replies = run_pump(REQUEST, &remote).await;
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["id"], 7);
+        assert_eq!(replies[0]["error"]["code"], -32603);
+    }
 
     #[tokio::test]
     async fn a_request_is_forwarded_verbatim_and_its_reply_lands_on_stdout() {
