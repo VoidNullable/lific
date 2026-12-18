@@ -346,7 +346,7 @@
                   onclick={() => view.toggleLabelFilter(l.name)}
                 >
                   <span class="size-2.5 rounded-full shrink-0" style="background: {safeLabelColor(l.color)}"></span>
-                  <span class="flex-1 min-w-0 truncate text-body-sm font-medium text-[var(--text)]">{l.name}</span>
+                  <span class="flex-1 min-w-0 [overflow-wrap:anywhere] text-body-sm font-medium text-[var(--text)]">{l.name}</span>
                   {#if active}<Check size={14} class="shrink-0 text-[var(--accent)]" />{/if}
                 </button>
               {/each}
@@ -379,9 +379,9 @@
                 >
                   <Layers size={15} class="mt-0.5 shrink-0 text-[var(--text-muted)]" />
                   <span class="flex-1 min-w-0">
-                    <span class="block text-body-sm font-medium text-[var(--text)] truncate">{m.name}</span>
+                    <span class="block text-body-sm font-medium text-[var(--text)] [overflow-wrap:anywhere]">{m.name}</span>
                     {#if m.description}
-                      <span class="block text-caption text-[var(--text-faint)] truncate">{m.description}</span>
+                      <span class="block text-caption text-[var(--text-faint)] line-clamp-2" title={m.description}>{m.description}</span>
                     {/if}
                   </span>
                   {#if active}<Check size={14} class="mt-0.5 shrink-0 text-[var(--accent)]" />{/if}
@@ -398,7 +398,7 @@
                text-micro text-[var(--text-faint)]
                pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:pb-2.5"
       >
-        <span class="inline-flex items-center gap-1">
+        <span class="inline-flex items-center gap-1 pointer-coarse:hidden">
           <kbd class="font-mono">esc</kbd> close
         </span>
         <span class="hidden sm:inline">Pick several to match any of them</span>

@@ -57,21 +57,24 @@
 
 {#snippet chip(name: string, value: string, clear: () => void, icon: import("svelte").Snippet)}
   <span
-    class="chip inline-flex items-stretch {h} rounded-full overflow-hidden
+    class="chip inline-flex items-stretch max-w-full {h} rounded-full overflow-hidden
            bg-[var(--surface)] border border-[var(--border)]
            shadow-[0_1px_1px_rgba(0,0,0,0.04)]"
   >
+    <!-- A long value (a search, a module name) gives way inside the chip
+         rather than pushing the remove button off a phone screen; the
+         tooltip carries the full text. -->
     <button
-      class="flex items-center gap-1.5 pl-2.5 pr-1.5 hover:bg-[var(--bg-subtle)] transition-colors"
+      class="min-w-0 flex items-center gap-1.5 pl-2.5 pr-1.5 hover:bg-[var(--bg-subtle)] transition-colors"
       onclick={edit}
-      title="Edit filters"
+      title="Edit filters: {name} {value}"
     >
-      {@render icon()}
-      <span class="text-[var(--text-faint)]">{name}</span>
-      <span class="font-medium text-[var(--text)] max-w-[220px] truncate">{value}</span>
+      <span class="shrink-0 flex">{@render icon()}</span>
+      <span class="shrink-0 text-[var(--text-faint)]">{name}</span>
+      <span class="min-w-0 font-medium text-[var(--text)] max-w-[220px] truncate">{value}</span>
     </button>
     <button
-      class="flex items-center px-1.5 text-[var(--text-faint)]
+      class="shrink-0 flex items-center px-1.5 pointer-coarse:px-2.5 text-[var(--text-faint)]
              hover:text-[var(--error)] hover:bg-[var(--bg-subtle)] transition-colors"
       aria-label="Remove {name.toLowerCase()} filter"
       onclick={(e) => { e.stopPropagation(); clear(); }}

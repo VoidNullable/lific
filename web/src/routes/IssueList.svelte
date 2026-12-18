@@ -795,6 +795,11 @@
   // selection mutators live here because they read the `flatIssues` derived.
   // Which action-bar menu is open (popovers open upward from the bar).
   let bulkMenu = $state<BulkMenu>(null);
+  /** The floating bulk bar's own height, so the list can reserve room for it
+   *  at the bottom: the last row scrolls clear of the bar, and keyboard focus
+   *  stops above it instead of beneath it. */
+  let bulkBarHeight = $state(0);
+  let bulkReserve = $derived(view.selectedIds.size > 0 && canEdit ? bulkBarHeight + 24 : 0);
   /** LIF-147: the selection's shared assignment, or null when it differs
    *  between selected issues. Seeds the bulk assign picker. */
   let selectedAssignment = $derived.by((): string[] | null => {
@@ -1147,7 +1152,7 @@
       const headerHeight = stickyHeader ? stickyHeader.offsetHeight : 0;
 
       const visibleTop = listRect.top + headerHeight;
-      const visibleBottom = listRect.bottom;
+      const visibleBottom = listRect.bottom - bulkReserve;
       const pad = 4;
 
       if (rowRect.top < visibleTop + pad) {
@@ -1819,7 +1824,8 @@
           onclick={() => view.toggleStatusVisibility(projectIdentifier, status)}
         >
           <span class={visible ? "" : "opacity-50"}><StatusIcon {status} size={12} /></span>
-          <span class="capitalize hidden sm:inline">{status}</span>
+          <span class="capitalize hidden @4xl:inline">{status}</span>
+          <span class="sr-only @4xl:hidden">{status}</span>
           <span class="tabular-nums text-micro {visible ? 'text-[var(--text-muted)]' : 'text-[var(--text-faint)]'}">
             {count}
           </span>
@@ -1830,7 +1836,10 @@
 {/snippet}
 
 <div class="h-full flex">
- <div class="flex-1 min-w-0">
+ <!-- The list column is the bulk bar's positioning box and size container,
+      so the bar centres over the rows (not the sidebar or the pulse) and
+      always sits above whatever the shell puts below the content. -->
+ <div class="@container relative flex-1 min-w-0">
 {#if layout === "board"}
   <!-- ── BOARD LAYOUT ──────────────────────────────────────────
        Horizontally-scrolling kanban. Columns are statuses (filterable
@@ -1952,7 +1961,8 @@
             <div class="pointer-events-none absolute inset-0 flex flex-col items-center pt-2.5 pb-3 gap-2">
               <Tooltip content="Expand {status} column" placement="right">
                 <button
-                  class="pointer-events-auto size-5 flex items-center justify-center rounded
+                  aria-label="Expand {status} column"
+                  class="touch-target pointer-events-auto size-5 flex items-center justify-center rounded
                          text-[var(--text-faint)] hover:text-[var(--text)]
                          hover:bg-[var(--bg-subtle)] transition-colors"
                   onclick={() => view.toggleColumnCollapsed(projectIdentifier, status)}
@@ -1988,7 +1998,8 @@
               <div class="flex-1"></div>
               <Tooltip content="Collapse column" placement="bottom">
                 <button
-                  class="size-5 flex items-center justify-center rounded
+                  aria-label="Collapse {status} column"
+                  class="size-5 pointer-coarse:size-8 flex items-center justify-center rounded
                          text-[var(--text-faint)] hover:text-[var(--text)]
                          hover:bg-[var(--bg-subtle)] transition-colors"
                   onclick={() => view.toggleColumnCollapsed(projectIdentifier, status)}
@@ -1999,7 +2010,8 @@
               {#if canEdit}
                 <Tooltip content="New {status} issue" placement="bottom">
                   <button
-                    class="touch-target size-5 flex items-center justify-center rounded
+                    aria-label="New {status} issue"
+                    class="size-5 pointer-coarse:size-8 flex items-center justify-center rounded
                            text-[var(--text-faint)] hover:text-[var(--accent)]
                            hover:bg-[var(--bg-subtle)] transition-colors"
                     onclick={() =>
@@ -2147,7 +2159,7 @@
        the next one. -->
   {#if inlineCreateActive}
     {@const presetModule = inlineCreateModuleId == null ? null : modules.find((m) => m.id === inlineCreateModuleId)}
-    <div class="composer-in shrink-0 px-3 sm:px-6 pt-3 pb-2 border-b border-[var(--border)] bg-[var(--bg)]">
+    <div class="composer-in shrink-0 px-3 @lg:px-6 pt-3 pb-2 border-b border-[var(--border)] bg-[var(--bg)]">
       <div
         class="rounded-xl border border-[var(--accent)] bg-[var(--surface)]
                shadow-[0_0_0_3px_var(--accent-subtle),0_4px_14px_rgba(0,0,0,0.08)]"
@@ -2246,8 +2258,8 @@
             <span class="text-[var(--success)] font-medium">{inlineCreateMade} created</span>
           {/if}
           <span class="flex-1"></span>
-          <span class="hidden sm:inline"><kbd class="composer-kbd">Enter</kbd> create &amp; next</span>
-          <span class="hidden sm:inline"><kbd class="composer-kbd">Ctrl Enter</kbd> create &amp; open</span>
+          <span class="hidden @lg:inline"><kbd class="composer-kbd">Enter</kbd> create &amp; next</span>
+          <span class="hidden @lg:inline"><kbd class="composer-kbd">Ctrl Enter</kbd> create &amp; open</span>
           <span><kbd class="composer-kbd">Esc</kbd> done</span>
         </div>
       </div>
@@ -2256,7 +2268,13 @@
 
   <!-- Issue list. The select-all toggle lives in the Topbar's sub-tab
        strip (right edge) rather than on its own row here. -->
-  <div class="@container relative flex-1 overflow-y-auto" bind:this={listEl}>
+  <div
+    class="@container relative flex-1 overflow-y-auto"
+    bind:this={listEl}
+    data-issue-scroller
+    data-bottom-reserve={bulkReserve}
+    style:scroll-padding-bottom={bulkReserve ? `${bulkReserve}px` : null}
+  >
     {#if loading}
       <!-- LIF-281: grouped-list skeleton with shape+position parity to the
            loaded state. The default view (groupBy="status", density=
@@ -2264,7 +2282,7 @@
            so the skeleton mirrors BOTH: sticky group-header bars (matching
            the real header's px-6 py-2 / border-b markup) interleaved with
            row skeletons whose container metrics are copied verbatim from
-           IssueRow.svelte at compact density (gap-2 sm:gap-3, px-3 sm:px-6,
+           IssueRow.svelte at compact density (gap-2 @lg:gap-3, px-3 @lg:px-6,
            py-2.5, border-b border-l-2) — leading size-4 checkbox slot,
            size-4 status circle, the sm+-only identifier (rows size it to
            the list's longest id; the bar holds a typical 8ch, like
@@ -2277,7 +2295,7 @@
             <!-- Group header — mirrors the real button at IssueList's
                  grouped view: sticky, px-6 py-2, border-b. -->
             <div
-              class="w-full sticky top-0 z-10 flex items-center gap-2 px-3 sm:px-6 h-10
+              class="w-full sticky top-0 z-10 flex items-center gap-2 px-3 @lg:px-6 h-10
                      group-head border-b border-[var(--border)]"
             >
               <Skeleton variant="bar" class="size-3.5 shrink-0" />
@@ -2291,7 +2309,7 @@
                    transparent left border keeps the row's horizontal
                    metrics identical to the loaded border-l-2 rows. -->
               <div
-                class="w-full flex items-center gap-2 sm:gap-3 px-3 sm:px-6 min-h-[2.875rem] py-1.5
+                class="w-full flex items-center gap-2 @lg:gap-3 px-3 @lg:px-6 min-h-[2.875rem] py-1.5
                        border-b border-[color-mix(in_srgb,var(--border)_65%,transparent)] last:border-b-0
                        border-l-2 border-l-transparent"
               >
@@ -2300,11 +2318,11 @@
                 <!-- Status icon. -->
                 <Skeleton variant="circle" class="size-4 shrink-0" />
                 <!-- Identifier. -->
-                <Skeleton variant="bar" class="hidden sm:block h-3 w-[8ch] shrink-0 font-mono text-caption" />
+                <Skeleton variant="bar" class="hidden @2xl:block h-3 w-[8ch] shrink-0 font-mono text-caption" />
                 <!-- Title (flexes like the loaded title column). -->
                 <Skeleton variant="bar" class="h-3.5 flex-1 min-w-0 max-w-[420px]" />
                 <!-- Updated time — hidden below sm, w-[60px], like the row. -->
-                <Skeleton variant="bar" class="hidden sm:block h-3 w-[64px] shrink-0" />
+                <Skeleton variant="bar" class="hidden @2xl:block h-3 w-[64px] shrink-0" />
               </div>
             {/each}
           </div>
@@ -2406,11 +2424,11 @@
           <!-- Header: the toggle is its own button so the quick-add "+" can
                sit beside it (buttons can't nest). -->
           <div
-            class="group/gh sticky top-0 z-10 flex items-center pr-3 sm:pr-5
+            class="group/gh sticky top-0 z-10 flex items-center pr-3 @lg:pr-5
                    group-head border-b border-[var(--border)]"
           >
             <button
-              class="flex-1 min-w-0 flex items-center gap-2.5 pl-3 sm:pl-6 h-10 text-left"
+              class="flex-1 min-w-0 flex items-center gap-2.5 pl-3 @lg:pl-6 h-10 text-left"
               aria-expanded={!collapsed}
               onclick={() => view.toggleGroupCollapsed(projectIdentifier, g.key)}
             >
@@ -2441,7 +2459,7 @@
             {#if mix && mix.length > 0}
               <!-- Status mix of a priority or module group, at a glance. -->
               <span
-                class="hidden sm:flex w-20 h-1.5 rounded-full overflow-hidden gap-px mr-2 bg-[var(--border)]"
+                class="hidden @lg:flex w-20 h-1.5 rounded-full overflow-hidden gap-px mr-2 bg-[var(--border)]"
                 title={mix.map(([s, n]) => `${n} ${s}`).join(" · ")}
               >
                 {#each mix as [s, n] (s)}
@@ -2483,6 +2501,10 @@
           {@render issueRow(issue, i, i === subTabIssues.length - 1)}
         </div>
       {/each}
+    {/if}
+    {#if bulkReserve}
+      <!-- Room under the last row for the floating bulk bar. -->
+      <div aria-hidden="true" style:height="{bulkReserve}px"></div>
     {/if}
   </div>
 
@@ -2533,6 +2555,7 @@
       {bulkBusy}
       error={bulkError}
       bind:bulkMenu
+      bind:height={bulkBarHeight}
       {modules}
       {labels}
       projectId={project?.id ?? null}

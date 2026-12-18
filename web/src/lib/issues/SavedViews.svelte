@@ -291,7 +291,7 @@
            popover, where a bare bookmark glyph would be unreadable. Both
            are flex children of the button, so dropping the classes leaves
            the `sm` and up rendering exactly as it was. -->
-      <span class="max-w-[120px] truncate">
+      <span class="max-w-[120px] truncate" title={activeView?.name}>
         {activeView?.name ?? "Default view"}
       </span>
       {#if drifted}
@@ -306,8 +306,7 @@
     {#if open}
       <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
       <div
-        class="absolute right-0 top-full mt-1.5 z-30 w-[260px]
-               max-sm:right-auto max-sm:left-0
+        class="absolute right-0 top-full mt-1.5 z-30 w-[260px] max-w-[calc(100vw-1.5rem)]
                bg-[var(--surface)] border border-[var(--border)]
                rounded-lg shadow-lg py-1.5 text-body-sm"
         onclick={(e) => e.stopPropagation()}
@@ -358,7 +357,7 @@
                          {active ? 'text-[var(--text)] font-medium' : 'text-[var(--text-muted)] hover:text-[var(--text)]'}"
                   onclick={() => applyView(v)}
                 >
-                  <span class="truncate">{v.name}</span>
+                  <span class="truncate" title={v.name}>{v.name}</span>
                   {#if active}<Check size={13} class="text-[var(--accent)] shrink-0" />{/if}
                 </button>
                 <!-- LIF-275: pointer-coarse keeps these visible on touch,

@@ -208,7 +208,12 @@
      reach for most (search and New); the second is the toolbar for shaping
      the list. A third appears only while filters are active and spells them
      out as removable chips. -->
-<div class="relative w-full flex flex-col">
+<!-- The topbar is its own size container: with the sidebar open a tablet
+     leaves it far narrower than the viewport, so the labelled controls fold
+     on the topbar's width, not the window's. The breadcrumb, row heights
+     and help button still follow the viewport: they track the mobile header
+     that only exists below md. -->
+<div class="@container relative w-full flex flex-col">
 
   <!-- ── TIER 1: identity, view switch, search, primary action ── -->
   <div class="relative flex items-center gap-2 md:gap-4 px-3 md:px-6 h-12 md:h-[3.25rem]">
@@ -234,7 +239,7 @@
     >
       {#each [["list", "List", `/${projectIdentifier}/issues`], ["board", "Board", `/${projectIdentifier}/board`]] as [mode, label, href] (mode)}
         <button
-          class="flex items-center gap-1.5 h-7 px-2 md:px-2.5 rounded-md
+          class="flex items-center gap-1.5 h-7 px-2 @2xl:px-2.5 rounded-md
                  text-body-sm font-medium transition-[background,color,box-shadow] duration-150
                  {layout === mode
             ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.16),0_1px_1px_rgba(0,0,0,0.10)]'
@@ -247,7 +252,7 @@
           {:else}
             <LayoutGrid size={13} class="shrink-0" />
           {/if}
-          <span class="sr-only md:not-sr-only">{label}</span>
+          <span class="sr-only @2xl:not-sr-only">{label}</span>
         </button>
       {/each}
     </div>
@@ -279,17 +284,18 @@
             <span class="relative size-1.5 rounded-full bg-current"></span>
           </span>
           <span>{changedLabel}</span>
-          <span class="hidden md:inline">updated</span>
+          <span class="hidden @4xl:inline">updated</span>
         </button>
       </Tooltip>
     {/if}
 
-    <!-- Search. A real field from md up (no more hunting for the icon);
-         below md an icon that opens the field over the whole tier. -->
+    <!-- Search. A real field once the topbar is wide enough (no more hunting
+         for the icon); narrower, an icon that opens the field over the whole
+         tier. The field gives up width before the primary action does. -->
     {#if !view.searchExpanded}
       <button
         aria-label="Search issues"
-        class="md:hidden touch-target size-8 flex items-center justify-center rounded-md
+        class="@3xl:hidden touch-target size-8 flex items-center justify-center rounded-md
                text-[var(--text-muted)] hover:text-[var(--text)]
                hover:bg-[var(--bg-subtle)] transition-colors"
         onclick={(e) => { e.stopPropagation(); view.overflowOpen = false; onOpenSearch(); }}
@@ -298,11 +304,14 @@
       </button>
     {/if}
     <div
-      class="{view.searchExpanded ? 'max-md:flex' : 'max-md:hidden'}
-             max-md:absolute max-md:inset-0 max-md:z-20 max-md:bg-[var(--chrome)]
-             max-md:items-center max-md:px-3"
+      class="{view.searchExpanded ? '@max-3xl:flex' : '@max-3xl:hidden'}
+             @max-3xl:absolute @max-3xl:inset-0 @max-3xl:z-20 @max-3xl:bg-[var(--chrome)]
+             @max-3xl:items-center @max-3xl:px-3
+             @3xl:min-w-[8rem] @3xl:w-[220px] @5xl:focus-within:w-[300px]
+             {view.searchQuery ? '@5xl:w-[300px]' : ''}
+             motion-safe:transition-[width] motion-safe:duration-200"
     >
-      <div class="relative w-full md:w-auto group/search">
+      <div class="relative w-full group/search">
         <div class="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--text-faint)]
                     group-focus-within/search:text-[var(--accent)] transition-colors">
           <Search size={13} />
@@ -323,14 +332,13 @@
               (e.currentTarget as HTMLInputElement).blur();
             }
           }}
-          class="peer w-full h-8 md:w-[220px] md:focus:w-[300px] pl-8 pr-8 text-body-sm rounded-lg
+          class="peer w-full h-8 pl-8 pr-8 text-body-sm rounded-lg
                  border border-[var(--border)] bg-[var(--bg)]
                  text-[var(--text)] placeholder:text-[var(--text-faint)]
                  hover:border-[var(--text-faint)]
                  focus:border-[var(--accent)] focus:bg-[var(--surface)]
                  focus:shadow-[0_0_0_3px_var(--accent-subtle)]
-                 outline-none transition-[width,border-color,box-shadow,background] duration-200
-                 {view.searchQuery ? 'md:w-[300px]' : ''}"
+                 outline-none transition-[border-color,box-shadow,background] duration-200"
         />
         {#if view.searchQuery}
           <button
@@ -344,7 +352,7 @@
           </button>
         {:else}
           <kbd
-            class="hidden md:grid absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none
+            class="hidden @3xl:grid absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none
                    place-items-center min-w-[1.15rem] h-[1.15rem] px-1 rounded
                    border border-[var(--border)] font-mono text-micro text-[var(--text-faint)]
                    peer-focus:opacity-0 transition-opacity"
@@ -353,8 +361,9 @@
       </div>
     </div>
 
-    <!-- LIF-245: shared Shortcut Help overlay. Hidden below md (no keyboard). -->
-    <div class="relative hidden md:block">
+    <!-- LIF-245: shared Shortcut Help overlay. Hidden below md (no keyboard)
+         and on a narrow topbar, where `?` still opens it. -->
+    <div class="relative hidden md:@4xl:block">
       <Tooltip content="Shortcuts  ·  ?" placement="bottom">
         <button
           class="size-8 flex items-center justify-center rounded-md
@@ -381,7 +390,7 @@
                focus-within:ring-offset-[var(--chrome)]"
       >
         <button
-          class="group flex items-center gap-1.5 px-2.5 md:pl-3 md:pr-2.5
+          class="group flex items-center gap-1.5 px-2.5 @2xl:pl-3 @2xl:pr-2.5
                  text-body-sm font-medium text-[var(--btn-success-text)]
                  bg-[var(--btn-success)] hover:bg-[var(--btn-success-hover)]
                  transition-colors focus:outline-none
@@ -399,9 +408,9 @@
             class="motion-safe:transition-transform motion-safe:duration-300
                    motion-safe:group-hover:rotate-90"
           />
-          <span class="hidden md:inline">New issue</span>
+          <span class="hidden @2xl:inline">New issue</span>
           <kbd
-            class="hidden md:grid ml-0.5 place-items-center min-w-[1.1rem] h-[1.1rem]
+            class="hidden @4xl:grid ml-0.5 place-items-center min-w-[1.1rem] h-[1.1rem]
                    rounded bg-black/10 font-mono text-micro leading-none"
           >
             C
@@ -545,7 +554,7 @@
           }}
         >
           <SlidersVertical size={13} class="shrink-0" />
-          <span class="sr-only sm:not-sr-only">Filter</span>
+          <span class="sr-only @lg:not-sr-only">Filter</span>
           {#if filterCount > 0}
             <span
               class="grid place-items-center min-w-[1.05rem] h-[1.05rem] px-1
@@ -560,12 +569,14 @@
 
       <FilterModal {view} {labels} {modules} {assignees} {priorityCssColor} />
 
-      <!-- LIF-350 / LIF-400: below md, saved views, sort and display fold
-           behind one button; at md and up both wrappers are
-           `display: contents`, so the controls sit in this row directly. -->
-      <div class="max-md:relative md:contents">
+      <!-- LIF-350 / LIF-400: on a narrow topbar, saved views, sort and
+           display fold behind one button; once it is wide enough both
+           wrappers are `display: contents`, so the controls sit in this row
+           directly. Measured on the topbar, so a tablet with the sidebar
+           open folds them instead of squeezing the tabs to nothing. -->
+      <div class="@max-4xl:relative @4xl:contents">
         <button
-          class="md:hidden touch-target size-7 flex items-center justify-center rounded-md
+          class="@4xl:hidden touch-target size-7 flex items-center justify-center rounded-md
                  text-[var(--text-muted)] hover:text-[var(--text)]
                  hover:bg-[var(--bg-subtle)] transition-colors
                  {view.overflowOpen ? 'text-[var(--text)] bg-[var(--bg-subtle)]' : ''}"
@@ -588,16 +599,16 @@
         <div
           id={OVERFLOW_PANEL_ID}
           bind:this={overflowPanelEl}
-          class="md:contents max-md:absolute max-md:right-0 max-md:top-full max-md:mt-1.5
-                 max-md:z-30 max-md:w-[212px] max-md:flex-col max-md:gap-0.5 max-md:p-1
-                 max-md:rounded-xl max-md:border max-md:border-[var(--border)]
-                 max-md:bg-[var(--surface)] max-md:shadow-lg
-                 {view.overflowOpen ? 'max-md:flex' : 'max-md:hidden'}"
+          class="@4xl:contents @max-4xl:absolute @max-4xl:right-0 @max-4xl:top-full @max-4xl:mt-1.5
+                 @max-4xl:z-30 @max-4xl:w-[212px] @max-4xl:flex-col @max-4xl:gap-0.5 @max-4xl:p-1
+                 @max-4xl:rounded-xl @max-4xl:border @max-4xl:border-[var(--border)]
+                 @max-4xl:bg-[var(--surface)] @max-4xl:shadow-lg
+                 {view.overflowOpen ? '@max-4xl:flex' : '@max-4xl:hidden'}"
         >
 
     <SavedViews {view} {projectIdentifier} {layout} {navigate} />
 
-    <div class="relative max-md:[&>span]:w-full">
+    <div class="relative @max-4xl:[&>span]:w-full">
       <Tooltip
         content={view.sortOpen ? null : `Sort: ${sortLabel} ${view.sortDir === "asc" ? "ascending" : "descending"}`}
         placement="bottom"
@@ -618,7 +629,7 @@
           <span class="flex motion-safe:transition-transform motion-safe:duration-200 {view.sortDir === 'asc' ? '' : 'rotate-180'}">
             <ArrowUp size={12} class="shrink-0" />
           </span>
-          <span class="md:hidden">Sort:</span>
+          <span class="@4xl:hidden">Sort:</span>
           <span>{sortLabel}</span>
         </button>
       </Tooltip>
@@ -626,7 +637,6 @@
         <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
         <div
           class="popover-in origin-top-right absolute right-0 top-full mt-1.5 z-30 w-[220px]
-                 max-md:right-auto max-md:left-0
                  bg-[var(--surface)] border border-[var(--border)]
                  rounded-xl shadow-lg p-1 text-body-sm"
           onclick={(e) => e.stopPropagation()}
@@ -676,7 +686,7 @@
 
     <!-- LIF-241: swimlane picker. Board only. -->
     {#if layout === "board"}
-    <div class="relative max-md:[&>span]:w-full">
+    <div class="relative @max-4xl:[&>span]:w-full">
       <Tooltip content={view.lanesOpen ? null : "Swimlanes"} placement="bottom">
         <button
           class="h-7 flex items-center gap-1 px-2 rounded-md
@@ -702,7 +712,6 @@
         <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
         <div
           class="popover-in origin-top-right absolute right-0 top-full mt-1.5 z-30 w-[200px]
-                 max-md:right-auto max-md:left-0
                  bg-[var(--surface)] border border-[var(--border)]
                  rounded-xl shadow-lg p-1 text-body-sm"
           onclick={(e) => e.stopPropagation()}
@@ -741,11 +750,11 @@
 
     <!-- LIF-191: display options (group-by + density). List only. -->
     {#if layout !== "board"}
-    <div class="relative max-md:[&>span]:w-full">
+    <div class="relative @max-4xl:[&>span]:w-full">
       <Tooltip content={view.displayOpen ? null : "Display options"} placement="bottom">
         <button
           class="touch-target h-7 flex items-center gap-1.5 px-2 rounded-md
-                 max-md:w-full max-md:justify-start
+                 @max-4xl:w-full @max-4xl:justify-start
                  text-caption font-medium
                  text-[var(--text-muted)] hover:text-[var(--text)]
                  hover:bg-[var(--bg-subtle)] transition-colors
@@ -760,7 +769,7 @@
         <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
         <div
           class="popover-in origin-top-right absolute right-0 top-full mt-1.5 z-30 w-[260px]
-                 max-md:right-auto max-md:left-0
+                 max-w-[calc(100vw-1.5rem)]
                  bg-[var(--surface)] border border-[var(--border)]
                  rounded-xl shadow-lg p-3 text-body-sm"
           onclick={(e) => e.stopPropagation()}
@@ -813,10 +822,11 @@
         </div>
       </div>
 
-      <!-- Select all (LIF-149). Desktop only: below sm rows are tapped one
-           at a time and the bulk bar handles the rest. -->
+      <!-- Select all (LIF-149). Not on a phone-width topbar: there rows are
+           tapped one at a time and the bulk bar handles the rest. Below the
+           roomy width it keeps its icon and count and drops the words. -->
       {#if layout === "list" && canEdit && selectableCount > 0}
-        <div class="hidden sm:block w-px h-4 bg-[var(--border)] mx-1"></div>
+        <div class="hidden @lg:block w-px h-4 bg-[var(--border)] mx-1"></div>
         <Tooltip
           content={selectionState === "all"
             ? "Clear selection  ·  Esc"
@@ -826,7 +836,7 @@
           <button
             type="button"
             aria-pressed={selectionState === "all"}
-            class="hidden sm:flex h-7 items-center gap-1.5 px-2 rounded-md
+            class="hidden @lg:flex h-7 items-center gap-1.5 px-2 rounded-md
                    text-caption font-medium transition-colors
                    disabled:opacity-50 disabled:cursor-not-allowed
                    {selectionState === 'none'
@@ -842,7 +852,7 @@
             {:else}
               <Square size={14} class="shrink-0" />
             {/if}
-            <span>{selectionState === "all" ? "All selected" : "Select all"}</span>
+            <span class="sr-only @3xl:not-sr-only">{selectionState === "all" ? "All selected" : "Select all"}</span>
             <span class="text-micro tabular-nums font-normal
                          {selectionState === 'none' ? 'text-[var(--text-faint)]' : 'text-[var(--text-muted)]'}">
               {selectionState === "some" ? `${selectedCount}/${selectableCount}` : selectableCount}

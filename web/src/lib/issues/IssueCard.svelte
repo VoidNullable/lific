@@ -143,7 +143,8 @@
 
   <!-- Title -->
   <h3
-    class="text-body-sm text-[var(--text)] leading-snug line-clamp-3
+    title={issue.title}
+    class="text-body-sm text-[var(--text)] leading-snug line-clamp-3 [overflow-wrap:anywhere]
            {issue.status === 'done' || issue.status === 'cancelled'
       ? 'line-through text-[var(--text-muted)]'
       : ''}"
@@ -159,8 +160,9 @@
     {#each issue.labels.slice(0, 3) as lbl}
       {@const labelObj = labels.find((l) => l.name === lbl)}
       <span
-        class="text-micro font-medium px-1.5 py-0.5
+        class="max-w-full truncate text-micro font-medium px-1.5 py-0.5
                rounded-full border border-[var(--border)]"
+        title={lbl}
         style={labelObj
           ? `color: ${safeLabelColor(labelObj.color)}; border-color: ${safeLabelColor(labelObj.color)}40;`
           : ""}

@@ -164,10 +164,30 @@
       },
     ]);
   }
+
+  // Inline pickers open downward unless the row sits too close to the
+  // bottom of the scrolling list (the last row, or a row just above the
+  // bulk bar), where they would open into clipped space. Measured once as a
+  // picker opens; the rows never move while one is open.
+  let rowEl = $state<HTMLDivElement | null>(null);
+  let openUp = $state(false);
+  const PICKER_ROOM = 280;
+  $effect(() => {
+    if (!(statusOpen || priorityOpen || moduleOpen) || !rowEl) return;
+    const scroller = rowEl.closest<HTMLElement>("[data-issue-scroller]");
+    const row = rowEl.getBoundingClientRect();
+    const box = scroller?.getBoundingClientRect();
+    const reserve = Number(scroller?.dataset.bottomReserve ?? 0);
+    const bottom = (box?.bottom ?? window.innerHeight) - reserve;
+    const top = box?.top ?? 0;
+    openUp = row.bottom + PICKER_ROOM > bottom && row.top - PICKER_ROOM > top;
+  });
+  const below = $derived(openUp ? "bottom-full mb-2" : "top-full mt-2");
 </script>
 
 <div
-  class="relative w-full flex items-center gap-2 sm:gap-3 px-3 sm:px-6 text-left
+  bind:this={rowEl}
+  class="relative w-full flex items-center gap-2 @lg:gap-3 px-3 @lg:px-6 text-left
          {density === 'comfortable' ? 'min-h-[3.75rem] py-2.5' : 'min-h-[2.875rem] py-1.5'}
          {isLast ? '' : 'border-b border-[color-mix(in_srgb,var(--border)_65%,transparent)]'}
          border-l-2 transition-colors duration-100 group
@@ -211,7 +231,7 @@
   <!-- Keep selection visible and distinct from the circular status icon. -->
   {#if editable}
   <button
-    class="size-4 shrink-0 rounded-[5px] border-[1.5px] flex items-center justify-center
+    class="size-4 pointer-coarse:size-[24px] shrink-0 rounded-[5px] border-[1.5px] flex items-center justify-center
            transition-[background,border-color,color,transform] duration-150
            motion-safe:active:scale-90
            {isSelected
@@ -261,7 +281,7 @@
     {#if statusOpen && editable}
       <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
       <div
-        class="popover-in origin-top-left absolute left-0 top-full mt-2 z-30 w-[176px]
+        class="popover-in {openUp ? 'origin-bottom-left' : 'origin-top-left'} absolute left-0 {below} z-30 w-[176px]
                bg-[var(--surface)] border border-[var(--border)]
                rounded-xl shadow-lg p-1"
         onclick={(e) => e.stopPropagation()}
@@ -285,8 +305,9 @@
     {/if}
   </div>
 
-  <!-- Identifier. Hidden on mobile so the title gets the room; from sm up
-       it is never truncated: every row takes the list's `idWidth`.
+  <!-- Identifier. Hidden on a narrow list so the title gets the room; once
+       the list is wide enough it is never truncated: every row takes the
+       list's `idWidth`.
 
        LIF-153: the changed-since-last-visit dot sits in a gutter to its
        left, inside this wrapper rather than as another row-level flex
@@ -296,7 +317,7 @@
        its dot (on a poll tick, or the moment it's marked seen) never nudges
        the identifier or the title beside it. It reuses the accent of the
        row's focus rail: one "this one, right here" color across the list. -->
-  <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+  <div class="flex items-center gap-1 @2xl:gap-1.5 shrink-0">
     <span class="w-1.5 shrink-0 flex items-center justify-center">
       {#if isChanged}
         <Tooltip content="Updated since you last looked">
@@ -308,7 +329,7 @@
         <span class="sr-only">Updated since you last looked</span>
       {/if}
     </span>
-    <button class="hidden sm:block text-caption tabular-nums text-left text-[var(--text-faint)] hover:text-[var(--accent)] cursor-pointer font-mono whitespace-nowrap transition-colors"
+    <button class="hidden @2xl:block text-caption tabular-nums text-left text-[var(--text-faint)] hover:text-[var(--accent)] cursor-pointer font-mono whitespace-nowrap transition-colors"
       style:width={idWidth}
       onclick={(e) => {
         if (e.shiftKey || e.ctrlKey || e.metaKey) return;
@@ -328,14 +349,17 @@
          row's fixed label and module columns: only some rows have them, so
          in front of those columns they would push them out of line. -->
     <div class="flex items-center gap-2 min-w-0">
+      <!-- One line on a wide list, two on a narrow one; `title` discloses
+           the rest wherever it is cut. -->
       <button
+        title={issue.title}
         onclick={(e) => {
           if (e.shiftKey || e.ctrlKey || e.metaKey) return;
           e.stopPropagation();
           onOpen(issue);
         }}
-        class="text-body text-left min-w-0 cursor-pointer truncate
-               max-sm:whitespace-normal max-sm:line-clamp-2 max-sm:leading-snug
+        class="text-body text-left min-w-0 cursor-pointer truncate [overflow-wrap:anywhere]
+               @max-2xl:whitespace-normal @max-2xl:line-clamp-2 @max-2xl:leading-snug
                hover:underline underline-offset-[3px] decoration-[var(--text-faint)]
                {issue.status === 'done' || issue.status === 'cancelled'
           ? 'line-through decoration-[var(--text-faint)] text-[var(--text-muted)]'
@@ -351,18 +375,40 @@
       <!-- LIF-147: who must do it, when a person must. Small and fixed-width,
            so it stays at every width like the wait chip. -->
       <AssigneeMarker {issue} />
+
+      <!-- Between the narrow layout (labels on the line below) and the
+           width that fits the labels column, labels shrink to their colors
+           beside the title, named in the tooltip, so a mid-width list never
+           drops them altogether. -->
+      {#if issue.labels.length > 0}
+        <span
+          class="hidden @2xl:@max-[55rem]:flex shrink-0 items-center gap-0.5"
+          title={issue.labels.join(", ")}
+          role="img"
+          aria-label="Labels: {issue.labels.join(', ')}"
+        >
+          {#each issue.labels.slice(0, 3) as lbl (lbl)}
+            {@const labelObj = labels.find((l) => l.name === lbl)}
+            <span
+              class="size-2 rounded-full"
+              style="background: {labelObj ? safeLabelColor(labelObj.color) : 'var(--text-faint)'}"
+            ></span>
+          {/each}
+        </span>
+      {/if}
     </div>
-    <!-- Phones: the identifier and module move under the title, which gets
-         the whole width and two lines instead of a sliver of one. -->
-    <span class="sm:hidden flex items-center gap-1.5 min-w-0 text-micro text-[var(--text-faint)]">
+    <!-- Narrow lists: the identifier, module and labels move under the
+         title, which gets the whole width and two lines instead of a sliver
+         of one. The line wraps rather than cutting each part to a letter;
+         the separator travels with the part it introduces, so a wrapped
+         line never starts or ends on a stray dot. -->
+    <span class="@2xl:hidden flex flex-wrap items-center gap-x-1.5 min-w-0 text-micro leading-snug text-[var(--text-faint)]">
       <span class="font-mono tabular-nums shrink-0">{issue.identifier}</span>
       {#if mod}
-        <span aria-hidden="true">·</span>
-        <span class="truncate">{mod.name}</span>
+        <span class="max-w-full truncate" title={mod.name}><span aria-hidden="true" class="mr-1.5">·</span>{mod.name}</span>
       {/if}
       {#if issue.labels.length > 0}
-        <span aria-hidden="true">·</span>
-        <span class="truncate">{issue.labels.join(", ")}</span>
+        <span class="max-w-full truncate" title={issue.labels.join(", ")}><span aria-hidden="true" class="mr-1.5">·</span>{issue.labels.join(", ")}</span>
       {/if}
     </span>
     {#if hitSnippet}
@@ -382,7 +428,7 @@
        name truncates inside its chip. Shown only when the list (its
        @container) leaves the title room beside it: secondary metadata that
        would otherwise crush the title (LIF-229). -->
-  <div class="hidden @4xl:flex w-[11.5rem] items-center gap-1 shrink-0 overflow-hidden" data-column="labels">
+  <div class="hidden @min-[55rem]:flex w-[11.5rem] items-center gap-1 shrink-0 overflow-hidden" data-column="labels">
     {#each issue.labels.slice(0, 2) as lbl}
       {@const labelObj = labels.find((l) => l.name === lbl)}
       {@const c = labelObj ? safeLabelColor(labelObj.color) : "var(--text-faint)"}
@@ -441,8 +487,9 @@
     {#if editable && moduleOpen}
       <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
       <div
-        class="popover-in absolute top-full @max-2xl:right-3 @2xl:left-0 @2xl:mt-1.5
-               origin-top-right @2xl:origin-top-left z-30 w-[196px] max-h-[260px]
+        class="popover-in absolute {openUp ? 'bottom-full mb-1.5' : 'top-full @2xl:mt-1.5'} @max-2xl:right-3 @2xl:left-0
+               {openUp ? 'origin-bottom-right @2xl:origin-bottom-left' : 'origin-top-right @2xl:origin-top-left'}
+               z-30 w-[196px] max-h-[260px]
                overflow-y-auto bg-[var(--surface)] border border-[var(--border)]
                rounded-xl shadow-lg p-1"
         onclick={(e) => e.stopPropagation()}
@@ -485,7 +532,7 @@
        picker). When 'none', a faint affordance appears on row hover.
        LIF-234: read-only for viewers — only shown when set, as a static icon
        (the 'none' hover affordance is an edit control). -->
-  <div class="relative shrink-0 w-9 flex items-center justify-end">
+  <div class="relative shrink-0 w-7 @lg:w-9 flex items-center justify-end">
     {#if !editable}
       {#if issue.priority !== "none"}
         <span class="size-6 flex items-center justify-end">
@@ -519,7 +566,7 @@
     {#if priorityOpen}
       <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
       <div
-        class="popover-in origin-top-right absolute right-0 top-full mt-1.5 z-30 w-[168px]
+        class="popover-in {openUp ? 'origin-bottom-right bottom-full mb-1.5' : 'origin-top-right top-full mt-1.5'} absolute right-0 z-30 w-[168px]
                bg-[var(--surface)] border border-[var(--border)]
                rounded-xl shadow-lg p-1"
         onclick={(e) => e.stopPropagation()}
@@ -565,8 +612,8 @@
     </button>
   </Tooltip>
 
-  <!-- Updated time. Hidden below sm to give the title room (LIF-229). -->
-  <span class="hidden sm:block text-caption tabular-nums text-[var(--text-faint)] shrink-0 w-[64px] text-right">
+  <!-- Updated time. Hidden on a narrow list to give the title room (LIF-229). -->
+  <span class="hidden @2xl:block text-caption tabular-nums text-[var(--text-faint)] shrink-0 w-[64px] text-right">
     <TimeAgo date={issue.updated_at} />
   </span>
 </div>

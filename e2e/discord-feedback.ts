@@ -15,7 +15,7 @@ export async function checkDiscordFeedback(context: BrowserContext, base: string
       await rows.nth(2).waitFor();
       const selected = page.locator('[data-issue-index] [role="checkbox"][aria-checked="true"]');
       const all = page.getByRole("button", { name: /^(Select all|All selected)\s/ });
-      const clear = page.getByRole("button", { name: "Clear selection  ·  Esc", exact: true });
+      const clear = page.getByRole("button", { name: "Clear selection", exact: true });
       const selectionCount = page.getByText(/^\d+ selected$/, { exact: true });
       async function assertSelection(identifiers: string[], visibleCount: number) {
         await page.waitForFunction((count) =>
@@ -28,6 +28,7 @@ export async function checkDiscordFeedback(context: BrowserContext, base: string
           await selectionCount.waitFor();
           assert.equal(await selectionCount.innerText(), `${identifiers.length} selected`);
           assert(await clear.isVisible());
+          assert.equal(await clear.getAttribute("title"), "Clear selection  ·  Esc");
         } else {
           await selectionCount.waitFor({ state: "hidden" });
           await clear.waitFor({ state: "hidden" });
