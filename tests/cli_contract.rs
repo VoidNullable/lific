@@ -357,3 +357,95 @@ fn init_here_creates_an_instance_in_an_empty_directory() {
         }
     }
 }
+
+/// `lific tool` prints the tool's text even to a pipe, sends a tool error to
+/// stderr with exit status 1, and prints the MCP result to stdout with --json.
+#[test]
+fn tool_prints_text_to_a_pipe_and_fails_on_a_tool_error() {
+    let tmp = private_tempdir();
+    doctor_command(tmp.path())
+        .args([
+            "--json",
+            "init",
+            "--here",
+            "--no-service",
+            "--auth-mode",
+            "login-free",
+            "--name",
+            "Ada Lovelace",
+        ])
+        .assert()
+        .success();
+    let tool = |args: &[&str]| doctor_command(tmp.path()).arg("tool").args(args).assert();
+
+    let listed = tool(&["list"]).success().stderr(predicate::str::is_empty());
+    let stdout = std::str::from_utf8(&listed.get_output().stdout).unwrap();
+    assert!(stdout.starts_with("add_comment "), "{stdout}");
+
+    tool(&["call", "get_issue", "identifier=NOPE-1"])
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("NOPE-1"));
+
+    let failed = doctor_command(tmp.path())
+        .args(["--json", "tool", "call", "get_issue", "identifier=NOPE-1"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::is_empty());
+    let result: serde_json::Value = serde_json::from_slice(&failed.get_output().stdout).unwrap();
+    assert_eq!(result["isError"], true);
+
+    tool(&["call", "get_issue", "--args", "{"])
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("--args is not valid JSON"));
+}
+
+/// `lific tool` ends with an error, and makes no call, when the arguments
+/// cannot be sent or have the wrong type. 63 nested steps used to leave the
+/// run waiting for an answer that never came.
+#[test]
+fn tool_refuses_a_bad_call_before_making_it_and_never_waits() {
+    let tmp = private_tempdir();
+    doctor_command(tmp.path())
+        .args([
+            "--json",
+            "init",
+            "--here",
+            "--no-service",
+            "--auth-mode",
+            "login-free",
+            "--name",
+            "Ada Lovelace",
+        ])
+        .assert()
+        .success();
+    let refused = |args: &[&str], message: &str| {
+        doctor_command(tmp.path())
+            .args(["tool", "call"])
+            .args(args)
+            .assert()
+            .code(1)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains(message));
+    };
+
+    let deep = format!(
+        r#"{{"project":"APP","title":"Deep","steps":[{}{{"title":"Leaf"}}{}]}}"#,
+        r#"{"title":"Step","steps":["#.repeat(62),
+        "]}".repeat(62)
+    );
+    refused(&["create_plan", "--args", &deep], "nested too deeply");
+    refused(
+        &["create_issue", "project=APP", "title=Typed", "labels=[1]"],
+        "labels[0] takes a string, got 1",
+    );
+    refused(
+        &[
+            "update_issue",
+            "--args",
+            r#"{"identifier":"APP-1","claim":"yes"}"#,
+        ],
+        "claim takes true or false",
+    );
+}

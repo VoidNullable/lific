@@ -499,10 +499,15 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         cfg.database.path = db.clone();
     }
 
+    // `lific tool` runs on either backend, as its own MCP session.
+    if let Command::Tool { action } = &cli.command {
+        return cmd_tool(action, &cli, &cfg).await;
+    }
+
     if cli.backend == BackendKind::Http {
         if !is_crud_command(&cli.command) {
             return Err(
-                "the HTTP backend currently supports data commands: issue, project, page, export, search, comment, module, label, folder, bind, and git-hook"
+                "the HTTP backend currently supports data commands: issue, project, page, export, search, comment, module, label, folder, bind, git-hook, and tool"
                     .into(),
             );
         }
@@ -955,47 +960,19 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             let pool = db::open(&cfg.database.path)?;
             info!(path = %cfg.database.path.display(), "database ready");
 
-            // LIFIC-18: a stdio agent carries its identity in LIFIC_TOKEN. Read
-            // it at startup and validate it there so a broken credential fails
-            // the launch loudly instead of half-working. A missing/unbound
-            // token runs as the operator with a stderr warning (MCP stdio has
-            // no transport auth; the launch boundary is the trust). A
-            // PRESENT-but-invalid token is a hard error: a revoked or mistyped
-            // agent credential must not silently fall back to higher-privilege
-            // operator access (PR #23 review).
-            let token_user = match auth::resolve_stdio_token(&pool) {
-                Ok(Some(user)) => Some(user),
-                Ok(None) => {
-                    // Absent or valid-but-unbound (e.g. a fresh-install
-                    // unassigned key): run as the operator, with a warning.
-                    eprintln!(
-                        "LIFIC_TOKEN not set or unbound — this session runs as the operator, \
-                         not a connected agent.\n\
-                         Run `lific connect` to bind this session to an agent identity."
-                    );
-                    None
-                }
-                Err(e) => {
-                    return Err(format!(
-                        "LIFIC_TOKEN is set but invalid ({e}); refusing to start. A revoked \
-                         or mistyped agent credential must not fall back to operator access. \
-                         Re-run `lific connect` to mint a fresh token, or unset LIFIC_TOKEN \
-                         to run as the operator."
-                    )
-                    .into());
-                }
-            };
-
-            // The startup check above is a fail-fast, not the enforcement
-            // point. A stdio session can run for days, so the raw token goes
-            // onto the server and is re-resolved before every tool call: revoke
-            // the key, change the owner's password, deactivate the account, and
-            // the very next tool call fails instead of the next restart.
-            let stdio_auth = std::env::var("LIFIC_TOKEN")
-                .ok()
-                .map(|raw| raw.trim().to_string())
-                .filter(|token| !token.is_empty())
-                .map(mcp::StdioAuth::new);
+            // LIFIC-18: the identity LIFIC_TOKEN names, checked at startup
+            // (see `stdio_identity`). A missing/unbound token runs as the
+            // operator with a stderr warning.
+            let (token_user, stdio_auth) = stdio_identity(&pool)?;
+            if token_user.is_none() {
+                // Absent or valid-but-unbound (e.g. a fresh-install
+                // unassigned key): run as the operator, with a warning.
+                eprintln!(
+                    "LIFIC_TOKEN not set or unbound — this session runs as the operator, \
+                     not a connected agent.\n\
+                     Run `lific connect` to bind this session to an agent identity."
+                );
+            }
 
             // LIF-451: a stdio session launched inside a bound repository
             // defaults project-scoped tools to that project. Resolved once,
@@ -1034,9 +1011,10 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             waited?;
         }
 
-        // CRUD commands and Completion are handled before this match
+        // CRUD commands, Tool and Completion are handled before this match
         Command::Completion { .. }
         | Command::Doctor { .. }
+        | Command::Tool { .. }
         | Command::Issue { .. }
         | Command::Project { .. }
         | Command::Page { .. }
@@ -1050,6 +1028,120 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         | Command::GitHook { .. } => unreachable!(),
     }
 
+    Ok(())
+}
+
+/// LIFIC-18: who a local stdio session (`lific mcp`, `lific tool`) runs as.
+///
+/// A stdio agent carries its identity in LIFIC_TOKEN, validated here so a
+/// broken credential fails the launch loudly instead of half-working. A
+/// missing or unbound token is `None`: the session runs as the operator (MCP
+/// stdio has no transport auth; the launch boundary is the trust). A
+/// PRESENT-but-invalid token is a hard error: a revoked or mistyped agent
+/// credential must not silently fall back to higher-privilege operator access
+/// (PR #23 review).
+///
+/// That check is a fail-fast, not the enforcement point. A stdio session can
+/// run for days, so the raw token also goes onto the server as [`mcp::StdioAuth`]
+/// and is re-resolved before every tool call: revoke the key, change the
+/// owner's password, deactivate the account, and the very next tool call fails
+/// instead of the next restart.
+fn stdio_identity(
+    pool: &db::DbPool,
+) -> Result<(Option<db::models::AuthUser>, Option<mcp::StdioAuth>), Box<dyn std::error::Error>> {
+    let token_user = auth::resolve_stdio_token(pool).map_err(|e| {
+        format!(
+            "LIFIC_TOKEN is set but invalid ({e}); refusing to start. A revoked \
+             or mistyped agent credential must not fall back to operator access. \
+             Re-run `lific connect` to mint a fresh token, or unset LIFIC_TOKEN \
+             to run as the operator."
+        )
+    })?;
+    let stdio_auth = std::env::var("LIFIC_TOKEN")
+        .ok()
+        .map(|raw| raw.trim().to_string())
+        .filter(|token| !token.is_empty())
+        .map(mcp::StdioAuth::new);
+    Ok((token_user, stdio_auth))
+}
+
+/// `lific tool`: one MCP session over an in-process pipe, answered by the
+/// local stdio server or, with `--backend http`, by the stdio proxy in front
+/// of a server's `/mcp`. Exits with status 1 when the tool reports an error.
+async fn cmd_tool(
+    action: &cli::ToolAction,
+    cli: &Cli,
+    cfg: &Config,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use rmcp::ServiceExt;
+    use rmcp::transport::async_rw::AsyncRwTransport;
+
+    let (mut session, reader, writer) = cli::tool::pipe();
+    let client = async {
+        let outcome = cli::tool::run(
+            action,
+            cli.json,
+            &mut session,
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+        )
+        .await
+        // A String, not the boxed error, so the future stays `Send`.
+        .map_err(|error| error.to_string());
+        session.close().await;
+        outcome
+    };
+
+    let failed = if cli.backend == BackendKind::Http {
+        let url = http_backend_url(cli.url.as_deref(), cfg.server.public_url.as_deref(), cfg);
+        let credential =
+            cli::resolve_http_credential(cli.api_key.as_deref(), || cli::credentials::load(&url))?;
+        let proxy =
+            cli::mcp_proxy::serve_cli(url, credential, tokio::io::BufReader::new(reader), writer);
+        let (served, outcome) = tokio::join!(proxy, client);
+        // A proxy that could not start explains why the session closed.
+        served?;
+        outcome?
+    } else {
+        cfg.require_existing_database()?;
+        let pool = db::open(&cfg.database.path)?;
+        let (token_user, stdio_auth) = stdio_identity(&pool)?;
+        let bound_project = stdio_bound_project(&pool, token_user.as_ref());
+        let server =
+            mcp::LificMcp::for_cli(pool.clone(), stdio_auth).with_bound_project(bound_project);
+        // A panic in a tool ends only the task that ran it, so its call
+        // would never be answered and this run would wait for good. The
+        // process has nothing else to do: end it with the panic's message.
+        let report = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic| {
+            report(panic);
+            std::process::exit(101);
+        }));
+        let serve = async move {
+            server
+                .serve(AsyncRwTransport::new_server(reader, writer))
+                .await
+                .map_err(|error| error.to_string())?
+                .waiting()
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok::<(), String>(())
+        };
+        let (served, outcome) = tokio::join!(serve, client);
+        // LIF-541: record this call's reads, as a stdio session does.
+        db::agent_reads::flush_blocking(&pool).await;
+        // LIF-509: catch up on a due backup, as other local commands do.
+        backup::run_if_due(cfg, &pool);
+        // The client's error first: the local server only fails because the
+        // client stopped (bad arguments end the session before `initialize`).
+        let failed = outcome?;
+        served?;
+        failed
+    };
+
+    if failed {
+        std::process::exit(1);
+    }
     Ok(())
 }
 

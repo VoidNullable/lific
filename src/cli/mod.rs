@@ -18,6 +18,7 @@ pub mod service;
 pub mod term;
 #[cfg(test)]
 pub(crate) mod test_env;
+pub mod tool;
 pub mod ui;
 pub mod user;
 pub mod weblinks;
@@ -192,6 +193,22 @@ pub enum Command {
         /// and credential, so no `--url` applies and no database is opened.
         #[arg(long, conflicts_with = "remote")]
         instances: Option<PathBuf>,
+    },
+
+    /// Call any MCP tool from the command line (the same tools an agent gets
+    /// over MCP)
+    ///
+    /// Each call runs through the MCP server in-process (against the local
+    /// database, or with `--backend http` against a server's /mcp endpoint)
+    /// and prints the tool's own text answer. Pass `--json` for the full MCP
+    /// result. A tool error is printed to stderr (with `--json`, the result
+    /// to stdout) and exits with status 1.
+    ///
+    /// With LIFIC_TOKEN set, a local call runs as that key's account, as
+    /// `lific mcp` does. Claims are tied to the account, not to one process.
+    Tool {
+        #[command(subcommand)]
+        action: ToolAction,
     },
 
     /// Sign in to a Lific server via the OAuth 2.0 device flow (RFC 8628).
@@ -1066,6 +1083,44 @@ pub enum ExportAction {
         /// Output directory for exported files
         #[arg(short, long)]
         output: PathBuf,
+    },
+}
+
+// ── Tool ─────────────────────────────────────────────────────
+
+#[derive(Subcommand)]
+pub enum ToolAction {
+    /// List the tools, one per line with its summary
+    List,
+
+    /// Show a tool's description and parameters
+    Describe {
+        /// Tool name (e.g. update_issue)
+        name: String,
+    },
+
+    /// Call a tool
+    ///
+    /// Arguments are key=value pairs, typed by the tool's parameters:
+    /// numbers and true/false become JSON numbers and booleans, a list takes
+    /// a,b,c or a JSON array, and [] is an empty list. A value of the wrong
+    /// type is refused before the call, also inside --args. For example:
+    /// `lific tool call update_issue identifier=APP-42 status=done`
+    Call {
+        /// Tool name (e.g. update_issue)
+        name: String,
+
+        /// Arguments as key=value pairs
+        #[arg(value_name = "KEY=VALUE")]
+        arguments: Vec<String>,
+
+        /// Arguments as a JSON object; key=value pairs override its keys
+        #[arg(long, value_name = "JSON", conflicts_with = "args_file")]
+        args: Option<String>,
+
+        /// Read the arguments JSON object from a file, or from stdin with -
+        #[arg(long = "args-file", value_name = "PATH")]
+        args_file: Option<PathBuf>,
     },
 }
 
