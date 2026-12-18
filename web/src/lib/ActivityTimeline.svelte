@@ -182,7 +182,7 @@
             aria-hidden="true"
           ></span>
 
-          <div class="text-body-sm leading-relaxed text-[var(--text-muted)]">
+          <div class="text-body-sm leading-relaxed wrap-anywhere text-[var(--text-muted)]">
             <!-- Actor -->
             <span class="font-medium text-[var(--text)]">{actorName(a)}</span>
             {#if a.actor_is_bot}

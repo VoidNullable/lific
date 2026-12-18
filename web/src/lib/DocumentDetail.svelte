@@ -12,7 +12,8 @@
   //   - data + save callbacks (the API calls differ)
   //   - `sidebar`     snippet — the issue's properties
   //   - `belowTitle`  snippet — a property strip under the title; it gets a
-  //                   function that opens the details drawer on a phone
+  //                   function that opens the details drawer, and whether
+  //                   the details are docked (show the strip only when not)
   //   - `metaFooter`  snippet — anything to close the main column with
   //
   // The body is always a live editor for people who can edit, and "E" puts
@@ -124,6 +125,13 @@
     breadcrumbExtra,
     // LIF-262: link uploads to this entity and list its attachments.
     attachEntity = null,
+    // Whether the properties sidebar sits beside the content (true) or is a
+    // drawer (false). Decided by the width this view actually gets, so an
+    // open app sidebar on a tablet folds it like a phone does. Read-only for
+    // the route: bind it to follow along.
+    detailsDocked = $bindable(true),
+    // The drawer's open state, so a route's shortcut can open it.
+    detailsOpen = $bindable(false),
   }: {
     navigate: (path: string) => void;
     loading?: boolean;
@@ -185,12 +193,35 @@
     /** Show the body's outline (wide layout). */
     outline?: boolean;
     sidebar?: Snippet;
-    belowTitle?: Snippet<[() => void]>;
+    /** Gets a function that opens the details drawer, and whether the
+     *  details are docked (a strip that opens the drawer is then redundant). */
+    belowTitle?: Snippet<[() => void, boolean]>;
     metaFooter?: Snippet;
     breadcrumbExtra?: Snippet;
     bodyContent?: Snippet;
     attachEntity?: { entity_type: "issue" | "page"; entity_id: number } | null;
+    detailsDocked?: boolean;
+    detailsOpen?: boolean;
   } = $props();
+
+  // ── Host width ─────────────────────────────────────────────────────
+  // The view's own width, not the viewport's: the app sidebar takes 260px
+  // of a tablet, which left the issue's main column about 320px wide beside
+  // a docked properties column. 0 until measured; the viewport stands in.
+  let hostWidth = $state(0);
+  const DOCK_AT = 720; // main column keeps at least ~480px beside the aside
+  const WIDE_ASIDE_AT = 1100;
+  const OUTLINE_AT = 1000; // the reading column keeps its measure
+  const measured = $derived(
+    hostWidth || (typeof window === "undefined" ? 1280 : window.innerWidth),
+  );
+  const docked = $derived(measured >= DOCK_AT);
+  $effect(() => {
+    detailsDocked = docked;
+    // Widening past the fold puts the drawer's contents back in place; it
+    // must not spring open again on the next narrowing.
+    if (docked) detailsOpen = false;
+  });
 
   const commentsEnabled = $derived(canComment ?? editable);
 
@@ -277,13 +308,45 @@
   let contentEl = $state<HTMLElement | null>(null);
   let commentsRef = $state<Comments | null>(null);
 
-  // LIF-226: on mobile the metadata sidebar is an off-canvas panel.
-  let propsOpen = $state(false);
-  const openDetails = () => (propsOpen = true);
+  // LIF-226: on a narrow view the metadata sidebar is an off-canvas panel.
+  // `detailsOpen` is the route-facing name of the same state.
+  let propsOpen = $derived(detailsOpen && !docked);
+  let drawerEl = $state<HTMLElement | null>(null);
+  let drawerReturn: HTMLElement | null = null;
+  function openDetails() {
+    if (docked) return;
+    drawerReturn = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    detailsOpen = true;
+  }
+  function closeDetails() {
+    detailsOpen = false;
+  }
 
   $effect(() => {
     identifier; // track
-    propsOpen = false;
+    detailsOpen = false;
+  });
+
+  // Focus moves into the drawer when it opens and back to what opened it
+  // when it closes, so a keyboard or switch user is never left behind it.
+  let wasOpen = false;
+  $effect(() => {
+    const open = propsOpen;
+    if (open && !wasOpen) {
+      if (!drawerReturn && document.activeElement instanceof HTMLElement) drawerReturn = document.activeElement;
+      requestAnimationFrame(() => {
+        if (drawerEl && !drawerEl.contains(document.activeElement)) {
+          drawerEl.querySelector<HTMLElement>("[data-drawer-close]")?.focus({ preventScroll: true });
+        }
+      });
+    } else if (!open && wasOpen) {
+      const back = drawerReturn;
+      drawerReturn = null;
+      // Making the drawer inert may already have dropped focus to the body.
+      const lost = document.activeElement === document.body || !!drawerEl?.contains(document.activeElement);
+      if (back?.isConnected && lost) back.focus({ preventScroll: true });
+    }
+    wasOpen = open;
   });
 
   // Auto-enter edit on an empty body, once per document.
@@ -291,6 +354,7 @@
   $effect(() => {
     if (
       autofocusWhenEmpty &&
+      !matchMedia("(pointer: coarse)").matches &&
       editable &&
       !loading &&
       !error &&
@@ -367,7 +431,7 @@
       if (inField || e.defaultPrevented) return;
       if (propsOpen) {
         e.preventDefault();
-        propsOpen = false;
+        closeDetails();
         return;
       }
       e.preventDefault();
@@ -378,6 +442,9 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
+<!-- The host measures the width this view gets (see `docked`). No CSS
+     containment: fixed-position popovers inside must stay viewport-relative. -->
+<div class="h-full" bind:clientWidth={hostWidth}>
 {#if loading}
   <!-- LIF-246: skeletons match the layout the document renders into, so
        nothing reflows once data lands. -->
@@ -400,8 +467,8 @@
             </div>
           </div>
         </div>
-        {#if layout === "two-column"}
-          <aside class="w-[240px] xl:w-[280px] shrink-0 py-6 px-5 hidden md:flex flex-col gap-5 border-l border-[var(--border)]">
+        {#if layout === "two-column" && docked}
+          <aside class="{measured >= WIDE_ASIDE_AT ? 'w-[280px]' : 'w-[240px]'} shrink-0 py-6 px-5 flex flex-col gap-5 border-l border-[var(--border)]">
             {#each [0, 1, 2, 3] as i (i)}
               <div class="flex flex-col gap-1.5">
                 <Skeleton variant="bar" class="h-2.5 w-14" />
@@ -439,31 +506,40 @@
           {#if sidebar}
             {#if propsOpen}
               <button
-                class="md:hidden fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px]"
+                class="fixed inset-0 z-40 bg-black/40 backdrop-blur-[1px] cursor-default"
                 aria-label="Close details"
-                onclick={() => (propsOpen = false)}
+                tabindex="-1"
+                onclick={closeDetails}
               ></button>
             {/if}
-            <!-- Metadata sidebar: off-canvas drawer below md, docked at md+
-                 (LIF-226). -->
+            <!-- Metadata sidebar: docked beside the content when the view is
+                 wide enough, otherwise an off-canvas drawer (LIF-226). A
+                 closed drawer is inert, so Tab never walks into it. -->
             <aside
-              class="w-[300px] md:w-[240px] xl:w-[280px] shrink-0 overflow-y-auto
-                     border-l border-[var(--border)] bg-[var(--bg)] py-5 px-5
-                     fixed inset-y-0 right-0 z-50 transition-transform duration-200 ease-out
-                     {propsOpen ? 'translate-x-0 shadow-2xl' : 'translate-x-full'}
-                     md:static md:z-auto md:translate-x-0 md:shadow-none md:transition-none"
+              bind:this={drawerEl}
+              class="shrink-0 border-l border-[var(--border)] bg-[var(--bg)] px-5
+                     {docked
+                ? `${measured >= WIDE_ASIDE_AT ? 'w-[280px]' : 'w-[240px]'} py-5`
+                : `details-drawer fixed inset-y-0 right-0 z-50 overflow-y-auto overscroll-contain ${propsOpen ? 'translate-x-0 shadow-2xl' : 'translate-x-full'}`}"
               aria-label="Details"
+              role={docked ? undefined : "dialog"}
+              aria-modal={docked ? undefined : propsOpen}
+              inert={!docked && !propsOpen}
             >
-              <div class="md:hidden flex justify-end -mt-2 -mr-1 mb-1">
-                <button
-                  class="size-9 grid place-items-center rounded-md text-[var(--text-muted)]
-                         hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
-                  aria-label="Close details"
-                  onclick={() => (propsOpen = false)}
-                >
-                  <X size={18} />
-                </button>
-              </div>
+              {#if !docked}
+                <!-- Sticky, so a long drawer can always be closed. -->
+                <div class="sticky top-0 z-10 flex justify-end -mx-5 px-5 pb-1 mb-1 bg-[var(--bg)]">
+                  <button
+                    class="size-10 -mr-2 grid place-items-center rounded-md text-[var(--text-muted)]
+                           hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
+                    aria-label="Close details"
+                    data-drawer-close
+                    onclick={closeDetails}
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              {/if}
               {@render sidebar()}
             </aside>
           {/if}
@@ -475,8 +551,8 @@
               {@render mainColumn()}
             </div>
           </div>
-          {#if toc.length}
-            <nav class="hidden xl:block w-[220px] shrink-0" aria-label="On this page">
+          {#if toc.length && measured >= OUTLINE_AT}
+            <nav class="w-[220px] shrink-0" aria-label="On this page">
               <div class="sticky top-2">
                 {@render outlineList()}
               </div>
@@ -493,6 +569,7 @@
     onQuote={(t) => commentsRef?.insertQuote(t)}
   />
 {/if}
+</div>
 
 {#snippet outlineList()}
   <p class="flex items-center gap-1.5 mb-2 text-micro font-semibold uppercase tracking-widest text-[var(--text-faint)]">
@@ -528,11 +605,11 @@
     <InlineTitle value={title} {editable} size={titleSize} onSave={onSaveTitle} />
   {/if}
 
-  {#if belowTitle}{@render belowTitle(openDetails)}{/if}
+  {#if belowTitle}{@render belowTitle(openDetails, docked)}{/if}
 
-  {#if toc.length}
-    <!-- Below xl the outline folds into the top of the page. -->
-    <details class="xl:hidden mb-5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 group">
+  {#if toc.length && measured < OUTLINE_AT}
+    <!-- A narrow view folds the outline into the top of the page. -->
+    <details class="mb-5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 group">
       <summary class="cursor-pointer list-none flex items-center gap-2 text-caption font-medium text-[var(--text-muted)]">
         <ListTree size={13} /> On this page
         <span class="text-micro text-[var(--text-faint)] tabular-nums">{toc.length}</span>
@@ -689,14 +766,14 @@
           align="right"
         />
 
-        {#if sidebar}
+        {#if sidebar && !docked}
           <button
-            class="md:hidden size-9 grid place-items-center rounded-md
+            class="size-9 grid place-items-center rounded-md
                    text-[var(--text-muted)] hover:text-[var(--text)]
                    hover:bg-[var(--bg-subtle)] transition-colors"
             aria-label="Show details"
             aria-expanded={propsOpen}
-            onclick={() => (propsOpen = true)}
+            onclick={openDetails}
           >
             <PanelRight size={16} />
           </button>
@@ -707,6 +784,25 @@
 {/snippet}
 
 <style>
+  /* The drawer leaves a strip of the page visible to tap away on, keeps
+     clear of notches and the home indicator, and slides on transform only. */
+  .details-drawer {
+    width: min(20rem, calc(100vw - 2.5rem));
+    padding-top: max(0.75rem, env(safe-area-inset-top));
+    padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+    padding-right: max(1.25rem, env(safe-area-inset-right));
+    transition: transform 200ms var(--ease-out-expo);
+  }
+  .details-drawer > :first-child {
+    padding-top: max(0.75rem, env(safe-area-inset-top));
+    margin-top: calc(-1 * max(0.75rem, env(safe-area-inset-top)));
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .details-drawer {
+      transition: none;
+    }
+  }
+
   .outline-item {
     display: block;
     width: 100%;

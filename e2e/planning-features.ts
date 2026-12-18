@@ -432,7 +432,7 @@ async function phone(browser: Browser, base: string, errors: string[]) {
   assert.ok((await overflowX(page)) <= 0, "the feature page does not scroll sideways");
   await shot(page, "09-phone-feature");
   await page.getByRole("button", { name: "Open feature details" }).tap();
-  const drawer = page.getByRole("complementary", { name: "Details" });
+  const drawer = page.getByRole("dialog", { name: "Details" });
   await waitFor(page, async () => (await drawer.boundingBox())?.x ?? 9999, (x) => x < 390, "the drawer slides in");
   await drawer.getByTestId("feature-home-module").waitFor();
   await shot(page, "10-phone-drawer");

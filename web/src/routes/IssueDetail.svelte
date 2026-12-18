@@ -494,13 +494,29 @@
 
   // ── Keyboard: S status, P priority, M module, L labels, D due date ──
 
+  // Whether the properties sit beside the content or in a drawer; owned by
+  // DocumentDetail, which measures the room this view actually has.
+  let detailsDocked = $state(true);
+  let detailsOpen = $state(false);
+
   function onKeydown(e: KeyboardEvent) {
     if (!issue || !editable || shortcutsSuppressed() || e.metaKey || e.ctrlKey || e.altKey) return;
     if (window.matchMedia("(max-width: 767px)").matches) return;
     const menu = ({ s: "status", p: "priority", m: "module", l: "labels", d: "due" } as const)[e.key];
     if (!menu || (menu === "module" && modules.length === 0)) return;
     e.preventDefault();
+    // A tablet with the app sidebar open folds the properties into a
+    // drawer; the shortcut opens it rather than a menu nobody can see.
+    if (!detailsDocked && openMenu !== menu) detailsOpen = true;
     openMenu = openMenu === menu ? null : menu;
+  }
+
+  // Esc closes an open picker first. Without this the same key also backed
+  // out of the issue to the list (DocumentDetail honours defaultPrevented).
+  function onKeydownCapture(e: KeyboardEvent) {
+    if (e.key !== "Escape" || openMenu === null || openMenu === "labels") return;
+    e.preventDefault();
+    openMenu = null;
   }
 
   // ── LIF-159: palette actions ─────────────────────────
@@ -595,7 +611,7 @@
   );
 </script>
 
-<svelte:window onclick={() => (openMenu = null)} onkeydown={onKeydown} />
+<svelte:window onclick={() => (openMenu = null)} onkeydown={onKeydown} onkeydowncapture={onKeydownCapture} />
 
 <DocumentDetail
   {navigate}
@@ -652,6 +668,8 @@
   {activity}
   {paletteActions}
   layout="two-column"
+  bind:detailsDocked
+  bind:detailsOpen
 >
   {#snippet breadcrumbExtra()}
     {#if issue}
@@ -679,34 +697,34 @@
     {/if}
   {/snippet}
 
-  {#snippet belowTitle(openDetails)}
-    {#if issue}
-      <!-- On a phone the sidebar is a drawer: this strip shows what it holds
-           at a glance and opens it. -->
+  {#snippet belowTitle(openDetails, docked)}
+    {#if issue && !docked}
+      <!-- When the sidebar is a drawer, this strip shows what it holds at a
+           glance and opens it. -->
       <button
         type="button"
-        class="md:hidden -mt-1 mb-4 flex flex-wrap items-center gap-1.5 text-left"
+        class="-mt-1 mb-4 flex flex-wrap items-center gap-1.5 text-left max-w-full rounded-lg"
         aria-label="Open issue properties"
         onclick={openDetails}
       >
-        <span class="strip-chip"><StatusIcon status={issue.status} size={12} />{statusLabel(issue.status)}</span>
-        <span class="strip-chip"><PriorityIcon priority={issue.priority} size={12} />{priorityLabel(issue.priority)}</span>
+        <span class="strip-chip"><StatusIcon status={issue.status} size={12} /><span class="strip-text">{statusLabel(issue.status)}</span></span>
+        <span class="strip-chip"><PriorityIcon priority={issue.priority} size={12} /><span class="strip-text">{priorityLabel(issue.priority)}</span></span>
         {#if assignmentKind(issue) === "people"}
-          <span class="strip-chip">{(issue.assignees ?? []).map(personName).join(", ")}</span>
+          <span class="strip-chip"><span class="strip-text">{(issue.assignees ?? []).map(personName).join(", ")}</span></span>
         {/if}
         {#if issue.target_date}
           <span class="strip-chip {dueState(issue) === 'overdue' ? 'text-[var(--error)]' : ''}">
-            <CalendarDays size={12} />{formatDay(issue.target_date)}
+            <CalendarDays size={12} /><span class="strip-text">{formatDay(issue.target_date)}</span>
           </span>
         {/if}
         {#if issue.labels.length}
-          <span class="strip-chip"><Tag size={12} />{issue.labels.length}</span>
+          <span class="strip-chip"><Tag size={12} /><span class="strip-text">{issue.labels.length}</span></span>
         {/if}
         {#each planningLinks.features.slice(0, 1) as feature (feature.id)}
-          <span class="strip-chip"><FeatureIcon value={feature.emoji} size={13} />{feature.title}{planningLinks.features.length > 1 ? ` +${planningLinks.features.length - 1}` : ""}</span>
+          <span class="strip-chip"><FeatureIcon value={feature.emoji} size={13} /><span class="strip-text">{feature.title}</span>{#if planningLinks.features.length > 1}<span class="shrink-0">+{planningLinks.features.length - 1}</span>{/if}</span>
         {/each}
         {#each planningLinks.milestones.slice(0, 1) as milestone (milestone.id)}
-          <span class="strip-chip"><MilestoneMark size={12} />{milestone.title}{planningLinks.milestones.length > 1 ? ` +${planningLinks.milestones.length - 1}` : ""}</span>
+          <span class="strip-chip"><MilestoneMark size={12} /><span class="strip-text">{milestone.title}</span>{#if planningLinks.milestones.length > 1}<span class="shrink-0">+{planningLinks.milestones.length - 1}</span>{/if}</span>
         {/each}
       </button>
     {/if}
@@ -726,7 +744,7 @@
                 <StatusIcon status={issue.status} size={14} />
                 <span class="text-[var(--text)]">{statusLabel(issue.status)}</span>
               </button>
-              {#if openMenu === "status"}{@render menuPanel(statusOptions)}{/if}
+              {#if openMenu === "status"}{@render menuPanel(statusOptions, "end")}{/if}
             </div>
           </div>
 
@@ -740,7 +758,7 @@
                 <PriorityIcon priority={issue.priority} />
                 <span class={priorityTextClass(issue.priority)}>{priorityLabel(issue.priority)}</span>
               </button>
-              {#if openMenu === "priority"}{@render menuPanel(priorityOptions)}{/if}
+              {#if openMenu === "priority"}{@render menuPanel(priorityOptions, "end")}{/if}
             </div>
           </div>
 
@@ -773,7 +791,7 @@
                   <ArrowUpRight size={13} />
                 </button>
               {/if}
-              {#if openMenu === "module"}{@render menuPanel(moduleOptions)}{/if}
+              {#if openMenu === "module"}{@render menuPanel(moduleOptions, "end")}{/if}
             </div>
           </div>
 
@@ -795,6 +813,7 @@
 
           <div class="issue-meta-field">
             <p class="issue-meta-field-label">Labels</p>
+            <div class="issue-labels min-w-0">
             <LabelEditor
               attached={issue.labels}
               all={labels}
@@ -803,6 +822,7 @@
               onCreate={editable ? createLabelInline : undefined}
               bind:open={() => openMenu === "labels", (v) => (openMenu = v ? "labels" : openMenu === "labels" ? null : openMenu)}
             />
+            </div>
           </div>
 
           {#each DATE_FIELDS as { field, label, menu } (field)}
@@ -828,7 +848,7 @@
                   </button>
                   {#if openMenu === menu}
                     <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-                    <div class="prop-menu p-2 w-[220px]" role="dialog" aria-label="{label} date" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+                    <div class="prop-menu prop-menu-end p-2 w-[220px]" role="dialog" aria-label="{label} date" tabindex="-1" onclick={(e) => e.stopPropagation()}>
                       <input
                         type="date"
                         class="w-full h-8 px-2 rounded-md text-body-sm bg-[var(--bg)] border border-[var(--border)] text-[var(--text)] outline-none focus:border-[var(--accent)]"
@@ -955,9 +975,11 @@
 {/if}
 
 <!-- One popover shell for every picker in the view. -->
-{#snippet menuPanel(options: import("svelte").Snippet)}
+{#snippet menuPanel(options: import("svelte").Snippet, align: "start" | "end" = "start")}
+  <!-- "end" hangs the menu from the value column's right edge, over the
+       labels, so it stays inside a narrow sidebar or drawer. -->
   <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-  <div class="prop-menu py-1 w-[190px]" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+  <div class="prop-menu py-1 w-[190px]" class:prop-menu-end={align === "end"} role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
     {@render options()}
   </div>
 {/snippet}
@@ -1080,6 +1102,16 @@
     box-shadow: 0 10px 24px -8px rgb(0 0 0 / 0.35);
     animation: popover-in 140ms var(--ease-out-expo);
   }
+  .prop-menu-end {
+    left: auto;
+    right: -0.5rem;
+  }
+  /* The label picker opens from the value column too; hang it from the
+     right edge for the same reason. */
+  .issue-labels :global(> .relative > .absolute) {
+    left: auto;
+    right: -0.5rem;
+  }
   .menu-item {
     width: 100%;
     display: flex;
@@ -1110,9 +1142,18 @@
     border: 1px solid var(--border);
     font-size: var(--text-caption);
     color: var(--text-muted);
-    max-width: 14rem;
-    overflow: hidden;
+    max-width: min(14rem, 100%);
+    min-width: 0;
     white-space: nowrap;
+  }
+  /* Ellipsis on the text only: the icon (an emoji, for a feature) keeps
+     its full box. */
+  .strip-text {
+    min-width: 0;
+    overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .strip-chip > :global(:not(.strip-text)) {
+    flex-shrink: 0;
   }
 </style>

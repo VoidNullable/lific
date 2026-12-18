@@ -780,6 +780,9 @@
     flex-wrap: wrap;
     margin-bottom: 1.5rem;
   }
+  @media (pointer: coarse) {
+    .cmt__filter input { flex: none; width: 24px; height: 24px; }
+  }
   .cmt__filter {
     display: inline-flex;
     white-space: nowrap;
@@ -856,7 +859,7 @@
   .cmt__item {
     position: relative;
     display: grid;
-    grid-template-columns: 2rem 1fr;
+    grid-template-columns: 2rem minmax(0, 1fr);
     gap: 0.875rem;
   }
   .cmt__item:not(:last-child) {
@@ -895,11 +898,22 @@
     min-width: 0;
     padding-top: 0.1875rem;
   }
+  /* Wraps between whole parts ("just now" never splits), with room kept on
+     the first line for the actions button, which sits in the corner. */
   .cmt__meta {
+    position: relative;
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 0.5rem;
+    gap: 0.125rem 0.5rem;
     margin-bottom: 0.125rem;
+    min-width: 0;
+  }
+  .cmt__meta:has(.cmt__menu-wrap) {
+    padding-right: 2rem;
+  }
+  .cmt__meta > :not(.cmt__author) {
+    white-space: nowrap;
   }
   .cmt__anchor {
     font-size: 0.75rem;
@@ -917,6 +931,8 @@
     font-size: 0.875rem;
     font-weight: 600;
     color: var(--text);
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .cmt__time {
     font-size: 0.75rem;
@@ -939,11 +955,16 @@
     color: var(--text-faint);
     font-style: italic;
   }
-  .cmt__menu-wrap { position: relative; margin-left: auto; }
+  .cmt__menu-wrap { position: absolute; top: -0.25rem; right: 0; }
   .cmt__menu-button {
     display: grid; place-items: center; width: 1.75rem; height: 1.75rem;
     border: 0; border-radius: 0.375rem; background: transparent;
     color: var(--text-muted);
+  }
+  /* A finger-sized target that keeps the same visual footprint. */
+  @media (pointer: coarse) {
+    .cmt__menu-button { width: 2.75rem; height: 2.75rem; margin: -0.5rem -0.5rem 0 0; }
+    .cmt__menu > button, .cmt__menu-confirm > button { min-height: 2.75rem; font-size: 0.875rem; }
   }
   .cmt__menu-button:focus-visible { background: var(--bg-subtle); color: var(--text); outline: none; }
   @media (hover: hover) {
@@ -970,6 +991,17 @@
      afterthought. Kill the leading margin the prose layer adds. */
   .cmt__md :global(.prose > :first-child) {
     margin-top: 0;
+  }
+  /* A pasted URL, hash or log token breaks inside the column instead of
+     running off a phone screen. Code blocks and tables keep their own
+     horizontal scroll. */
+  .cmt__md {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .cmt__md :global(:not(pre) > code) {
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   /* ── Empty state ────────────────────────────────────── */
@@ -1157,8 +1189,8 @@
     left: 0.5rem;
     top: 100%;
     margin-top: 0.25rem;
-    min-width: 15rem;
-    max-width: 22rem;
+    min-width: min(15rem, calc(100% - 1rem));
+    max-width: min(22rem, calc(100% - 1rem));
     max-height: 15rem;
     overflow-y: auto;
     list-style: none;
