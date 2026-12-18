@@ -193,7 +193,7 @@
 <svelte:window onkeydown={onKeydown} />
 
 <div class="new-project h-full overflow-y-auto">
-  <div class="np-split max-w-[1180px] mx-auto px-4 md:px-10 pt-8 md:pt-12 pb-16">
+  <div class="np-split max-w-[1180px] mx-auto px-4 md:px-10 pt-6 md:pt-12 pb-16">
     <div class="min-w-0 max-w-[760px] flex flex-col gap-6">
       <ProjectForm
         bind:name
@@ -254,7 +254,7 @@
 
     <!-- ── ASIDE: where the project will show up ─────────────── -->
     <aside class="np-aside flex flex-col gap-6" aria-label="Preview">
-      <div class="hidden xl:block">
+      <div class="np-preview">
         <p class="text-caption font-medium uppercase tracking-wider text-[var(--text-faint)] mb-2">Preview</p>
         <div class="rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] p-3 flex flex-col gap-3">
           <div>
@@ -293,7 +293,7 @@
           <div class="min-w-0 flex-1">
             <p class="text-body-sm text-[var(--text-muted)]">Moving from another Lific instance?</p>
             <button
-              class="inline-flex items-center gap-1 text-body-sm font-medium text-[var(--text)] hover:text-[var(--accent)] rounded transition-colors"
+              class="inline-flex items-center gap-1 pointer-coarse:py-2 text-body-sm font-medium text-[var(--text)] hover:text-[var(--accent)] rounded transition-colors"
               onclick={() => navigate("/projects/import")}
             >
               Import a project archive <ArrowRight size={13} aria-hidden="true" />
@@ -306,40 +306,44 @@
 </div>
 
 {#snippet topbarContent()}
-  <div class="flex items-center gap-3 px-6 py-2 w-full">
+  <!-- On a phone the header above already says "New project" and Back leaves
+       the same way Cancel does, so only Back and Create stay: Create must
+       never be pushed off the edge. -->
+  <div class="flex items-center gap-3 px-3 md:px-6 py-2 w-full min-w-0">
     <div class="flex items-center gap-1.5 shrink-0">
       <button
         class="flex items-center gap-1.5 text-body-sm text-[var(--text-muted)]
-               hover:text-[var(--text)] transition-colors rounded px-1.5 py-0.5
+               hover:text-[var(--text)] transition-colors rounded px-1.5 py-0.5 pointer-coarse:py-2
                hover:bg-[var(--bg-subtle)]"
         onclick={() => navigate("/settings")}
       >
         <ArrowLeft size={14} />
         Back
       </button>
-      <span class="text-[var(--text-faint)]">/</span>
-      <span class="text-body-sm font-medium text-[var(--text)]">New project</span>
+      <span class="hidden sm:inline text-[var(--text-faint)]">/</span>
+      <span class="hidden sm:inline text-body-sm font-medium text-[var(--text)] whitespace-nowrap">New project</span>
     </div>
 
-    <div class="ml-auto flex items-center gap-2 shrink-0">
+    <div class="ml-auto flex items-center gap-2 min-w-0">
       {#if error}
-        <span class="text-body-sm text-[var(--error)] max-w-[min(280px,30vw)] truncate" title={error}>
+        <span class="hidden md:inline min-w-0 text-body-sm text-[var(--error)] max-w-[min(280px,30vw)] truncate" title={error}>
           {error}
         </span>
       {/if}
-      <kbd class="hidden md:inline text-caption font-mono text-[var(--text-faint)]" aria-hidden="true">{modKey}+Enter</kbd>
+      <kbd class="hidden md:inline pointer-coarse:hidden text-caption font-mono text-[var(--text-faint)]" aria-hidden="true">{modKey}+Enter</kbd>
       <button
-        class="text-body-sm text-[var(--text-muted)] px-2.5 py-1
-               rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
+        class="hidden sm:inline-flex text-body-sm text-[var(--text-muted)] px-2.5 py-1
+               rounded-md hover:bg-[var(--bg-subtle)] transition-colors whitespace-nowrap"
         onclick={() => navigate("/settings")}
       >
         Cancel
       </button>
       <button
-        class="text-body-sm font-medium text-[var(--accent-text)]
-               bg-[var(--accent)] px-2.5 py-1 rounded-md
-               hover:bg-[var(--accent-hover)] transition-colors
-               disabled:opacity-40 disabled:cursor-not-allowed"
+        class="shrink-0 text-body-sm font-medium text-[var(--btn-success-text)] whitespace-nowrap
+               bg-[var(--btn-success)] px-2.5 py-1 pointer-coarse:py-2 rounded-md
+               hover:bg-[var(--btn-success-hover)] transition-colors
+               motion-safe:active:scale-[0.98]
+               disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-[var(--btn-success)]"
         disabled={!canSave || saving || pendingCreate !== null}
         title="{modKey}+Enter"
         onclick={save}
@@ -354,13 +358,19 @@
   .new-project {
     --chart-hover: color-mix(in oklab, var(--text) 4.5%, transparent);
     --chart-tile: color-mix(in oklab, var(--text) 7.5%, transparent);
+    /* The preview column follows the room this page actually has, not the
+       window: the left chrome's width changes it. */
+    container-type: inline-size;
   }
   .np-split {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     row-gap: 2.5rem;
   }
-  @media (min-width: 1280px) {
+  .np-preview {
+    display: none;
+  }
+  @container (min-width: 66rem) {
     .np-split {
       grid-template-columns: minmax(0, 1fr) 280px;
       column-gap: 3rem;
@@ -369,6 +379,9 @@
       position: sticky;
       top: 3rem;
       align-self: start;
+    }
+    .np-preview {
+      display: block;
     }
   }
 </style>

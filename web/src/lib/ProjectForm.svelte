@@ -128,6 +128,12 @@
     return name.split(/[\s_-]+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
   }
 
+  // Start in the name field with a mouse or trackpad. On a touch screen that
+  // would throw the keyboard over the form before anyone asked to type.
+  function focusWithPointer(node: HTMLInputElement) {
+    if (window.matchMedia?.("(pointer: fine)").matches) node.focus();
+  }
+
   function onIdentifierInput(e: Event) {
     const el = e.currentTarget as HTMLInputElement;
     const cleaned = cleanIdentifier(el.value);
@@ -148,8 +154,8 @@
 </script>
 
 {#snippet row(label: string, help: string, control: import("svelte").Snippet, forId?: string)}
-  <div class="flex flex-col sm:flex-row sm:items-start gap-2 sm:gap-8 px-4 py-4 border-t border-[var(--border)] first:border-t-0">
-    <div class="sm:w-44 shrink-0">
+  <div class="flex flex-col @[34rem]:flex-row @[34rem]:items-start gap-2 @[34rem]:gap-8 px-4 py-4 border-t border-[var(--border)] first:border-t-0">
+    <div class="@[34rem]:w-44 shrink-0">
       {#if forId}
         <label for={forId} class="block text-body-sm font-medium text-[var(--text)]">{label}</label>
       {:else}
@@ -184,13 +190,12 @@
     </div>
     <div class="flex-1 min-w-0">
       <label for="project-name" class="sr-only">Name</label>
-      <!-- svelte-ignore a11y_autofocus -->
       <input
         id="project-name"
         type="text"
         bind:value={name}
         {placeholder}
-        autofocus
+        use:focusWithPointer
         autocomplete="off"
         data-display-field
         class="block w-full bg-transparent border border-transparent text-[1.55rem] sm:text-[1.9rem] font-semibold tracking-tight leading-tight
@@ -216,7 +221,9 @@
       <h2 id="new-setup-heading" class="text-[1.15rem] font-semibold tracking-tight text-[var(--text)]">Setup</h2>
       <p class="text-body-sm text-[var(--text-muted)] mt-0.5">Only the identifier is needed. The rest can change later in settings.</p>
     </div>
-    <div class="rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
+    <!-- Rows go side by side by the card's own width, so the sidebar's
+         width decides it, not the window's. -->
+    <div class="@container rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
       {#snippet idControl()}
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <input
@@ -239,7 +246,7 @@
             {:else}
               <span class="text-[var(--text-muted)]">Issues become</span>
               <span class="font-mono font-semibold text-[var(--text)] px-1.5 py-0.5 rounded-md bg-[var(--chart-tile)]">{shownId}-1</span>
-              <span class="font-mono text-[var(--text-faint)]">{shownId}-2 …</span>
+              <span class="font-mono text-[var(--text-faint)] whitespace-nowrap">{shownId}-2 …</span>
             {/if}
           </span>
           {#if identifierTouched && suggested && identifier !== suggested}

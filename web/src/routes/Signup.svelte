@@ -123,6 +123,10 @@
 
   const canSubmit = $derived(usernameOk && emailOk && passwordOk);
 
+  // Server refusals arrive lower-case and unpunctuated; show them as a sentence.
+  const sentence = (text: string) =>
+    text ? text[0].toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? "" : ".") : "";
+
   async function handleSubmit(e: Event) {
     e.preventDefault();
     error = "";
@@ -194,7 +198,7 @@
             role="alert"
           >
             <AlertTriangle size={15} class="shrink-0 mt-0.5" />
-            <span>{error}</span>
+            <span>{sentence(error)}</span>
           </div>
         {/if}
       </div>

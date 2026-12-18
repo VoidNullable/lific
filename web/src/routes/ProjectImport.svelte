@@ -16,6 +16,9 @@
   const busy = $derived(archiveImport.phase === "uploading" || archiveImport.phase === "processing");
   const result = $derived(archiveImport.result);
   const totalRows = $derived(result ? Object.values(result.report.rows).reduce((sum, n) => sum + n, 0) : 0);
+  // Server refusals arrive lower-case and unpunctuated; show them as a sentence.
+  const sentence = (text: string) =>
+    text ? text[0].toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? "" : ".") : "";
   const mib = (bytes: number) => `${(bytes / 1024 / 1024).toLocaleString()} MiB`;
 
   onMount(() => {
@@ -57,12 +60,12 @@
 </script>
 
 <div class="h-full overflow-y-auto">
-  <div class="mx-auto w-full max-w-[680px] px-6 py-8 space-y-5 break-words">
-    <h1 class="text-xl font-semibold text-[var(--text)]">Import project archive</h1>
+  <div class="mx-auto w-full max-w-[680px] px-4 md:px-6 py-6 md:py-8 space-y-5 break-words">
+    <h1 class="font-display text-xl font-semibold tracking-tight text-[var(--text)]">Import project archive</h1>
     {#if loading}
       <p role="status" class="text-body-sm text-[var(--text-muted)]">Checking archive access...</p>
     {:else if !capabilities?.can_import}
-      <p role="alert" class="text-body-sm text-[var(--text-muted)]">{accessError || "Only a signed-in instance admin can import a project archive."}</p>
+      <p role="alert" class="text-body-sm text-[var(--text-muted)]">{sentence(accessError) || "Only a signed-in instance admin can import a project archive."}</p>
     {:else if archiveImport.phase === "success" && result}
       <div role="status" class="space-y-2">
         <h2 class="text-body-sm font-semibold text-[var(--text)]">{result.project.identifier} imported</h2>
@@ -90,7 +93,7 @@
         </section>
       {:else}<p class="text-body-sm text-[var(--text-muted)]">No unresolved references.</p>{/if}
       <div class="flex flex-wrap gap-3">
-        <button class="bg-[var(--accent)] text-[var(--accent-text)] rounded-md px-3 py-2 text-body-sm font-medium" onclick={() => navigate(`/${result.project.identifier}/overview`)}>Open imported project</button>
+        <button class="bg-[var(--btn-success)] text-[var(--btn-success-text)] hover:bg-[var(--btn-success-hover)] transition-colors rounded-md px-3 py-2 text-body-sm font-medium" onclick={() => navigate(`/${result.project.identifier}/overview`)}>Open imported project</button>
         <button class="toolbar-pill" onclick={() => { resetArchiveImport(); file = null; confirmed = false; }}>Import another archive</button>
       </div>
     {:else if archiveImport.phase === "unknown"}
@@ -109,7 +112,7 @@
           {#if validation}<p role="alert" class="text-body-sm text-[var(--error)]">{validation}</p>{/if}
         </div>
         <label class="flex items-start gap-2 text-body-sm text-[var(--text)]">
-          <input type="checkbox" bind:checked={confirmed} disabled={busy || !file || !!validation} class="mt-1 accent-[var(--accent)]" />
+          <input type="checkbox" bind:checked={confirmed} disabled={busy || !file || !!validation} class="mt-1 shrink-0 pointer-coarse:size-[24px] accent-[var(--accent)]" />
           I understand this imports linked files, history and deleted content that may contain sensitive information.
         </label>
         {#if archiveImport.error}<p role="alert" class="text-body-sm text-[var(--error)]">{archiveImport.error}</p>{/if}
@@ -120,15 +123,15 @@
             <p>Once processing starts, it cannot be canceled. You can return to this page to see the result. If the connection is lost, check the project list before importing again.</p>
           </div>
         {/if}
-        <button type="submit" disabled={!file || !!validation || !confirmed || busy} class="bg-[var(--accent)] text-[var(--accent-text)] rounded-md px-3 py-2 text-body-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed">{busy ? "Import in progress" : "Import as private project"}</button>
+        <button type="submit" disabled={!file || !!validation || !confirmed || busy} class="bg-[var(--btn-success)] text-[var(--btn-success-text)] hover:bg-[var(--btn-success-hover)] transition-colors rounded-md px-3 py-2 text-body-sm font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-[var(--btn-success)]">{busy ? "Import in progress" : "Import as private project"}</button>
       </form>
     {/if}
   </div>
 </div>
 
 {#snippet topbarContent()}
-  <div class="flex flex-wrap items-center gap-3 px-6 py-2">
+  <div class="flex flex-wrap items-center gap-3 px-3 md:px-6 py-2">
     <button class="toolbar-pill" onclick={() => navigate("/projects/new")}><ArrowLeft size={14} /> New project</button>
-    <span class="text-body-sm text-[var(--text-muted)]">Import archive</span>
+    <span class="hidden sm:inline text-body-sm text-[var(--text-muted)]">Import archive</span>
   </div>
 {/snippet}

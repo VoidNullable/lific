@@ -49,6 +49,10 @@
   // server's call; this just blocks obviously-empty submits.
   let canSubmit = $derived(identity.trim() !== "" && password !== "");
 
+  // Server refusals arrive lower-case and unpunctuated; show them as a sentence.
+  const sentence = (text: string) =>
+    text ? text[0].toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? "" : ".") : "";
+
   let identityEl: HTMLInputElement | undefined = $state();
   let passwordEl: HTMLInputElement | undefined = $state();
 
@@ -106,7 +110,7 @@
           role="alert"
         >
           <AlertTriangle size={15} class="shrink-0 mt-0.5" />
-          <span>{error}</span>
+          <span>{sentence(error)}</span>
         </div>
       {/if}
     </div>
