@@ -1,5 +1,13 @@
 # Changelog
 
+## v3.1.1 (2026-12-17)
+
+On macOS, `lific service restart` could report success and leave Lific stopped. If that happened after an upgrade, run `lific service restart` again with 3.1.1.
+
+### macOS
+
+`service restart` and `service install` now wait for macOS to remove the old LaunchAgent before starting its replacement. Previously, the old server could answer the health check while shutting down. If macOS fails to load the replacement, Lific now reports the error. ([#132](https://github.com/VoidNullable/lific/issues/132), reported by [@jannschu](https://github.com/jannschu))
+
 ## v3.1.0 (2026-12-17)
 
 **If you use login-free mode (`[auth] required = false`), upgrade and restart Lific now.** A website you visited could read private data or permanently delete projects through your browser, even when Lific listened only on `127.0.0.1`. Password mode was not affected by this flaw.
