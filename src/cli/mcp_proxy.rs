@@ -176,7 +176,10 @@ struct HttpForwarder {
     /// every request so the server tells this session's claims apart from
     /// another session's on the same key, as it does for local stdio. A
     /// claim that resumes another worker replaces it, as `lific mcp` does.
-    worker: std::sync::Mutex<String>,
+    /// `None` for a one-shot `lific tool` call, which sends the header only
+    /// when the call names a `worker`, so its claims are tied to the account
+    /// alone.
+    worker: std::sync::Mutex<Option<String>>,
 }
 
 impl HttpForwarder {
@@ -185,11 +188,25 @@ impl HttpForwarder {
             client,
             endpoint,
             credential,
-            worker: std::sync::Mutex::new(crate::db::queries::claims::mint_worker("r")),
+            worker: std::sync::Mutex::new(Some(crate::db::queries::claims::mint_worker("r"))),
         }
     }
 
-    fn worker(&self) -> String {
+    /// A forwarder for `lific tool`: no worker of its own.
+    fn without_worker(
+        client: reqwest::Client,
+        endpoint: String,
+        credential: Option<String>,
+    ) -> Self {
+        Self {
+            client,
+            endpoint,
+            credential,
+            worker: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn worker(&self) -> Option<String> {
         self.worker
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -226,14 +243,16 @@ impl Forwarder for HttpForwarder {
         let inline_attachment = is_get_attachment_call(&body);
         let routing = routing_headers(&body);
         let resumed = resumed_worker(&body);
-        let worker = resumed.clone().unwrap_or_else(|| self.worker());
+        let worker = resumed.clone().or_else(|| self.worker());
         let mut request = self
             .client
             .post(&self.endpoint)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
-            .header("x-lific-worker", worker)
             .body(body);
+        if let Some(worker) = worker {
+            request = request.header("x-lific-worker", worker);
+        }
         for (name, value) in routing {
             request = request.header(name, value);
         }
@@ -286,7 +305,7 @@ impl Forwarder for HttpForwarder {
         if let Some(worker) = resumed
             && is_tool_success(&text)
         {
-            *self.worker.lock().unwrap_or_else(|e| e.into_inner()) = worker;
+            *self.worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
         }
         Ok(text)
     }
@@ -684,6 +703,56 @@ where
 /// `credential` is optional: an auth-optional instance takes requests with no
 /// `Authorization` header at all, so `None` sends none rather than failing.
 pub async fn run(url: String, credential: Option<String>) -> Result<(), Box<dyn Error>> {
+    let (forwarder, bound) = connect(url, credential, HttpForwarder::new).await?;
+
+    tracing::info!(
+        endpoint = %forwarder.endpoint,
+        authenticated = forwarder.credential.is_some(),
+        bound_project = bound.as_deref().unwrap_or("(none)"),
+        "lific MCP proxy started (stdio)"
+    );
+
+    pump(
+        BufReader::new(tokio::io::stdin()),
+        tokio::io::stdout(),
+        &forwarder,
+        bound.as_deref(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// `lific tool --backend http`: the proxy for one CLI call, pumping `input`
+/// and `output` instead of this process's stdio. It sends no worker id, so
+/// claims are tied to the account, as they are for the local `lific tool`.
+///
+/// The error is a String, not a boxed error, because the caller runs this
+/// next to the session in one `join!`, which must stay `Send`.
+pub(crate) async fn serve_cli<R, W>(
+    url: String,
+    credential: Option<String>,
+    input: R,
+    output: W,
+) -> Result<(), String>
+where
+    R: AsyncBufRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send,
+{
+    let (forwarder, bound) = connect(url, credential, HttpForwarder::without_worker)
+        .await
+        .map_err(|error| error.to_string())?;
+    pump(input, output, &forwarder, bound.as_deref())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Check `url`, build the HTTP client and resolve the working directory's
+/// binding: everything the proxy needs before its first request.
+async fn connect(
+    url: String,
+    credential: Option<String>,
+    forwarder: fn(reqwest::Client, String, Option<String>) -> HttpForwarder,
+) -> Result<(HttpForwarder, Option<String>), Box<dyn Error>> {
     // The same plaintext rule the HTTP CLI backend enforces (http.rs:92-101):
     // a bearer credential never crosses unencrypted http to a non-loopback
     // host. The proxy would otherwise be the one door that leaks it.
@@ -725,23 +794,7 @@ pub async fn run(url: String, credential: Option<String>) -> Result<(), Box<dyn 
     let bound = resolve_binding(&client, &url, credential.as_deref()).await;
 
     let endpoint = format!("{}/mcp", url.trim_end_matches('/'));
-    let forwarder = HttpForwarder::new(client, endpoint, credential);
-
-    tracing::info!(
-        endpoint = %forwarder.endpoint,
-        authenticated = forwarder.credential.is_some(),
-        bound_project = bound.as_deref().unwrap_or("(none)"),
-        "lific MCP proxy started (stdio)"
-    );
-
-    pump(
-        BufReader::new(tokio::io::stdin()),
-        tokio::io::stdout(),
-        &forwarder,
-        bound.as_deref(),
-    )
-    .await?;
-    Ok(())
+    Ok((forwarder(client, endpoint, credential), bound))
 }
 
 #[cfg(test)]
@@ -1168,7 +1221,7 @@ mod tests {
 
         // A restarted proxy resumes by passing the id back, and from then on
         // its reads see the claim as its own.
-        let worker = first.worker();
+        let worker = first.worker().expect("a proxy process has a worker");
         assert!(held.contains(&format!("as worker {worker}")), "{held}");
         let restarted = process();
         let workable = serde_json::json!({"project": "PRX", "workable": true});
@@ -1183,7 +1236,7 @@ mod tests {
         )
         .await;
         assert!(resumed.contains("Claim renewed"), "{resumed}");
-        assert_eq!(restarted.worker(), worker);
+        assert_eq!(restarted.worker(), Some(worker));
         let listed = run(&restarted, "list_issues", workable.clone()).await;
         assert!(listed.contains("Contested"), "{listed}");
         assert_eq!(
