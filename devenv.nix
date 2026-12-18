@@ -257,6 +257,7 @@ in
           exec = ''
             bun run smoke
             bun run issue-scope
+            bun run dock-menus
             bun run cookie-session
             bun run archives
             bun run status-move
