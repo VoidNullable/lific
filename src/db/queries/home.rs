@@ -45,8 +45,9 @@ pub struct HomeOverview {
     pub open_total: i64,
     /// Open issues by days since created, youngest bucket first.
     pub age_buckets: Vec<AgeBucket>,
-    /// Highest ranked unclaimed work. The full count is the sum of the
-    /// agent_ready buckets, incremented in the same pass.
+    /// Highest ranked ready work (To Do, unassigned, unblocked, unclaimed).
+    /// The full count is the sum of the agent_ready buckets, incremented in
+    /// the same pass.
     pub agent_queue: Vec<QueueIssue>,
     /// Open issues at the end of each of the last [`TREND_DAYS`] + 1 days.
     pub open_trend: Vec<DayCount>,
@@ -128,8 +129,10 @@ impl TeamHolds {
         })
     }
 
+    /// LIF-579: only committed work is ready for an agent. Backlog stays
+    /// open, and counts toward open totals, but is not recommended.
     fn ready(&self, status: &str, needs_human: bool) -> bool {
-        matches!(status, "todo" | "backlog") && !needs_human && !self.blocked && !self.claimed
+        status == "todo" && !needs_human && !self.blocked && !self.claimed
     }
 }
 
@@ -196,8 +199,8 @@ pub struct AgeBucket {
     pub medium: i64,
     pub low: i64,
     pub none: i64,
-    /// Unassigned, unblocked, not already active and not claimed: what an
-    /// agent can pick up.
+    /// To Do, unassigned, unblocked and not claimed: what an agent can pick
+    /// up. Backlog is open but not ready.
     pub agent_ready: i64,
     /// Assigned to named people or marked for any person.
     pub needs_human: i64,

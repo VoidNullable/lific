@@ -3217,7 +3217,7 @@ export interface AgeBucket {
   medium: number;
   low: number;
   none: number;
-  /** Unassigned, unblocked, and not already active. */
+  /** Todo, unassigned, unblocked and unclaimed. Backlog never counts. */
   agent_ready: number;
   /** Assigned to named people or marked for any person. */
   needs_human: number;

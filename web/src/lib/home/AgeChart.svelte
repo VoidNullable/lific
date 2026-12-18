@@ -1,7 +1,7 @@
 <script lang="ts">
   // LIF-507: open work by how long it has been open. Each bucket stacks its
   // issues by priority; the slim green bar beside it is the share an agent
-  // can pick up right now (unassigned, unblocked, not already active).
+  // can pick up right now (Todo, unassigned, unblocked, unclaimed).
   // Drawn like the agent activity chart: pixel coordinates against the
   // measured width, square bars, a real count axis, one tooltip on hover.
   import type { AgeBucket, AgeBucketKey } from "../api";

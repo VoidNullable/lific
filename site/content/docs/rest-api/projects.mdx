@@ -254,7 +254,8 @@ Query, every field optional: `since` (an ISO 8601 instant; anything else is `400
 Returns:
 
 - `open_total`: open issues (not `done` or `cancelled`)
-- `age_buckets`: open issues by age, youngest first, with `key` (`week`, `month`, `quarter`, `half` or `older`), `total`, a count per priority (`urgent`, `high`, `medium`, `low`, `none`), `agent_ready` (unassigned, unblocked, not active and not claimed) and `needs_human`
+- `age_buckets`: open issues by age, youngest first, with `key` (`week`, `month`, `quarter`, `half` or `older`), `total`, a count per priority (`urgent`, `high`, `medium`, `low`, `none`), `agent_ready` (unassigned `todo` issues without a blocker, holding wait or live claim) and `needs_human`
+- `agent_queue`: up to seven ready issues, ranked by priority, age and idle time. Sum `agent_ready` across the age buckets for the full count.
 - `open_trend`: `date` and `count` of open issues at the end of each of the last 91 days, ending today
 - `projects`: `project_id`, `open` and `last_activity` for each project with open issues or any activity
 - `since`: `agents_opened`, `agents_closed`, `people_opened` and `people_closed` after `since`, or null without it

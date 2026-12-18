@@ -313,7 +313,7 @@
   const WORK_NOTES: Record<WorkTab, string> = {
     attention: "Open work ranked by priority, age and time since it last moved.",
     progress: "Active right now, the longest untouched first.",
-    ready: "Unassigned and unblocked: what an agent can pick up next.",
+    ready: "Unassigned Todo issues with no blockers, pending waits or claims.",
     person: "Assigned to someone or marked for any person.",
     blocked: "Held by an open blocker or a wait that hasn't come due.",
   };
@@ -852,7 +852,7 @@
           <span class="ov-sep" aria-hidden="true">·</span>
           {@render stat(closedRecent, "closed in 4 weeks", () => openInList({ filterStatus: ["done"] }), "pulse-closed", "Closed in the last 4 weeks")}
           <span class="ov-sep" aria-hidden="true">·</span>
-          {@render stat(work.ready.length, "ready for agents", () => showWork("ready"), "pulse-ready", "Unassigned and unblocked")}
+          {@render stat(work.ready.length, "ready for agents", () => showWork("ready"), "pulse-ready", "Todo, unassigned, unblocked and unclaimed")}
           <span class="ov-sep" aria-hidden="true">·</span>
           {@render stat(work.person.length, "for a person", () => showWork("person"), "pulse-person", "Assigned or marked for a person")}
         </section>

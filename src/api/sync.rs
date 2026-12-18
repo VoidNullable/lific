@@ -254,6 +254,12 @@ mod tests {
             .unwrap();
         {
             let conn = db.write().unwrap();
+            // To Do, so only the holds below keep them from being ready.
+            conn.execute(
+                "UPDATE issues SET status='todo' WHERE id IN (?1,?2)",
+                [target, waiting],
+            )
+            .unwrap();
             let hidden = crate::db::queries::create_project(
                 &conn,
                 &crate::db::models::CreateProject {

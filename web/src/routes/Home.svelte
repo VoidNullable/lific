@@ -2,8 +2,9 @@
   // LIF-237 — Home: the landing dashboard at "/".
   //
   // LIF-507 rebuilt the body around two lanes of work: what an agent can
-  // pick up (unassigned, unblocked, ranked by the same importance score as
-  // the project overview) and what only a person can do (the LIF-506
+  // pick up (Todo, unassigned, unblocked and unclaimed, so Backlog stays out
+  // since LIF-579; ranked by the same importance score as the project
+  // overview) and what only a person can do (the LIF-506
   // attention groups). Above them, open work by how long it has been
   // sitting, a quiet 90-day open count, and which projects are going stale.
   // The aggregates come from one cross-project read, `getHomeOverview`, so
@@ -637,7 +638,7 @@
           {@render sectionHeading(
             "Agent queue",
             agentTotal,
-            "Unassigned and unblocked, ranked by priority, age and idle time.",
+            "Unassigned Todo issues with no blockers or claims, ranked by priority, age and idle time.",
             { label: "Agent activity", path: "/agents" },
           )}
           {#if agentQueue.length === 0}
@@ -645,7 +646,7 @@
               <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.16} />
               <p class="text-body text-[var(--text-muted)]">Nothing is waiting for an agent.</p>
               <p class="text-body-sm text-[var(--text-faint)] max-w-[40ch]">
-                Leave an issue unassigned and unblocked and it queues here.
+                Move an unassigned, unblocked issue to Todo and it queues here.
               </p>
             </div>
           {:else}

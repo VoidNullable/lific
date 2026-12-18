@@ -97,13 +97,15 @@ fn queue_ranks_the_entire_visible_ready_pool_on_the_bucket_clock() {
     let me = user(&conn, "reader", None);
     let at = "2026-12-18 12:00:00";
     conn.execute(
-        "WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n < 506)
+        // LIF-579: 507 and 508 are open Backlog. 507 would outrank
+        // everything if uncommitted work still counted.
+        "WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n < 508)
          INSERT INTO issues(project_id, sequence, title, priority, status, created_at, updated_at)
          SELECT ?1, n, 'Item ' || n,
-                CASE WHEN n <= 500 THEN 'high' WHEN n = 501 THEN 'medium' ELSE 'urgent' END,
-                CASE WHEN n = 502 THEN 'active' ELSE 'todo' END,
-                CASE WHEN n = 501 THEN datetime(?2, '-30 days') ELSE ?2 END,
-                CASE WHEN n = 501 THEN datetime(?2, '-30 days') ELSE ?2 END FROM nums",
+                CASE WHEN n <= 500 OR n = 508 THEN 'high' WHEN n = 501 THEN 'medium' ELSE 'urgent' END,
+                CASE WHEN n = 502 THEN 'active' WHEN n >= 507 THEN 'backlog' ELSE 'todo' END,
+                CASE WHEN n IN (501, 507) THEN datetime(?2, '-30 days') ELSE ?2 END,
+                CASE WHEN n IN (501, 507) THEN datetime(?2, '-30 days') ELSE ?2 END FROM nums",
         params![pid, at],
     )
     .unwrap();
@@ -143,13 +145,23 @@ fn queue_ranks_the_entire_visible_ready_pool_on_the_bucket_clock() {
         },
     )
     .unwrap();
-    assert_eq!(out.open_total, 506);
+    assert_eq!(out.open_total, 508);
     assert_eq!(
         out.age_buckets.iter().map(|b| b.agent_ready).sum::<i64>(),
         501
     );
-    assert_eq!(out.age_buckets[0].agent_ready, 500);
-    assert_eq!(out.age_buckets[2].agent_ready, 1);
+    assert_eq!(
+        out.age_buckets.iter().map(|b| b.needs_human).sum::<i64>(),
+        1
+    );
+    assert_eq!(
+        (out.age_buckets[0].total, out.age_buckets[0].agent_ready),
+        (506, 500)
+    );
+    assert_eq!(
+        (out.age_buckets[2].total, out.age_buckets[2].agent_ready),
+        (2, 1)
+    );
     let ids: Vec<_> = out
         .agent_queue
         .iter()
@@ -165,6 +177,84 @@ fn queue_ranks_the_entire_visible_ready_pool_on_the_bucket_clock() {
     assert_eq!(out.agent_queue[1].score, 68.75);
 }
 
+/// LIF-579: Home and Project Overview share one readiness rule. Only To Do
+/// with no assignee, blocker or live claim is ready; Backlog stays open and
+/// keeps its human count.
+#[test]
+fn only_committed_unheld_work_is_ready_on_home_and_project_overview() {
+    let pool = crate::db::open_memory().unwrap();
+    let conn = pool.write().unwrap();
+    let pid = project(&conn, "MIX");
+    let person = user(&conn, "person", None);
+    let at = "2026-12-18 12:00:00";
+    let _clock = queries::claims::pin_now(at);
+    // (sequence, status, priority, days old and idle)
+    for (n, status, priority, days) in [
+        (1, "backlog", "urgent", 60),
+        (2, "todo", "medium", 0),
+        (3, "todo", "high", 0),
+        (4, "active", "urgent", 0),
+        (5, "done", "urgent", 0),
+        (6, "todo", "urgent", 0),
+        (7, "todo", "urgent", 0),
+        (8, "todo", "urgent", 0),
+        (9, "todo", "urgent", 0),
+        (10, "backlog", "high", 0),
+        (11, "todo", "low", 60),
+        (12, "cancelled", "urgent", 0),
+    ] {
+        conn.execute(
+            "INSERT INTO issues(project_id, sequence, title, status, priority, created_at, updated_at)
+             VALUES (?1, ?2, 'Item ' || ?2, ?3, ?4, datetime(?5, ?6), datetime(?5, ?6))",
+            params![pid, n, status, priority, at, format!("-{days} days")],
+        )
+        .unwrap();
+    }
+    let id = |n: i64| queries::resolve_identifier(&conn, &format!("MIX-{n}")).unwrap();
+    conn.execute(
+        "INSERT INTO issue_assignees(issue_id, user_id) VALUES (?1, NULL), (?2, ?3), (?4, NULL)",
+        params![id(6), id(7), person, id(10)],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO issue_relations VALUES (?1, ?2, 'blocks')",
+        params![id(3), id(8)],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO issue_claims(issue_id, user_id, claimed_at, renewed_at, expires_at)
+         VALUES (?1, ?2, ?3, ?3, datetime(?3, '+10 minutes'))",
+        params![id(9), person, at],
+    )
+    .unwrap();
+
+    let out = overview(&conn, &input(parse_ts(at).unwrap())).unwrap();
+    assert_eq!(out.open_total, 10);
+    let sum = |f: fn(&AgeBucket) -> i64| out.age_buckets.iter().map(f).sum::<i64>();
+    assert_eq!(sum(|b| b.agent_ready), 3);
+    assert_eq!(sum(|b| b.needs_human), 3);
+    assert_eq!(sum(|b| b.urgent), 6);
+    let queue: Vec<_> = out
+        .agent_queue
+        .iter()
+        .map(|q| (q.identifier.as_str(), q.score))
+        .collect();
+    assert_eq!(queue, [("MIX-11", 95.), ("MIX-3", 68.75), ("MIX-2", 31.25)]);
+
+    let work = project_work(&conn, pid).unwrap();
+    assert_eq!(work.len(), 10);
+    let mut ready: Vec<_> = work
+        .iter()
+        .filter(|(_, w)| w.ready)
+        .map(|(&issue, w)| (issue, w.score))
+        .collect();
+    ready.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    assert_eq!(ready, [(id(11), 95.), (id(3), 68.75), (id(2), 31.25)]);
+    // Backlog keeps its place in the attention ranking.
+    assert_eq!(work[&id(1)].score, (100. + 30. + 36.));
+    assert!(!work[&id(1)].ready && !work[&id(10)].ready);
+}
+
 #[test]
 fn age_buckets_split_by_priority_and_who_can_pick_the_work_up() {
     let pool = crate::db::open_memory().unwrap();
@@ -172,6 +262,7 @@ fn age_buckets_split_by_priority_and_who_can_pick_the_work_up() {
     let pid = project(&conn, "HOM");
 
     let blocker = issue(&conn, pid, "Fresh urgent", Priority::Urgent, 1);
+    set_status(&conn, blocker, "todo");
     let person = issue(&conn, pid, "Needs a person", Priority::High, 40);
     conn.execute(
         "INSERT INTO issue_assignees (issue_id, user_id) VALUES (?1, NULL)",

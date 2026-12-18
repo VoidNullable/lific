@@ -49,6 +49,22 @@ async function home(page: Page) {
   ]);
   const ages = await page.locator('svg[aria-label^="Open issues by age:"]').getAttribute("aria-label");
   assert.equal([...ages!.matchAll(/(\d+) ready for agents/g)].reduce((n, m) => n + Number(m[1]), 0), 501);
+  assert.match(await page.getByTestId("open-by-age").innerText(), /\b502 open across 1 project\b/);
+}
+
+// LIF-579: POOL-502 is open Backlog that would outrank everything if it
+// counted. It stays in the open total and the attention ranking only.
+async function poolOverview(page: Page, base: string) {
+  await page.goto(`${base}/POOL/overview`);
+  const work = page.getByTestId("overview-work");
+  await work.waitFor();
+  assert.match(await page.getByTestId("pulse-open").innerText(), /^502\s+open\b/);
+  assert.match(await page.getByTestId("pulse-ready").innerText(), /^501\s+ready for agents\b/);
+  assert.equal((await ids(work))[0], "POOL-502");
+  await work.getByRole("tab", { name: /^Ready for agents/ }).click();
+  assert.deepEqual(await ids(work), [
+    "POOL-501", "POOL-1", "POOL-2", "POOL-3", "POOL-4", "POOL-5", "POOL-6", "POOL-7",
+  ]);
 }
 
 async function checkProject(page: Page, base: string, sql: Database, pid: number) {
@@ -248,7 +264,9 @@ try {
     INSERT INTO issues(project_id,sequence,title,status,priority)
     SELECT ?,i,'Fresh '||i,'todo','high' FROM n`, [pid("POOL")]);
   sql.run(`INSERT INTO issues(project_id,sequence,title,status,priority,created_at,updated_at)
-    VALUES(?,501,'Older medium','todo','medium',datetime('now','-30 days'),datetime('now','-30 days'))`, [pid("POOL")]);
+    VALUES(?,501,'Older medium','todo','medium',datetime('now','-30 days'),datetime('now','-30 days')),
+          (?,502,'Uncommitted urgent','backlog','urgent',datetime('now','-60 days'),datetime('now','-60 days'))`,
+    [pid("POOL"), pid("POOL")]);
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   await Bun.write(config, `[server]\nhost="127.0.0.1"\nport=${port}\n[auth]\nrequired=true\n[backup]\nenabled=false\n`);
@@ -268,9 +286,10 @@ try {
   await page.fill("#login-password", password);
   await page.click("button[type=submit]");
   await home(page);
+  await poolOverview(page, base);
   await checkProject(page, base, sql, pid("CAP"));
   assert.deepEqual(errors, []);
-  console.log("ok  Complete work, claims, ranking, graph, module, label usage and confirmation totals");
+  console.log("ok  Complete work, claims, ranking, Backlog kept out of agent work, graph, module, label usage and confirmation totals");
 } finally {
   await browser?.close();
   if (server) {
