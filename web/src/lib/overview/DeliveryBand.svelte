@@ -72,7 +72,7 @@
 </script>
 
 {#if selected}
-  <section class="dv-split border-b border-[var(--border)]" aria-labelledby="{uid}-label" data-testid="overview-delivery">
+  <section class="dv-split" aria-labelledby="{uid}-label" data-testid="overview-delivery">
     <div class="dv-main py-6 min-w-0">
       <div class="dv-head">
         <h2 id="{uid}-label" class="dv-label">Delivery</h2>
@@ -268,18 +268,19 @@
   .dv-aside {
     border-top: 1px solid var(--border);
   }
-  @media (min-width: 1280px) {
-    /* The same columns as the Overview's Work and Trend split. */
+  /* The same columns as the Overview's Work and activity split, measured
+     on the Overview's own width; the rule sits in the middle of its gap. */
+  @container overview (min-width: 980px) {
     .dv-split {
-      grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
+      grid-template-columns: minmax(0, 1fr) minmax(calc(300px + 1.5rem), calc(380px + 1.5rem));
     }
     .dv-main {
-      padding-right: 2rem;
+      padding-right: 1.5rem;
     }
     .dv-aside {
       border-top: 0;
       border-left: 1px solid var(--border);
-      padding-left: 2rem;
+      padding-left: 1.5rem;
     }
   }
 

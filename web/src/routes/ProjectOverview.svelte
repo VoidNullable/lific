@@ -1,13 +1,14 @@
 <script lang="ts">
-  // The project overview: how the project is doing and what to do next, in
-  // the same visual language as Home. Identity up top, a row of pulse
-  // numbers over the status mix, then three bands of two columns: the work
-  // that matters now beside the open-work trend, the project's structure
-  // (modules, plans, pages), and what people and agents have been doing.
-  // Everything that changes the project rather than describing it lives on
-  // the Settings tab (ProjectSettings.svelte).
+  // The project overview: what the project is and what to do next. Identity
+  // and a one-line pulse up top, then the active Milestone's delivery band
+  // (when there is one), the work waiting on a person, active Plans beside
+  // the project's Features, and the ranked Work beside recent activity.
+  // Structure, trends, status and people follow below. Everything that
+  // changes the project rather than describing it lives on the Settings tab
+  // (ProjectSettings.svelte).
   import {
     listProjects,
+    listFeatures,
     listIssues,
     listLabels,
     listModules,
@@ -23,6 +24,7 @@
     downloadProjectExport,
     updateProject,
     type Activity,
+    type Feature,
     type HomeOverview,
     type InsightsPayload,
     type Issue,
@@ -37,9 +39,11 @@
   } from "../lib/api";
   import { getContext } from "svelte";
   import {
-    ArrowRight, Bot, Check, Download, FileText, History, Layers, ListChecks,
-    Pencil, Pin, Plus, Globe, Lock,
+    ArrowRight, Bot, Check, ChevronRight, Download, FileText, History, Layers, ListChecks,
+    Pencil, Pin, Plus, Globe, Lock, Settings2,
   } from "lucide-svelte";
+  import { FeatureMark } from "../lib/planning/shared/marks";
+  import { featureRoute, featuresRoute } from "../lib/planning/shared/routes";
   import ProjectTopbar from "../lib/overview/ProjectTopbar.svelte";
   import StatusStrip from "../lib/overview/StatusStrip.svelte";
   import WeekBars from "../lib/overview/WeekBars.svelte";
@@ -51,7 +55,6 @@
   import { recordProjectVisit } from "../lib/home/lastVisit";
   import ProjectIcon from "../lib/ProjectIcon.svelte";
   import IconPicker from "../lib/IconPicker.svelte";
-  import ProgressRing from "../lib/ProgressRing.svelte";
   import StatusIcon from "../lib/StatusIcon.svelte";
   import PriorityIcon from "../lib/PriorityIcon.svelte";
   import AssigneeMarker from "../lib/issues/AssigneeMarker.svelte";
@@ -108,6 +111,7 @@
   let activity = $state<Activity[]>([]);
   let members = $state<ProjectMember[]>([]);
   let relations = $state<ProjectRelation[]>([]);
+  let features = $state<Feature[]>([]);
   let overview = $state<HomeOverview | null>(null);
   let insights = $state<InsightsPayload | null>(null);
   /** When this visit to the project is measured from (null: first visit). */
@@ -142,7 +146,7 @@
     }
     const since = visitSince === null ? null : new Date(visitSince).toISOString();
 
-    const [countsRes, issuesRes, labelsRes, modulesRes, plansRes, pagesRes, actRes, membersRes, overviewRes, insightsRes, relationsRes, milestonesRes] =
+    const [countsRes, issuesRes, labelsRes, modulesRes, plansRes, pagesRes, actRes, membersRes, overviewRes, insightsRes, relationsRes, milestonesRes, featuresRes] =
       await Promise.all([
         getIssueCounts(found.id),
         listIssues({ project_id: found.id, limit: 1000 }),
@@ -159,6 +163,9 @@
         listProjectRelations(found.id),
         // LIF-515: only an active Milestone earns the delivery band.
         listMilestones({ project_id: found.id, status: "active", limit: 50 }),
+        // A few active Features to find them from here; one more than shown
+        // says whether the list goes on.
+        listFeatures({ project_id: found.id, status: "active", limit: FEATURE_CAP + 1 }),
       ]);
     // A slow load for a project the user already left must not paint over
     // the one they are looking at now.
@@ -179,6 +186,8 @@
     overview = overviewRes.ok ? overviewRes.data : null;
     insights = insightsRes.ok ? insightsRes.data : null;
     relations = relationsRes.ok ? relationsRes.data : [];
+    if (featuresRes.ok) features = featuresRes.data;
+    else if (initial) features = [];
     if (initial) loading = false;
   }
 
@@ -307,6 +316,25 @@
     blocked: "Held by an open blocker or a wait that hasn't come due.",
   };
 
+  // ── Human work first: the For a person slice, when there is any ──
+  const PERSON_CAP = 5;
+  const personRows = $derived(work.person.slice(0, PERSON_CAP));
+  const personIdWidth = $derived(idColumnWidth(personRows.map((s) => s.issue.identifier)));
+  const moduleName = $derived(new Map(modules.map((m) => [m.id, m.name])));
+  /** What a person row says on its right: why it can't move, else its area. */
+  function personContext(issue: Issue, hold: { blockers: Issue[]; waiting: boolean }): string | null {
+    if (hold.blockers.length > 0) return `Blocked by ${hold.blockers[0].identifier}${hold.blockers.length > 1 ? ` +${hold.blockers.length - 1}` : ""}`;
+    if (hold.waiting) return "Waiting";
+    return issue.module_id === null ? null : (moduleName.get(issue.module_id) ?? null);
+  }
+
+  // ── Plans and Features ─────────────────────────────────────────
+  const PLAN_CAP = 5;
+  const FEATURE_CAP = 5;
+  const featureRows = $derived(features.slice(0, FEATURE_CAP));
+  /** Features take the second column beside Plans; without any, Pages do. */
+  const showFeatures = $derived(features.length > 0);
+
   let workSection = $state<HTMLElement | null>(null);
   function showWork(tab: WorkTab) {
     workTab = tab;
@@ -324,6 +352,11 @@
   const closedRecent = $derived(closedWeeks.slice(-4).reduce((n, w) => n + w.count, 0));
   const longestIdle = $derived(
     work.progress.reduce((m, s) => Math.max(m, daysSince(s.issue.updated_at)), 0),
+  );
+  const workNote = $derived(
+    workTab === "progress" && work.progress.length > 0
+      ? `${WORK_NOTES.progress} The longest has sat ${ageLabel(longestIdle)}.`
+      : WORK_NOTES[workTab],
   );
   const total = $derived(counts?.total ?? 0);
   const blank = $derived(total === 0 && modules.length === 0 && plans.length === 0 && pages.length === 0);
@@ -475,6 +508,15 @@
         <!-- LIF-583: export and creation need an account. -->
         <SignInButton />
       {:else}
+        <a
+          href="#/{projectIdentifier}/settings"
+          use:navLink={navigate}
+          class="toolbar-pill !px-2.5"
+          title="Project settings"
+          aria-label="Project settings"
+        >
+          <Settings2 size={14} />
+        </a>
         <button class="toolbar-pill" onclick={exportProject} disabled={exporting || !project}
                 title="Download every issue and page as Markdown">
           <Download size={14} />
@@ -495,21 +537,23 @@
   </ProjectTopbar>
 {/snippet}
 
-{#snippet heading(title: string, note?: string, link?: { href: string; label: string })}
-  <div class="flex items-start justify-between gap-4 mb-4">
+{#snippet heading(h: { title: string; note?: string; count?: number | null; href?: string; onclick?: () => void; label?: string; rule?: boolean })}
+  <div class="ov-head" class:ov-rule={h.rule}>
     <div class="min-w-0">
-      <h2 class="text-[1.35rem] font-semibold tracking-tight leading-tight text-[var(--text)]">{title}</h2>
-      {#if note}<p class="text-[0.95rem] text-[var(--text-muted)] mt-1">{note}</p>{/if}
+      <div class="flex items-baseline gap-2">
+        <h2 class="ov-title">{h.title}</h2>
+        {#if h.count != null}<span class="text-caption tabular-nums text-[var(--text-faint)]">{h.count}</span>{/if}
+      </div>
+      {#if h.note}<p class="ov-note">{h.note}</p>{/if}
     </div>
-    {#if link}
-      <a
-        href="#{link.href}"
-        use:navLink={navigate}
-        class="shrink-0 mt-1 inline-flex items-center gap-1 text-caption text-[var(--text-muted)]
-               hover:text-[var(--text)] transition-colors"
-      >
-        {link.label} <ArrowRight size={12} />
+    {#if h.label && h.href}
+      <a href="#{h.href}" use:navLink={navigate} class="ov-more">
+        {h.label} <ArrowRight size={12} aria-hidden="true" />
       </a>
+    {:else if h.label && h.onclick}
+      <button type="button" class="ov-more" onclick={h.onclick}>
+        {h.label} <ArrowRight size={12} aria-hidden="true" />
+      </button>
     {/if}
   </div>
 {/snippet}
@@ -527,39 +571,120 @@
   {/if}
 {/snippet}
 
-{#snippet stat(label: string, value: string | number, onclick: () => void, sub?: import("svelte").Snippet, testid?: string)}
-  <button
-    class="stat group text-left px-4 py-3.5 rounded-lg transition-colors hover:bg-[var(--chart-hover)] min-w-0"
-    data-testid={testid}
-    {onclick}
-  >
-    <span class="block text-caption text-[var(--text-muted)] group-hover:text-[var(--text)] transition-colors">{label}</span>
-    <span class="block text-[2rem] leading-tight font-semibold tracking-tight tabular-nums text-[var(--text)] mt-0.5">{value}</span>
-    {#if sub}<span class="block mt-1 min-h-7 text-caption text-[var(--text-faint)]">{@render sub()}</span>{/if}
+{#snippet stat(value: number, label: string, onclick: () => void, testid: string, hint: string, extra?: import("svelte").Snippet)}
+  <button type="button" class="ov-stat" data-testid={testid} title={hint} {onclick}>
+    <span class="ov-stat-num">{value}</span>
+    <span class="ov-stat-label">{label}</span>
+    {#if extra}{@render extra()}{/if}
   </button>
 {/snippet}
 
-<div class="overview h-full overflow-y-auto">
-  <div class="max-w-[1320px] mx-auto px-4 md:px-10 pt-7 pb-14">
-    {#if loading}
-      <div class="flex items-start gap-5 pb-6 border-b border-[var(--border)]">
-        <Skeleton variant="block" class="size-14 rounded-2xl shrink-0" />
-        <div class="flex-1 flex flex-col gap-2.5">
-          <Skeleton variant="bar" class="h-8 w-56" />
-          <Skeleton variant="bar" class="h-4 w-full max-w-[52ch]" />
-          <Skeleton variant="bar" class="h-3.5 w-72" />
-        </div>
-      </div>
-      <div class="py-6 border-b border-[var(--border)] grid grid-cols-2 md:grid-cols-5 gap-2">
-        {#each [0, 1, 2, 3, 4] as i (i)}
-          <div class="px-4 py-3.5 flex flex-col gap-2">
-            <Skeleton variant="bar" class="h-3 w-20" />
-            <Skeleton variant="bar" class="h-8 w-14" />
+{#snippet pagesSection()}
+  <section class="min-w-0" data-testid="overview-pages">
+    {@render heading({
+      title: pageRows.some((p) => p.pinned) ? "Pinned and recent pages" : "Recent pages",
+      href: `/${projectIdentifier}/pages`,
+      label: "All pages",
+      rule: true,
+    })}
+    {#if pageRows.length === 0}
+      <p class="ov-empty">No pages yet. Pages hold the docs and decisions behind the work.</p>
+    {:else}
+      <ul class="flex flex-col">
+        {#each pageRows as page (page.id)}
+          <li>
+            <a href="#/{projectIdentifier}/pages/{page.id}" use:navLink={navigate} class="ov-row">
+              <span class="ov-tile">
+                {#if page.pinned}
+                  <Pin size={14} class="text-[var(--accent)]" aria-label="Pinned" />
+                {:else}
+                  <FileText size={14} class="text-[var(--text-faint)]" />
+                {/if}
+              </span>
+              <span class="flex-1 min-w-0 text-body-sm text-[var(--text)] truncate" title={page.title}>{page.title}</span>
+              <span class="shrink-0 text-micro text-[var(--text-faint)] tabular-nums"><TimeAgo date={page.updated_at} /></span>
+            </a>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+{/snippet}
+
+{#snippet activityLine(line: ActivityLine, title: string | undefined)}
+  <span class="size-7 shrink-0 grid place-items-center">
+    {@render actorMark(line.isBot, line.source.actor_user_id, line.source.actor_username, line.source.actor_display_name)}
+  </span>
+  <span class="flex-1 min-w-0 pt-1">
+    <span class="text-[var(--text-muted)]">
+      <span class="font-medium text-[var(--text)]">{line.actor}</span>
+      {line.verb}
+      {#if line.target}
+        <span class="font-mono text-caption text-[var(--accent)]">{line.target}</span>
+      {/if}
+      {#if line.detail}<span class="text-[var(--text)]">{line.detail}</span>{/if}
+      {#if line.count > 1}
+        <span class="text-caption text-[var(--text-faint)]">and {line.count - 1} more {line.count === 2 ? "change" : "changes"}</span>
+      {/if}
+    </span>
+    {#if title}
+      <span class="block text-caption text-[var(--text-faint)] truncate mt-0.5" {title}>{title}</span>
+    {/if}
+    {#if line.quote}
+      <span class="block text-caption text-[var(--text-muted)] mt-1 pl-2 border-l-2 border-[var(--border)] line-clamp-2">{line.quote}</span>
+    {/if}
+  </span>
+  <span class="shrink-0 pt-1 text-micro text-[var(--text-faint)] tabular-nums"><TimeAgo date={line.ts} /></span>
+{/snippet}
+
+{#snippet activitySection()}
+  <section class="min-w-0" data-testid="overview-activity">
+    {@render heading({ title: "Recent activity", href: `/${projectIdentifier}/activity`, label: "Full log", rule: true })}
+    {#if days.length === 0}
+      <p class="ov-empty">No activity yet. Changes by people and agents show up here as they happen.</p>
+    {:else}
+      <div class="flex flex-col gap-4 pt-3">
+        {#each days as day (day.key)}
+          <div>
+            <p class="text-caption font-medium text-[var(--text-faint)] mb-0.5 px-1">{day.label}</p>
+            <ol class="flex flex-col">
+              {#each day.lines as line (line.id)}
+                {@const dest = lineDest(line)}
+                {@const title = line.target ? titles.get(line.target) : undefined}
+                <li>
+                  {#if dest}
+                    <a href="#{dest}" use:navLink={navigate}
+                       class="ov-line flex items-start gap-3 px-1 py-2 rounded-md text-body-sm leading-snug hover:bg-[var(--chart-hover)] transition-colors">
+                      {@render activityLine(line, title)}
+                    </a>
+                  {:else}
+                    <div class="flex items-start gap-3 px-1 py-2 rounded-md text-body-sm leading-snug">
+                      {@render activityLine(line, title)}
+                    </div>
+                  {/if}
+                </li>
+              {/each}
+            </ol>
           </div>
         {/each}
       </div>
-      <div class="pt-6 flex flex-col gap-4">
-        <Skeleton variant="bar" class="h-6 w-48 mb-1" />
+    {/if}
+  </section>
+{/snippet}
+
+<div class="overview h-full overflow-y-auto">
+  <div class="ov-wrap max-w-[1200px] mx-auto px-4 md:px-8 pt-5 md:pt-8 pb-14">
+    {#if loading}
+      <div class="flex items-center gap-3.5">
+        <Skeleton variant="block" class="size-10 rounded-lg shrink-0" />
+        <Skeleton variant="bar" class="h-8 w-56" />
+      </div>
+      <div class="mt-3 flex flex-col gap-2.5">
+        <Skeleton variant="bar" class="h-4 w-full max-w-[52ch]" />
+        <Skeleton variant="bar" class="h-4 w-72" />
+      </div>
+      <div class="pt-9 flex flex-col gap-4">
+        <Skeleton variant="bar" class="h-5 w-40 mb-1" />
         {#each [0, 1, 2, 3, 4] as row (row)}
           <div class="flex items-center gap-3">
             <Skeleton variant="bar" class="h-3 w-[8ch] shrink-0 font-mono text-caption" />
@@ -584,31 +709,30 @@
       </ErrorState>
     {:else}
       <!-- ── IDENTITY ─────────────────────────────────────────── -->
-      <header class="flex flex-wrap items-start gap-x-5 gap-y-4 pb-6 border-b border-[var(--border)]">
-        <div class="shrink-0 hero-icon">
-          {#if canManage}
-            <IconPicker value={project.emoji ?? ""} onchange={(v) => saveField("emoji", v || null)} />
-          {:else}
-            <div class="size-12 grid place-items-center rounded-xl bg-[var(--chart-tile)]">
-              {#if project.emoji}
-                <ProjectIcon value={project.emoji} size={22} />
-              {:else}
-                <span class="text-body-sm font-mono font-semibold text-[var(--text-muted)]">{project.identifier.slice(0, 2)}</span>
-              {/if}
-            </div>
-          {/if}
-        </div>
+      <header class="ov-identity">
+        <div class="flex items-center gap-3.5 min-w-0">
+          <div class="shrink-0">
+            {#if canManage}
+              <IconPicker value={project.emoji ?? ""} onchange={(v) => saveField("emoji", v || null)} />
+            {:else}
+              <div class="size-10 grid place-items-center rounded-lg bg-[var(--chart-tile)]">
+                {#if project.emoji}
+                  <ProjectIcon value={project.emoji} size={20} />
+                {:else}
+                  <span class="text-body-sm font-mono font-semibold text-[var(--text-muted)]">{project.identifier.slice(0, 2)}</span>
+                {/if}
+              </div>
+            {/if}
+          </div>
 
-        <div class="flex-1 min-w-[240px]">
-          <div class="flex items-center gap-2.5 flex-wrap">
+          <div class="flex-1 min-w-0 flex items-center gap-x-2.5 gap-y-1 flex-wrap">
             {#if canManage && editingName}
               <!-- svelte-ignore a11y_autofocus -->
               <input
                 bind:value={draftName}
                 aria-label="Project name"
                 data-display-field
-                class="text-[1.9rem] font-semibold tracking-tight leading-tight bg-transparent outline-none
-                       text-[var(--text)] w-full max-w-[24ch] rounded px-1 -mx-1
+                class="ov-name bg-transparent outline-none w-full max-w-[24ch] rounded px-1 -mx-1
                        focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                 autofocus
                 onblur={commitName}
@@ -619,113 +743,130 @@
               />
             {:else if canManage}
               <button
-                class="group flex items-center gap-2 text-[1.9rem] font-semibold tracking-tight leading-tight
-                       text-[var(--text)] rounded px-1 -mx-1 cursor-text hover:bg-[var(--chart-hover)] transition-colors"
+                class="group min-w-0 flex items-center gap-2 text-left rounded px-1 -mx-1 cursor-text hover:bg-[var(--chart-hover)] transition-colors"
                 title="Rename"
                 onclick={() => { draftName = project!.name; editingName = true; }}
               >
-                <h1>{project.name}</h1>
-                <Pencil size={15} class="text-[var(--text-faint)] opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity" />
+                <h1 class="ov-name">{project.name}</h1>
+                <Pencil size={15} class="shrink-0 text-[var(--text-faint)] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 pointer-coarse:opacity-100 transition-opacity" />
               </button>
             {:else}
-              <h1 class="text-[1.9rem] font-semibold tracking-tight leading-tight text-[var(--text)]">{project.name}</h1>
+              <h1 class="ov-name">{project.name}</h1>
             {/if}
-            <CopyIdButton
-              value={project.identifier}
-              label={project.identifier}
-              iconSize={11}
-              iconClass="opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity"
-              class="group inline-flex items-center gap-1 text-caption font-mono font-semibold
-                     px-1.5 py-0.5 rounded-md bg-[var(--chart-tile)] text-[var(--text-muted)]
-                     hover:text-[var(--accent)] transition-colors"
-            >
-              {project.identifier}
-            </CopyIdButton>
-            <span
-              class="inline-flex items-center gap-1 text-caption px-2 py-0.5 rounded-full
-                     {project.is_public ? 'text-[var(--success)] bg-[var(--success-bg)]' : 'text-[var(--text-muted)] bg-[var(--chart-tile)]'}"
-              title={project.is_public ? "Anyone can read this project, with no account" : "Only people with access can see this project"}
-            >
-              {#if project.is_public}<Globe size={11} /> Public{:else}<Lock size={11} /> Private{/if}
-            </span>
-            {#if savedAt}
-              <span class="inline-flex items-center gap-1 text-caption text-[var(--success)]" aria-live="polite">
-                <Check size={12} /> Saved
+            <span class="inline-flex items-center gap-1.5">
+              <CopyIdButton
+                value={project.identifier}
+                label={project.identifier}
+                iconSize={11}
+                iconClass="opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity"
+                class="group inline-flex items-center gap-1 text-caption font-mono font-semibold
+                       px-1.5 py-0.5 rounded-md border border-[var(--border)] text-[var(--text-muted)]
+                       hover:text-[var(--accent)] transition-colors"
+              >
+                {project.identifier}
+              </CopyIdButton>
+              <span
+                class="inline-flex items-center gap-1 text-caption rounded-md px-1 py-0.5
+                       {project.is_public ? 'text-[var(--success)]' : 'text-[var(--text-faint)]'}"
+                title={project.is_public ? "Anyone can read this project, with no account" : "Only people with access can see this project"}
+                aria-label={project.is_public ? "Public" : "Private"}
+                role="img"
+              >
+                {#if project.is_public}<Globe size={13} /> <span>Public</span>{:else}<Lock size={13} />{/if}
               </span>
-            {/if}
-          </div>
-
-          {#if canManage && editingDesc}
-            <!-- svelte-ignore a11y_autofocus -->
-            <textarea
-              bind:value={draftDesc}
-              aria-label="Project description"
-              rows="2"
-              class="mt-2 w-full max-w-[72ch] text-[0.95rem] bg-transparent border border-[var(--border)] rounded-md px-2.5 py-1.5
-                     text-[var(--text)] outline-none resize-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-              placeholder="What is this project for?"
-              autofocus
-              onblur={commitDesc}
-              onkeydown={(e) => {
-                if (e.key === "Escape") editingDesc = false;
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) commitDesc();
-              }}
-            ></textarea>
-          {:else if canManage}
-            <button
-              class="group block text-left mt-1.5 max-w-[72ch] rounded px-1 -mx-1 cursor-text hover:bg-[var(--chart-hover)] transition-colors"
-              onclick={() => { draftDesc = project!.description; editingDesc = true; }}
-            >
-              {#if project.description}
-                <span class="text-[0.95rem] text-[var(--text-muted)] leading-relaxed">{project.description}</span>
-              {:else}
-                <span class="text-[0.95rem] text-[var(--text-faint)]">Add a description so people know what this project is for</span>
+              {#if savedAt}
+                <span class="inline-flex items-center gap-1 text-caption text-[var(--success)]" aria-live="polite">
+                  <Check size={12} /> Saved
+                </span>
               {/if}
-              <Pencil size={12} class="inline ml-1 text-[var(--text-faint)] opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity align-baseline" />
-            </button>
-          {:else if project.description}
-            <p class="text-[0.95rem] text-[var(--text-muted)] leading-relaxed mt-1.5 max-w-[72ch]">{project.description}</p>
-          {/if}
-
-          <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-3 text-body-sm text-[var(--text-muted)]">
-            {#if lead}
-              <span class="inline-flex items-center gap-1.5">
-                <PersonAvatar person={lead} size="xs" />
-                <span><span class="text-[var(--text)]">{lead.display_name || lead.username}</span> leads</span>
-              </span>
-            {/if}
-            {#if members.length > 0}
-              <a href="#/{projectIdentifier}/settings" use:navLink={navigate}
-                 class="hover:text-[var(--text)] transition-colors tabular-nums">
-                {members.length} {members.length === 1 ? "member" : "members"}
-              </a>
-            {/if}
-            <span>Since {createdLabel(project.created_at)}</span>
-            {#if lastActive}
-              <span>Active <TimeAgo date={lastActive} /></span>
-            {/if}
+            </span>
           </div>
-          {#if sinceLine}
-            <p class="mt-1.5 text-body-sm text-[var(--text-muted)]" data-testid="project-since-line">{sinceLine}</p>
-          {/if}
         </div>
 
-        {#if total > 0}
-          <div class="shrink-0 flex items-center gap-3 self-center">
-            <ProgressRing value={completion} size={64} stroke={6} color="var(--success)" />
-            <div class="text-body-sm leading-snug">
-              <p class="text-[var(--text)] font-medium tabular-nums">{done} of {total} done</p>
-              <p class="text-[var(--text-faint)] tabular-nums">{counts?.cancelled ?? 0} cancelled</p>
-            </div>
-          </div>
+        {#if canManage && editingDesc}
+          <!-- svelte-ignore a11y_autofocus -->
+          <textarea
+            bind:value={draftDesc}
+            aria-label="Project description"
+            rows="2"
+            class="mt-3 w-full max-w-[72ch] text-[0.95rem] bg-transparent border border-[var(--border)] rounded-md px-2.5 py-1.5
+                   text-[var(--text)] outline-none resize-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            placeholder="What is this project for?"
+            autofocus
+            onblur={commitDesc}
+            onkeydown={(e) => {
+              if (e.key === "Escape") editingDesc = false;
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) commitDesc();
+            }}
+          ></textarea>
+        {:else if canManage}
+          <button
+            class="group block text-left mt-2.5 max-w-[72ch] rounded px-1 -mx-1 cursor-text hover:bg-[var(--chart-hover)] transition-colors"
+            onclick={() => { draftDesc = project!.description; editingDesc = true; }}
+          >
+            {#if project.description}
+              <span class="text-[0.95rem] text-[var(--text-muted)] leading-relaxed">{project.description}</span>
+            {:else}
+              <span class="text-[0.95rem] text-[var(--text-faint)]">Add a description so people know what this project is for</span>
+            {/if}
+            <Pencil size={12} class="inline ml-1 text-[var(--text-faint)] opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 pointer-coarse:opacity-100 transition-opacity align-baseline" />
+          </button>
+        {:else if project.description}
+          <p class="text-[0.95rem] text-[var(--text-muted)] leading-relaxed mt-2.5 max-w-[72ch]">{project.description}</p>
+        {/if}
+
+        <div class="ov-meta flex flex-wrap items-center gap-x-3.5 gap-y-1 mt-2 text-body-sm text-[var(--text-faint)]">
+          {#if lead}
+            <span class="inline-flex items-center gap-1.5">
+              <PersonAvatar person={lead} size="xs" />
+              <span><span class="text-[var(--text-muted)]">{lead.display_name || lead.username}</span> leads</span>
+            </span>
+          {/if}
+          {#if members.length > 0}
+            <a href="#/{projectIdentifier}/settings" use:navLink={navigate}
+               class="rounded hover:text-[var(--text)] transition-colors tabular-nums">
+              {members.length} {members.length === 1 ? "member" : "members"}
+            </a>
+          {/if}
+          <span class="ov-wide">Since {createdLabel(project.created_at)}</span>
+          {#if lastActive}
+            <span class="ov-wide">Active <TimeAgo date={lastActive} /></span>
+          {/if}
+        </div>
+        {#if sinceLine}
+          <p class="mt-1 text-body-sm text-[var(--text-muted)]" data-testid="project-since-line">{sinceLine}</p>
         {/if}
       </header>
+
+      {#if total > 0}
+        <!-- ── PULSE: one line, each number opens its slice ───────── -->
+        <section class="ov-pulse" aria-label="Project pulse">
+          {#snippet openDelta()}
+            {#if weekDelta !== null && weekDelta !== 0}
+              <span class="text-caption tabular-nums {weekDelta > 0 ? 'text-[var(--warn-text)]' : 'text-[var(--success)]'}">
+                {weekDelta > 0 ? `+${weekDelta}` : weekDelta} this week
+              </span>
+            {/if}
+          {/snippet}
+          {@render stat(openIssues.length, "open", () => openInList({ filterStatus: [STATUS_UNRESOLVED] }), "pulse-open",
+            weekDelta === null ? "Open issues" : weekDelta === 0 ? "Open issues, no change this week" : "Open issues, and the change this week", openDelta)}
+          <span class="ov-sep" aria-hidden="true">·</span>
+          {@render stat(work.progress.length, "in progress", () => showWork("progress"), "pulse-progress",
+            work.progress.length === 0 ? "Nothing active" : `Longest untouched ${ageLabel(longestIdle)}`)}
+          <span class="ov-sep" aria-hidden="true">·</span>
+          {@render stat(closedRecent, "closed in 4 weeks", () => openInList({ filterStatus: ["done"] }), "pulse-closed", "Closed in the last 4 weeks")}
+          <span class="ov-sep" aria-hidden="true">·</span>
+          {@render stat(work.ready.length, "ready for agents", () => showWork("ready"), "pulse-ready", "Unassigned and unblocked")}
+          <span class="ov-sep" aria-hidden="true">·</span>
+          {@render stat(work.person.length, "for a person", () => showWork("person"), "pulse-person", "Assigned or marked for a person")}
+        </section>
+      {/if}
 
       <DeliveryBand {delivery} project={projectIdentifier} {navigate} />
 
       {#if total === 0}
         <!-- ── EMPTY PROJECT ────────────────────────────────── -->
-        <section class="flex flex-col items-center text-center py-16 gap-4">
+        <section class="flex flex-col items-center text-center py-14 gap-4">
           <Mascot src="/LizzyWriting.png" nativeW={603} nativeH={597} scale={0.3} />
           <div class="flex flex-col gap-1.5 max-w-[46ch]">
             <p class="text-heading font-medium text-[var(--text)]">A fresh project</p>
@@ -754,50 +895,115 @@
           </div>
           {/if}
         </section>
-      {:else}
-        <!-- ── PULSE ──────────────────────────────────────────── -->
-        <section class="py-5 border-b border-[var(--border)]" aria-label="Project pulse">
-          <div class="pulse-grid -mx-4">
-            {#snippet openSub()}
-              {#if weekDelta === null}
-                &nbsp;
-              {:else if weekDelta === 0}
-                No change this week
-              {:else}
-                <span class={weekDelta > 0 ? "text-[var(--warn-text)]" : "text-[var(--success)]"}>
-                  {weekDelta > 0 ? `+${weekDelta}` : weekDelta}
-                </span> this week
-              {/if}
-            {/snippet}
-            {#snippet progressSub()}
-              {work.progress.length === 0 ? "Nothing active" : `Longest untouched ${ageLabel(longestIdle)}`}
-            {/snippet}
-            {#snippet closedSub()}
-              {#if closedWeeks.length > 0}
-                <WeekBars points={closedWeeks} label="Issues closed per week, last 12 weeks" />
-              {:else}
-                &nbsp;
-              {/if}
-            {/snippet}
-            {#snippet readySub()}Unassigned and unblocked{/snippet}
-            {#snippet personSub()}Assigned or marked for a person{/snippet}
-            {@render stat("Open", openIssues.length, () => openInList({ filterStatus: [STATUS_UNRESOLVED] }), openSub, "pulse-open")}
-            {@render stat("In progress", work.progress.length, () => showWork("progress"), progressSub, "pulse-progress")}
-            {@render stat("Closed in 4 weeks", closedRecent, () => openInList({ filterStatus: ["done"] }), closedSub, "pulse-closed")}
-            {@render stat("Ready for agents", work.ready.length, () => showWork("ready"), readySub, "pulse-ready")}
-            {@render stat("For a person", work.person.length, () => showWork("person"), personSub, "pulse-person")}
-          </div>
-          {#if counts}
-            <div class="mt-4">
-              <StatusStrip {counts} onpick={(s) => openInList({ filterStatus: [s] })} />
-            </div>
+      {:else if personRows.length > 0}
+        <!-- ── HUMAN WORK FIRST ────────────────────────────────── -->
+        <section class="ov-band" data-testid="overview-person">
+          {@render heading({
+            title: "For a person",
+            count: work.person.length,
+            label: "All for a person",
+            onclick: () => openInList({ filterStatus: [STATUS_UNRESOLVED], filterAssignee: [ASSIGNEE_FILTER_HUMAN] }),
+            rule: true,
+          })}
+          <ul class="flex flex-col">
+            {#each personRows as { issue, hold } (issue.id)}
+              {@const context = personContext(issue, hold)}
+              <li>
+                <a href="#/{projectIdentifier}/issues/{issue.identifier}" use:navLink={navigate}
+                   class="ov-row pr-row" data-identifier={issue.identifier}>
+                  <span class="ov-tile"><AssigneeMarker {issue} /></span>
+                  <span class="pr-body" style:--id-w={personIdWidth}>
+                    <span class="pr-id">{issue.identifier}</span>
+                    <span class="pr-title" title={issue.title}>{issue.title}</span>
+                    {#if context}<span class="pr-meta" class:held={hold.blockers.length > 0 || hold.waiting}>{context}</span>{/if}
+                  </span>
+                  <ChevronRight size={14} class="shrink-0 text-[var(--text-faint)]" aria-hidden="true" />
+                </a>
+              </li>
+            {/each}
+          </ul>
+          {#if work.person.length > PERSON_CAP}
+            <p class="ov-tail">{work.person.length - PERSON_CAP} more for a person.</p>
           {/if}
         </section>
+      {/if}
 
-        <!-- ── WORK + TREND ───────────────────────────────────── -->
-        <div class="ov-split border-b border-[var(--border)]">
-          <section class="py-6 min-w-0 scroll-mt-4" bind:this={workSection} data-testid="overview-work">
-            {@render heading("Work", WORK_NOTES[workTab])}
+      <!-- A project with nothing in it yet stops at the empty state above,
+           which already offers the first steps. -->
+      {#if !blank}
+        <!-- ── ACTIVE PLANS + FEATURES ─────────────────────────── -->
+        <div class="ov-band ov-pair">
+          <section class="min-w-0" data-testid="overview-plans">
+            {@render heading({ title: "Active plans", count: plans.length || null, href: `/${projectIdentifier}/plans`, label: "All plans", rule: true })}
+            {#if plans.length === 0}
+              <p class="ov-empty">No plans in progress. A plan breaks a larger change into steps that agents and people work through.</p>
+            {:else}
+              <ul class="flex flex-col">
+                {#each plans.slice(0, PLAN_CAP) as plan (plan.id)}
+                  {@const pct = plan.step_count > 0 ? plan.done_count / plan.step_count : 0}
+                  <li>
+                    <a href="#/{projectIdentifier}/plans/{plan.id}" use:navLink={navigate} class="ov-row pl-row">
+                      <span class="ov-tile"><ListChecks size={14} class="text-[var(--text-faint)]" /></span>
+                      <span class="flex-1 min-w-0">
+                        <span class="block text-body-sm text-[var(--text)] truncate" title={plan.title}>{plan.title}</span>
+                        <span class="mt-1.5 flex items-center gap-2.5">
+                          <span class="relative flex-1 h-1 rounded-full bg-[var(--chart-tile)] overflow-hidden">
+                            <span class="meter absolute inset-y-0 left-0 rounded-full bg-[var(--success)]" style="width: {pct * 100}%"></span>
+                          </span>
+                          <span class="shrink-0 text-caption tabular-nums text-[var(--text-muted)]">
+                            {plan.step_count === 0 ? "No steps" : `${plan.done_count} of ${plan.step_count}`}
+                            <span class="text-[var(--text-faint)]">· <TimeAgo date={plan.updated_at} /></span>
+                          </span>
+                        </span>
+                      </span>
+                    </a>
+                  </li>
+                {/each}
+              </ul>
+              {#if plans.length > PLAN_CAP}
+                <p class="ov-tail">{plans.length - PLAN_CAP} more in Plans.</p>
+              {/if}
+            {/if}
+          </section>
+
+          {#if showFeatures}
+            <section class="min-w-0" data-testid="overview-features">
+              {@render heading({ title: "Features", href: featuresRoute(projectIdentifier), label: "All features", rule: true })}
+              <ul class="flex flex-col">
+                {#each featureRows as feature (feature.id)}
+                  <li>
+                    <a href="#{featureRoute(projectIdentifier, feature.identifier)}" use:navLink={navigate} class="ov-row">
+                      <span class="ov-tile ov-tile-filled">
+                        {#if feature.emoji}
+                          <ProjectIcon value={feature.emoji} size={14} />
+                        {:else}
+                          <FeatureMark size={14} class="text-[var(--text-muted)]" />
+                        {/if}
+                      </span>
+                      <span class="flex-1 min-w-0 text-body-sm text-[var(--text)] truncate" title={feature.title}>{feature.title}</span>
+                      {#if feature.open_issue_count > 0}
+                        <span class="shrink-0 text-caption tabular-nums text-[var(--text-faint)]">{feature.open_issue_count} open</span>
+                      {/if}
+                      <ChevronRight size={14} class="shrink-0 text-[var(--text-faint)]" aria-hidden="true" />
+                    </a>
+                  </li>
+                {/each}
+              </ul>
+              {#if features.length > FEATURE_CAP}
+                <p class="ov-tail">More in Features.</p>
+              {/if}
+            </section>
+          {:else}
+            {@render pagesSection()}
+          {/if}
+        </div>
+      {/if}
+
+      {#if total > 0}
+        <!-- ── WORK + RECENT ACTIVITY ───────────────────────────── -->
+        <div class="ov-band ov-split">
+          <section class="min-w-0 scroll-mt-4" bind:this={workSection} data-testid="overview-work">
+            {@render heading({ title: "Work", note: workNote })}
             <SubTabs tabs={workTabs} active={workTab} onselect={(id) => { workTab = id as WorkTab; workExpanded = false; }} />
             {#if workRows.length === 0}
               <div class="flex items-center gap-3 py-8 px-1 text-[var(--text-muted)]">
@@ -827,7 +1033,7 @@
                       <StatusIcon status={issue.status} size={14} />
                       <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap" style:width={idWidth}>{issue.identifier}</span>
                       <span class="flex-1 min-w-0">
-                        <span class="block text-body-sm text-[var(--text)] truncate">{issue.title}</span>
+                        <span class="block text-body-sm text-[var(--text)] truncate" title={issue.title}>{issue.title}</span>
                         {#if workTab === "blocked"}
                           <span class="block text-caption text-[var(--text-muted)] truncate">
                             {#if hold.blockers.length > 0}
@@ -840,7 +1046,7 @@
                       </span>
                       <AssigneeMarker {issue} />
                       <PriorityIcon priority={issue.priority} size={15} />
-                      <span class="shrink-0 hidden md:flex items-center gap-1.5 text-micro tabular-nums whitespace-nowrap">
+                      <span class="work-age shrink-0 items-center gap-1.5 text-micro tabular-nums whitespace-nowrap">
                         <span class="w-[4.5em] text-right text-[var(--text-faint)]">{ageLabel(daysSince(issue.created_at))} old</span>
                         <span class="w-[5.75em] flex justify-end">
                           {#if idle >= 14}
@@ -857,7 +1063,7 @@
               <div class="flex items-center justify-between gap-3 pt-2.5 text-caption">
                 {#if workRows.length > WORK_CAP}
                   <span class="flex items-baseline gap-2">
-                    <button class="text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
+                    <button class="ov-text-btn text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
                             onclick={() => (workExpanded = !workExpanded)}>
                       {workExpanded ? "Show fewer" : `Show ${Math.min(workRows.length, WORK_MAX) - WORK_CAP} more`}
                     </button>
@@ -868,7 +1074,7 @@
                 {:else}
                   <span></span>
                 {/if}
-                <button class="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
+                <button class="ov-text-btn inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
                         onclick={() => openInList(workLink.filters)}>
                   {workLink.label} <ArrowRight size={12} />
                 </button>
@@ -876,264 +1082,194 @@
             {/if}
           </section>
 
-          <section class="ov-aside py-6 min-w-0 flex flex-col gap-8" data-testid="overview-trend">
-            {#if overview}
-              <div>
-                {@render heading("Open over 90 days", `${overview.open_total} open now`)}
-                <OpenTrend points={overview.open_trend} />
-              </div>
-            {/if}
-            {#if insights}
-              {@const created = insights.created_per_week.slice(-4).reduce((n, w) => n + w.count, 0)}
-              <div>
-                {@render heading("Last 4 weeks", undefined, { href: `/${projectIdentifier}/insights`, label: "Insights" })}
-                <dl class="grid grid-cols-2 gap-3">
-                  <div class="rounded-lg bg-[var(--chart-tile)] px-3.5 py-3">
-                    <dt class="text-caption text-[var(--text-muted)]">Opened</dt>
-                    <dd class="text-[1.5rem] font-semibold tabular-nums text-[var(--text)] leading-tight">{created}</dd>
-                  </div>
-                  <div class="rounded-lg bg-[var(--chart-tile)] px-3.5 py-3">
-                    <dt class="text-caption text-[var(--text-muted)]">Closed</dt>
-                    <dd class="text-[1.5rem] font-semibold tabular-nums text-[var(--text)] leading-tight">{closedRecent}</dd>
-                  </div>
-                </dl>
-                <p class="mt-2.5 text-body-sm text-[var(--text-muted)]">
-                  {#if closedRecent > created}
-                    Closing faster than it fills up.
-                  {:else if closedRecent === created}
-                    Holding steady.
-                  {:else}
-                    Filling up faster than it closes.
-                  {/if}
-                </p>
-              </div>
-            {/if}
-          </section>
+          <div class="ov-aside min-w-0">
+            {@render activitySection()}
+          </div>
         </div>
       {/if}
 
-      <!-- A project with nothing in it yet stops at the empty state above,
-           which already offers the first steps. -->
       {#if !blank}
-      <!-- ── STRUCTURE: MODULES, PLANS, PAGES ─────────────────── -->
-      <div class="ov-split border-b border-[var(--border)]">
-        <section class="py-6 min-w-0" data-testid="overview-modules">
-          {@render heading("Modules", modules.length ? "Progress by area, the busiest first." : undefined, { href: `/${projectIdentifier}/modules`, label: "All modules" })}
-          {#if moduleRows.length === 0}
-            <p class="text-[0.95rem] text-[var(--text-muted)]">
-              No modules yet. Modules group issues by area so progress shows per part of the project.
-            </p>
-          {:else}
-            <ul class="flex flex-col">
-              {#each moduleRows.slice(0, MODULE_CAP) as row (row.module.id)}
-                {@const pct = row.total > 0 ? row.done / row.total : 0}
-                <li>
-                  <a
-                    href="#/{projectIdentifier}/modules/{row.module.id}"
-                    use:navLink={navigate}
-                    class="grid grid-cols-[20px_minmax(0,1fr)_auto] sm:grid-cols-[20px_minmax(7rem,1fr)_minmax(8rem,18rem)_auto] items-center gap-x-3 gap-y-1.5
-                           px-1 py-2.5 border-b border-[var(--border)] hover:bg-[var(--chart-hover)] transition-colors"
-                  >
-                    <span class="grid place-items-center text-[var(--text-muted)]">
-                      {#if row.module.emoji}<ProjectIcon value={row.module.emoji} size={15} />{:else}<Layers size={15} />{/if}
-                    </span>
-                    <span class="min-w-0 flex items-center gap-2">
-                      <span class="text-body-sm text-[var(--text)] truncate">{row.module.name}</span>
-                      {#if row.module.status !== "active"}
-                        <span class="shrink-0 text-micro capitalize text-[var(--text-faint)] px-1.5 py-0.5 rounded bg-[var(--chart-tile)]">{row.module.status}</span>
-                      {/if}
-                    </span>
-                    <span class="col-start-2 col-span-2 sm:col-start-auto sm:col-span-1 flex items-center gap-2.5 min-w-0">
-                      <span class="relative flex-1 h-1.5 rounded-full bg-[var(--chart-tile)] overflow-hidden">
-                        <span class="meter absolute inset-y-0 left-0 rounded-full bg-[var(--success)]" style="width: {pct * 100}%"></span>
-                      </span>
-                      <span class="w-9 text-right text-caption tabular-nums text-[var(--text-muted)]">{Math.round(pct * 100)}%</span>
-                    </span>
-                    <span class="row-start-1 col-start-3 sm:row-start-auto sm:col-start-auto sm:w-[124px] whitespace-nowrap text-right text-caption tabular-nums text-[var(--text-faint)]">
-                      {#if row.active > 0}<span class="text-[var(--accent)]">{row.active} active</span> · {/if}{row.open} open
-                    </span>
-                  </a>
-                </li>
-              {/each}
-            </ul>
-            {#if moduleRows.length > MODULE_CAP}
-              <p class="pt-2.5 text-caption text-[var(--text-muted)]">{moduleRows.length - MODULE_CAP} more in Modules.</p>
-            {/if}
-          {/if}
-        </section>
-
-        <div class="ov-aside py-6 min-w-0 flex flex-col gap-8">
-          <section data-testid="overview-plans">
-            {@render heading("Plans", undefined, { href: `/${projectIdentifier}/plans`, label: "All plans" })}
-            {#if plans.length === 0}
-              <p class="text-[0.95rem] text-[var(--text-muted)]">No plans in progress.</p>
-            {:else}
-              <ul class="flex flex-col">
-                {#each plans.slice(0, 4) as plan (plan.id)}
-                  {@const pct = plan.step_count > 0 ? plan.done_count / plan.step_count : 0}
-                  <li>
-                    <a href="#/{projectIdentifier}/plans/{plan.id}" use:navLink={navigate}
-                       class="flex items-center gap-3 px-1 py-2.5 border-b border-[var(--border)] hover:bg-[var(--chart-hover)] transition-colors">
-                      <ProgressRing value={pct} size={22} stroke={3} color="var(--accent)" showValue={false} />
-                      <span class="flex-1 min-w-0">
-                        <span class="block text-body-sm text-[var(--text)] truncate">{plan.title}</span>
-                        <span class="block text-caption text-[var(--text-faint)] tabular-nums">
-                          {plan.done_count} of {plan.step_count} steps · <TimeAgo date={plan.updated_at} />
+        <!-- ── STRUCTURE + TREND ─────────────────────────────────── -->
+        <div class="ov-band ov-split">
+          <div class="min-w-0 flex flex-col gap-10">
+            <section class="min-w-0" data-testid="overview-modules">
+              {@render heading({
+                title: "Modules",
+                note: modules.length ? "Progress by area, the busiest first." : undefined,
+                href: `/${projectIdentifier}/modules`,
+                label: "All modules",
+                rule: true,
+              })}
+              {#if moduleRows.length === 0}
+                <p class="ov-empty">
+                  No modules yet. Modules group issues by area so progress shows per part of the project.
+                </p>
+              {:else}
+                <ul class="flex flex-col">
+                  {#each moduleRows.slice(0, MODULE_CAP) as row (row.module.id)}
+                    {@const pct = row.total > 0 ? row.done / row.total : 0}
+                    <li>
+                      <a
+                        href="#/{projectIdentifier}/modules/{row.module.id}"
+                        use:navLink={navigate}
+                        class="mod-row grid items-center gap-x-3 gap-y-1.5
+                               px-1 py-2.5 border-b border-[var(--border)] hover:bg-[var(--chart-hover)] transition-colors"
+                      >
+                        <span class="grid place-items-center text-[var(--text-muted)]">
+                          {#if row.module.emoji}<ProjectIcon value={row.module.emoji} size={15} />{:else}<Layers size={15} />{/if}
                         </span>
-                      </span>
-                      <ListChecks size={14} class="shrink-0 text-[var(--text-faint)]" />
-                    </a>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </section>
+                        <span class="min-w-0 flex items-center gap-2">
+                          <span class="text-body-sm text-[var(--text)] truncate" title={row.module.name}>{row.module.name}</span>
+                          {#if row.module.status !== "active"}
+                            <span class="shrink-0 text-micro capitalize text-[var(--text-faint)] px-1.5 py-0.5 rounded bg-[var(--chart-tile)]">{row.module.status}</span>
+                          {/if}
+                        </span>
+                        <span class="mod-meter flex items-center gap-2.5 min-w-0">
+                          <span class="relative flex-1 h-1.5 rounded-full bg-[var(--chart-tile)] overflow-hidden">
+                            <span class="meter absolute inset-y-0 left-0 rounded-full bg-[var(--success)]" style="width: {pct * 100}%"></span>
+                          </span>
+                          <span class="w-9 text-right text-caption tabular-nums text-[var(--text-muted)]">{Math.round(pct * 100)}%</span>
+                        </span>
+                        <span class="mod-count whitespace-nowrap text-right text-caption tabular-nums text-[var(--text-faint)]">
+                          {#if row.active > 0}<span class="text-[var(--accent)]">{row.active} active</span> · {/if}{row.open} open
+                        </span>
+                      </a>
+                    </li>
+                  {/each}
+                </ul>
+                {#if moduleRows.length > MODULE_CAP}
+                  <p class="ov-tail">{moduleRows.length - MODULE_CAP} more in Modules.</p>
+                {/if}
+              {/if}
+            </section>
 
-          <section data-testid="overview-pages">
-            {@render heading(pageRows.some((p) => p.pinned) ? "Pinned and recent pages" : "Recent pages", undefined, { href: `/${projectIdentifier}/pages`, label: "All pages" })}
-            {#if pageRows.length === 0}
-              <p class="text-[0.95rem] text-[var(--text-muted)]">No pages yet. Pages hold the docs and decisions behind the work.</p>
-            {:else}
-              <ul class="flex flex-col">
-                {#each pageRows as page (page.id)}
-                  <li>
-                    <a href="#/{projectIdentifier}/pages/{page.id}" use:navLink={navigate}
-                       class="flex items-center gap-2.5 px-1 py-2 border-b border-[var(--border)] hover:bg-[var(--chart-hover)] transition-colors">
-                      {#if page.pinned}
-                        <Pin size={14} class="shrink-0 text-[var(--accent)]" aria-label="Pinned" />
-                      {:else}
-                        <FileText size={14} class="shrink-0 text-[var(--text-faint)]" />
-                      {/if}
-                      <span class="flex-1 min-w-0 text-body-sm text-[var(--text)] truncate">{page.title}</span>
-                      <span class="shrink-0 text-micro text-[var(--text-faint)] tabular-nums"><TimeAgo date={page.updated_at} /></span>
-                    </a>
-                  </li>
-                {/each}
-              </ul>
+            {#if showFeatures}
+              {@render pagesSection()}
             {/if}
-          </section>
-        </div>
-      </div>
+          </div>
 
-      <!-- ── ACTIVITY + PEOPLE ──────────────────────────────────── -->
-      <div class="ov-split">
-        <section class="pt-6 min-w-0" data-testid="overview-activity">
-          {@render heading("Recent activity", undefined, { href: `/${projectIdentifier}/activity`, label: "Full log" })}
-          {#if days.length === 0}
-            <p class="text-[0.95rem] text-[var(--text-muted)]">No activity yet.</p>
-          {:else}
-            <div class="flex flex-col gap-5">
-              {#each days as day (day.key)}
-                <div>
-                  <p class="text-caption font-medium text-[var(--text-faint)] mb-1">{day.label}</p>
-                  <ol class="flex flex-col">
-                    {#each day.lines as line (line.id)}
-                      {@const dest = lineDest(line)}
-                      {@const title = line.target ? titles.get(line.target) : undefined}
-                      <li>
-                        {#if dest}
-                          <a href="#{dest}" use:navLink={navigate}
-                             class="flex items-start gap-3 px-1 py-2 rounded-md text-body-sm leading-snug hover:bg-[var(--chart-hover)] transition-colors">
-                            {@render activityLine(line, title)}
-                          </a>
-                        {:else}
-                          <div class="flex items-start gap-3 px-1 py-2 rounded-md text-body-sm leading-snug">
-                            {@render activityLine(line, title)}
-                          </div>
-                        {/if}
-                      </li>
-                    {/each}
-                  </ol>
+          {#if total > 0}
+            <section class="ov-aside ov-aside-cols min-w-0" data-testid="overview-trend">
+              {#if overview}
+                <div class="min-w-0">
+                  {@render heading({ title: "Open over 90 days", note: `${overview.open_total} open now` })}
+                  <OpenTrend points={overview.open_trend} />
                 </div>
-              {/each}
-            </div>
-          {/if}
-        </section>
-
-        {#snippet activityLine(line: ActivityLine, title: string | undefined)}
-                          <span class="size-7 shrink-0 grid place-items-center">
-                            {@render actorMark(line.isBot, line.source.actor_user_id, line.source.actor_username, line.source.actor_display_name)}
-                          </span>
-                          <span class="flex-1 min-w-0 pt-1">
-                            <span class="text-[var(--text-muted)]">
-                              <span class="font-medium text-[var(--text)]">{line.actor}</span>
-                              {line.verb}
-                              {#if line.target}
-                                <span class="font-mono text-caption text-[var(--accent)]">{line.target}</span>
-                              {/if}
-                              {#if line.detail}<span class="text-[var(--text)]">{line.detail}</span>{/if}
-                              {#if line.count > 1}
-                                <span class="text-caption text-[var(--text-faint)]">and {line.count - 1} more {line.count === 2 ? "change" : "changes"}</span>
-                              {/if}
-                            </span>
-                            {#if title}
-                              <span class="block text-caption text-[var(--text-faint)] truncate mt-0.5">{title}</span>
-                            {/if}
-                            {#if line.quote}
-                              <span class="block text-caption text-[var(--text-muted)] mt-1 pl-2 border-l-2 border-[var(--border)] line-clamp-2">{line.quote}</span>
-                            {/if}
-                          </span>
-                          <span class="shrink-0 pt-1 text-micro text-[var(--text-faint)] tabular-nums"><TimeAgo date={line.ts} /></span>
-        {/snippet}
-
-        <div class="ov-aside pt-6 max-xl:mt-6 min-w-0 flex flex-col gap-8">
-          <section data-testid="overview-people">
-            {@render heading("Who's been working", "The last 12 weeks.")}
-            {#if actors.length === 0}
-              <p class="text-[0.95rem] text-[var(--text-muted)]">Nobody yet.</p>
-            {:else}
-              <ul class="flex flex-col gap-1">
-                {#each actors as a (a.actor_user_id ?? -1)}
-                  {@const name = ownedName(a.display_name || a.username || "Lific", a.owner_username)}
-                  <li class="flex items-center gap-3 px-1 py-1.5">
-                    {@render actorMark(a.is_bot, a.actor_user_id, a.username, a.display_name)}
-                    <span class="w-28 sm:w-36 shrink-0 min-w-0">
-                      <span class="block text-body-sm text-[var(--text)] truncate" title={name}>{name}</span>
-                      <span class="block text-micro text-[var(--text-faint)]"><TimeAgo date={a.last_ts} /></span>
-                    </span>
-                    <span class="relative flex-1 h-1.5 rounded-full bg-[var(--chart-tile)] overflow-hidden">
-                      <span class="meter absolute inset-y-0 left-0 rounded-full {a.is_bot ? 'bg-[var(--accent)]' : 'bg-[var(--text-muted)]'}"
-                            style="width: {(a.actions / actorMax) * 100}%"></span>
-                    </span>
-                    <span class="w-10 text-right text-caption tabular-nums text-[var(--text-muted)]">{a.actions}</span>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </section>
-
-          {#if labelRows.length > 0}
-            <section data-testid="overview-labels">
-              {@render heading("Labels", "Open issues per label.", canManage ? { href: `/${projectIdentifier}/settings?section=labels`, label: "Manage" } : undefined)}
-              <div class="flex flex-wrap gap-1.5">
-                {#each labelRows.slice(0, 16) as { label, open } (label.id)}
-                  <button
-                    class="inline-flex items-center gap-1.5 h-7 pl-2 pr-2.5 rounded-full text-body-sm
-                           bg-[var(--chart-tile)] hover:bg-[color-mix(in_oklab,var(--text)_12%,transparent)] transition-colors
-                           {open === 0 ? 'opacity-60' : ''}"
-                    onclick={() => openInList({ filterLabel: [label.name], filterStatus: [STATUS_UNRESOLVED] })}
-                    title={`Open issues labeled ${label.name}`}
-                  >
-                    <span class="size-2 rounded-full" style="background: {safeLabelColor(label.color)}"></span>
-                    <span class="text-[var(--text)]">{label.name}</span>
-                    <span class="tabular-nums text-caption text-[var(--text-faint)]">{open}</span>
-                  </button>
-                {/each}
-              </div>
+              {/if}
+              {#if insights}
+                {@const created = insights.created_per_week.slice(-4).reduce((n, w) => n + w.count, 0)}
+                <div class="min-w-0">
+                  {@render heading({ title: "Last 4 weeks", href: `/${projectIdentifier}/insights`, label: "Insights" })}
+                  <dl class="grid grid-cols-2 gap-3">
+                    <div class="rounded-lg bg-[var(--chart-tile)] px-3.5 py-3">
+                      <dt class="text-caption text-[var(--text-muted)]">Opened</dt>
+                      <dd class="text-[1.5rem] font-semibold tabular-nums text-[var(--text)] leading-tight">{created}</dd>
+                    </div>
+                    <div class="rounded-lg bg-[var(--chart-tile)] px-3.5 py-3">
+                      <dt class="text-caption text-[var(--text-muted)]">Closed</dt>
+                      <dd class="text-[1.5rem] font-semibold tabular-nums text-[var(--text)] leading-tight">{closedRecent}</dd>
+                    </div>
+                  </dl>
+                  {#if closedWeeks.length > 0}
+                    <div class="mt-3">
+                      <p class="text-caption text-[var(--text-faint)] mb-1.5">Closed per week, last 12 weeks</p>
+                      <WeekBars points={closedWeeks} label="Issues closed per week, last 12 weeks" />
+                    </div>
+                  {/if}
+                  <p class="mt-2.5 text-body-sm text-[var(--text-muted)]">
+                    {#if closedRecent > created}
+                      Closing faster than it fills up.
+                    {:else if closedRecent === created}
+                      Holding steady.
+                    {:else}
+                      Filling up faster than it closes.
+                    {/if}
+                  </p>
+                </div>
+              {/if}
             </section>
           {/if}
+        </div>
 
-          <section>
+        <!-- ── STATUS, LABELS, PEOPLE ───────────────────────────── -->
+        <div class="ov-band ov-split">
+          <div class="min-w-0 flex flex-col gap-10">
+            {#if counts && total > 0}
+              <section class="min-w-0" data-testid="overview-status">
+                {@render heading({
+                  title: "Status",
+                  note: `${Math.round(completion * 100)}% done: ${done} of ${total}, ${counts.cancelled ?? 0} cancelled.`,
+                })}
+                <StatusStrip {counts} onpick={(s) => openInList({ filterStatus: [s] })} />
+              </section>
+            {/if}
+
+            {#if labelRows.length > 0}
+              <section class="min-w-0" data-testid="overview-labels">
+                {@render heading({
+                  title: "Labels",
+                  note: "Open issues per label.",
+                  href: canManage ? `/${projectIdentifier}/settings?section=labels` : undefined,
+                  label: canManage ? "Manage" : undefined,
+                })}
+                <div class="flex flex-wrap gap-1.5">
+                  {#each labelRows.slice(0, 16) as { label, open } (label.id)}
+                    <button
+                      class="inline-flex items-center gap-1.5 h-7 pl-2 pr-2.5 rounded-full text-body-sm
+                             bg-[var(--chart-tile)] hover:bg-[color-mix(in_oklab,var(--text)_12%,transparent)] transition-colors
+                             {open === 0 ? 'opacity-60' : ''}"
+                      onclick={() => openInList({ filterLabel: [label.name], filterStatus: [STATUS_UNRESOLVED] })}
+                      title={`Open issues labeled ${label.name}`}
+                    >
+                      <span class="size-2 rounded-full" style="background: {safeLabelColor(label.color)}"></span>
+                      <span class="text-[var(--text)]">{label.name}</span>
+                      <span class="tabular-nums text-caption text-[var(--text-faint)]">{open}</span>
+                    </button>
+                  {/each}
+                </div>
+              </section>
+            {/if}
+
+            {#if total === 0}
+              {@render activitySection()}
+            {/if}
+          </div>
+
+          <div class="ov-aside min-w-0 flex flex-col gap-6">
+            <section data-testid="overview-people">
+              {@render heading({ title: "Who's been working", note: "The last 12 weeks." })}
+              {#if actors.length === 0}
+                <p class="ov-empty">Nobody yet.</p>
+              {:else}
+                <ul class="flex flex-col gap-1">
+                  {#each actors as a (a.actor_user_id ?? -1)}
+                    {@const name = ownedName(a.display_name || a.username || "Lific", a.owner_username)}
+                    <li class="flex items-center gap-3 px-1 py-1.5">
+                      {@render actorMark(a.is_bot, a.actor_user_id, a.username, a.display_name)}
+                      <span class="w-28 sm:w-36 shrink-0 min-w-0">
+                        <span class="block text-body-sm text-[var(--text)] truncate" title={name}>{name}</span>
+                        <span class="block text-micro text-[var(--text-faint)]"><TimeAgo date={a.last_ts} /></span>
+                      </span>
+                      <span class="relative flex-1 h-1.5 rounded-full bg-[var(--chart-tile)] overflow-hidden">
+                        <span class="meter absolute inset-y-0 left-0 rounded-full {a.is_bot ? 'bg-[var(--accent)]' : 'bg-[var(--text-muted)]'}"
+                              style="width: {(a.actions / actorMax) * 100}%"></span>
+                      </span>
+                      <span class="w-10 text-right text-caption tabular-nums text-[var(--text-muted)]">{a.actions}</span>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </section>
+
             <a
               href="#/{projectIdentifier}/activity"
               use:navLink={navigate}
-              class="inline-flex items-center gap-1.5 text-body-sm text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
+              class="self-start inline-flex items-center gap-1.5 rounded text-body-sm text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
             >
               <History size={14} /> Every change, with diffs, is in the activity log
             </a>
-          </section>
+          </div>
         </div>
-      </div>
       {/if}
     {/if}
   </div>
@@ -1146,54 +1282,341 @@
     --chart-hover: color-mix(in oklab, var(--text) 4.5%, transparent);
     --chart-tile: color-mix(in oklab, var(--text) 7.5%, transparent);
   }
-  .pulse-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.25rem;
+  /* The page's own width decides its columns, so a wide sidebar or a
+     docked panel reflows it the same way a narrow window does. */
+  .ov-wrap {
+    container: overview / inline-size;
   }
-  @media (min-width: 768px) {
-    .pulse-grid {
-      grid-template-columns: repeat(5, minmax(0, 1fr));
+
+  /* ── Identity and pulse ───────────────────────────────────── */
+  .ov-name {
+    font-family: var(--font-display);
+    font-size: 1.5rem;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    line-height: 1.15;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  @container overview (min-width: 560px) {
+    .ov-name {
+      font-size: 1.875rem;
     }
   }
+  .ov-pulse {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 0.125rem;
+    row-gap: 0.125rem;
+    margin: 0.75rem 0 0 -0.375rem;
+    padding-bottom: 0.5rem;
+  }
+  .ov-stat {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.3rem;
+    padding: 0.125rem 0.375rem;
+    border-radius: 0.375rem;
+    font-size: var(--text-body-sm);
+    white-space: nowrap;
+    transition: background-color 120ms ease;
+  }
+  .ov-stat-num {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+  }
+  .ov-stat-label {
+    color: var(--text-muted);
+    transition: color 120ms ease;
+  }
+  .ov-sep {
+    color: var(--text-faint);
+    user-select: none;
+  }
+  @media (hover: hover) {
+    .ov-stat:hover {
+      background: var(--chart-hover);
+    }
+    .ov-stat:hover .ov-stat-label {
+      color: var(--text);
+    }
+  }
+  @media (pointer: coarse) {
+    .ov-stat {
+      min-height: 2.25rem;
+      align-items: center;
+    }
+  }
+  .ov-stat:active {
+    background: var(--chart-tile);
+  }
+  /* A narrow page drops the dots between numbers (a wrapped line would
+     start or end on one) and the low-value age facts. */
+  .ov-wide {
+    display: none;
+  }
+  .ov-sep {
+    display: none;
+  }
+  @container overview (min-width: 560px) {
+    .ov-wide {
+      display: inline;
+    }
+    .ov-sep {
+      display: inline;
+    }
+  }
+  @container overview (max-width: 559px) {
+    .ov-pulse {
+      column-gap: 0.5rem;
+    }
+    .ov-identity .ov-meta {
+      font-size: var(--text-caption);
+    }
+  }
+
+  /* ── Sections ─────────────────────────────────────────────── */
+  .ov-band {
+    padding-top: 2.25rem;
+  }
+  .ov-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 0.75rem;
+  }
+  .ov-head.ov-rule {
+    margin-bottom: 0;
+    padding-bottom: 0.625rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .ov-title {
+    font-family: var(--font-display);
+    font-size: 1.125rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.3;
+    color: var(--text);
+  }
+  .ov-note {
+    margin-top: 0.15rem;
+    font-size: var(--text-body-sm);
+    color: var(--text-muted);
+  }
+  .ov-more {
+    flex: none;
+    margin-top: 0.2rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    border-radius: 0.25rem;
+    font-size: var(--text-caption);
+    color: var(--text-muted);
+    white-space: nowrap;
+    transition: color 120ms ease;
+  }
+  .ov-more:hover {
+    color: var(--text);
+  }
+  .ov-empty {
+    padding: 0.875rem 0.25rem 0;
+    font-size: var(--text-body-sm);
+    line-height: 1.55;
+    color: var(--text-muted);
+    max-width: 60ch;
+  }
+  .ov-tail {
+    padding: 0.625rem 0.25rem 0;
+    font-size: var(--text-caption);
+    color: var(--text-muted);
+  }
+
+  /* One list row: a small tile, the text, and its meta on the right. */
+  .ov-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 2.75rem;
+    padding: 0.5rem 0.25rem;
+    border-bottom: 1px solid var(--border);
+    transition: background-color 120ms ease;
+  }
+  .ov-row:hover {
+    background: var(--chart-hover);
+  }
+  .ov-row:active {
+    background: var(--chart-tile);
+  }
+  .ov-tile {
+    flex: none;
+    width: 1.625rem;
+    height: 1.625rem;
+    display: grid;
+    place-items: center;
+    border-radius: 0.375rem;
+  }
+  .pl-row {
+    align-items: flex-start;
+  }
+  .ov-tile-filled {
+    background: var(--chart-tile);
+  }
+
+  /* For a person: id, title and context on one line where there is room;
+     on a narrow page the id and context share a line above the title. */
+  .pr-body {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "id meta" "title title";
+    align-items: baseline;
+    column-gap: 0.625rem;
+    row-gap: 0.1rem;
+  }
+  .pr-id {
+    grid-area: id;
+    font-family: var(--font-mono);
+    font-size: var(--text-caption);
+    color: var(--text-faint);
+    white-space: nowrap;
+  }
+  .pr-title {
+    grid-area: title;
+    font-size: var(--text-body-sm);
+    color: var(--text);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+  .pr-meta {
+    grid-area: meta;
+    min-width: 0;
+    font-size: var(--text-caption);
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pr-meta.held {
+    color: var(--warn-text);
+  }
+  @container overview (min-width: 560px) {
+    .pr-body {
+      grid-template-columns: var(--id-w, 8ch) minmax(0, 1fr) auto;
+      grid-template-areas: "id title meta";
+      column-gap: 0.875rem;
+    }
+    .pr-title {
+      display: block;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .pr-meta {
+      max-width: 14rem;
+      text-align: right;
+    }
+  }
+
+  /* Modules: name and count on the first line, the meter below, until
+     there is room for all four in a row. */
+  .mod-row {
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+  }
+  .mod-meter {
+    grid-column: 2 / span 2;
+  }
+  .mod-count {
+    grid-row: 1;
+    grid-column: 3;
+  }
+  @container overview (min-width: 640px) {
+    .mod-row {
+      grid-template-columns: 20px minmax(7rem, 1fr) minmax(8rem, 18rem) auto;
+    }
+    .mod-meter {
+      grid-column: auto;
+    }
+    .mod-count {
+      grid-row: auto;
+      grid-column: auto;
+      width: 124px;
+    }
+  }
+
+  .work-age {
+    display: none;
+  }
+  @container overview (min-width: 640px) {
+    .work-age {
+      display: flex;
+    }
+  }
+
+  /* ── Columns ──────────────────────────────────────────────── */
+  .ov-pair,
+  .ov-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 2.25rem;
+  }
+  @container overview (min-width: 640px) {
+    .ov-pair {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: 2.5rem;
+    }
+  }
+  /* The trend's two parts: stacked in the aside, side by side when the
+     aside sits under the main column with room to spare, rather than
+     stretching a small chart edge to edge. */
+  .ov-aside-cols {
+    display: flex;
+    flex-direction: column;
+    gap: 2rem;
+  }
+  @container overview (min-width: 640px) and (max-width: 979px) {
+    .ov-aside-cols {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: start;
+    }
+  }
+  @container overview (min-width: 980px) {
+    .ov-split {
+      grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
+      column-gap: 3rem;
+    }
+  }
+
   .meter {
     transition: width 480ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
   }
   .work-row {
     transition: background-color 120ms ease;
   }
-  .ov-split {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
+
+  /* Keyboard focus, drawn inside rows so a clipped list never hides it. */
+  .overview :is(a, button):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
-  .ov-aside {
-    border-top: 1px solid var(--border);
+  .overview :is(.ov-row, .work-row, .ov-line):focus-visible {
+    outline-offset: -2px;
+    border-radius: 0.25rem;
   }
-  /* Stacked under the main column, the aside's sections sit side by side
-     where there is room rather than stretching a small chart edge to edge. */
-  @media (min-width: 768px) and (max-width: 1279px) {
-    .ov-aside {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      column-gap: 2rem;
-      align-items: start;
-    }
-  }
-  @media (min-width: 1280px) {
-    .ov-split {
-      grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
-    }
-    .ov-split > :first-child {
-      padding-right: 2rem;
-    }
-    .ov-aside {
-      border-top: 0;
-      border-left: 1px solid var(--border);
-      padding-left: 2rem;
-    }
-  }
+
   @media (prefers-reduced-motion: reduce) {
-    .meter {
+    .meter,
+    .ov-row,
+    .ov-stat,
+    .ov-stat-label,
+    .work-row {
       transition: none;
     }
   }

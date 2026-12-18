@@ -18,12 +18,18 @@
   } = $props();
 
   // LIF-583: settings need an account, so a signed-out reader gets no switch.
-  const TABS = isSignedOut()
-    ? []
-    : ([
-        ["overview", "Overview", LayoutDashboard],
-        ["settings", "Settings", Settings2],
-      ] as const);
+  // The Overview names the project in its own heading and reaches Settings
+  // from its actions (and the dock's More), so the switch only appears on
+  // Settings, as the way back.
+  const signedOut = isSignedOut();
+  const TABS = $derived(
+    signedOut || current === "overview"
+      ? []
+      : ([
+          ["overview", "Overview", LayoutDashboard],
+          ["settings", "Settings", Settings2],
+        ] as const),
+  );
 </script>
 
 <div class="flex items-center gap-2 md:gap-4 px-3 md:px-6 h-12 md:h-[3.25rem] w-full">
