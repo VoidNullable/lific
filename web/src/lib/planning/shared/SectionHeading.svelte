@@ -23,9 +23,9 @@
 </script>
 
 <div class="mb-4">
-  <div class="flex items-baseline justify-between gap-4">
+  <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
     <h2 {id} class="flex items-center gap-2.5 text-[1.35rem] font-semibold tracking-tight leading-tight text-[var(--text)] min-w-0">
-      <span class="min-w-0">{title}</span>
+      <span class="min-w-0 wrap-anywhere">{title}</span>
       {#if count !== undefined}
         <span
           class="text-[0.8rem] font-medium tabular-nums text-[var(--text)]
@@ -37,7 +37,7 @@
       {/if}
     </h2>
     {#if action}
-      <div class="shrink-0 flex items-center gap-3">{@render action()}</div>
+      <div class="flex max-w-full flex-wrap items-center gap-3">{@render action()}</div>
     {/if}
   </div>
   {#if note}

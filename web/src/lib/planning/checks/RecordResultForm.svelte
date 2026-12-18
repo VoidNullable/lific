@@ -322,6 +322,7 @@
 
 <style>
   .record {
+    container: record / inline-size;
     display: flex;
     flex-direction: column;
     gap: 0.625rem;
@@ -539,13 +540,38 @@
       transform: rotate(360deg);
     }
   }
-  @media (max-width: 480px) {
+  /* Sized by the form's own width, not the viewport: the dock, the aside and
+     the check's indent all take room. The three results split one line
+     evenly, the hints and the history note get their own lines, and the
+     record button takes the rest of the last line. */
+  @container record (max-width: 440px) {
+    .choices {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .choice {
+      justify-content: center;
+      padding: 0 0.375rem;
+      min-width: 0;
+      white-space: nowrap;
+    }
     .hint {
       flex-basis: 100%;
     }
     .choice-hint {
-      flex-basis: 100%;
+      grid-column: 1 / -1;
       margin-left: 0;
+    }
+    .primary {
+      flex: 1 1 auto;
+      white-space: nowrap;
+    }
+  }
+  /* Smallest phones at large type: the word carries the choice, the colour
+     of the selected one still matches its result. */
+  @container record (max-width: 300px) {
+    .choice :global(svg) {
+      display: none;
     }
   }
   @media (pointer: coarse) {

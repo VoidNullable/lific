@@ -255,6 +255,9 @@
       color: var(--text-muted);
     }
   }
+  .head:active {
+    background: color-mix(in oklab, var(--text) 6%, transparent);
+  }
   .head:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
@@ -316,7 +319,7 @@
     display: flex;
     color: var(--text-faint);
     opacity: 0.7;
-    transition: transform 0.24s var(--ease-out-expo);
+    transition: transform 0.18s var(--ease-out-expo);
   }
   .open .chev {
     transform: rotate(90deg);
@@ -327,14 +330,29 @@
     display: grid;
     grid-template-rows: 0fr;
     transition:
-      grid-template-rows 0.26s var(--ease-out-expo),
-      visibility 0s linear 0.26s;
+      grid-template-rows 0.2s var(--ease-out-expo),
+      visibility 0s linear 0.2s;
     visibility: hidden;
   }
   .body-wrap.open {
     grid-template-rows: 1fr;
     visibility: visible;
-    transition: grid-template-rows 0.26s var(--ease-out-expo);
+    transition: grid-template-rows 0.2s var(--ease-out-expo);
+  }
+  /* The evidence settles in as the row opens, and fades first on close. */
+  .body-wrap .body {
+    opacity: 0;
+    transform: translateY(-4px);
+    transition:
+      opacity 0.12s var(--ease-out-expo),
+      transform 0.2s var(--ease-out-expo);
+  }
+  .body-wrap.open .body {
+    opacity: 1;
+    transform: none;
+    transition:
+      opacity 0.18s var(--ease-out-expo) 0.04s,
+      transform 0.2s var(--ease-out-expo);
   }
   .body-clip {
     min-height: 0;
@@ -466,13 +484,21 @@
     .full-id {
       margin-left: 0.5rem;
     }
+    /* Writing a result needs the width more than the indent does: the
+       form lines up with the result glyph instead of the name. */
+    .body :global(.record) {
+      margin-left: -1.75rem;
+      padding: 0.625rem;
+    }
   }
   @media (prefers-reduced-motion: reduce) {
     .check,
     .chev,
     .earlier-chev,
     .body-wrap,
-    .body-wrap.open {
+    .body-wrap.open,
+    .body-wrap .body,
+    .body-wrap.open .body {
       transition: none;
     }
   }

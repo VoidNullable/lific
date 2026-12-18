@@ -395,7 +395,7 @@
 {/snippet}
 
 <div class="milestone h-full overflow-y-auto" data-milestone-detail>
-  <div class="max-w-[1320px] mx-auto px-4 md:px-10 pt-7 pb-14">
+  <div class="page max-w-[1320px] mx-auto pt-7 pb-14">
     {#if loading && !milestone}
       <div class="pb-5 border-b border-[var(--border)] flex flex-col gap-2.5" aria-busy="true">
         <Skeleton variant="bar" class="h-8 w-72 max-w-full" />
@@ -445,7 +445,7 @@
             <input
               bind:value={titleDraft}
               aria-label="Milestone name"
-              class="text-[1.9rem] font-semibold tracking-tight leading-tight bg-transparent outline-none text-[var(--text)]
+              class="title-size font-display font-semibold tracking-tight leading-tight bg-transparent outline-none text-[var(--text)]
                      w-full rounded px-1 -mx-1 focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               autofocus
               onblur={commitTitle}
@@ -460,7 +460,7 @@
           {:else}
             <!-- The status word runs on after the last word of the name, on
                  its baseline, however many lines a long name takes. -->
-            <div class="text-[1.9rem] font-semibold tracking-tight leading-tight text-[var(--text)] break-words">
+            <div class="title-size font-display font-semibold tracking-tight leading-tight text-[var(--text)] break-words">
               <h1 class="inline">
                 {#if canEdit}
                   <!-- A span, not a button: a button is always one box, so a
@@ -486,7 +486,7 @@
               <!-- Inline, not inline-flex: a flex box takes its baseline from
                    the icon, which lifted the word off the name's baseline. -->
               <span
-                class="status ml-3 whitespace-nowrap text-body-sm font-medium tracking-normal align-baseline"
+                class="status ml-3 whitespace-nowrap font-body text-body-sm font-medium tracking-normal align-baseline"
                 style:color={status.color}
                 data-milestone-status={m.status}
               >
@@ -555,7 +555,7 @@
         </div>
 
         {#if canEdit && (m.status === "planned" || m.status === "active")}
-          <div class="primary relative flex flex-col items-start sm:items-end gap-2">
+          <div class="primary relative flex flex-col gap-2">
             {#if m.status === "planned"}
               <button
                 bind:this={primaryEl}
@@ -705,23 +705,48 @@
     --chart-grid: color-mix(in oklab, var(--text) 7%, transparent);
     --chart-hover: color-mix(in oklab, var(--text) 4.5%, transparent);
     --chart-tile: color-mix(in oklab, var(--text) 7.5%, transparent);
+    /* Every breakpoint below reads the space the dock leaves, not the
+       viewport: an 820px tablet with the sidebar open is a phone column. */
+    container: ms-page / inline-size;
+  }
+  .page {
+    padding-inline: 1rem;
+  }
+  .title-size {
+    font-size: 1.5rem;
   }
   .header {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 1rem;
   }
+  .primary {
+    align-items: flex-start;
+  }
   .verdict-glyph {
     padding-top: 0.3rem;
   }
-  /* Title and primary share the header's first line from 640px; under that
-     the action drops below the meta, left aligned, not full width. */
-  @media (min-width: 640px) {
+  @container ms-page (min-width: 480px) {
+    .page {
+      padding-inline: 1.5rem;
+    }
+    .title-size {
+      font-size: var(--text-display);
+    }
+  }
+  /* Title and primary share the header's first line when the column has
+     room for both; under that the action drops below the meta, left
+     aligned, not full width. */
+  @container ms-page (min-width: 720px) {
+    .page {
+      padding-inline: 2.5rem;
+    }
     .header {
       grid-template-columns: minmax(0, 1fr) auto;
       column-gap: 2rem;
     }
     .primary {
+      align-items: flex-end;
       padding-top: 0.35rem;
     }
     .confirm-slot {
@@ -744,7 +769,7 @@
   .ms-aside {
     border-top: 1px solid var(--border);
   }
-  @media (min-width: 1280px) {
+  @container ms-page (min-width: 1060px) {
     .ms-split {
       grid-template-columns: minmax(0, 1fr) minmax(320px, 380px);
     }

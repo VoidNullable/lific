@@ -271,9 +271,9 @@
 {/snippet}
 
 <div class="milestones h-full overflow-y-auto" data-milestone-list>
-  <div class="max-w-[1320px] mx-auto px-4 md:px-10 pt-7 pb-14">
+  <div class="page max-w-[1320px] mx-auto pt-7 pb-14">
     <header class="pb-5 border-b border-[var(--border)]">
-      <h1 class="text-[1.9rem] font-semibold tracking-tight leading-tight text-[var(--text)]">Milestones</h1>
+      <h1 class="font-display text-display font-semibold tracking-tight leading-tight text-[var(--text)]">Milestones</h1>
       <p class="mt-1 text-[0.95rem] text-[var(--text-muted)] max-w-[72ch]">
         Agreed outcomes: the work each one covers, and the checks that say it is done.
       </p>
@@ -347,27 +347,29 @@
                       <span class="title" title={m.title}>{m.title}</span>
                       {#if m.goal}<span class="goal" title={m.goal}>{m.goal}</span>{/if}
                     </span>
-                    <span class="work" title="{work.delivered} of {work.counted} Issues delivered">
-                      {#if m.status === "planned"}
-                        <span class="text-[var(--text-faint)]">{work.counted} {work.counted === 1 ? "Issue" : "Issues"} planned</span>
-                      {:else if work.counted === 0}
-                        <span class="text-[var(--text-faint)]">No Issues</span>
-                      {:else}
-                        <span class="meter" aria-hidden="true">
-                          <span class="fill" style:width="{pct}%"></span>
-                        </span>
-                        <span><b>{work.delivered} of {work.counted}</b> delivered</span>
-                      {/if}
-                    </span>
-                    <span class="accept {acceptance.tone}">
-                      {#if acceptance.tone === "failed"}
-                        <CircleX size={13} class="shrink-0" />
-                      {:else if acceptance.tone === "passed"}
-                        <CircleCheckBig size={13} class="shrink-0" />
-                      {:else if acceptance.tone === "pending"}
-                        <CircleDashed size={13} class="shrink-0" />
-                      {/if}
-                      {acceptance.text}
+                    <span class="facts">
+                      <span class="work" title="{work.delivered} of {work.counted} Issues delivered">
+                        {#if m.status === "planned"}
+                          <span class="text-[var(--text-faint)]">{work.counted} {work.counted === 1 ? "Issue" : "Issues"} planned</span>
+                        {:else if work.counted === 0}
+                          <span class="text-[var(--text-faint)]">No Issues</span>
+                        {:else}
+                          <span class="meter" aria-hidden="true">
+                            <span class="fill" style:width="{pct}%"></span>
+                          </span>
+                          <span><b>{work.delivered} of {work.counted}</b> delivered</span>
+                        {/if}
+                      </span>
+                      <span class="accept {acceptance.tone}">
+                        {#if acceptance.tone === "failed"}
+                          <CircleX size={13} class="shrink-0" />
+                        {:else if acceptance.tone === "passed"}
+                          <CircleCheckBig size={13} class="shrink-0" />
+                        {:else if acceptance.tone === "pending"}
+                          <CircleDashed size={13} class="shrink-0" />
+                        {/if}
+                        {acceptance.text}
+                      </span>
                     </span>
                     <span class="date" class:draft={date?.draft}>{date?.text ?? ""}</span>
                   </a>
@@ -392,6 +394,25 @@
   .milestones {
     --chart-hover: color-mix(in oklab, var(--text) 4.5%, transparent);
     --chart-tile: color-mix(in oklab, var(--text) 7.5%, transparent);
+    /* Sized by the space the dock leaves, not the viewport. */
+    container: ms-index / inline-size;
+  }
+  .page {
+    padding-inline: 1rem;
+  }
+  @container ms-index (min-width: 480px) {
+    .page {
+      padding-inline: 1.5rem;
+    }
+  }
+  @container ms-index (min-width: 720px) {
+    .page {
+      padding-inline: 2.5rem;
+    }
+  }
+  /* Wide rows: the two facts sit in their own grid columns. */
+  .facts {
+    display: contents;
   }
   .list {
     container-type: inline-size;
@@ -413,6 +434,9 @@
     text-decoration: none;
     outline: none;
     transition: background-color 120ms ease;
+  }
+  .row:active {
+    background: var(--chart-tile);
   }
   .row:focus-visible {
     box-shadow: inset 0 0 0 2px var(--accent);
@@ -536,12 +560,16 @@
     .goal {
       white-space: normal;
     }
-    .work {
+    /* Delivery and acceptance share a line while they fit, and wrap
+       instead of overlapping when they don't. */
+    .facts {
       grid-area: facts;
-    }
-    .accept {
-      grid-area: facts;
-      justify-self: end;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.25rem 1rem;
+      min-width: 0;
     }
   }
   @media (prefers-reduced-motion: reduce) {
