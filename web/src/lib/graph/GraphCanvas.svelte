@@ -31,7 +31,7 @@
     initialEdges: Edge[];
     editable: boolean;
     onconnect: (conn: Connection) => void;
-    onconnectend: (event: MouseEvent | TouchEvent) => void;
+    onconnectend: (event: MouseEvent | TouchEvent, state?: { fromNode?: { id: string } | null }) => void;
     onedgeclick: (args: { edge: Edge; event: MouseEvent | TouchEvent }) => void;
     onnodeopen: (node: Node) => void;
     onpaneclick: () => void;
@@ -46,6 +46,14 @@
   let nodes = $state.raw<Node[]>(initialNodes);
   // svelte-ignore state_referenced_locally
   let edges = $state.raw<Edge[]>(initialEdges);
+
+  // On a phone, fitting a wide graph shrinks cards to unreadable specks with
+  // dots too small to drag from. Open no smaller than a readable zoom there
+  // (centered, so the rest is a pan away); the Fit button still shows it all.
+  const opening = {
+    padding: 0.15,
+    minZoom: window.matchMedia("(max-width: 639px), (pointer: coarse)").matches ? 0.6 : undefined,
+  };
 </script>
 
 <SvelteFlow
@@ -53,7 +61,7 @@
   bind:edges
   {nodeTypes}
   fitView
-  fitViewOptions={{ padding: 0.15 }}
+  fitViewOptions={opening}
   minZoom={0.1}
   maxZoom={2}
   deleteKey={null}
@@ -61,7 +69,13 @@
   connectionRadius={36}
   connectionLineStyle="stroke: var(--accent); stroke-width: 2;"
   onnodeclick={({ node }) => onnodeopen(node)}
-  {onconnect}
+  onbeforeconnect={(conn) => {
+    // The relation menu decides what the link is, and the canvas remounts
+    // once the server has it. Returning false stops xyflow drawing an edge
+    // of its own, which stayed on screen after Cancel or Escape.
+    onconnect(conn);
+    return false;
+  }}
   {onconnectend}
   {onedgeclick}
   {onnodepointerenter}

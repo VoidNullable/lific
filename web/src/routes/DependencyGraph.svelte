@@ -67,7 +67,7 @@
   const NODE_W = 200;
   const NODE_H = 58;
   const DAG_OPTS = { nodeWidth: NODE_W, nodeHeight: NODE_H, gapX: 90, gapY: 18, componentGap: 48 };
-  const GRID_OPTS = { nodeWidth: NODE_W, nodeHeight: NODE_H, gapX: 24, gapY: 16 };
+  const GRID_OPTS = { nodeWidth: NODE_W, nodeHeight: NODE_H, gapX: matchMedia("(pointer: coarse)").matches ? 48 : 24, gapY: 16 };
 
   // ── Data ──────────────────────────────────────────────────
   let project = $state<Project | null>(null);
@@ -230,13 +230,58 @@
     | { kind: "edge"; relation: ProjectRelation; x: number; y: number };
   let menu = $state<Menu | null>(null);
   let busy = $state(false);
+  let menuEl = $state<HTMLDivElement | null>(null);
+  /** Where focus was when the menu opened (an edge or a handle), so closing
+   *  it hands focus back instead of dropping it on the page. */
+  let menuOpener: HTMLElement | SVGElement | null = null;
 
-  /** Clamp a client-coords anchor so the menu never renders off-screen. */
-  function anchored(x: number, y: number): { x: number; y: number } {
-    return {
-      x: Math.max(8, Math.min(x, window.innerWidth - 288)),
-      y: Math.max(8, Math.min(y, window.innerHeight - 260)),
-    };
+  function openMenu(next: Menu) {
+    // Edges are SVG groups, so an SVGElement counts as an opener too.
+    const active = document.activeElement;
+    menuOpener = active instanceof HTMLElement || active instanceof SVGElement ? active : null;
+    menu = next;
+  }
+
+  function closeMenu() {
+    menu = null;
+    const opener = menuOpener;
+    menuOpener = null;
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  }
+
+  // Place the menu once it has rendered, from its real size: the large app
+  // type makes it wider than its nominal 280px, and on phones the thumb dock
+  // owns the bottom of the viewport. The graph pane ends where the dock
+  // starts, so its bottom edge is the floor. Below the pointer when it fits,
+  // otherwise above it.
+  let graphEl = $state<HTMLDivElement | null>(null);
+  $effect(() => {
+    if (!menu || !menuEl) return;
+    const el = menuEl;
+    const { x, y } = menu;
+    const rect = el.getBoundingClientRect();
+    const floor = graphEl?.getBoundingClientRect().bottom ?? window.innerHeight;
+    const bottom = Math.min(window.innerHeight, floor) - 8;
+    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+    const top = y + rect.height <= bottom ? y : Math.max(8, Math.min(y - rect.height, bottom - rect.height));
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    el.style.visibility = "visible";
+    el.querySelector<HTMLButtonElement>("[role='menuitem']:not(:disabled)")?.focus({ preventScroll: true });
+  });
+
+  function onMenuKeydown(e: KeyboardEvent) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+    const items = [...(menuEl?.querySelectorAll<HTMLButtonElement>("[role='menuitem']:not(:disabled)") ?? [])];
+    if (items.length === 0) return;
+    e.preventDefault();
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      e.key === "Home" ? 0
+      : e.key === "End" ? items.length - 1
+      : e.key === "ArrowDown" ? (at + 1) % items.length
+      : (at - 1 + items.length) % items.length;
+    items[next].focus();
   }
 
   // onconnect delivers the node pair but no pointer position; the position
@@ -252,10 +297,21 @@
     pendingPair = { source, target };
   }
 
-  function onconnectend(event: MouseEvent | TouchEvent) {
-    if (!pendingPair) return;
+  function onconnectend(event: MouseEvent | TouchEvent, state?: { fromNode?: { id: string } | null }) {
     const p = "changedTouches" in event ? event.changedTouches[0] : event;
-    menu = { kind: "create", ...pendingPair, ...anchored(p.clientX, p.clientY) };
+    if (!pendingPair && editable && state?.fromNode) {
+      // The canvas only connects when the drop lands within reach of the
+      // target dot. "Drag onto another card" is the promise, and on a phone
+      // the dot is a few pixels wide, so a drop anywhere on a card counts.
+      const card = document
+        .elementFromPoint(p.clientX, p.clientY)
+        ?.closest<HTMLElement>(".svelte-flow__node[data-id]");
+      const source = issueById.get(Number(state.fromNode.id));
+      const target = card ? issueById.get(Number(card.dataset.id)) : undefined;
+      if (source && target && source.id !== target.id) pendingPair = { source, target };
+    }
+    if (!pendingPair) return;
+    openMenu({ kind: "create", ...pendingPair, x: p.clientX, y: p.clientY });
     pendingPair = null;
   }
 
@@ -264,7 +320,7 @@
     const relation = relationByEdgeId.get(edge.id);
     if (!relation) return;
     const p = "changedTouches" in event ? event.changedTouches[0] : event;
-    menu = { kind: "edge", relation, ...anchored(p.clientX, p.clientY) };
+    openMenu({ kind: "edge", relation, x: p.clientX, y: p.clientY });
   }
 
   async function createRelation(source: Issue, target: Issue, type: RelationType) {
@@ -377,7 +433,7 @@
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key === "Escape" && menu) {
-      menu = null;
+      closeMenu();
       e.stopPropagation();
     }
   }
@@ -418,20 +474,24 @@
       </button>
     </ErrorState>
   {:else if !hasAnyIssues}
-    <div class="flex flex-col items-center py-20 gap-4 px-6 max-w-[480px] mx-auto text-center">
+    <div class="flex flex-col overflow-y-auto items-center py-8 md:py-20 gap-4 px-6 max-w-[480px] mx-auto text-center">
       <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.25} />
       <div class="flex flex-col items-center gap-1.5">
         <p class="text-heading font-medium text-[var(--text)]">Nothing to graph yet</p>
         <p class="text-body-sm text-[var(--text-muted)] leading-relaxed">
-          The graph draws this project's blocking structure. Create some issues
-          first, then link them up right here.
+          Link two issues to show which one blocks the other.
         </p>
       </div>
+      <button type="button" class="rounded-md bg-[var(--btn-success)] px-3 py-2 text-body-sm font-medium text-[var(--btn-success-text)] hover:bg-[var(--btn-success-hover)]"
+        onclick={() => navigate(`/${projectIdentifier}/issues${editable ? "/new" : ""}`)}>
+        {editable ? "Create an issue" : "View issues"}
+      </button>
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
-      class="relative flex-1 min-h-0 dep-graph"
+      bind:this={graphEl}
+      class="relative flex-1 min-h-0 dep-graph @container"
       onpointerdowncapture={hideHoverNow}
       onwheelcapture={hideHoverNow}
     >
@@ -478,7 +538,10 @@
               const issue = (node.data as { issue: Issue }).issue;
               navigate(`/${projectIdentifier}/issues/${issue.identifier}`);
             }}
-            onpaneclick={() => (menu = null)}
+            onpaneclick={() => {
+              menu = null;
+              menuOpener = null;
+            }}
             onnodepointerenter={nodeHoverEnter}
             onnodepointerleave={nodeHoverLeave}
           />
@@ -486,16 +549,17 @@
       {/key}
 
       <!-- ── View switcher + filters (floating, works on all canvases) ── -->
-      <div class="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2 max-w-[calc(100%-1.5rem)]">
+      <div class="graph-toolbar absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2 max-w-[calc(100%-1.5rem)]">
         <div
           class="inline-flex p-0.5 rounded-lg bg-[var(--surface)] border border-[var(--border)]
                  shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
         >
           <button
-            class="px-2.5 py-1 rounded-md text-caption font-medium transition
+            class="px-2.5 py-1 pointer-coarse:py-1.5 rounded-md text-caption font-medium transition
                    {view === 'linked'
               ? 'bg-[var(--bg-subtle)] text-[var(--text)]'
               : 'text-[var(--text-muted)] hover:text-[var(--text)]'}"
+            aria-pressed={view === "linked"}
             onclick={() => {
               hideHoverNow();
               view = "linked";
@@ -505,10 +569,11 @@
             <span class="text-[var(--text-faint)] tabular-nums ml-0.5">{linkedIssues.length}</span>
           </button>
           <button
-            class="px-2.5 py-1 rounded-md text-caption font-medium transition
+            class="px-2.5 py-1 pointer-coarse:py-1.5 rounded-md text-caption font-medium transition
                    {view === 'unlinked'
               ? 'bg-[var(--bg-subtle)] text-[var(--text)]'
               : 'text-[var(--text-muted)] hover:text-[var(--text)]'}"
+            aria-pressed={view === "unlinked"}
             onclick={() => {
               hideHoverNow();
               view = "unlinked";
@@ -520,7 +585,7 @@
         </div>
 
         <button
-          class="flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-caption font-medium
+          class="flex items-center gap-1.5 h-8 pointer-coarse:h-9 px-2.5 rounded-lg text-caption font-medium
                  border transition-colors
                  {showClosed
             ? 'bg-[var(--accent-subtle)] border-[var(--accent)] text-[var(--text)]'
@@ -532,19 +597,20 @@
           }}
         >
           <StatusIcon status="done" size={12} />
-          Closed issues
+          <!-- A phone fits both controls on one row with the short label. -->
+          <span>Closed<span class="@max-sm:sr-only">{" issues"}</span></span>
         </button>
 
         {#if view === "linked"}
           <span
-            class="hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-caption
+            class="hidden @xl:flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-caption
                    bg-[var(--surface)] border border-[var(--border)] text-[var(--text-faint)]"
           >
             blocker <MoveRight size={12} /> blocked
           </span>
         {:else if editable}
           <span
-            class="hidden sm:flex items-center h-8 px-2.5 rounded-lg text-caption
+            class="hidden @xl:flex items-center h-8 px-2.5 rounded-lg text-caption
                    bg-[var(--surface)] border border-[var(--border)] text-[var(--text-faint)]"
           >
             Drag between cards to link them
@@ -555,10 +621,13 @@
       <!-- ── Relation menu ─────────────────────────────────── -->
       {#if menu}
         <div
-          class="fixed z-50 w-70 rounded-lg bg-[var(--surface)] border border-[var(--border)]
-                 shadow-[0_8px_24px_rgba(0,0,0,0.16)] py-1.5"
-          style="left: {menu.x}px; top: {menu.y}px;"
+          bind:this={menuEl}
+          class="relation-menu fixed z-50 w-70 max-w-[calc(100vw-1rem)] rounded-lg bg-[var(--surface)]
+                 border border-[var(--border)] shadow-[0_8px_24px_rgba(0,0,0,0.16)] py-1.5"
+          style="left: {menu.x}px; top: {menu.y}px; visibility: hidden;"
           role="menu"
+          tabindex="-1"
+          onkeydown={onMenuKeydown}
         >
           {#if menu.kind === "create"}
             {@const m = menu}
@@ -567,18 +636,19 @@
                 Link {m.source.identifier} and {m.target.identifier}
               </span>
               <button
-                class="ml-auto size-6 grid place-items-center rounded text-[var(--text-faint)]
+                class="ml-auto size-6 pointer-coarse:size-8 -my-1 grid place-items-center rounded text-[var(--text-faint)]
                        hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
                 aria-label="Cancel"
-                onclick={() => (menu = null)}
+                onclick={closeMenu}
               >
                 <X size={13} />
               </button>
             </div>
             <div class="pt-1">
               <button
-                class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
+                class="menu-item w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
                        hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
+                role="menuitem"
                 disabled={busy}
                 onclick={() => createRelation(m.source, m.target, "blocks")}
               >
@@ -588,8 +658,9 @@
                 <span class="font-mono text-micro text-[var(--text-faint)]">{m.target.identifier}</span>
               </button>
               <button
-                class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
+                class="menu-item w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
                        hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
+                role="menuitem"
                 disabled={busy}
                 onclick={() => createRelation(m.target, m.source, "blocks")}
               >
@@ -599,8 +670,9 @@
                 <span class="font-mono text-micro text-[var(--text-faint)]">{m.source.identifier}</span>
               </button>
               <button
-                class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
+                class="menu-item w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
                        hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
+                role="menuitem"
                 disabled={busy}
                 onclick={() => createRelation(m.source, m.target, "relates_to")}
               >
@@ -608,8 +680,9 @@
                 Relates to <span class="text-micro text-[var(--text-faint)]">(no direction)</span>
               </button>
               <button
-                class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
+                class="menu-item w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
                        hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
+                role="menuitem"
                 disabled={busy}
                 onclick={() => createRelation(m.source, m.target, "duplicate")}
               >
@@ -625,10 +698,10 @@
                 {r.source_identifier} {relationVerb(r.relation_type)} {r.target_identifier}
               </span>
               <button
-                class="ml-auto size-6 grid place-items-center rounded text-[var(--text-faint)]
+                class="ml-auto size-6 pointer-coarse:size-8 -my-1 grid place-items-center rounded text-[var(--text-faint)]
                        hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
                 aria-label="Close"
-                onclick={() => (menu = null)}
+                onclick={closeMenu}
               >
                 <X size={13} />
               </button>
@@ -636,9 +709,10 @@
             <div class="pt-1">
               {#if r.relation_type !== "relates_to"}
                 <button
-                  class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
+                  class="menu-item w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
                          hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
-                  disabled={busy}
+                  role="menuitem"
+                disabled={busy}
                   onclick={() => reverseRelation(r)}
                 >
                   <ArrowLeftRight size={13} class="text-[var(--text-faint)]" />
@@ -646,8 +720,9 @@
                 </button>
               {/if}
               <button
-                class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--error)]
+                class="menu-item w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--error)]
                        hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
+                role="menuitem"
                 disabled={busy}
                 onclick={() => removeRelation(r)}
               >
@@ -689,11 +764,41 @@
     min-width: 10px;
     min-height: 10px;
   }
+  @media (pointer: coarse) {
+    /* Enlarge the drag surface, not the port or its edge coordinates.
+       At the opening 0.6 zoom a 44px graph target covers 26 screen px. */
+    .dep-graph :global(.svelte-flow__handle)::before {
+      content: "";
+      position: absolute;
+      inset: -19px;
+    }
+  }
   .dep-graph :global(.svelte-flow__edge) {
     cursor: pointer;
   }
   .dep-graph :global(.svelte-flow__edge.selected .svelte-flow__edge-path) {
     stroke: var(--accent);
     stroke-opacity: 1;
+  }
+  /* Floating controls sit on a busy canvas: give keyboard focus the accent
+     ring instead of the browser default. */
+  .graph-toolbar :global(button:focus-visible),
+  .dep-graph :global(.svelte-flow__panel button:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .relation-menu:focus {
+    outline: none;
+  }
+  .menu-item:focus-visible {
+    outline: none;
+    background: var(--bg-subtle);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  /* Finger-sized rows; the menu opens under the thumb. */
+  @media (pointer: coarse) {
+    .menu-item {
+      min-height: 2.75rem;
+    }
   }
 </style>
