@@ -213,7 +213,12 @@ pub async fn run(
                     json!({"name": name, "arguments": call_arguments}),
                 )
                 .await?;
-            inline_resource_links(session, &mut result).await;
+            if let Err(error) = inline_resource_links(session, &mut result).await {
+                result = json!({
+                    "content": [{"type": "text", "text": format!("Error: {error}")}],
+                    "isError": true
+                });
+            }
             let failed = result.get("isError").and_then(Value::as_bool) == Some(true);
             if json_output {
                 writeln!(out, "{}", serde_json::to_string_pretty(&result)?)?;
@@ -229,11 +234,12 @@ pub async fn run(
 
 /// Replace each resource link in `result` with the resource it names. A
 /// local `get_attachment` links to the file rather than embedding it, and a
-/// terminal cannot follow the link; over HTTP the proxy already embeds it.
-/// A link that cannot be read is left as it is.
-async fn inline_resource_links(session: &mut Session, result: &mut Value) {
+/// terminal cannot follow the link; over HTTP the server already embeds it.
+/// A link that cannot be read is the error the caller turns the result into,
+/// as the tool itself fails over HTTP when it cannot read the file.
+async fn inline_resource_links(session: &mut Session, result: &mut Value) -> Result<(), String> {
     let Some(blocks) = result.get_mut("content").and_then(Value::as_array_mut) else {
-        return;
+        return Ok(());
     };
     for block in blocks {
         if block.get("type").and_then(Value::as_str) != Some("resource_link") {
@@ -242,19 +248,16 @@ async fn inline_resource_links(session: &mut Session, result: &mut Value) {
         let Some(uri) = block.get("uri").and_then(Value::as_str).map(str::to_owned) else {
             continue;
         };
-        let read = session
+        let mut read = session
             .request("resources/read", json!({"uri": uri}))
             .await
-            .ok();
-        if let Some(contents) = read
-            .as_ref()
-            .and_then(|read| read.get("contents"))
-            .and_then(Value::as_array)
-            .and_then(|contents| contents.first())
-        {
-            *block = json!({"type": "resource", "resource": contents});
-        }
+            .map_err(|error| error.to_string())?;
+        let contents = read
+            .pointer_mut("/contents/0")
+            .ok_or_else(|| format!("{uri} has no contents"))?;
+        *block = json!({"type": "resource", "resource": contents.take()});
     }
+    Ok(())
 }
 
 fn find_tool<'a>(tools: &'a [Value], name: &str) -> Result<&'a Value, String> {
@@ -730,6 +733,15 @@ mod tests {
 
     /// One `lific tool --backend http` run against `base`.
     async fn remote(base: &str, key: &str, action: ToolAction) -> Result<Printed, String> {
+        remote_with(base, key, action, false).await
+    }
+
+    async fn remote_with(
+        base: &str,
+        key: &str,
+        action: ToolAction,
+        json_output: bool,
+    ) -> Result<Printed, String> {
         let (mut session, reader, writer) = pipe();
         let proxy = crate::cli::mcp_proxy::serve_cli(
             base.to_owned(),
@@ -738,7 +750,7 @@ mod tests {
             writer,
         );
         let client = async {
-            let printed = drive(&mut session, &action, false).await;
+            let printed = drive(&mut session, &action, json_output).await;
             session.close().await;
             printed
         };
@@ -1205,5 +1217,57 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(answer, json!({"tools": []}));
+    }
+
+    /// The record is there but the file is gone. Over HTTP the server reads
+    /// the file and the tool fails; locally the run reads the link, and that
+    /// failure must fail the run the same way.
+    #[tokio::test]
+    async fn a_missing_attachment_file_fails_the_run_the_same_way_on_both_backends() {
+        let files = tempfile::tempdir().unwrap();
+        let pdf = files.path().join("spec.pdf");
+        std::fs::write(
+            &pdf,
+            b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n",
+        )
+        .unwrap();
+        let upload = format!("path={}", pdf.display());
+        let read = || call("get_attachment", &["attachment_id=1"]);
+
+        let pool = database();
+        let store = files.path().join("attachments");
+        let server = || {
+            crate::mcp::LificMcp::for_cli(pool.clone(), None)
+                .with_attachment_store(crate::storage::AttachmentStore::new(store.clone()))
+        };
+        let (failed, out, err) =
+            session_with(server(), call("upload_attachment", &[&upload]), false)
+                .await
+                .unwrap();
+        assert!(!failed, "{out}{err}");
+        std::fs::remove_dir_all(&store).unwrap();
+        let (failed, out, local_error) = session_with(server(), read(), false).await.unwrap();
+        assert!(failed, "{out}");
+        assert!(out.is_empty(), "{out}");
+        assert!(local_error.contains("not found on disk"), "{local_error}");
+        let (failed, local_json, err) = session_with(server(), read(), true).await.unwrap();
+        assert!(failed && err.is_empty(), "{err}");
+        let result: Value = serde_json::from_str(&local_json).unwrap();
+        assert_eq!(result["isError"], true, "{local_json}");
+
+        let served = crate::server::test_server::serve("Remote project", "REM").await;
+        let base = served.endpoint.trim_end_matches("/mcp").to_owned();
+        let (failed, out, err) = remote(&base, &served.key, call("upload_attachment", &[&upload]))
+            .await
+            .unwrap();
+        assert!(!failed, "{out}{err}");
+        let store = crate::storage::AttachmentStore::from_db_path(served.pool.path());
+        std::fs::remove_dir_all(store.dir()).unwrap();
+        let (failed, out, remote_error) = remote(&base, &served.key, read()).await.unwrap();
+        assert!(failed && out.is_empty(), "{out}");
+        assert_eq!(local_error, remote_error);
+        let (failed, remote_json, _) = remote_with(&base, &served.key, read(), true).await.unwrap();
+        assert!(failed);
+        assert_eq!(local_json, remote_json);
     }
 }
