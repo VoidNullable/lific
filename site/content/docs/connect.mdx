@@ -73,6 +73,8 @@ Without a terminal, `--client` is required. `--json` switches the output to JSON
 
 `--dry-run` checks the proposed client configuration without opening SQLite. It checks that the database path exists but does not run migrations, resolve an owner, mint keys or write files.
 
+The preview shows the target, scope, transport and intended identity. It checks that the client file can be merged, then shows only the Lific entry. Credentials are placeholders. URL user information, query strings and fragments are omitted. In JSON output, each client's `contents` is a snippet, not a replacement file.
+
 ## Credentials
 
 When `--key` is not supplied, `lific connect` mints one credential per selected client in both remote and stdio mode. The plaintext value is embedded in the written configuration and is not otherwise persisted by connect. On a server with human accounts, the minted key belongs to a bot user named `{tool}-{owner}`, so the connected tool acts as itself and inherits that owner's project access. Re-running rotates the existing active key for the same tool. Disconnecting or deleting a bot revokes its OAuth tokens as well.

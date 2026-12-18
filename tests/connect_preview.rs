@@ -91,3 +91,64 @@ fn preview_never_migrates_or_creates_sidecars_even_when_selection_fails() {
         assert_eq!(fs::metadata(&db).unwrap().permissions(), mode);
     }
 }
+
+#[test]
+fn preview_reports_the_lific_edit_without_printing_secrets_or_sibling_settings() {
+    let dir = instance();
+    let root = dir.path();
+    let client = root.join("opencode.json");
+    let contents = r#"{
+        "theme": "private-setting",
+        "mcp": {
+            "lific": {"token": "old-canary"},
+            "unrelated": {"headers": {"Authorization": "sibling-canary"}}
+        }
+    }"#;
+    fs::write(&client, contents).unwrap();
+    fs::create_dir(root.join(".codex")).unwrap();
+    fs::write(
+        root.join(".codex/config.toml"),
+        "secret = malformed-canary!",
+    )
+    .unwrap();
+    let output = command(root)
+        .args([
+            "connect",
+            "--scope",
+            "project",
+            "--client",
+            "opencode",
+            "--client",
+            "codex",
+            "--url",
+            "https://user:password-canary@service.example/mcp?key=query-canary",
+            "--key",
+            "supplied-canary",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    for stream in [&output.stdout, &output.stderr] {
+        let text = String::from_utf8_lossy(stream);
+        assert!(!text.contains("canary") && !text.contains("private-setting"));
+    }
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["url"], "https://service.example/mcp");
+    assert_eq!(result["identity"]["kind"], "provided_key");
+    assert_eq!(result["scope"], "project");
+    assert_eq!(result["transport"], "remote");
+    let row = &result["clients"][0];
+    assert_eq!(row["action"], "updated");
+    assert!(row["key"].is_null());
+    let snippet: serde_json::Value =
+        serde_json::from_str(row["contents"].as_str().unwrap()).unwrap();
+    assert_eq!(snippet["mcp"].as_object().unwrap().len(), 1);
+    assert_eq!(snippet["mcp"]["lific"]["url"], result["url"]);
+    assert!(
+        result["clients"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("config.toml")
+    );
+    assert_eq!(fs::read_to_string(client).unwrap(), contents);
+}

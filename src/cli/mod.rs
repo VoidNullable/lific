@@ -433,7 +433,8 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
 
-        /// Print what would be written without touching any files.
+        /// Preview only the Lific entry, with credentials hidden. Does not
+        /// open the database or write files.
         #[arg(long = "dry-run")]
         dry_run: bool,
 

@@ -34,8 +34,7 @@ impl Action {
     }
 }
 
-/// The result of a successful compile-to-text step (used by `--dry-run`, which
-/// renders the *whole* file that would be written without touching disk).
+/// A serialized config and the kind of edit it represents.
 pub struct Rendered {
     pub contents: String,
     pub action: Action,
@@ -75,11 +74,14 @@ impl std::fmt::Display for WriteError {
 
 impl std::error::Error for WriteError {}
 
-/// Render the full file contents that *would* be written for `entry` merged
-/// into whatever currently exists at `path`, without writing anything. Used by
-/// both `--dry-run` and the real write path (which then just writes the result).
-pub fn render(path: &Path, format: Format, entry: &CompiledEntry) -> Result<Rendered, WriteError> {
-    render_from(read_existing(path)?.as_ref(), format, entry)
+/// Check the same merge as a write, but return only our proposed entry.
+/// Other servers, their credentials and user settings never reach stdout.
+pub fn preview(path: &Path, format: Format, entry: &CompiledEntry) -> Result<Rendered, WriteError> {
+    let mut snippet = render_from(None, format, entry)?;
+    if let Some(existing) = read_existing(path)? {
+        snippet.action = render_from(Some(&existing), format, entry)?.action;
+    }
+    Ok(snippet)
 }
 
 pub(crate) fn config_contents(path: &Path) -> Result<Option<String>, WriteError> {
@@ -331,7 +333,8 @@ fn render_json(existing: &str, entry: &CompiledEntry) -> Result<String, WriteErr
         serde_json::from_str(existing).map_err(|e| {
             WriteError::with_snippet(
                 format!(
-                    "existing config is not valid JSON ({e}); not modifying it. Merge this in by hand:"
+                    "existing config is not valid JSON at line {}, column {}; not modifying it. Merge this in by hand:",
+                    e.line(), e.column()
                 ),
                 manual_json_snippet(entry),
             )
@@ -385,10 +388,12 @@ fn render_toml(existing: &str, entry: &CompiledEntry) -> Result<String, WriteErr
         DocumentMut::new()
     } else {
         existing.parse::<DocumentMut>().map_err(|e| {
+            // The full TOML diagnostic prints the offending source line.
+            let location = e.span().map_or_else(String::new, |span| {
+                format!(" at byte {}", span.start)
+            });
             WriteError::with_snippet(
-                format!(
-                    "existing config.toml does not parse ({e}); not modifying it. Merge by hand:"
-                ),
+                format!("existing config.toml does not parse{location}; not modifying it. Merge by hand:"),
                 manual_toml_snippet(entry),
             )
         })?
@@ -517,10 +522,11 @@ fn render_yaml(existing: &str, entry: &CompiledEntry) -> Result<String, WriteErr
         serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
     } else {
         serde_yaml::from_str(existing).map_err(|e| {
+            let location = e.location().map_or_else(String::new, |loc| {
+                format!(" at line {}, column {}", loc.line(), loc.column())
+            });
             WriteError::with_snippet(
-                format!(
-                    "existing config.yaml does not parse ({e}); not modifying it. Merge by hand:"
-                ),
+                format!("existing config.yaml does not parse{location}; not modifying it. Merge by hand:"),
                 manual_yaml_snippet(entry),
             )
         })?
@@ -965,12 +971,12 @@ mod tests {
     }
 
     #[test]
-    fn render_does_not_write_to_disk() {
+    fn preview_does_not_write_to_disk() {
         let guard = tmp();
         let dir = guard.path().join("proj");
         let path = dir.join("opencode.json");
         let entry = find_client("opencode").unwrap().compile(&remote());
-        let rendered = render(&path, Format::Json, &entry).unwrap();
+        let rendered = preview(&path, Format::Json, &entry).unwrap();
         assert_eq!(rendered.action, Action::Created);
         assert!(rendered.contents.contains("lific"));
         // Nothing was written.

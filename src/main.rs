@@ -491,6 +491,12 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         {
             Config::default()
         }
+        Err(config::ConfigError::Parse { path, .. })
+            if matches!(&cli.command, Command::Connect { dry_run: true, .. }) =>
+        {
+            // A TOML diagnostic can include an entire line of credentials.
+            return Err(format!("failed to parse config {}", path.display()).into());
+        }
         Err(error) => return Err(error.into()),
     };
 
@@ -826,6 +832,8 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             };
             if !json {
                 cli::ui::intro("lific connect");
+            }
+            if !json && !dry_run {
                 // Say WHICH instance up front: the url clients will dial and
                 // the database keys are minted in. Running from the wrong
                 // directory must be obvious here, not after the writes.

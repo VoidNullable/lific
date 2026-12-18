@@ -96,7 +96,7 @@ pub struct ClientOutcome {
     pub notes: Vec<String>,
     pub error: Option<String>,
     pub manual_snippet: Option<String>,
-    /// The full file body, for `--dry-run` display.
+    /// The proposed Lific entry alone, with a placeholder credential.
     pub dry_run_contents: Option<String>,
     /// The API key written into THIS client's config (LIF-259 per-tool keys).
     /// `None` for stdio, `--oauth`, and skipped clients.
@@ -127,6 +127,8 @@ pub struct ConnectResult {
     pub key_origin: Option<KeyOrigin>,
     pub agents_md: Option<AgentsMdOutcome>,
     pub dry_run: bool,
+    pub scope: Scope,
+    pub preview_identity: Option<PreviewIdentity>,
     pub stdio: bool,
     /// True when this run wrote header-less OAuth configs (`--oauth`).
     pub oauth: bool,
@@ -134,6 +136,16 @@ pub struct ConnectResult {
     /// The resolved transport (LIFIC-19), so interactive and flag runs report
     /// the same choice.
     pub transport: TransportMode,
+}
+
+/// The intended identity. A preview must not open the database to resolve it.
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PreviewIdentity {
+    Oauth,
+    ProvidedKey,
+    Owner { username: String },
+    Automatic,
 }
 
 #[derive(Debug)]
@@ -153,10 +165,18 @@ pub fn target_url(args: &ConnectArgs, cfg: &Config) -> Result<String, String> {
         if is_path_token_url(&url) {
             return Err(PATH_TOKEN_GUIDANCE.into());
         }
-        if !reqwest::Url::parse(url.trim()).is_ok_and(|parsed| {
-            matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
-        }) {
-            return Err("MCP URL must be an absolute http:// or https:// endpoint URL".into());
+        let invalid = "MCP URL must be an absolute http:// or https:// endpoint URL";
+        let mut parsed = reqwest::Url::parse(url.trim()).map_err(|_| invalid)?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(invalid.into());
+        }
+        if args.dry_run {
+            // URLs can carry credentials too, including signed query strings.
+            parsed.set_password(None).map_err(|_| invalid)?;
+            parsed.set_username("").map_err(|_| invalid)?;
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            return Ok(parsed.into());
         }
         Ok(url)
     }
@@ -653,6 +673,9 @@ pub fn run(
         return Err("--user chooses the owner of a new key; omit --key and --oauth".into());
     }
     let target = target_url(&args, cfg)?;
+    if args.dry_run && !args.stdio {
+        args.url = Some(target.clone());
+    }
     let selected = resolve_clients_inner(&args.clients, stdin_tty, base, args.scope, |d| {
         interactive_picker(d, &target)
     })?;
@@ -687,21 +710,28 @@ pub fn run(
     // AGENTS.md (LIF-251).
     let agents_md = maybe_write_agents_md(&args, base, stdin_tty)?;
 
-    // A representative URL/db-path for the run-level summary.
-    let url = if args.stdio {
-        absolute_db_path(cfg)
-    } else {
-        args.url.clone().unwrap_or_else(|| default_url(cfg))
-    };
+    let preview_identity = args.dry_run.then(|| {
+        if args.oauth {
+            PreviewIdentity::Oauth
+        } else if args.key.is_some() {
+            PreviewIdentity::ProvidedKey
+        } else if let Some(username) = args.user {
+            PreviewIdentity::Owner { username }
+        } else {
+            PreviewIdentity::Automatic
+        }
+    });
 
     Ok(ConnectResult {
         outcomes,
         key_origin,
         agents_md,
         dry_run: args.dry_run,
+        scope: args.scope,
+        preview_identity,
         stdio: args.stdio,
         oauth: args.oauth,
-        url,
+        url: target,
         transport,
     })
 }
@@ -795,7 +825,7 @@ fn write_all_clients(
         };
 
         if args.dry_run {
-            match writer::render(&path, spec.format, &entry) {
+            match writer::preview(&path, spec.format, &entry) {
                 Ok(rendered) => outcomes.push(ClientOutcome {
                     id: id.clone(),
                     display: spec.display.to_string(),
@@ -930,7 +960,7 @@ fn print_json(result: &ConnectResult) {
             })
         })
         .collect();
-    let out = serde_json::json!({
+    let mut out = serde_json::json!({
         "clients": clients,
         // Top-level key is always null now — keys live per-client above.
         "key": serde_json::Value::Null,
@@ -944,14 +974,31 @@ fn print_json(result: &ConnectResult) {
             "action": a.action,
         })),
     });
+    if let Some(identity) = &result.preview_identity {
+        out["scope"] = result.scope.as_str().into();
+        out["identity"] = serde_json::json!(identity);
+    }
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
 }
 
 fn print_human(result: &ConnectResult) {
     use crate::cli::ui;
 
-    if result.dry_run {
-        ui::info("Dry run — no files were written.");
+    if let Some(identity) = &result.preview_identity {
+        let who = match identity {
+            PreviewIdentity::Oauth => "client OAuth sign-in".into(),
+            PreviewIdentity::ProvidedKey => "supplied key (hidden)".into(),
+            PreviewIdentity::Owner { username } => {
+                format!("bot owned by {username} (not verified)")
+            }
+            PreviewIdentity::Automatic => "automatic owner selection at setup".into(),
+        };
+        ui::info(format!(
+            "Preview: {} scope, target {}",
+            result.scope.as_str(),
+            result.url
+        ));
+        ui::info(format!("Identity: {who}"));
     }
     // LIFIC-19: surface the resolved transport so an interactive pick is never
     // silent — the same choice a matching flag would have produced.
@@ -1028,7 +1075,11 @@ fn print_human(result: &ConnectResult) {
         }
     }
 
-    ui::outro("Restart your client(s) to pick up the new MCP server.");
+    if result.dry_run {
+        ui::outro("Preview only. No files or credentials changed.");
+    } else {
+        ui::outro("Restart your client(s) to pick up the new MCP server.");
+    }
 }
 
 #[cfg(test)]
