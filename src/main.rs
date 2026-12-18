@@ -1151,6 +1151,11 @@ async fn cmd_tool(
         let (served, outcome) = tokio::join!(serve, client);
         // LIF-541: record this call's reads, as a stdio session does.
         db::agent_reads::flush_blocking(&pool).await;
+        // A CLI-only instance has no server or long-lived stdio session
+        // running the expiry sweep. Use its indexed cutoff on calls only.
+        if matches!(action, cli::ToolAction::Call { .. }) {
+            retention::expire_op_keys_once(&pool);
+        }
         // LIF-509: catch up on a due backup, as other local commands do.
         backup::run_if_due(cfg, &pool);
         // The client's error first: the local server only fails because the

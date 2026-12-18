@@ -133,7 +133,7 @@ pub fn start_op_key_expiry_task(pool: DbPool) -> tokio::task::JoinHandle<()> {
     })
 }
 
-fn expire_op_keys_once(pool: &DbPool) {
+pub(crate) fn expire_op_keys_once(pool: &DbPool) {
     match pool.write() {
         Ok(conn) => expire_op_keys(&conn),
         Err(e) => warn!(error = %e, "could not acquire write connection for op key expiry"),

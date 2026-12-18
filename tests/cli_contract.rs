@@ -401,6 +401,39 @@ fn tool_prints_text_to_a_pipe_and_fails_on_a_tool_error() {
         .stderr(predicate::str::contains("--args is not valid JSON"));
 }
 
+#[test]
+fn local_tool_calls_expire_only_old_replay_keys_without_a_server() {
+    let tmp = private_tempdir();
+    doctor_command(tmp.path())
+        .args([
+            "--json",
+            "init",
+            "--here",
+            "--no-service",
+            "--auth-mode",
+            "login-free",
+            "--name",
+            "Ada",
+        ])
+        .assert()
+        .success();
+    let db = rusqlite::Connection::open(tmp.path().join("lific.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO op_keys (op_key,operation,request_hash,created_at) VALUES
+        ('yesterday','test','hash',datetime('now','-25 hours')),
+        ('today','test','hash',datetime('now','-23 hours'));",
+    )
+    .unwrap();
+    doctor_command(tmp.path())
+        .args(["tool", "call", "list_resources", "resource_type=project"])
+        .assert()
+        .success();
+    let kept: String = db
+        .query_row("SELECT group_concat(op_key) FROM op_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, "today");
+}
+
 /// `lific tool` ends with an error, and makes no call, when the arguments
 /// cannot be sent or have the wrong type. 63 nested steps used to leave the
 /// run waiting for an answer that never came.
