@@ -37,9 +37,11 @@ Lific remembers where each of your briefings of a project left off, so you carry
 
 When you do not know the project yet, start with `list_resources(resource_type='project')`. Projects are sorted by recent activity, and each row carries its workable-issue count, active-plan count and how long since anything happened, so the list already shows where work is waiting.
 
-Then triage with `list_issues`:
+To pick up work, use **Available to pick up** in the briefing or call `list_issues(project='APP', status='todo', assignee='none', workable=true, order_by='priority')`. This keeps backlog ideas and work assigned to people out of the selection.
 
-- `workable=true` returns issues that are open (not `done` or `cancelled`), whose blockers are all `done`, that have no wait still holding, and that no other worker has claimed. This answers "what can I start now".
+For broader triage with `list_issues`:
+
+- `workable=true` returns issues that are open (not `done` or `cancelled`), whose blockers are all `done`, that have no wait still holding, and that no other worker has claimed. This filter alone includes backlog, active and assigned issues.
 - `blocked=true` returns issues with at least one blocker that is not `done`, or a wait still holding, and annotates each row with `blocked_by:APP-3,APP-7` and any wait tokens. It ignores the issue's own status, so a closed issue with an open blocker still appears.
 
 These are independent filters, not opposites. A cancelled blocker still blocks, deliberately: cancelling a prerequisite does not make the dependent work possible. See [ready and blocked work](/docs/concepts/issues#ready-and-blocked-work).

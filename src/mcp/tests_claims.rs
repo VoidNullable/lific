@@ -533,9 +533,9 @@ fn the_briefing_offers_only_what_nobody_else_holds() {
     };
     let other = briefing(&second);
     let workable = other
-        .split("Workable")
+        .split("## Available to pick up")
         .nth(1)
-        .expect("a workable section")
+        .expect("an available section")
         .to_string();
     assert!(workable.contains("Free to take"), "{other}");
     assert!(!workable.contains("Held for later"), "{other}");

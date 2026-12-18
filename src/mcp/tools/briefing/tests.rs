@@ -179,18 +179,18 @@ fn a_briefing_reports_every_section_with_its_items_since_the_cursor() {
         "{blocked}"
     );
 
-    // Priority first; blocked, active and closed issues are not workable here.
-    let workable = section(&out, "Workable, not yet active (2)");
-    let lines: Vec<&str> = workable
-        .lines()
-        .filter(|line| line.starts_with("- "))
-        .collect();
+    // Blocked, active and closed issues are neither available nor workable
+    // here; unassigned To Do work is available, backlog is the other kind.
+    let available = section(&out, "Available to pick up (1)");
     assert_eq!(
-        lines,
-        [
-            "- BRF-3 | todo | urgent | Workable urgent",
-            "- BRF-6 | backlog | none | Fresh idea",
-        ],
+        bullets(available),
+        ["- BRF-3 | todo | urgent | Workable urgent"],
+        "{available}"
+    );
+    let workable = section(&out, "Other workable, not yet active (1)");
+    assert_eq!(
+        bullets(workable),
+        ["- BRF-6 | backlog | none | Fresh idea | unassigned"],
         "{workable}"
     );
 
@@ -295,7 +295,13 @@ fn a_large_project_stays_under_the_budget_and_says_what_it_trimmed() {
         "{} chars:\n{out}",
         out.chars().count()
     );
-    for heading in ["Since ", "Active plans (7)", "Workable", "Active (30)"] {
+    for heading in [
+        "Since ",
+        "Active plans (7)",
+        "Available to pick up (30)",
+        "Other workable, not yet active (12)",
+        "Active (30)",
+    ] {
         section(&out, heading);
     }
     assert!(
@@ -843,14 +849,250 @@ fn excluded_rows_ahead_of_an_eligible_issue_do_not_hide_it() {
     .unwrap();
 
     let out = briefing(&m, Some("CRW"), None, &[]);
-    let workable = section(&out, "Workable, not yet active");
-    assert!(workable.contains("Pick me up"), "{workable}");
-    assert!(!workable.contains("Busy"), "{workable}");
+    // "Pick me up" and the blocker itself.
+    let available = section(&out, "Available to pick up (2)");
+    assert!(available.contains("Pick me up"), "{available}");
+    assert!(!available.contains("Busy"), "{available}");
     let blocked = section(&out, "Blocked (1)");
     assert!(blocked.contains("Still stuck"), "{blocked}");
     assert!(!blocked.contains("Closed"), "{blocked}");
     // A count cut short by the scan says so rather than posing as exact.
     section(&out, "Active (100+)");
+}
+
+// ── LIF-534: available work versus assigned and backlog work ─────────
+
+fn run_as<R>(user: &models::AuthUser, f: impl FnOnce() -> R) -> R {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(crate::mcp::with_request_user(
+            Some(user.clone()),
+            || async { f() },
+        ))
+}
+
+fn create_for(m: &LificMcp, title: &str, status: &str, priority: &str, assignees: &[&str]) {
+    let created = m.create_issue(Parameters(CreateIssueInput {
+        project: Some("MEM".into()),
+        title: title.into(),
+        status: Some(status.into()),
+        priority: Some(priority.into()),
+        assignees: Some(assignees.iter().map(|name| name.to_string()).collect()),
+        ..Default::default()
+    }));
+    assert!(created.starts_with("Created"), "got: {created}");
+}
+
+/// Identifiers in the structured section `key`, with each item's assignees.
+fn structured_items(reply: &StructuredReply, key: &str) -> Vec<(String, serde_json::Value)> {
+    reply.structured.as_ref().unwrap()["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|section| section["section"] == key)
+        .map(|section| {
+            section["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| {
+                    (
+                        item["identifier"].as_str().unwrap().to_string(),
+                        item["assignees"].clone(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn identifiers(reply: &StructuredReply) -> Vec<String> {
+    reply.structured.as_ref().unwrap()["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["identifier"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn available_work_is_unassigned_unblocked_unclaimed_todo_and_the_rest_says_who_it_is_for() {
+    let (m, _admin, lead, _maintainer, _viewer, _non_member, _project_id, _guard) =
+        setup_membership_mcp();
+    // A second session on the same database mints its own worker id.
+    let other = LificMcp::new((*m.db).clone());
+    let named = format!("@{}", lead.username);
+    let available_query = |m: &LificMcp| {
+        m.list_issues(Parameters(ListIssuesInput {
+            project: Some("MEM".into()),
+            status: Some("todo".into()),
+            assignee: Some("none".into()),
+            workable: Some(true),
+            order_by: Some("priority".into()),
+            ..Default::default()
+        }))
+    };
+    run_as(&lead, || {
+        create_for(&m, "Human urgent", "todo", "urgent", &["human"]); // MEM-1
+        create_for(&m, "Named urgent", "todo", "urgent", &[&lead.username]); // MEM-2
+        create_for(&m, "Free low", "todo", "low", &[]); // MEM-3
+        create_for(&m, "Backlog high", "backlog", "high", &[]); // MEM-4
+        create_for(&m, "Backlog for human", "backlog", "medium", &["human"]); // MEM-5
+        create_for(&m, "Blocked free", "todo", "high", &[]); // MEM-6
+        create_for(&m, "Claimed free", "todo", "high", &[]); // MEM-7
+        blocks(&m, "MEM-3", "MEM-6");
+        // Another session holds MEM-7 and leaves it in To Do.
+        let claimed = other.update_issue(Parameters(UpdateIssueInput {
+            identifier: "MEM-7".into(),
+            claim: Some(true),
+            status: Some("todo".into()),
+            ..Default::default()
+        }));
+        assert!(!claimed.starts_with("Error"), "{claimed}");
+    });
+
+    let reply = run_as(&lead, || {
+        m.get_briefing(Parameters(GetBriefingInput {
+            project: Some("MEM".into()),
+            ..Default::default()
+        }))
+    });
+    let out = &reply.text;
+    let available = section(out, "Available to pick up (1), by priority");
+    assert!(
+        available.contains(
+            "To Do, unassigned, unblocked and not claimed by another worker: list_issues(project='MEM', status='todo', assignee='none', workable=true, order_by='priority')."
+        ),
+        "{available}"
+    );
+    assert_eq!(
+        bullets(available),
+        ["- MEM-3 | todo | low | Free low"],
+        "{available}"
+    );
+    let workable = section(out, "Other workable, not yet active (4), by priority");
+    assert!(
+        workable.contains(
+            "Backlog, or To Do assigned to a person: not for an agent to take unasked.\n"
+        ),
+        "{workable}"
+    );
+    assert_eq!(
+        bullets(workable),
+        [
+            "- MEM-1 | todo | urgent | Human urgent | for human".to_string(),
+            format!("- MEM-2 | todo | urgent | Named urgent | for {named}"),
+            "- MEM-4 | backlog | high | Backlog high | unassigned".to_string(),
+            "- MEM-5 | backlog | medium | Backlog for human | for human".to_string(),
+        ],
+        "{workable}"
+    );
+    assert!(section(out, "Blocked (1)").contains("MEM-6"), "{out}");
+    assert!(
+        !out.contains("Claimed free"),
+        "another worker holds it: {out}"
+    );
+
+    // The structured form carries status and assignment the same way.
+    let schema = m.tool_output_schema("get_briefing").unwrap();
+    outputs::validate(&schema, reply.structured.as_ref().unwrap(), "briefing");
+    assert_eq!(
+        structured_items(&reply, "available"),
+        [("MEM-3".to_string(), serde_json::json!([]))]
+    );
+    assert_eq!(
+        structured_items(&reply, "workable"),
+        [
+            ("MEM-1".to_string(), serde_json::json!(["human"])),
+            ("MEM-2".to_string(), serde_json::json!([lead.username])),
+            ("MEM-4".to_string(), serde_json::json!([])),
+            ("MEM-5".to_string(), serde_json::json!(["human"])),
+        ]
+    );
+    // The hint selects exactly the available issues; the broad workable
+    // query still ignores assignment and status.
+    assert_eq!(
+        run_as(&lead, || identifiers(&available_query(&m))),
+        ["MEM-3"]
+    );
+    let mut broad = run_as(&lead, || {
+        identifiers(&m.list_issues(Parameters(ListIssuesInput {
+            project: Some("MEM".into()),
+            workable: Some(true),
+            ..Default::default()
+        })))
+    });
+    broad.sort();
+    assert_eq!(broad, ["MEM-1", "MEM-2", "MEM-3", "MEM-4", "MEM-5"]);
+
+    // More urgent person-assigned work than a section shows: the human
+    // queue and the other workable issues are cut, available work is not.
+    run_as(&lead, || {
+        for index in 0..10 {
+            create_for(
+                &m,
+                &format!("Human chore {index}"),
+                "todo",
+                "urgent",
+                &["human"],
+            );
+        }
+    });
+    let reply = run_as(&lead, || {
+        m.get_briefing(Parameters(GetBriefingInput {
+            project: Some("MEM".into()),
+            ..Default::default()
+        }))
+    });
+    let out = &reply.text;
+    let queue = section(out, "Human queue (13)");
+    assert_eq!(bullets(queue).len(), ISSUE_LINES, "{queue}");
+    assert!(queue.contains("(+5 more: "), "{queue}");
+    assert_eq!(
+        bullets(section(out, "Available to pick up (1)")),
+        ["- MEM-3 | todo | low | Free low"],
+        "{out}"
+    );
+    let workable = section(out, "Other workable, not yet active (14)");
+    assert_eq!(bullets(workable).len(), ISSUE_LINES, "{workable}");
+    assert!(
+        bullets(workable)
+            .iter()
+            .all(|line| line.contains(" | urgent | ")),
+        "priority first: {workable}"
+    );
+    assert!(
+        workable
+            .contains("(+6 more: list_issues(project='MEM', workable=true, order_by='priority'))"),
+        "{workable}"
+    );
+    assert_eq!(
+        structured_items(&reply, "available"),
+        [("MEM-3".to_string(), serde_json::json!([]))]
+    );
+    assert_eq!(
+        run_as(&lead, || identifiers(&available_query(&m))),
+        ["MEM-3"]
+    );
+
+    // With nothing left to take, the other section says so.
+    run_as(&lead, || {
+        let updated = m.update_issue(Parameters(UpdateIssueInput {
+            identifier: "MEM-3".into(),
+            assignees: Some(vec!["human".into()]),
+            ..Default::default()
+        }));
+        assert!(!updated.starts_with("Error"), "{updated}");
+    });
+    let out = run_as(&lead, || briefing(&m, Some("MEM"), None, &[]));
+    assert!(!out.contains("## Available"), "{out}");
+    assert!(
+        section(&out, "Other workable, not yet active (15)")
+            .contains("not for an agent to take unasked. Nothing is available to pick up.\n"),
+        "{out}"
+    );
 }
 
 // ── LIF-491: the human queue ─────────────────────────────────────────

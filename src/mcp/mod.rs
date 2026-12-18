@@ -437,9 +437,8 @@ pub(crate) fn issue_link_context_reads() -> usize {
 /// planning records apart: an issue per change, a plan for steps across
 /// sessions, and the optional features and milestones. It appears here once
 /// and nowhere else; briefings report the project's real records instead.
-/// Measured with o200k_base, the unbound string is 157 tokens, down from 183.
-const SERVER_INSTRUCTIONS: &str = "Open every session with get_briefing(project='X', since='last'). Follow the project's conventions page there. \
-     list_resources(resource_type='project') lists projects. list_issues(workable=true) finds available work. search finds issues and pages. \
+const SERVER_INSTRUCTIONS: &str = "Open every session with get_briefing(project='X', since='last'). Follow its conventions page. \
+     list_resources(resource_type='project') lists projects. Pick from list_issues(status='todo', assignee='none', workable=true). search finds issues and pages. \
      One issue per change (prevent duplicate refunds). Reuse modules for areas (Billing). \
      Plans organize steps across sessions (save request ID, retry, verify). \
      Optional: features track lasting capabilities (refunds); milestones track agreed outcomes (pilot: 100 retries, one refund). \
@@ -1402,7 +1401,9 @@ mod tests {
 
         // Discovery guidance is preserved.
         assert!(instructions.contains("list_resources(resource_type='project')"));
-        assert!(instructions.contains("workable=true"));
+        assert!(
+            instructions.contains("list_issues(status='todo', assignee='none', workable=true)")
+        );
 
         // Convention guidance is present.
         assert!(

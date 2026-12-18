@@ -2436,7 +2436,7 @@ impl LificMcp {
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Call first when resuming a project, with since='last': the human queue across projects, what changed since your previous briefing, plans and next steps, active milestones, blocked, workable and active issues, key pages, idle plans and empty modules. About 6,000 characters.",
+        description = "Call first when resuming a project, with since='last': the human queue across projects, what changed since your previous briefing, plans and next steps, active milestones, blocked issues, work available to pick up, other workable and active issues, key pages, idle plans and empty modules. About 6,000 characters.",
         output_schema = outputs::schema::<outputs::Briefing>()
     )]
     fn get_briefing(&self, Parameters(input): Parameters<GetBriefingInput>) -> StructuredReply {

@@ -216,7 +216,16 @@ fn item(
         title: title.map(str::to_string),
         status: status.map(str::to_string),
         url: reference.and_then(|reference| reference.url()),
+        assignees: None,
     }
+}
+
+/// LIF-534: the `list_issues` call that selects exactly the available
+/// section's issues, in its order.
+fn available_query(ident: &str) -> String {
+    format!(
+        "list_issues(project='{ident}', status='todo', assignee='none', workable=true, order_by='priority')"
+    )
 }
 
 fn issue_items(
@@ -229,14 +238,28 @@ fn issue_items(
         .collect()
 }
 
+/// An issue's item, with its assignment in the form `update_issue` takes
+/// (LIF-534): `[]` unassigned, `["human"]` for any person, or usernames.
 fn issue_item(context: Option<&IssueLinkContext>, issue: &models::Issue) -> outputs::BriefingItem {
-    item(
-        "issue",
-        Some(issue_reference(context, &issue.identifier)),
-        &issue.identifier,
-        Some(&issue.title),
-        Some(&issue.status.to_string()),
-    )
+    let assignees = match (issue.needs_human, issue.assignees.is_empty()) {
+        (false, _) => Vec::new(),
+        (true, true) => vec![queries::assignees::HUMAN.to_string()],
+        (true, false) => issue
+            .assignees
+            .iter()
+            .map(|person| person.username.clone())
+            .collect(),
+    };
+    outputs::BriefingItem {
+        assignees: Some(assignees),
+        ..item(
+            "issue",
+            Some(issue_reference(context, &issue.identifier)),
+            &issue.identifier,
+            Some(&issue.title),
+            Some(&issue.status.to_string()),
+        )
+    }
 }
 
 fn title(value: &str) -> TruncatedValue<'_> {
@@ -244,6 +267,15 @@ fn title(value: &str) -> TruncatedValue<'_> {
 }
 
 fn issue_line(context: Option<&IssueLinkContext>, issue: &models::Issue) -> String {
+    issue_line_for(context, issue, None)
+}
+
+/// [`issue_line`] with who the issue is for after its title (LIF-534).
+fn issue_line_for(
+    context: Option<&IssueLinkContext>,
+    issue: &models::Issue,
+    assignment: Option<&str>,
+) -> String {
     let mut line = format!(
         "{} | {} | {} | {}",
         issue_reference(context, &issue.identifier),
@@ -251,6 +283,9 @@ fn issue_line(context: Option<&IssueLinkContext>, issue: &models::Issue) -> Stri
         issue.priority,
         title(&issue.title)
     );
+    if let Some(assignment) = assignment {
+        let _ = write!(line, " | {assignment}");
+    }
     // LIF-525: who is on it right now.
     if let Some(claim) = &issue.claim {
         let _ = write!(line, " | claimed by {}", claim.describe());
@@ -441,7 +476,10 @@ impl LificMcp {
         // whose window has arrived no longer blocks, so without this section
         // the follow-up it asks for would hide among workable issues.
         let due = self.due_section(context, project.id, ident)?;
-        let workable = self.workable_section(context, project.id, ident)?;
+        // LIF-534: what an agent may take unasked, then the rest of the
+        // workable issues with who each is for.
+        let available = self.available_section(context, project.id, ident)?;
+        let workable = self.workable_section(context, project.id, ident, available.is_none())?;
         let pages = self.pages_section(
             context,
             project.id,
@@ -463,7 +501,8 @@ impl LificMcp {
         let triage = self.triage_section(context, project.id, ident, now)?;
 
         let mut sections: Vec<Section> = [
-            changes, plans, milestones, due, blocked, workable, pages, active, stale, triage,
+            changes, plans, milestones, due, blocked, available, workable, pages, active, stale,
+            triage,
         ]
         .into_iter()
         .flatten()
@@ -885,19 +924,22 @@ impl LificMcp {
         }))
     }
 
-    fn workable_section(
+    /// LIF-534: what an agent may pick up unasked, the committed To Do work
+    /// nobody is assigned, with no blocker, holding wait or another worker's
+    /// claim. Its own query, so assigned or backlog issues of higher
+    /// priority never crowd it out of the briefing.
+    fn available_section(
         &self,
         context: Option<&IssueLinkContext>,
         project_id: i64,
         ident: &str,
     ) -> Result<Option<Section>, String> {
-        // Active issues have their own section; this one is what to pick up.
-        // LIF-525: an issue another worker holds is not.
         let (issues, total, total_is_floor) = self.briefing_issues(
             project_id,
             models::ListIssuesQuery {
                 workable: Some(true),
-                exclude_statuses: vec![models::Status::Active],
+                status: Some(models::Status::Todo),
+                assignee: Some("none".into()),
                 claimant: self.claimant(None),
                 ..Default::default()
             },
@@ -906,16 +948,88 @@ impl LificMcp {
             return Ok(None);
         }
         Ok(Some(Section {
-            key: "workable",
+            key: "available",
             items: issue_items(context, &issues),
             heading: format!(
-                "Workable, not yet active ({}), by priority",
+                "Available to pick up ({}), by priority",
                 count(total, total_is_floor)
             ),
-            summary: None,
+            summary: Some(format!(
+                "To Do, unassigned, unblocked and not claimed by another worker: {}.",
+                available_query(ident)
+            )),
             lines: issues
                 .iter()
                 .map(|issue| issue_line(context, issue))
+                .collect(),
+            total,
+            total_is_floor,
+            more: "the query above".into(),
+        }))
+    }
+
+    /// Workable issues that are not [available](Self::available_section):
+    /// backlog, or To Do assigned to a person. Together the two sections
+    /// hold every workable issue that is not active, each once. Read as two
+    /// queries merged by priority, so neither can crowd out the other.
+    fn workable_section(
+        &self,
+        context: Option<&IssueLinkContext>,
+        project_id: i64,
+        ident: &str,
+        nothing_available: bool,
+    ) -> Result<Option<Section>, String> {
+        // LIF-525: an issue another worker holds is not workable for you.
+        let workable = |query: models::ListIssuesQuery| {
+            self.briefing_issues(
+                project_id,
+                models::ListIssuesQuery {
+                    workable: Some(true),
+                    claimant: self.claimant(None),
+                    ..query
+                },
+            )
+        };
+        let (backlog, backlog_total, backlog_floor) = workable(models::ListIssuesQuery {
+            status: Some(models::Status::Backlog),
+            ..Default::default()
+        })?;
+        let (assigned, assigned_total, assigned_floor) = workable(models::ListIssuesQuery {
+            status: Some(models::Status::Todo),
+            assignee: Some(queries::assignees::HUMAN.into()),
+            ..Default::default()
+        })?;
+        // The order `briefing_issues` reads in: priority, then sequence.
+        let mut issues: Vec<models::Issue> = backlog.into_iter().chain(assigned).collect();
+        issues.sort_by_key(|issue| (issue.priority as u8, issue.sequence));
+        issues.truncate(ISSUE_LINES);
+        if issues.is_empty() {
+            return Ok(None);
+        }
+        let total = backlog_total + assigned_total;
+        let total_is_floor = backlog_floor || assigned_floor;
+        let mut summary = String::from(
+            "Backlog, or To Do assigned to a person: not for an agent to take unasked.",
+        );
+        if nothing_available {
+            summary.push_str(" Nothing is available to pick up.");
+        }
+        Ok(Some(Section {
+            key: "workable",
+            items: issue_items(context, &issues),
+            heading: format!(
+                "Other workable, not yet active ({}), by priority",
+                count(total, total_is_floor)
+            ),
+            summary: Some(summary),
+            lines: issues
+                .iter()
+                .map(|issue| {
+                    let assignment =
+                        queries::assignees::describe(issue.needs_human, &issue.assignees)
+                            .map_or_else(|| "unassigned".to_string(), |who| format!("for {who}"));
+                    issue_line_for(context, issue, Some(&assignment))
+                })
                 .collect(),
             total,
             total_is_floor,
