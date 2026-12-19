@@ -231,7 +231,7 @@ Changes the fields you pass and leaves the rest alone. Text fields are replaced 
 | `status` | `string` | No | `backlog`, `todo`, `active`, `done` or `cancelled`. |
 | `priority` | `string` | No | `urgent`, `high`, `medium`, `low` or `none`. |
 | `module` | `string` | No | Module name. Pass `""` to unassign. |
-| `labels` | `string[]` | No | Replaces the whole label set. |
+| `labels` | `string[]` | No | Replaces the whole label set. Unknown names are ignored. Pass `[]` to clear it. |
 | `start_date` | `string` | No | ISO 8601 date. |
 | `target_date` | `string` | No | ISO 8601 date. |
 | `expected_seq` | `integer` | No | Concurrency check. The update is refused if the issue's `seq` is no longer this value. Omit for last-writer-wins. |
@@ -263,7 +263,7 @@ The issue takes the next number in the target project, and its old identifier ke
 
 ### `bulk_update`
 
-Sets the same fields on every issue in a project that matches the filters, in one transaction. Returns the number of issues updated.
+Sets the same fields on the first 500 matching issues in a project and returns the number updated.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -277,7 +277,7 @@ Sets the same fields on every issue in a project that matches the filters, in on
 | `set_module` | `string` | No | Module to set, by name. |
 | `set_assignees` | `string[]` | No | Assignment to set, as in `update_issue`'s `assignees`. |
 
-With no filters, every issue in the project matches. At most 500 matching issues are selected per call; narrow the filters when more match. The batch is all or nothing: if any single update fails, none are applied.
+Without filters, closed issues also match. If more than 500 issues match, narrow the filters: repeating the call can select the same 500 again. The selected batch is one transaction. If any update fails, none are applied.
 
 ### `edit_issue`
 
@@ -364,8 +364,8 @@ Lists projects, modules, labels, folders, pages, issues, plans, features or mile
 | `status` | `string` | No | Pages: `draft`, `active`, `complete` or `archived`. Plans: `active`, `done` or `archived`. Features: `active` or `archived`. Milestones: `planned`, `active`, `completed` or `cancelled`. |
 | `order_by` | `string` | No | Pages only: `sort_order` (default), `title`, `status`, `created` or `updated`. |
 | `order` | `string` | No | Pages only: `asc` (default) or `desc`. |
-| `limit` | `integer` | No | Issues and pages default to 100, plans to 50; all cap at 500. Ignored for projects, modules, labels and folders. |
-| `offset` | `integer` | No | Zero-based, for issues, pages and plans. |
+| `limit` | `integer` | No | Issues and pages default to 100. Plans, features and milestones default to 50. All cap at 500. Ignored for projects, modules, labels and folders. |
+| `offset` | `integer` | No | Zero-based, for issues, pages, plans, features and milestones. |
 | `members` | `string[]` | No | Projects only: keep projects where any of these users has a role. `"me"` is you; name others by username, with or without `@`. `"all"` is rejected. |
 | `roles` | `string[]` | No | Projects only: the roles that count for `members`: `lead`, `maintainer`, `viewer` or `all` (default). Without `members`, means your own roles. |
 | `statuses` | `string[]` | No | Projects only: which per-status issue counts each row prints: `backlog`, `todo`, `active`, `done`, `cancelled` or `all` (default). `[]` prints none. |
@@ -491,7 +491,7 @@ Changes the fields you pass and leaves the rest alone. Content is replaced whole
 | `folder` | `string` | No | Move to this folder. Pass `""` to move the page to the project root. |
 | `status` | `string` | No | `draft`, `active`, `complete` or `archived`. |
 | `pinned` | `boolean` | No | Pin the page to the top of the page list, or unpin it. |
-| `labels` | `string[]` | No | Replaces the whole label set. `[]` clears it. |
+| `labels` | `string[]` | No | Replaces the whole label set. Unknown names are ignored. Pass `[]` to clear it. |
 | `expected_seq` | `integer` | No | Concurrency check. The update is refused if the page's `seq` is no longer this value. Omit for last-writer-wins. |
 
 ### `edit_page`
@@ -569,7 +569,7 @@ Changes a plan, or one step in it. Without `step_id` the call targets the plan; 
 | `status` | `string` | No | Plan only: `active`, `done` or `archived`. Never closes the anchor issue. |
 | `anchor_issue` | `string` | No | Plan only: set the anchor issue. |
 | `clear_anchor` | `boolean` | No | Plan only: remove the anchor issue. |
-| `done` | `boolean` | No | Step only: mark done or not done. Marking done also closes a linked issue, and the response says so. |
+| `done` | `boolean` | No | Step only: checking closes a linked open issue. Unchecking does not reopen it. |
 | `attach_issue` | `string` | No | Step only: link an issue, e.g. `APP-42`. |
 | `detach_issue` | `boolean` | No | Step only: remove the step's issue link. |
 | `add_child_title` | `string` | No | Add a step with this title: a child of `step_id`, or a top-level step when `step_id` is omitted. |
@@ -577,7 +577,7 @@ Changes a plan, or one step in it. Without `step_id` the call targets the plan; 
 | `add_child_issue` | `string` | No | Issue the new step mirrors. Needs `add_child_title`. |
 | `move_parent_step_id` | `integer` | No | Step only: move the step under this step. |
 | `move_to_root` | `boolean` | No | Step only: move the step to the top level. |
-| `move_position` | `integer` | No | Step only: new zero-based position among its siblings. |
+| `move_position` | `integer` | No | Step only: zero-based sort key among siblings. Other steps keep their keys. Older steps come first in a tie. Omit to append when moving. |
 | `delete` | `boolean` | No | Step only: delete the step and everything under it. Other step fields are ignored. |
 | `echo_tree` | `boolean` | No | Return the whole tree instead of a receipt. Default `false`. |
 
@@ -760,7 +760,7 @@ Searches issues, pages, comments and attachments by text.
 | `query` | `string` | Yes | Text to find. At most 4 KiB in `fts` mode and 256 bytes in `literal` mode. |
 | `project` | `string` | No | Only this project. Omitted, it searches every project you can see, even in a bound session. |
 | `result_type` | `string` | No | `issue`, `page`, `comment` or `attachment`. |
-| `sort` | `string` | No | `relevance` (default) or `recent`. |
+| `sort` | `string` | No | In `fts` mode, `relevance` (default) or `recent`. Literal searches always return newest matches first. |
 | `mode` | `string` | No | `fts` (default): full-text, tokenized, with prefix matching. `literal`: case-insensitive substring, for punctuation-heavy text such as `core:sodom`, `[RequiredSpecs]` or `--trace-plans` that tokenizing throws away. |
 | `limit` | `integer` | No | Default 20, capped at 500. |
 | `offset` | `integer` | No | Zero-based, capped at 100000. |

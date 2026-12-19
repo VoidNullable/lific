@@ -7,10 +7,11 @@ const CRATE = "https://crates.io/crates/lific";
 const DISCORD = "https://discord.gg/uWvaFC4f7D";
 const ISSUES = "https://github.com/VoidNullable/lific/issues";
 
-// The snapshot date. Bump this whenever a cell is re-verified or
-// corrected; the page is a dated snapshot, not an evergreen claim.
+// The comparison snapshot and the separate remeasurement of Lific's catalog.
 const STAMP = "July 14, 2026";
 const STAMP_ISO = "2026-07-14";
+const LIFIC_MEASURED = "December 19, 2026";
+const LIFIC_MEASURED_ISO = "2026-12-19";
 
 export const metadata: Metadata = {
   title: "Issue trackers with MCP support, compared · Lific",
@@ -25,7 +26,7 @@ export const metadata: Metadata = {
     siteName: "Lific",
     type: "article",
     publishedTime: STAMP_ISO,
-    modifiedTime: STAMP_ISO,
+    modifiedTime: LIFIC_MEASURED_ISO,
     images: [
       {
         url: "/og.png",
@@ -58,7 +59,7 @@ const FAQS: { q: string; a: string }[] = [
   },
   {
     q: "How many context tokens does an issue tracker's MCP server cost?",
-    a: "Measured against each server's tools/list output with tiktoken o200k_base on July 14, 2026: beads 2,871 tokens (15 tools), Gitea 6,676 (53 tools), a Vikunja community server 7,213 (53 tools), and Plane 30,105 (139 tools). Lific was measured the same way on December 17, 2026, after Features and Milestones were added: 8,941 tokens (36 tools). MCP client guidance recommends budgeting tool definitions to roughly 1 to 5 percent of the context window, which is 2k to 10k tokens on a 200k model.",
+    a: `Lific's 36 tool definitions took 7,794 tokens on ${LIFIC_MEASURED}. On ${STAMP}, beads took 2,871 tokens (15 tools), Gitea 6,676 (53), a Vikunja community server 7,213 (53), and Plane 30,105 (139). We counted compact tools/list definitions with tiktoken o200k_base. Clients can load definitions on demand.`,
   },
 ];
 
@@ -70,7 +71,7 @@ const JSONLD = JSON.stringify([
     description:
       "A comparison of issue trackers usable by coding agents over the Model Context Protocol: Lific, beads, Vikunja, Gitea, Plane, and Linear.",
     datePublished: STAMP_ISO,
-    dateModified: STAMP_ISO,
+    dateModified: LIFIC_MEASURED_ISO,
     url: "https://lific.dev/compare",
     author: {
       "@type": "Organization",
@@ -420,7 +421,7 @@ export default function Compare() {
             <span aria-hidden className="hidden text-text-faint sm:inline">
               ·
             </span>
-            <span>Updated {STAMP}</span>
+            <span>Updated {LIFIC_MEASURED}</span>
           </p>
           <Body>
             If you want your coding agent to work against an issue tracker
@@ -478,8 +479,8 @@ export default function Compare() {
                   <>
                     36 tools: issues, nestable plans, features and
                     milestones, pages, comments, attachments, search, audit
-                    history. The whole surface costs about 8.9k tokens of
-                    context (measured below).
+                    history. The full catalog is about 7.8k tokens
+                    (measured below).
                   </>,
                 ],
               },
@@ -581,9 +582,8 @@ export default function Compare() {
         <section className="mt-[clamp(4.5rem,10vh,7rem)]">
           <H2 id="context-bill">The context bill: tool counts and token costs</H2>
           <Body>
-            Tool definitions are not free. Every MCP server an agent connects
-            to injects its full tool schemas into the context window before
-            any work happens. The MCP project&apos;s own{" "}
+            Some clients load every tool definition before the first request.
+            Others fetch definitions as the agent needs them. The MCP project&apos;s{" "}
             <Ext href="https://modelcontextprotocol.io/docs/develop/clients/client-best-practices">
               client guidance
             </Ext>{" "}
@@ -599,12 +599,9 @@ export default function Compare() {
             lead to better outcomes.&quot;
           </Body>
           <Body>
-            So we measured, on {STAMP}: each server launched over stdio,
-            asked for its tool list, schemas tokenized. Numbers below are what
-            an agent pays before it reads a single line of your code. Lific&apos;s
-            own row was measured again the same way on December 17, 2026,
-            after Features and Milestones were added; the other rows are the
-            {STAMP} figures.
+            We measured the full catalog each server returned over stdio.
+            The last column shows how much of a 200k window that catalog
+            would occupy if loaded all at once.
           </Body>
           <ComparisonTable
             caption="Measured tool counts and tool-schema token costs of each tracker's MCP server"
@@ -623,8 +620,8 @@ export default function Compare() {
                     Built in: <Cmd>lific mcp</Cmd>
                   </>,
                   <>36</>,
-                  <>8,941 tokens</>,
-                  <>4.5%</>,
+                  <>7,794 tokens</>,
+                  <>3.9%</>,
                 ],
               },
               {
@@ -700,39 +697,30 @@ export default function Compare() {
             ]}
           />
           <Body>
-            Four of the five measurable servers fit the budget. beads deserves
-            specific credit for the smallest bill: its server hides most
-            commands behind a <Cmd>discover_tools</Cmd> call instead of
-            declaring everything up front. (That same design means its
-            measured number understates the eventual cost, since full schemas
-            load on demand.) Plane is the outlier. 139 tools and thirty
-            thousand tokens is 15 percent of a 200k context spent before any
-            work starts, and it exceeds{" "}
+            Four of the five measured catalogs fit the budget. The smallest,
+            beads, exposes most commands through <Cmd>discover_tools</Cmd>,
+            so later lookups add to its count. Loading Plane&apos;s entire
+            catalog would take 15 percent of a 200k window. Its 139 tools exceed{" "}
             <Ext href="https://code.visualstudio.com/docs/chat/chat-tools">
               VS Code&apos;s 128-tools-per-request cap
             </Ext>{" "}
-            on its own. The count is not padding, it is philosophy: in our
-            dump, five of every six Plane tools are create, read, update, or
-            delete variants spread across about two dozen entity types, from
-            work items down to estimate points and property options. That is
-            an API mirror, and agents pay for the whole mirror up front.
+            on their own. Five of every six Plane tools are create, read,
+            update or delete operations across about two dozen record types.
             Linear&apos;s hosted server sits behind a workspace login, so we
             cite the published count instead of measuring it ourselves;
             Linear also revises its tool set regularly.
           </Body>
           <Body>
-            Lific&apos;s own 8.9k fits the budget too, but of the measured
-            servers only Plane&apos;s bill is larger, and per tool Lific&apos;s schemas are the wordiest
-            on this page. Part of Lific&apos;s figure is the annotations and output
-            schemas its tools declare; without them, the 3.0 surface was 6,750
-            tokens.
+            Lific&apos;s tool names, descriptions and input schemas take
+            6,580 tokens. Annotations and output schemas account for the
+            remaining 1,214.
           </Body>
           <p className="mt-4 max-w-[75ch] text-caption leading-relaxed text-text-faint">
             Methodology: each server was launched over stdio (the others on{" "}
-            {STAMP}, Lific again on December 17, 2026),
+            {STAMP}, Lific again on {LIFIC_MEASURED}),
             sent <Cmd>initialize</Cmd> and <Cmd>tools/list</Cmd> via the
             official MCP Python SDK, and the returned tool definitions (name,
-            description, input schema, and for Lific 3.0 also annotations and
+            description, input schema, and for Lific also annotations and
             output schemas) were serialized as compact JSON and
             tokenized with tiktoken&apos;s o200k_base. Clients serialize
             schemas differently, so treat small deltas as noise; the order of
@@ -850,13 +838,11 @@ export default function Compare() {
                 ),
               },
               {
-                head: "A context bill inside the budget.",
+                head: "36 tools in 3.9% of a 200k window.",
                 body: (
                   <>
-                    About 8.9k tokens for the full 36-tool surface, roughly
-                    one long file read and under 5 percent of a 200k context,
-                    so connecting the tracker doesn&apos;t crowd out the actual
-                    work.
+                    The complete catalog takes about 7.8k tokens as compact
+                    JSON. Clients that fetch individual tools can start with less.
                   </>
                 ),
               },
@@ -1088,9 +1074,8 @@ export default function Compare() {
         {/* Corrections */}
         <section className="mt-[clamp(3.5rem,8vh,5rem)] min-w-0">
           <p className="min-w-0 max-w-[68ch] break-words text-body leading-relaxed text-text-faint md:break-normal">
-            This page is a snapshot: every claim above was checked against the
-            linked sources on {STAMP}, and products ship faster than pages
-            update. If a cell is wrong or has gone stale,{" "}
+            We checked the comparison on {STAMP} and measured Lific&apos;s
+            catalog again on {LIFIC_MEASURED}. If a cell is wrong or has gone stale,{" "}
             <Ext href={ISSUES}>file an issue</Ext>
             {" and we'll fix the cell and the date."}
           </p>
