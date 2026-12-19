@@ -100,6 +100,29 @@ async function waitForServer(url: string, timeoutMs: number): Promise<void> {
   throw new Error(`server did not answer at ${url} within ${timeoutMs}ms`);
 }
 
+/** A board read has no entity. It should still be linked, even on page two. */
+async function checkAgentHistory(context: BrowserContext, base: string) {
+  const page = await context.newPage();
+  try {
+    await page.goto(`${base}/agents?window=all&feed=reads&agent=demo-bot`);
+    const feed = page.getByTestId("agent-recent");
+    await feed.getByText("checked the issue list", { exact: false }).first().waitFor();
+    await feed.getByRole("button", { name: "Older activity" }).click();
+    const board = feed.locator('a[href="#/DEMO/board"]');
+    await board.click();
+    await page.waitForURL("**/#/DEMO/board");
+    await page.goBack();
+    await board.waitFor();
+    await feed.getByRole("button", { name: "Changes", exact: true }).click();
+    await feed.getByText("No matching activity", { exact: false }).waitFor();
+    await feed.getByRole("button", { name: "Reads", exact: true }).click();
+    await feed.getByRole("button", { name: "Older activity" }).waitFor();
+    console.log("ok   agent history keeps the page on Back and resets it on filter changes");
+  } finally {
+    await page.close();
+  }
+}
+
 /** A comment response must not trigger another request in the reading pane. */
 async function checkInbox(context: BrowserContext, base: string) {
   const page = await context.newPage();
@@ -166,6 +189,14 @@ async function main(): Promise<number> {
     cli(config, db, ["project", "create", "--name", "Demo", "--identifier", "DEMO", "--json"]);
     const seedDb = new Database(db);
     seedDb.run("UPDATE projects SET emoji = ? WHERE identifier = 'DEMO'", ["Lucide:Terminal"]);
+    seedDb.run(`INSERT INTO users (username, email, password_hash, is_bot)
+                VALUES ('demo-bot', 'bot@example.test', '', 1)`);
+    seedDb.run(`WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < 30)
+                INSERT INTO agent_reads (ts, user_id, tool, project_id)
+                SELECT datetime('now', '-1 minute'), u.id,
+                       CASE WHEN n = 0 THEN 'get_board' ELSE 'list_issues' END, p.id
+                FROM seq, users u, projects p
+                WHERE u.username = 'demo-bot' AND p.identifier = 'DEMO' ORDER BY n`);
     seedDb.close();
     cli(config, db, [
       "issue", "create", "--project", "DEMO",
@@ -297,6 +328,7 @@ async function main(): Promise<number> {
       console.log(`${failures.some((f) => f.startsWith(`${route.path}:`)) ? "FAIL" : "ok  "} ${route.path}`);
     }
 
+    await checkAgentHistory(context, base);
     await checkIdentifierWidth(context, base);
     await checkDiscordFeedback(context, base);
 

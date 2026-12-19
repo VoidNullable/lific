@@ -925,7 +925,7 @@
   <!-- Keyed so signing in or out rebuilds the shell and the route for the
        new reader rather than patching the old one. -->
   {#key accountScope}
-  <Layout {navigate} {route} bind:onProjectChange>
+  <Layout {navigate} route={parsed.page === "agents" ? "/agents" : route} bind:onProjectChange>
     <svelte:boundary
       onerror={(error) => {
         // The `failed` snippet below deliberately shows the reader nothing but
@@ -953,7 +953,7 @@
     {:else if parsed.page === "assigned"}
       <Assigned {navigate} />
     {:else if parsed.page === "agents"}
-      <AgentActivity {navigate} />
+      <AgentActivity {navigate} {route} />
     {:else if parsed.page === "settings"}
       <Settings {navigate} />
     {:else if parsed.page === "instance-settings"}

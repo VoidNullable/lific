@@ -5,6 +5,7 @@ import {
   bucketRange,
   countTicks,
   countNoun,
+  groupReads,
   isAgentWindow,
   isQuiet,
   labelLayout,
@@ -100,6 +101,7 @@ describe("status copy", () => {
     expect(shortAgo(ago(38 * 60_000), now)).toBe("38m");
     expect(shortAgo(ago(3 * 3_600_000), now)).toBe("3h");
     expect(shortAgo(ago(2 * 86_400_000), now)).toBe("2d");
+    expect(shortAgo(ago(7 * 86_400_000), now)).toBe("");
   });
 
   test("active agents get no detail line", () => {
@@ -148,6 +150,7 @@ describe("counts", () => {
 
   test("window guard", () => {
     expect(isAgentWindow("24h")).toBe(true);
+    expect(isAgentWindow("all")).toBe(true);
     expect(isAgentWindow("30d")).toBe(false);
     expect(isAgentWindow(null)).toBe(false);
   });
@@ -181,4 +184,30 @@ describe("recent verbs", () => {
     expect(recentVerb(item("create", "plan"))).toBe("created plan");
     expect(recentVerb(item("read", "attachment"))).toBe("read file");
   });
+});
+
+test("scope reads use their tool rather than suggesting a single issue was opened", () => {
+  const item = { kind: "read", entity_type: "project", detail: null } as const;
+  expect(recentVerb({ ...item, tool: "search" })).toBe("searched");
+  expect(recentVerb({ ...item, tool: "get_board" })).toBe("viewed the board");
+  expect(recentVerb({ ...item, tool: "get_briefing" })).toBe("read the briefing");
+  expect(recentVerb({ ...item, tool: "list_issues" })).toBe("checked the issue list");
+  expect(recentVerb({ ...item, tool: "list_resources" })).toBe("browsed resources");
+  expect(recentVerb({ kind: "close", entity_type: "issue", detail: "cancelled" })).toBe("cancelled");
+});
+
+test("fold only adjacent identical reads in the same second", () => {
+  const item = {
+    at: "2026-12-19T10:00:00Z", kind: "read", tool: "list_issues", entity_type: "project",
+    agent: { user_id: 1, display_name: "Worker" }, identifier: "QA", title: "Test", route: "/QA/issues", detail: null,
+  } as const;
+  const changes = { ...item, kind: "edit", tool: null } as const;
+  const file = { ...item, tool: "get_attachment", entity_type: "attachment", identifier: null, route: null };
+  expect(groupReads([file, file])).toHaveLength(2);
+  const groups = groupReads([
+    item, item, { ...item, tool: "get_board" }, item,
+    { ...item, agent: { ...item.agent, user_id: 2 } }, item,
+    { ...item, identifier: "DEV" }, { ...item, at: "2026-12-19T09:59:59Z" }, changes, changes,
+  ]);
+  expect(groups.map(g => g.count)).toEqual([2, 1, 1, 1, 1, 1, 1, 1, 1]);
 });

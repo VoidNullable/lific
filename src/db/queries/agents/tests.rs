@@ -19,6 +19,7 @@ fn ago(minutes: i64, seconds: i64) -> String {
 
 fn input(window: Window) -> ActivityInput<'static> {
     ActivityInput {
+        filter: FeedFilter::default(),
         visible: None,
         caller_id: None,
         window,
@@ -225,7 +226,7 @@ fn rows_from_one_call_collapse_into_one_action_per_kind() {
     assert_eq!(out.agents[0].counts, out.totals);
     assert_eq!(out.agents[0].series.iter().sum::<i64>(), 7);
 
-    // Recent: collapsed the same way, list reads left out, the comment
+    // Recent: collapsed the same way, list reads included, the comment
     // reported on its issue.
     let kinds: Vec<(&str, Option<&str>)> = out
         .recent
@@ -238,6 +239,7 @@ fn rows_from_one_call_collapse_into_one_action_per_kind() {
             ("edit", Some("comment")),
             ("close", Some("status")),
             ("edit", Some("priority")),
+            ("read", None),
             ("read", None),
             ("edit", Some("label")),
             ("create", None),
@@ -442,7 +444,12 @@ fn hidden_projects_and_other_owners_workspace_rows_stay_hidden() {
     assert_eq!(out.totals, counts(2, 0, 0, 0));
     let roster: Vec<&str> = out.agents.iter().map(|a| a.username.as_str()).collect();
     assert_eq!(roster, ["mine"]);
-    assert!(out.recent.is_empty());
+    assert_eq!(out.recent.len(), 2);
+    assert_eq!(out.recent[0].identifier.as_deref(), Some("SEE"));
+    assert_eq!(out.recent[0].route.as_deref(), Some("/SEE/issues"));
+    assert_eq!(out.recent[1].title.as_deref(), Some("Workspace"));
+    assert!(out.recent[1].route.is_none());
+    assert!(out.recent.iter().all(|row| row.agent.user_id == mine));
 
     // An unrestricted caller sees all of it.
     let out = activity(&conn, &input(Window::Hour)).unwrap();
@@ -559,4 +566,181 @@ fn recent_actions_name_the_agents_owner() {
         agents,
         [("Claude Code", Some("bob")), ("Claude Code", Some("alice"))]
     );
+}
+
+#[test]
+fn filters_apply_before_the_limit_and_keep_membership_and_totals() {
+    let pool = db();
+    let conn = pool.write().unwrap();
+    let caller = user(&conn, "operator", None);
+    let agent = user(&conn, "worker", Some(caller));
+    let other = user(&conn, "other", Some(caller));
+    let first = project(&conn, "ONE");
+    let second = project(&conn, "TWO");
+    let id = issue(&conn, first, "Follow up");
+    let visible = HashSet::from([first]);
+    let query = |feed, name: &str, project| {
+        activity(
+            &conn,
+            &ActivityInput {
+                visible: Some(&visible),
+                caller_id: Some(caller),
+                filter: FeedFilter::new(feed, Some(name.to_string()), Some(project), None).unwrap(),
+                ..input(Window::Day)
+            },
+        )
+        .unwrap()
+    };
+    audit(
+        &conn,
+        agent,
+        &ago(90, 0),
+        ("issue", id),
+        Some(first),
+        Some(id),
+        "update",
+        Some("status"),
+        Some("done"),
+    );
+    read_row(&conn, agent, &ago(85, 0), Some(first), None);
+    read_row(&conn, agent, &ago(80, 0), Some(second), None);
+    for _ in 0..=RECENT_LIMIT {
+        read_row(&conn, other, &ago(1, 0), Some(first), None);
+    }
+    let changes = query(Feed::Changes, "worker", first);
+    assert_eq!(changes.recent.len(), 1);
+    assert_eq!(changes.recent[0].kind, "close");
+    assert_eq!(changes.recent[0].title.as_deref(), Some("Follow up"));
+    assert!(changes.next_before.is_none());
+    let reads = query(Feed::Reads, "worker", first);
+    assert_eq!(reads.recent.len(), 1);
+    assert_eq!(reads.recent[0].tool.as_deref(), Some("list_issues"));
+    assert_eq!(reads.recent[0].route.as_deref(), Some("/ONE/issues"));
+    assert_eq!(reads.totals, changes.totals);
+    assert_eq!(reads.feed_totals, counts(1, 0, 0, 1));
+    assert_eq!(reads.feed_totals, changes.feed_totals);
+    assert_eq!(
+        query(Feed::All, "worker", second).feed_totals,
+        Counts::default()
+    );
+    assert_eq!(reads.totals.read, RECENT_LIMIT as i64 + 2);
+    assert!(query(Feed::All, "worker", second).recent.is_empty());
+    assert!(query(Feed::All, "missing", first).recent.is_empty());
+}
+
+#[test]
+fn pages_keep_tied_reads_and_collapsed_writes_exactly_once() {
+    let pool = db();
+    let conn = pool.write().unwrap();
+    let bot = user(&conn, "worker", Some(user(&conn, "operator", None)));
+    let pid = project(&conn, "SEE");
+    let t = ago(1, 0);
+    for id in 1..=RECENT_LIMIT as i64 {
+        for field in ["title", "description"] {
+            audit(
+                &conn,
+                bot,
+                &t,
+                ("issue", id),
+                Some(pid),
+                Some(id),
+                "update",
+                Some(field),
+                Some("Updated"),
+            );
+        }
+    }
+    for _ in 0..=RECENT_LIMIT {
+        read_row(&conn, bot, &t, Some(pid), None);
+    }
+    let page = |before| {
+        activity(
+            &conn,
+            &ActivityInput {
+                filter: FeedFilter::new(Feed::All, None, None, before).unwrap(),
+                ..input(Window::Hour)
+            },
+        )
+        .unwrap()
+    };
+    let first = page(None);
+    assert_eq!(first.recent.len(), RECENT_LIMIT);
+    assert!(first.recent.iter().all(|i| i.kind == "edit"));
+    // A fresh read cannot push actions onto another page.
+    read_row(&conn, bot, &ago(0, 0), Some(pid), None);
+    let second = page(Some(first.next_before.as_deref().unwrap()));
+    assert_eq!(second.recent.len(), RECENT_LIMIT);
+    assert!(second.recent.iter().all(|i| i.kind == "read"));
+    let third = page(Some(second.next_before.as_deref().unwrap()));
+    assert_eq!(third.recent.len(), 1);
+    assert!(third.next_before.is_none());
+    assert!(FeedFilter::new(Feed::All, None, None, Some("bad")).is_err());
+}
+
+#[test]
+fn old_reads_do_not_follow_an_issue_into_a_different_project() {
+    let pool = db();
+    let conn = pool.write().unwrap();
+    let bot = user(&conn, "worker", Some(user(&conn, "operator", None)));
+    let original = project(&conn, "OLD");
+    let id = issue(&conn, project(&conn, "NEW"), "New private title");
+    read_row(
+        &conn,
+        bot,
+        &ago(2, 0),
+        Some(original),
+        Some(("issue", id, "OLD-1")),
+    );
+    let out = activity(
+        &conn,
+        &ActivityInput {
+            visible: Some(&HashSet::from([original])),
+            ..input(Window::Hour)
+        },
+    )
+    .unwrap();
+    assert_eq!(out.recent[0].identifier.as_deref(), Some("OLD-1"));
+    assert!(out.recent[0].title.is_none());
+    assert!(out.recent[0].route.is_none());
+}
+
+#[test]
+fn retained_history_includes_older_agents_but_preserves_project_visibility() {
+    let pool = db();
+    let conn = pool.write().unwrap();
+    let owner = user(&conn, "owner", None);
+    let bot = user(&conn, "bot", Some(owner));
+    let pid = project(&conn, "OLD");
+    let iid = issue(&conn, pid, "Past activity");
+    audit(
+        &conn,
+        bot,
+        &ago(90 * 1440, 0),
+        ("issue", iid),
+        Some(pid),
+        Some(iid),
+        "create",
+        None,
+        None,
+    );
+    assert!(
+        activity(&conn, &input(Window::Week))
+            .unwrap()
+            .agents
+            .is_empty()
+    );
+    let expired = user(&conn, "expired", Some(owner));
+    read_row(&conn, expired, &ago(31 * 1440, 0), Some(pid), None);
+    let mut query = input(Window::parse(Some("all")).unwrap());
+    query.tz_minutes = -720;
+    let out = activity(&conn, &query).unwrap();
+    assert_eq!(out.agents.len(), 1);
+    assert_eq!(out.recent.len(), 1);
+    assert_eq!(out.feed_totals.create, 1);
+    assert_eq!(out.totals.read, 0);
+    let visible = HashSet::new();
+    query.visible = Some(&visible);
+    let restricted = activity(&conn, &query).unwrap();
+    assert!(restricted.agents.is_empty() && restricted.recent.is_empty());
+    assert_eq!(restricted.feed_totals.create, 0);
 }

@@ -9,17 +9,25 @@ use axum::{
 
 use crate::authz;
 use crate::db::DbPool;
-use crate::db::queries::agents::{ActivityInput, AgentActivity, Window, activity};
+use crate::db::queries::agents::{
+    ActivityInput, AgentActivity, Feed, FeedFilter, Window, activity,
+};
 use crate::error::LificError;
 
 use super::with_read;
 
 #[derive(Debug, serde::Deserialize)]
 pub(super) struct AgentActivityQuery {
-    /// `1h` (default), `24h` or `7d`.
+    /// One hour (default), one day, one week or all retained activity.
     pub window: Option<String>,
     /// The caller's offset from UTC in minutes, east positive. Defaults to 0.
     pub tz: Option<i32>,
+    // These narrow the timeline only. The chart and roster stay comparable.
+    #[serde(default)]
+    pub feed: Feed,
+    pub agent: Option<String>,
+    pub project: Option<i64>,
+    pub before: Option<String>,
 }
 
 /// GET /api/agents/activity?window=...&tz=...
@@ -30,17 +38,22 @@ pub(super) async fn agent_activity(
 ) -> Result<Json<AgentActivity>, LificError> {
     let user = super::require_user(&identity)?;
     let window = Window::parse(q.window.as_deref())?;
-    let visible = authz::visible_project_ids(&db, &identity)?;
+    let filter = FeedFilter::new(q.feed, q.agent, q.project, q.before.as_deref())?;
     // LIF-541: reads are buffered; write out the pending ones so the page
     // includes the last few seconds. A failed flush only costs freshness.
     if let Err(error) = db.flush_agent_reads() {
         tracing::warn!(error = %error, "agent read flush before activity failed");
     }
     with_read(&db, |conn| {
-        let caller_id = authz::effective_user(conn, &Some(user)).map(|u| u.id);
+        // Resolve membership, actions and link targets from the same snapshot.
+        let tx = conn.unchecked_transaction()?;
+        let effective = authz::effective_user(&tx, &Some(user));
+        let visible = authz::visible_project_ids_conn(&tx, &effective)?;
+        let caller_id = effective.map(|u| u.id);
         activity(
-            conn,
+            &tx,
             &ActivityInput {
+                filter,
                 visible: visible.as_ref(),
                 caller_id,
                 window,
@@ -74,10 +87,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn activity_rejects_an_unknown_window() {
+    async fn activity_rejects_invalid_filters_and_cursors() {
         let app = test_app();
-        let resp = json_get(&app, "/api/agents/activity?window=30d").await;
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        for query in [
+            "window=30d",
+            "feed=unknown",
+            "project=abc",
+            "before=bad",
+            "before=2026-01-01%2000%3A00%3A00junk%7Cr%7C1",
+        ] {
+            let resp = json_get(&app, &format!("/api/agents/activity?{query}")).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{query}");
+        }
     }
 
     /// A bot's write and its buffered read both show, the read without
@@ -147,7 +168,21 @@ mod tests {
         assert_eq!(body["recent"][0]["agent"]["user_id"], bot.id);
         assert_eq!(body["recent"].as_array().unwrap().len(), 2);
 
+        let filtered = format!(
+            "/api/agents/activity?window=all&agent=lead-agent&project={project_id}&feed=reads"
+        );
+        let body = parse_json(json_get(&lead_app, &filtered).await).await;
+        assert_eq!(body["window"], "all");
+        assert_eq!(body["recent"].as_array().unwrap().len(), 1);
+        assert_eq!(body["recent"][0]["tool"], "get_issue");
+        assert_eq!(body["feed_totals"]["create"], 1);
+        assert_eq!(body["feed_totals"]["read"], 1);
+        assert!(body["next_before"].is_null());
+
         let outsider = app_as_user(db, &non_member);
+        let body = parse_json(json_get(&outsider, &filtered).await).await;
+        assert_eq!(body["feed_totals"]["read"], 0);
+        assert!(body["recent"].as_array().unwrap().is_empty());
         let body = parse_json(json_get(&outsider, "/api/agents/activity").await).await;
         assert_eq!(body["totals"]["create"], 0);
         assert_eq!(body["totals"]["read"], 0);

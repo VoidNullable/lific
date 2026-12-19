@@ -357,6 +357,7 @@
 
   let user = $derived($currentUser);
   let projects = $state<Project[]>([]);
+  setContext("lific:agent-projects", () => projects);
   let loading = $state(true);
 
   // ── Per-user sidebar folders ────────────────────────────────

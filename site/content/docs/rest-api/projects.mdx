@@ -228,18 +228,24 @@ Totals per actor in the project. **Viewer.** Each entry has `actor_user_id`, `us
 
 ### GET `/api/agents/activity`
 
-What connected tools have been doing, across every project you can see; the web UI's Agent activity page draws it. Any signed-in caller. Only bot accounts count as agents, and only actions in projects you can see are counted. An agent's MCP reads count as well as its writes; reads are kept for 30 days.
+What connected tools have been doing. Any signed-in caller can see the activity of bot accounts in projects they can access. Workspace-wide reads are visible to admins and to the bot's owner. Lific keeps reads for 30 days.
 
-Query: `window` (`1h`, the default, `24h` or `7d`; anything else is `400`) and `tz`, your offset from UTC in minutes east (default 0), which aligns the buckets to your local clock.
+All query parameters are optional.
+
+- `window` selects `1h` (default), `24h`, `7d` or `all` for all retained activity. `tz` is the offset from UTC in minutes east (default 0) used to align chart buckets to your local clock.
+- `agent` (bot username) and `project` (numeric project ID) narrow the timeline and its counts. A project you cannot see gives an empty timeline. The chart and agent list still cover all visible projects.
+- `feed` selects `all` (default), `reads` or `changes` for the timeline.
+- `before` takes the previous response's URL-encoded `next_before` value to fetch older actions. Keep the same filters when paging. An invalid window, feed, project ID format or cursor returns `400`.
 
 Each action is one of four kinds: `read`, `edit`, `create` (of an issue, page, plan, module, project, label or folder) or `close` (an issue moved to `done` or `cancelled`). A count object has `read`, `edit`, `create` and `close`. Returns:
 
-- `window`, `now` (server time, RFC 3339 UTC) and `bucket_seconds` (300, 3,600 or 86,400)
-- `buckets`: 12, 24 or 7 of them, oldest first, each `start` (RFC 3339 UTC) plus the four counts
-- `totals`: the counts for the whole window
-- `agents`: every agent that acted in the last 30 days, each with `user_id`, `username`, `display_name`, `tool_id` (such as `opencode`), `owner` (`user_id`, `username`, `display_name`), `status` (`active` when it last acted under 10 minutes ago, `idle` under an hour, otherwise `inactive`), `last_seen`, `counts` and `series` (its total actions per bucket)
+- `window`, `now` (server time, RFC 3339 UTC) and `bucket_seconds` (300, 3,600 or 86,400 seconds for the chart windows)
+- `buckets`: 12, 24 or 7 of them, oldest first, each with a `start` (RFC 3339 UTC) and the four counts. For `all`, one bucket spans the Unix epoch through `now`
+- `totals` covers the whole window. `feed_totals` counts all four kinds for the selected agent and project before applying `feed` or `before`.
+- `agents` includes your active bots and bots with visible activity in the last 30 days (or anytime for `all`), each with `user_id`, `username`, `display_name`, `tool_id` (such as `opencode`), `owner` (`user_id`, `username`, `display_name`), `status` (`active` when it last acted under 10 minutes ago, `idle` under an hour, otherwise `inactive`), `last_seen`, `counts` and `series` (its total actions per bucket)
 - `active_count`: how many agents are `active`
-- `recent`: the latest actions, newest first, at most 30, each with `at`, `kind`, `agent` (`user_id`, `display_name`), `entity_type`, `identifier`, `title`, `detail`, `route` (the web UI path, or null when the item is gone) and `tool` (the MCP tool, for reads)
+- `recent`: the latest actions, newest first, at most 30, each with `at`, `kind`, `agent` (`user_id`, `display_name`), `entity_type`, `identifier`, `title`, `detail`, `route` (the web UI path, or null when the item is gone) and `tool` (the MCP tool, for reads). A list or search shows its project or workspace scope without search terms or results.
+- `next_before` is an opaque cursor, or `null` on the last page.
 
 ### GET `/api/home/overview`
 

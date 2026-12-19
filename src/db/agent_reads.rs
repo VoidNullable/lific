@@ -16,9 +16,8 @@
 //! oldest rows when full, so a stalled writer cannot grow memory without
 //! bound.
 //!
-//! Rows are kept for [`RETENTION_DAYS`]: the widest window the page shows is
-//! 7 days and its roster looks back 30, so nothing older is ever read. The
-//! sweep lives in `crate::retention`.
+//! Reads expire after [`RETENTION_DAYS`], including in the full history
+//! view. The sweep lives in `crate::retention`.
 
 use std::collections::VecDeque;
 use std::time::Duration;
