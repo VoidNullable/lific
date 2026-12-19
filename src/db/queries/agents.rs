@@ -20,8 +20,8 @@
 //! addition: rows that name no project (workspace search, project lists) are
 //! shown to unrestricted callers and to the owner of the bot that made them.
 //!
-//! Every query is bounded by the 30-day roster horizon or the (at most
-//! 8-day) window and runs off the `ts` indexes.
+//! Short windows bound the roster to the last 30 days. All-time uses one
+//! aggregate for the retained rows and the same visibility and cursor rules.
 
 use std::collections::{HashMap, HashSet};
 
@@ -29,6 +29,7 @@ use chrono::{Duration, NaiveDateTime, Timelike};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
+use crate::db::agent_reads::RETENTION_DAYS;
 use crate::error::LificError;
 
 /// Widest real UTC offset is +14:00, so this bounds a client's `tz`.
@@ -54,23 +55,25 @@ const KIND_SQL: &str = "CASE
         ELSE 'edit'
     END";
 
-/// The page's three windows.
+/// The page's time windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Window {
     Hour,
     Day,
     Week,
+    All,
 }
 
 impl Window {
-    /// `1h`, `24h` or `7d`; anything else is a bad request.
+    /// Retained history is opt-in. The default stays one hour.
     pub fn parse(window: Option<&str>) -> Result<Self, LificError> {
         match window.unwrap_or("1h") {
             "1h" => Ok(Self::Hour),
             "24h" => Ok(Self::Day),
             "7d" => Ok(Self::Week),
+            "all" => Ok(Self::All),
             other => Err(LificError::BadRequest(format!(
-                "invalid window '{other}'; use 1h, 24h or 7d"
+                "invalid window '{other}'; use 1h, 24h, 7d or all"
             ))),
         }
     }
@@ -80,6 +83,7 @@ impl Window {
             Self::Hour => "1h",
             Self::Day => "24h",
             Self::Week => "7d",
+            Self::All => "all",
         }
     }
 
@@ -88,14 +92,16 @@ impl Window {
             Self::Hour => 12,
             Self::Day => 24,
             Self::Week => 7,
+            Self::All => 1,
         }
     }
 
-    fn bucket_seconds(self) -> i64 {
+    fn bucket_seconds(self, now: NaiveDateTime) -> i64 {
         match self {
             Self::Hour => 300,
             Self::Day => 3600,
             Self::Week => 86_400,
+            Self::All => now.and_utc().timestamp() + 1,
         }
     }
 
@@ -108,6 +114,7 @@ impl Window {
                 .unwrap(),
             Self::Day => date.and_hms_opt(local.hour(), 0, 0).unwrap(),
             Self::Week => date.and_hms_opt(0, 0, 0).unwrap(),
+            Self::All => chrono::DateTime::UNIX_EPOCH.naive_utc(),
         }
     }
 }
@@ -168,11 +175,15 @@ pub struct AgentActivity {
     /// Oldest first.
     pub buckets: Vec<Bucket>,
     pub totals: Counts,
+    /// Timeline counts before paging for the requested agent and project.
+    pub feed_totals: Counts,
     /// Agents whose status is `active`.
     pub active_count: usize,
     pub agents: Vec<AgentSummary>,
     /// Newest first, at most [`RECENT_LIMIT`].
     pub recent: Vec<RecentAction>,
+    /// Continue after the last visible action, even when timestamps tie.
+    pub next_before: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -232,7 +243,73 @@ pub struct AgentRef {
     pub owner_username: Option<String>,
 }
 
+#[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Feed {
+    #[default]
+    All,
+    Changes,
+    Reads,
+}
+
+#[derive(Default)]
+pub struct FeedFilter {
+    feed: Feed,
+    agent: Option<String>,
+    project: Option<i64>,
+    before: Option<(String, bool, i64)>,
+}
+
+impl FeedFilter {
+    pub fn new(
+        feed: Feed,
+        agent: Option<String>,
+        project: Option<i64>,
+        before: Option<&str>,
+    ) -> Result<Self, LificError> {
+        let before = before
+            .map(|cursor| {
+                let invalid = || LificError::BadRequest("invalid activity cursor".into());
+                let mut fields = cursor.split('|');
+                let ts = fields.next().ok_or_else(invalid)?;
+                let read = match fields.next() {
+                    Some("r") => true,
+                    Some("a") => false,
+                    _ => return Err(invalid()),
+                };
+                let id = fields
+                    .next()
+                    .and_then(|n| n.parse::<i64>().ok())
+                    .ok_or_else(invalid)?;
+                if id < 1
+                    || fields.next().is_some()
+                    || ts.len() > 32
+                    || NaiveDateTime::parse_from_str(ts, "%Y-%m-%d %H:%M:%S%.f").is_err()
+                {
+                    return Err(invalid());
+                }
+                Ok((ts.to_owned(), read, id))
+            })
+            .transpose()?;
+        Ok(Self {
+            feed,
+            agent,
+            project,
+            before,
+        })
+    }
+
+    // Within a second, audit entries precede reads, each by descending id.
+    fn follows(&self, ts: &str, read: bool, id: i64) -> bool {
+        self.before.as_ref().is_none_or(|(time, was_read, last)| {
+            ts < time.as_str()
+                || (ts == time && (read && !was_read || (read == *was_read && id < *last)))
+        })
+    }
+}
+
 pub struct ActivityInput<'a> {
+    pub filter: FeedFilter,
     /// The caller's project filter (`None` = every project).
     pub visible: Option<&'a HashSet<i64>>,
     /// The caller as the gates see them (a bot's owner), for owned bots and
@@ -273,15 +350,25 @@ pub fn activity(conn: &Connection, input: &ActivityInput) -> Result<AgentActivit
     let window = input.window;
     let tz = Duration::minutes(input.tz_minutes.clamp(-MAX_TZ_MINUTES, MAX_TZ_MINUTES) as i64);
     let now = input.now.with_nanosecond(0).unwrap_or(input.now);
-    let size = window.bucket_seconds();
+    let size = window.bucket_seconds(now);
     let count = window.buckets();
-    let last_local = window.floor(now + tz);
-    let first = last_local - Duration::seconds(size * (count as i64 - 1)) - tz;
+    let first = if window == Window::All {
+        window.floor(now)
+    } else {
+        window.floor(now + tz) - Duration::seconds(size * (count as i64 - 1)) - tz
+    };
     let start_text = first.format(TS_FORMAT).to_string();
     let now_text = now.format(TS_FORMAT).to_string();
-    let horizon_text = (now - Duration::days(ROSTER_DAYS))
+    let horizon_text = first
+        .min(now - Duration::days(ROSTER_DAYS))
         .format(TS_FORMAT)
         .to_string();
+    // The retention sweep can lag. Apply its cutoff to reads in every query.
+    let cutoff = (now - Duration::days(RETENTION_DAYS))
+        .format(TS_FORMAT)
+        .to_string();
+    let read_start = start_text.as_str().max(&cutoff);
+    let read_horizon = horizon_text.as_str().max(&cutoff);
     let start_epoch = first.and_utc().timestamp();
 
     let bots = bots(conn)?;
@@ -296,18 +383,24 @@ pub fn activity(conn: &Connection, input: &ActivityInput) -> Result<AgentActivit
 
     // Last visible action per bot, within the roster horizon.
     let mut last_seen: HashMap<i64, String> = HashMap::new();
-    for sql in [
-        "SELECT a.actor_user_id, a.project_id, MAX(a.ts) FROM audit_log a
+    for (sql, horizon) in [
+        (
+            "SELECT a.actor_user_id, a.project_id, MAX(a.ts) FROM audit_log a
            JOIN users u ON u.id = a.actor_user_id AND u.is_bot = 1
           WHERE a.ts >= ?1 AND a.ts <= ?2
           GROUP BY a.actor_user_id, a.project_id",
-        "SELECT r.user_id, r.project_id, MAX(r.ts) FROM agent_reads r
+            horizon_text.as_str(),
+        ),
+        (
+            "SELECT r.user_id, r.project_id, MAX(r.ts) FROM agent_reads r
            JOIN users u ON u.id = r.user_id AND u.is_bot = 1
           WHERE r.ts >= ?1 AND r.ts <= ?2
           GROUP BY r.user_id, r.project_id",
+            read_horizon,
+        ),
     ] {
         let mut stmt = conn.prepare_cached(sql)?;
-        let rows = stmt.query_map(params![horizon_text, now_text], |row| {
+        let rows = stmt.query_map(params![horizon, now_text], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, Option<i64>>(1)?,
@@ -326,7 +419,17 @@ pub fn activity(conn: &Connection, input: &ActivityInput) -> Result<AgentActivit
         }
     }
 
+    let filter = &input.filter;
+    let include = |project_id, actor| {
+        visible(project_id, actor)
+            && filter.project.is_none_or(|id| project_id == Some(id))
+            && filter
+                .agent
+                .as_ref()
+                .is_none_or(|name| bots.get(&actor).is_some_and(|bot| bot.username == *name))
+    };
     // Per bot, per bucket, per kind, inside the window.
+    let mut feed_totals = Counts::default();
     let mut per_agent: HashMap<i64, Vec<Counts>> = HashMap::new();
     let audit_sql = format!(
         "SELECT actor_user_id, project_id, bucket, kind, COUNT(*) FROM (
@@ -346,9 +449,12 @@ pub fn activity(conn: &Connection, input: &ActivityInput) -> Result<AgentActivit
                        JOIN users u ON u.id = r.user_id AND u.is_bot = 1
                       WHERE r.ts >= ?1 AND r.ts <= ?2
                       GROUP BY r.user_id, r.project_id, bucket";
-    for sql in [audit_sql.as_str(), reads_sql] {
+    for (sql, since) in [
+        (audit_sql.as_str(), start_text.as_str()),
+        (reads_sql, read_start),
+    ] {
         let mut stmt = conn.prepare_cached(sql)?;
-        let rows = stmt.query_map(params![start_text, now_text, start_epoch, size], |row| {
+        let rows = stmt.query_map(params![since, now_text, start_epoch, size], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, Option<i64>>(1)?,
@@ -363,6 +469,9 @@ pub fn activity(conn: &Connection, input: &ActivityInput) -> Result<AgentActivit
                 continue;
             }
             let Some(bucket) = bucket else { continue };
+            if include(project_id, actor) {
+                feed_totals.add(Kind::parse(&kind), n);
+            }
             let index = usize::try_from(bucket).unwrap_or(0).min(count - 1);
             per_agent
                 .entry(actor)
@@ -433,7 +542,15 @@ pub fn activity(conn: &Connection, input: &ActivityInput) -> Result<AgentActivit
     });
     let active_count = agents.iter().filter(|a| a.status == "active").count();
 
-    let recent = recent(conn, &bots, &visible, &start_text, &now_text)?;
+    let (recent, next_before) = recent(
+        conn,
+        &bots,
+        &include,
+        &start_text,
+        read_start,
+        &now_text,
+        filter,
+    )?;
 
     Ok(AgentActivity {
         window: window.as_str(),
@@ -441,9 +558,11 @@ pub fn activity(conn: &Connection, input: &ActivityInput) -> Result<AgentActivit
         bucket_seconds: size,
         buckets,
         totals,
+        feed_totals,
         active_count,
         agents,
         recent,
+        next_before,
     })
 }
 
@@ -513,6 +632,7 @@ fn bots(conn: &Connection) -> Result<HashMap<i64, Bot>, LificError> {
 
 /// A recent action before its entity is looked up.
 struct RawRecent {
+    id: i64,
     ts: String,
     kind: Kind,
     actor: i64,
@@ -534,25 +654,31 @@ fn recent(
     bots: &HashMap<i64, Bot>,
     visible: &dyn Fn(Option<i64>, i64) -> bool,
     start: &str,
+    read_start: &str,
     now: &str,
-) -> Result<Vec<RecentAction>, LificError> {
+    filter: &FeedFilter,
+) -> Result<(Vec<RecentAction>, Option<String>), LificError> {
+    let end = filter
+        .before
+        .as_ref()
+        .map_or(now, |(ts, _, _)| now.min(ts.as_str()));
     let mut raw: Vec<RawRecent> = Vec::new();
 
     // Audit actions, newest first, collapsed exactly as they are counted.
     let audit_sql = format!(
         "SELECT a.actor_user_id, a.ts, a.entity_type, a.entity_id, a.entity_label,
                 a.project_id, a.issue_id, a.page_id, a.action, a.field,
-                a.old_value, a.new_value, {KIND_SQL}
+                a.old_value, a.new_value, {KIND_SQL}, a.id
            FROM audit_log a
            JOIN users u ON u.id = a.actor_user_id AND u.is_bot = 1
           WHERE a.ts >= ?1 AND a.ts <= ?2
           ORDER BY a.ts DESC, a.id DESC"
     );
     let mut stmt = conn.prepare_cached(&audit_sql)?;
-    let mut rows = stmt.query(params![start, now])?;
+    let mut rows = stmt.query(params![start, end])?;
     let mut seen: HashSet<(i64, String, i64, String, Kind)> = HashSet::new();
     let mut audit = 0;
-    while audit < RECENT_LIMIT {
+    while filter.feed != Feed::Reads && audit <= RECENT_LIMIT {
         let Some(row) = rows.next()? else { break };
         let actor: i64 = row.get(0)?;
         let project_id: Option<i64> = row.get(5)?;
@@ -566,7 +692,14 @@ fn recent(
         if !seen.insert((actor, entity_type.clone(), entity_id, ts.clone(), kind)) {
             continue;
         }
+        // Collapse all fields of the mutation before paging. Otherwise an
+        // earlier field of the boundary event can appear on the next page.
+        let id = row.get(13)?;
+        if !filter.follows(&ts, false, id) {
+            continue;
+        }
         raw.push(RawRecent {
+            id,
             ts,
             kind,
             actor,
@@ -586,27 +719,35 @@ fn recent(
     }
     drop(rows);
 
-    // Reads of a single entity; list and search reads are only counted.
+    // A list or search has a scope but no individual entity. Use only its
+    // recorded project or the workspace, never query text or results.
     let mut stmt = conn.prepare_cached(
-        "SELECT r.user_id, r.ts, r.entity_type, r.entity_id, r.entity_label,
-                r.project_id, r.tool
+        "SELECT r.user_id, r.ts,
+                COALESCE(r.entity_type, CASE WHEN r.project_id IS NULL THEN 'workspace' ELSE 'project' END),
+                COALESCE(r.entity_id, r.project_id, 0), r.entity_label,
+                r.project_id, r.tool, r.id
            FROM agent_reads r
            JOIN users u ON u.id = r.user_id AND u.is_bot = 1
           WHERE r.ts >= ?1 AND r.ts <= ?2
-            AND r.entity_type IS NOT NULL AND r.entity_id IS NOT NULL
           ORDER BY r.ts DESC, r.id DESC",
     )?;
-    let mut rows = stmt.query(params![start, now])?;
+    let mut rows = stmt.query(params![read_start, end])?;
     let mut reads = 0;
-    while reads < RECENT_LIMIT {
+    while filter.feed != Feed::Changes && reads <= RECENT_LIMIT {
         let Some(row) = rows.next()? else { break };
         let actor: i64 = row.get(0)?;
         let project_id: Option<i64> = row.get(5)?;
         if !visible(project_id, actor) {
             continue;
         }
+        let ts: String = row.get(1)?;
+        let id = row.get(7)?;
+        if !filter.follows(&ts, true, id) {
+            continue;
+        }
         raw.push(RawRecent {
-            ts: row.get(1)?,
+            id,
+            ts,
             kind: Kind::Read,
             actor,
             entity_type: row.get(2)?,
@@ -627,10 +768,17 @@ fn recent(
 
     // Stable, so equal timestamps keep audit actions ahead of reads.
     raw.sort_by(|a, b| b.ts.cmp(&a.ts));
-    raw.truncate(RECENT_LIMIT);
-    raw.into_iter()
+    let next = (raw.len() > RECENT_LIMIT).then(|| {
+        let last = &raw[RECENT_LIMIT - 1];
+        let source = if last.kind == Kind::Read { "r" } else { "a" };
+        format!("{}|{source}|{}", last.ts, last.id)
+    });
+    let items = raw
+        .into_iter()
+        .take(RECENT_LIMIT)
         .map(|item| describe(conn, bots, item))
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok((items, next))
 }
 
 /// What a recent row is about, before the current entity is looked up.
@@ -656,6 +804,8 @@ fn target(conn: &Connection, item: &RawRecent) -> Result<Target, LificError> {
             },
             fallback_title: match item.entity_type.as_str() {
                 "attachment" => item.label.clone(),
+                "workspace" => Some("Workspace".into()),
+                "project" => Some("Project".into()),
                 _ => None,
             },
         });
@@ -704,6 +854,12 @@ fn target(conn: &Connection, item: &RawRecent) -> Result<Target, LificError> {
         "issue" | "page" | "plan" | "module" | "project" | "label" | "folder" => {
             let detail = match action {
                 "create" => None,
+                "update"
+                    if item.kind == Kind::Close
+                        && item.new_value.as_deref() == Some("cancelled") =>
+                {
+                    Some("cancelled".into())
+                }
                 "update" => item.field.clone(),
                 "link" | "unlink" => Some("link".into()),
                 "attach" | "detach" => Some(item.field.clone().unwrap_or_else(|| "label".into())),
@@ -755,11 +911,14 @@ struct Current {
     route: Option<String>,
 }
 
+/// Resolve names and links only in the original event's scope. An old
+/// reference to an issue moved elsewhere must not reveal its new title.
 /// Routes mirror `crate::links`' resource paths, without the base URL.
 fn current(
     conn: &Connection,
     entity_type: &str,
     entity_id: i64,
+    project_id: Option<i64>,
 ) -> Result<Option<Current>, LificError> {
     let found = match entity_type {
         "issue" => conn
@@ -767,8 +926,8 @@ fn current(
                 "SELECT i.title, p.identifier || '-' || i.sequence, p.identifier,
                         i.deleted_at IS NULL
                    FROM issues i JOIN projects p ON p.id = i.project_id
-                  WHERE i.id = ?1",
-                params![entity_id],
+                  WHERE i.id = ?1 AND i.project_id IS ?2",
+                params![entity_id, project_id],
                 |row| {
                     let identifier: String = row.get(1)?;
                     let project: String = row.get(2)?;
@@ -785,8 +944,8 @@ fn current(
             .query_row(
                 "SELECT pg.title, p.identifier, pg.sequence, pg.deleted_at IS NULL
                    FROM pages pg LEFT JOIN projects p ON p.id = pg.project_id
-                  WHERE pg.id = ?1",
-                params![entity_id],
+                  WHERE pg.id = ?1 AND pg.project_id IS ?2",
+                params![entity_id, project_id],
                 |row| {
                     let project: Option<String> = row.get(1)?;
                     let sequence: i64 = row.get(2)?;
@@ -809,8 +968,8 @@ fn current(
             .query_row(
                 "SELECT pl.title, p.identifier, pl.sequence
                    FROM plans pl JOIN projects p ON p.id = pl.project_id
-                  WHERE pl.id = ?1",
-                params![entity_id],
+                  WHERE pl.id = ?1 AND pl.project_id IS ?2",
+                params![entity_id, project_id],
                 |row| {
                     let project: String = row.get(1)?;
                     let sequence: i64 = row.get(2)?;
@@ -826,8 +985,8 @@ fn current(
             .query_row(
                 "SELECT m.name, p.identifier
                    FROM modules m JOIN projects p ON p.id = m.project_id
-                  WHERE m.id = ?1",
-                params![entity_id],
+                  WHERE m.id = ?1 AND m.project_id IS ?2",
+                params![entity_id, project_id],
                 |row| {
                     let project: String = row.get(1)?;
                     Ok(Current {
@@ -840,8 +999,8 @@ fn current(
             .optional()?,
         "project" => conn
             .query_row(
-                "SELECT name, identifier FROM projects WHERE id = ?1",
-                params![entity_id],
+                "SELECT name, identifier FROM projects WHERE id = ?1 AND id IS ?2",
+                params![entity_id, project_id],
                 |row| {
                     let project: String = row.get(1)?;
                     Ok(Current {
@@ -852,13 +1011,12 @@ fn current(
                 },
             )
             .optional()?,
-        "label" | "folder" | "attachment" => {
+        "label" | "folder" => {
             let sql = match entity_type {
-                "label" => "SELECT name FROM labels WHERE id = ?1",
-                "folder" => "SELECT name FROM folders WHERE id = ?1",
-                _ => "SELECT filename FROM attachments WHERE id = ?1",
+                "label" => "SELECT name FROM labels WHERE id = ?1 AND project_id IS ?2",
+                _ => "SELECT name FROM folders WHERE id = ?1 AND project_id IS ?2",
             };
-            conn.query_row(sql, params![entity_id], |row| {
+            conn.query_row(sql, params![entity_id, project_id], |row| {
                 Ok(Current {
                     identifier: None,
                     route: None,
@@ -879,7 +1037,7 @@ fn describe(
 ) -> Result<RecentAction, LificError> {
     let target = target(conn, &item)?;
     let now = match target.entity_id {
-        Some(id) => current(conn, &target.entity_type, id)?,
+        Some(id) => current(conn, &target.entity_type, id, item.project_id)?,
         None => None,
     };
     let (identifier, title, route) = match now {
@@ -890,6 +1048,22 @@ fn describe(
         ),
         None => (target.fallback_identifier, target.fallback_title, None),
     };
+    let route = match (
+        target.entity_type.as_str(),
+        item.tool.as_deref(),
+        identifier.as_ref(),
+    ) {
+        ("project", Some("list_issues"), Some(project)) if route.is_some() => {
+            Some(format!("/{project}/issues"))
+        }
+        ("project", Some("get_board"), Some(project)) if route.is_some() => {
+            Some(format!("/{project}/board"))
+        }
+        ("project", Some("get_activity"), Some(project)) if route.is_some() => {
+            Some(format!("/{project}/activity"))
+        }
+        _ => route,
+    };
     Ok(RecentAction {
         at: stored_to_rfc3339(&item.ts),
         kind: item.kind.as_str(),
@@ -897,7 +1071,13 @@ fn describe(
             user_id: item.actor,
             display_name: bots
                 .get(&item.actor)
-                .map(|bot| bot.display_name.clone())
+                .map(|bot| {
+                    if bot.display_name.is_empty() {
+                        bot.username.clone()
+                    } else {
+                        bot.display_name.clone()
+                    }
+                })
                 .unwrap_or_default(),
             owner_username: bots
                 .get(&item.actor)
