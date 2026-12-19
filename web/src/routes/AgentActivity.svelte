@@ -2,14 +2,14 @@
   // LIF-543: Agent activity. What connected tools (bot users) have been
   // reading and changing: a stacked chart of actions per bucket, the agent
   // roster with live status, and a recent timeline. Everything comes from
-  // one read, `getAgentActivity`, for the chosen window (1h, 24h, 7d).
+  // one read, `getAgentActivity`, for the chosen window (1h, 24h, 7d, all).
   //
   // Reads emit no realtime events, so the page also polls every 30 seconds;
   // mutation events refresh it sooner, debounced.
 
-  import { getContext, onMount } from "svelte";
-  import { Settings as SettingsIcon } from "lucide-svelte";
-  import { getAgentActivity, type AgentActivity, type AgentWindow } from "../lib/api";
+  import { getContext, untrack } from "svelte";
+  import { RefreshCw, Settings as SettingsIcon } from "lucide-svelte";
+  import { getAgentActivity, type AgentActivity, type AgentWindow, type AgentFeed, type Project } from "../lib/api";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
   import { navLink } from "../lib/navLink";
   import ErrorState from "../lib/ErrorState.svelte";
@@ -26,7 +26,13 @@
     totalOf,
   } from "../lib/agents/activity";
 
-  let { navigate }: { navigate: (path: string) => void } = $props();
+  let { navigate, route }: { navigate: (path: string) => void; route: string } = $props();
+  const projects = getContext<() => Project[]>("lific:agent-projects");
+  const feeds: { key: AgentFeed; label: string }[] = [
+    { key: "all", label: "All" },
+    { key: "changes", label: "Changes" },
+    { key: "reads", label: "Reads" },
+  ];
 
   const topbarCtx = getContext<{
     set: (s: import("svelte").Snippet | undefined) => void;
@@ -42,18 +48,42 @@
   function storedWindow(): AgentWindow {
     try {
       const v = localStorage.getItem(WINDOW_KEY);
-      return isAgentWindow(v) ? v : "1h";
+      return isAgentWindow(v) && v !== "all" ? v : "1h";
     } catch {
       return "1h";
     }
   }
 
-  let win = $state<AgentWindow>(storedWindow());
+  // Use the URL for drill-downs. Returning from a task restores its timeline.
+  let query = $derived(new URLSearchParams(route.split("?")[1]));
+  let win = $derived.by(() => {
+    const value = query.get("window");
+    return isAgentWindow(value) ? value : storedWindow();
+  });
+  let feed = $derived(feeds.find((f) => f.key === query.get("feed"))?.key ?? "all");
+  let agent = $derived(query.get("agent") ?? "");
+  let project = $derived(query.get("project") ?? "");
+  let before = $derived(query.get("before") ?? "");
+  let scroller: HTMLDivElement;
+  let width = $state(0);
+  let wide = $derived(width >= 910);
+
+  function change(key: string, value: string) {
+    const next = new URLSearchParams(query);
+    next.set("window", win);
+    next.delete("before");
+    if (value) next.set(key, value);
+    else next.delete(key);
+    navigate(`/agents?${next}`);
+  }
+
   let data = $state<AgentActivity | null>(null);
   let loading = $state(true);
   /** A window switch is in flight; the previous window stays on screen, dimmed. */
   let switching = $state(false);
   let error = $state("");
+  let stale = $state(false);
+  let refreshing = $state(false);
 
   // Every load takes a ticket; only the latest one may write state, so a
   // slow response for an old window (or an older refresh) is dropped.
@@ -69,16 +99,20 @@
       switching = true;
     }
 
-    const res = await getAgentActivity(requested);
+    refreshing = true;
+    const res = await getAgentActivity(requested, { feed, agent, project, before });
     if (mine !== ticket) return;
 
     switching = false;
+    refreshing = false;
+    stale = false;
     loading = false;
     if (res.ok) {
       data = res.data;
       error = "";
-    } else if (mode !== "refresh" || !data) {
-      // A failed background refresh keeps what is on screen.
+    } else if (mode === "refresh" && data && res.status !== 401 && res.status !== 403) {
+      stale = true;
+    } else {
       data = null;
       error = res.error;
     }
@@ -86,23 +120,28 @@
 
   function pickWindow(w: AgentWindow) {
     if (w === win) return;
-    win = w;
+    change("window", w);
     try {
-      localStorage.setItem(WINDOW_KEY, w);
+      if (w !== "all") localStorage.setItem(WINDOW_KEY, w);
     } catch {
       // Private mode or storage disabled: the choice just won't persist.
     }
-    void load(data ? "switch" : "initial");
   }
 
-  onMount(() => {
-    void load("initial");
+  $effect(() => {
+    route;
+    untrack(() => {
+      scroller?.scrollTo(0, 0);
+      void load(data ? "switch" : "initial");
+    });
   });
 
-  $effect(() =>
-    startAutoRefresh({
+  $effect(() => {
+    // Older pages and full history refresh only on request.
+    if (before || win === "all") return;
+    return startAutoRefresh({
       refresh: () => load("refresh"),
-      isBusy: () => loading || switching,
+      isBusy: () => loading || refreshing,
       intervalMs: 30_000,
       realtimeDebounceMs: 1_000,
       realtimeMaxWaitMs: 5_000,
@@ -110,16 +149,30 @@
         event.type === "resync.required" ||
         event.type.startsWith("issue.") ||
         event.type.startsWith("project."),
-    }),
-  );
+    });
+  });
 
-  let total = $derived(data ? totalOf(data.totals) : 0);
+  let totals = $derived.by(() => {
+    const counts = data?.feed_totals;
+    const all = counts ? totalOf(counts) : 0;
+    const reads = counts?.read ?? 0;
+    return { all, reads, changes: all - reads };
+  });
   let busyAgents = $derived(data ? data.agents.filter((a) => totalOf(a.counts) > 0).length : 0);
 </script>
 
 {#snippet topbarContent()}
   <div class="flex items-center gap-3 px-6 py-2 w-full">
-    <span class="text-body-sm font-medium text-[var(--text)]">Agent activity</span>
+    <span class="hidden md:block text-body-sm font-medium text-[var(--text)]">Agent activity</span>
+    {#if data}
+      <span class="text-body-sm text-[var(--text-muted)] md:ml-auto">
+        {stale ? "Update failed" : "Updated"} {new Date(data.now).toLocaleTimeString()}
+      </span>
+      <button class="inline-flex items-center gap-1.5 text-body-sm text-[var(--accent)] hover:underline disabled:opacity-60"
+              disabled={refreshing} onclick={() => load("refresh")}>
+        <RefreshCw size={13} /> Refresh
+      </button>
+    {/if}
   </div>
 {/snippet}
 
@@ -134,23 +187,22 @@
   </div>
 {/snippet}
 
-<div class="agent-activity h-full overflow-y-auto">
-  <div class="max-w-[1320px] mx-auto px-6 md:px-10 pt-7 pb-12">
+<div class="agent-activity h-full overflow-y-auto" bind:this={scroller}>
+  <div class="max-w-[1320px] mx-auto px-4 sm:px-6 md:px-10 pt-5 md:pt-7 pb-12">
     <!-- ── HEADER + WINDOW ──────────────────────────────── -->
     <header class="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-[var(--aa-line)]">
       <div class="min-w-0">
         <h1 class="text-[1.9rem] font-semibold tracking-tight leading-tight text-[var(--aa-text)]">Agent activity</h1>
         <p class="text-[0.95rem] text-[var(--aa-text-2)] mt-1">
-          {WINDOW_SUBTITLE[win]}{#if data && !loading && total > 0}<span class="text-[var(--aa-text-3)]">
-              &nbsp;·&nbsp;{total} {total === 1 ? "action" : "actions"} by {busyAgents}
-              {busyAgents === 1 ? "agent" : "agents"}</span
-            >{/if}
+          {WINDOW_SUBTITLE[win]}{#if data && !loading}
+            · {busyAgents} {busyAgents === 1 ? "agent" : "agents"} across all projects
+          {/if}
         </p>
       </div>
       <div class="inline-flex rounded-lg border border-[var(--aa-line-strong)] overflow-hidden" role="group" aria-label="Time window">
         {#each WINDOWS as w, i (w)}
           <button
-            class="px-4 py-1.5 text-[0.95rem] font-medium tabular-nums transition-colors
+            class="px-3 py-1.5 text-[0.95rem] font-medium tabular-nums transition-colors
                    {i > 0 ? 'border-l border-[var(--aa-line-strong)]' : ''}
                    {win === w
               ? 'bg-[var(--aa-primary)] text-white'
@@ -158,7 +210,7 @@
             aria-pressed={win === w}
             onclick={() => pickWindow(w)}
           >
-            {w}
+            {w === "all" ? "All time" : w}
           </button>
         {/each}
       </div>
@@ -194,6 +246,7 @@
           >
             Try again
           </button>
+          <a class="ml-3 text-body-sm text-[var(--aa-link)] underline" href="#/agents" use:navLink={navigate}>Reset filters</a>
         </ErrorState>
       </div>
     {:else if data.agents.length === 0}
@@ -214,37 +267,117 @@
         </a>
       </section>
     {:else}
-      <div class="transition-opacity {switching ? 'opacity-60' : ''}" aria-busy={switching}>
-        <!-- ── CHART ─────────────────────────────────────── -->
-        <section class="py-6 border-b border-[var(--aa-line)] min-w-0">
-          <ActivityChart buckets={data.buckets} win={data.window} bucketSeconds={data.bucket_seconds} />
-        </section>
-
-        <!-- ── AGENTS + RECENT ───────────────────────────── -->
-        <div class="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(300px,380px)]">
-          <section class="pt-6 xl:pr-8 min-w-0" data-testid="agent-list">
+      <div bind:clientWidth={width} class="activity-layout transition-opacity {switching ? 'opacity-60' : ''}"
+           class:wide aria-busy={switching}>
+        <details open={wide} class="overview min-w-0 border-b border-[var(--aa-line)]">
+          <summary class="cursor-pointer py-4 font-medium text-[var(--aa-text)] hover:text-[var(--aa-link)]">
+            {win === "all" ? "All agents" : "All agents and chart"} ({data.agents.length})
+          </summary>
+          {#if data.window !== "all"}
+            <div class="pb-5">
+              <ActivityChart buckets={data.buckets} win={data.window} bucketSeconds={data.bucket_seconds} />
+            </div>
+          {/if}
+          <section class="min-w-0 pb-4" data-testid="agent-list">
             {@render sectionHeading("Agents", data.agents.length)}
             <AgentList agents={data.agents} win={data.window} />
           </section>
+        </details>
 
-          <section
-            class="pt-6 xl:pl-8 xl:border-l border-[var(--aa-line)] min-w-0 max-xl:mt-6"
-            data-testid="agent-recent"
-          >
-            {@render sectionHeading("Recent")}
-            {#if data.recent.length === 0}
-              <p class="text-[0.95rem] text-[var(--aa-text-2)]">Nothing to list from {WINDOW_PHRASE[data.window]}.</p>
-            {:else}
-              <RecentFeed items={data.recent} {navigate} />
+        <section class="min-w-0 pt-4" data-testid="agent-recent">
+          <div class="flex flex-wrap items-baseline justify-between gap-x-3">
+            {@render sectionHeading(before ? "Earlier activity" : "Recent activity")}
+            {#if before}
+              <button class="mb-3 text-body-sm font-medium text-[var(--aa-link)] hover:underline"
+                      onclick={() => change("before", "")}>Back to latest</button>
             {/if}
-          </section>
-        </div>
+          </div>
+          <div class="flex flex-wrap gap-2 mb-4">
+            <div class="flex w-full border rounded-lg border-[var(--aa-line-strong)] overflow-hidden"
+                 role="group" aria-label="Activity type">
+              {#each feeds as option (option.key)}
+                <button class="flex-1 px-1 py-2 text-body-sm font-medium transition-colors focus-visible:outline-offset-[-3px]
+                               {feed === option.key ? 'bg-[var(--aa-primary)] text-white' : 'text-[var(--aa-text-2)] hover:bg-[var(--aa-hover)]'}"
+                        aria-label={option.label} aria-pressed={feed === option.key}
+                        onclick={() => change("feed", option.key)}>
+                  {option.label} <span class="ml-1 tabular-nums">{totals[option.key]}</span>
+                </button>
+              {/each}
+            </div>
+            <select class="activity-filter" aria-label="Agent" value={agent}
+                    onchange={(e) => change("agent", e.currentTarget.value)}>
+              <option value="">All agents</option>
+              {#if agent && !data.agents.some((a) => a.username === agent)}
+                <option value={agent}>@{agent}</option>
+              {/if}
+              {#each data.agents as a (a.user_id)}
+                <option value={a.username}>{a.display_name || a.username}{a.display_name && a.display_name !== a.username ? ' · @' + a.username : ''}</option>
+              {/each}
+            </select>
+            <select class="activity-filter" aria-label="Project" value={project}
+                    onchange={(e) => change("project", e.currentTarget.value)}>
+              <option value="">All projects</option>
+              {#if project && !projects().some((p) => String(p.id) === project)}
+                <option value={project}>Unavailable project</option>
+              {/if}
+              {#each projects() as p (p.id)}
+                <option value={String(p.id)}>{p.identifier} · {p.name}</option>
+              {/each}
+            </select>
+          </div>
+          {#if data.recent.length === 0}
+            <p class="py-2 text-body text-[var(--aa-text-2)]" role="status">
+              No matching activity in {WINDOW_PHRASE[data.window]}.
+            </p>
+            <div class="flex gap-4 text-body-sm font-medium text-[var(--aa-link)]">
+              {#if win !== "all"}
+                <button class="py-2 hover:underline" onclick={() => pickWindow("all")}>Show all time</button>
+              {/if}
+              {#if agent || project || feed !== "all" || before}
+                <a class="py-2 hover:underline" href={`#/agents?window=${win}`} use:navLink={navigate}>Clear filters</a>
+              {/if}
+            </div>
+          {:else}
+            <RecentFeed items={data.recent} {navigate} />
+            {#if data.next_before}
+              {@const cursor = data.next_before}
+              <button class="mt-4 py-2.5 w-full border rounded-lg border-[var(--aa-line-strong)] text-body-sm font-medium
+                             text-[var(--aa-text)] hover:bg-[var(--aa-hover)]"
+                      disabled={switching} onclick={() => change("before", cursor)}>Older activity</button>
+            {/if}
+          {/if}
+        </section>
       </div>
     {/if}
   </div>
 </div>
 
 <style>
+  .activity-layout.wide {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 2rem;
+    align-items: start;
+  }
+  .wide .overview {
+    grid-column: 2;
+    grid-row: 1;
+    border-left: 1px solid var(--aa-line);
+    border-bottom: none;
+    padding-left: 2rem;
+  }
+  .activity-filter {
+    border: 1px solid var(--aa-line-strong);
+    border-radius: 0.5rem;
+    color: var(--aa-text);
+    background-color: var(--aa-pop);
+    flex: 1 1 8rem;
+    min-width: 0;
+    max-width: 100%;
+    padding: 0.5rem;
+    font-size: 0.9rem;
+    text-overflow: ellipsis;
+  }
   /* Page-local palette, deliberately not built from the app's theme tokens:
      the page follows its own design until the app-wide tokens are reworked.
      Close is amber so it never reads as a shade of Edit's blue. */

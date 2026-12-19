@@ -10,12 +10,13 @@ import type {
   AgentWindow,
 } from "../api";
 
-export const WINDOWS: AgentWindow[] = ["1h", "24h", "7d"];
+export const WINDOWS: AgentWindow[] = ["1h", "24h", "7d", "all"];
 
 export const WINDOW_SUBTITLE: Record<AgentWindow, string> = {
   "1h": "Last hour",
   "24h": "Last 24 hours",
   "7d": "Last 7 days",
+  all: "All saved changes and 30 days of reads",
 };
 
 /** Phrase used inside sentences ("No agent activity in the last hour."). */
@@ -23,10 +24,11 @@ export const WINDOW_PHRASE: Record<AgentWindow, string> = {
   "1h": "the last hour",
   "24h": "the last 24 hours",
   "7d": "the last 7 days",
+  all: "the saved history",
 };
 
 export function isAgentWindow(v: unknown): v is AgentWindow {
-  return v === "1h" || v === "24h" || v === "7d";
+  return v === "1h" || v === "24h" || v === "7d" || v === "all";
 }
 
 /** Bottom to top in the stacked bars, left to right in the legend. Colors
@@ -154,10 +156,10 @@ export function lastSeenAgo(iso: string, nowMs: number): string {
   const days = Math.floor(hrs / 24);
   if (days === 1) return "yesterday";
   if (days < 7) return `${days} days ago`;
-  return new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
-/** Compact age for the Recent feed: "now", "2m", "38m", "3h", "2d", then a date. */
+/** Show a compact age next to the exact timestamp for the first week. */
 export function shortAgo(iso: string, nowMs: number): string {
   const t = new Date(iso).getTime();
   if (Number.isNaN(t)) return "";
@@ -167,8 +169,7 @@ export function shortAgo(iso: string, nowMs: number): string {
   const hrs = Math.floor(mins / 60);
   if (hrs < 24) return `${hrs}h`;
   const days = Math.floor(hrs / 24);
-  if (days < 7) return `${days}d`;
-  return new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return days < 7 ? `${days}d` : "";
 }
 
 /** Secondary line under the status pill. Active agents need none. */
@@ -195,16 +196,29 @@ const NOUN: Record<string, string> = {
 
 /** The verb after the agent's name: "closed", "commented on", "read page",
  *  "created plan". Issues take no noun; the identifier says what it is. */
-export function recentVerb(item: Pick<AgentRecentItem, "kind" | "entity_type" | "detail">): string {
+export function recentVerb(
+  item: Pick<AgentRecentItem, "kind" | "entity_type" | "detail"> & { tool?: string | null },
+): string {
   const noun = NOUN[item.entity_type];
   const withNoun = (verb: string) => (noun ? `${verb} ${noun}` : verb);
   switch (item.kind) {
     case "read":
-      return withNoun("read");
+      switch (item.tool) {
+        case "list_issues": return "checked the issue list";
+        case "get_board": return "viewed the board";
+        case "get_briefing": return "read the briefing";
+        case "search": return "searched";
+        case "list_resources": return "browsed resources";
+        case "get_activity": return "reviewed activity";
+        case "list_comments": return "read comments";
+        case "list_attachments": return "listed files";
+        case "export": return withNoun("exported");
+        default: return withNoun("read");
+      }
     case "create":
       return withNoun("created");
     case "close":
-      return "closed";
+      return item.detail === "cancelled" ? "cancelled" : "closed";
     case "edit":
       switch (item.detail) {
         case "comment":
@@ -217,6 +231,11 @@ export function recentVerb(item: Pick<AgentRecentItem, "kind" | "entity_type" | 
           return withNoun("deleted");
         case "status":
           return withNoun("changed status of");
+        case "assignee": return "changed the assignee";
+        case "title": return withNoun("renamed");
+        case "priority": return "changed priority";
+        case "step": return "updated a plan step";
+        case "wait": return "updated a wait";
         default:
           return withNoun("edited");
       }
@@ -226,4 +245,24 @@ export function recentVerb(item: Pick<AgentRecentItem, "kind" | "entity_type" | 
 /** True when the window has no actions at all. */
 export function isQuiet(totals: AgentActionCounts): boolean {
   return totalOf(totals) === 0;
+}
+
+// A tool can fetch the same issue several times in one second. Keep
+// its exact time and count, without merging edits or distinct targets.
+export function groupReads(items: AgentRecentItem[]) {
+  const groups: { item: AgentRecentItem; count: number }[] = [];
+  for (const item of items) {
+    const last = groups.at(-1);
+    const prev = last?.item;
+    if (last && prev?.kind === "read" && item.kind === "read" &&
+        (item.identifier || item.route || item.entity_type === "workspace") &&
+        item.at === prev.at && item.tool === prev.tool &&
+        item.agent.user_id === prev.agent.user_id && item.entity_type === prev.entity_type &&
+        item.identifier === prev.identifier && item.title === prev.title && item.route === prev.route) {
+      last.count++;
+    } else {
+      groups.push({ item, count: 1 });
+    }
+  }
+  return groups;
 }

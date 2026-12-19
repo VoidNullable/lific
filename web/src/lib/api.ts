@@ -2880,7 +2880,7 @@ export async function getProjectChanges(
 // like `getHomeOverview`. Status is absolute (last action under 10 minutes
 // is active, under 60 idle), independent of the selected window.
 
-export type AgentWindow = "1h" | "24h" | "7d";
+export type AgentWindow = "1h" | "24h" | "7d" | "all";
 export type AgentActionKind = "read" | "edit" | "create" | "close";
 export type AgentStatus = "active" | "idle" | "inactive";
 
@@ -2941,16 +2941,26 @@ export interface AgentActivity {
   /** Oldest first; the last bucket contains `now`. */
   buckets: AgentActivityBucket[];
   totals: AgentActionCounts;
+  feed_totals: AgentActionCounts;
   active_count: number;
   agents: AgentSummary[];
   /** Newest first, at most 30. */
   recent: AgentRecentItem[];
+  next_before: string | null;
 }
 
-export async function getAgentActivity(window: AgentWindow) {
+export type AgentFeed = "all" | "changes" | "reads";
+
+export async function getAgentActivity(
+  window: AgentWindow,
+  filters: { feed?: AgentFeed; agent?: string; project?: string; before?: string } = {},
+) {
   const params = new URLSearchParams({
     window,
     tz: String(-new Date().getTimezoneOffset()),
   });
+  for (const [key, value] of Object.entries(filters)) {
+    if (value) params.set(key, value);
+  }
   return request<AgentActivity>(`/agents/activity?${params}`);
 }
