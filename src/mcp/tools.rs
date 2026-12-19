@@ -2101,7 +2101,7 @@ mod briefing;
 impl LificMcp {
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Search across all issues, pages, and comments by text",
+        description = "Find issues, pages, comments and attachments by text across projects.",
         output_schema = outputs::schema::<outputs::SearchResults>()
     )]
     fn search(&self, Parameters(input): Parameters<SearchInput>) -> StructuredReply {
@@ -2255,7 +2255,7 @@ impl LificMcp {
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Read who changed what and when, and through which interface, for an issue, page, or project. Newest first; since reads forward."
+        description = "Read issue, page or project history: who changed what, when and through which interface. Newest first."
     )]
     fn get_activity(&self, Parameters(input): Parameters<GetActivityInput>) -> String {
         let mut log = ReadLog::new("get_activity");
@@ -2436,7 +2436,7 @@ impl LificMcp {
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Call first when resuming a project, with since='last': the human queue across projects, what changed since your previous briefing, plans and next steps, active milestones, blocked issues, work available to pick up, other workable and active issues, key pages, idle plans and empty modules. About 6,000 characters.",
+        description = "Resume with since='last': conventions, changes, plans, milestones, available and blocked work, human queue and pages. Advances your project briefing cursor.",
         output_schema = outputs::schema::<outputs::Briefing>()
     )]
     fn get_briefing(&self, Parameters(input): Parameters<GetBriefingInput>) -> StructuredReply {
@@ -2447,7 +2447,7 @@ impl LificMcp {
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List a project's issues, or with members, issues across projects. A row with for: needs a person; agents take rows without it.",
+        description = "List issues. Agent queue: status=todo, assignee=none, workable=true. Rows marked for: need a person. For bot keys, me means the owner.",
         output_schema = outputs::schema::<outputs::IssueList>()
     )]
     fn list_issues(&self, Parameters(input): Parameters<ListIssuesInput>) -> StructuredReply {
@@ -2503,7 +2503,7 @@ impl LificMcp {
         // cross-project list by nothing meaningful.
         if filter.is_some() && input.order.is_some() && input.order_by.is_none() {
             return Err(
-                "order needs order_by when members is used; without both, issues sort by priority, status, then most recently updated"
+                "order needs order_by when members is used; without both, issues sort by status, priority, then most recently updated"
                     .into(),
             );
         }
@@ -2743,7 +2743,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Get an issue with its details and last 3 comments, or up to 50 with identifiers."
+        description = "Get an issue with details and comments. Pass identifier or identifiers, not both."
     )]
     pub(super) fn get_issue(&self, Parameters(mut input): Parameters<GetIssueInput>) -> String {
         let mut log = ReadLog::new("get_issue");
@@ -3126,7 +3126,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Export Markdown for an issue, a page, or a whole project. A project comes back in pages; continue with offset."
+        description = "Export an issue, page or whole project as Markdown. For project batches, continue at the returned offset."
     )]
     async fn export(&self, Parameters(input): Parameters<ExportInput>) -> String {
         let mut log = ReadLog::new("export");
@@ -3222,7 +3222,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Create an issue, or up to 50 with issues."
+        description = "Create one issue (title required) or a batch via issues. Dates: YYYY-MM-DD. Relations use issue IDs."
     )]
     fn create_issue(&self, Parameters(input): Parameters<CreateIssueInput>) -> String {
         self.create_issue_inner(input)
@@ -3611,7 +3611,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Update an issue. Only the fields you pass change."
+        description = "Change only supplied issue fields, claim work or close with evidence. Dates: YYYY-MM-DD."
     )]
     fn update_issue(&self, Parameters(input): Parameters<UpdateIssueInput>) -> String {
         self.update_issue_inner(input)
@@ -3909,7 +3909,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Move an issue to another project. It gets a new ID there; the old ID keeps resolving. Comments, relations, history and plan steps come along."
+        description = "Move an issue to another project. Old ID still resolves. Ends claims, keeps comments, relations, history and plan steps; reports dropped links and metadata."
     )]
     fn move_issue(&self, Parameters(input): Parameters<MoveIssueInput>) -> String {
         self.move_issue_inner(input).unwrap_or_else(error_response)
@@ -4033,7 +4033,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Change every matching issue in one call, at most 500; narrow the filters for more. Returns the count."
+        description = "Update the first 500 matching issues atomically and return the count. Without filters all issues match, including closed ones."
     )]
     fn bulk_update(&self, Parameters(input): Parameters<BulkUpdateInput>) -> String {
         self.bulk_update_inner(input).unwrap_or_else(error_response)
@@ -4124,7 +4124,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Replace one exact string in an issue's description, or title with field='title'. Cheaper than update_issue for small edits."
+        description = "Replace an exact string in an issue description or title."
     )]
     fn edit_issue(&self, Parameters(input): Parameters<EditIssueInput>) -> String {
         self.edit_issue_inner(input).unwrap_or_else(error_response)
@@ -4214,7 +4214,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Issues grouped by status (default), priority, or module. Closed columns show only counts unless include_closed=true."
+        description = "Group up to 500 project issues into columns. Closed issues count only unless include_closed=true."
     )]
     fn get_board(&self, Parameters(input): Parameters<GetBoardInput>) -> String {
         let mut log = ReadLog::new("get_board");
@@ -4385,7 +4385,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Link two issues: blocks, relates_to, or duplicate. For blocks, source blocks target; pass user or from/until instead of source to make target wait on a person or dates."
+        description = "Link issues: source blocks or duplicates target. To wait on a person or date, replace source with user or from and optional until."
     )]
     fn link_issues(&self, Parameters(input): Parameters<LinkIssuesInput>) -> String {
         self.link_issues_inner(input).unwrap_or_else(error_response)
@@ -4438,7 +4438,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Remove a relation between two issues, or clear target's wait by user or from."
+        description = "Remove all relations between two issues in both directions, or clear target's wait by user or from."
     )]
     fn unlink_issues(&self, Parameters(input): Parameters<UnlinkIssuesInput>) -> String {
         self.unlink_issues_inner(input)
@@ -4484,7 +4484,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Get a page. Over 30,000 characters you get its outline and opening; read the rest by section."
+        description = "Get a page. Over 30,000 characters: outline and opening only. Read the rest by section or offset."
     )]
     pub(super) fn get_page(&self, Parameters(input): Parameters<GetPageInput>) -> String {
         let mut log = ReadLog::new("get_page");
@@ -4572,7 +4572,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Create a page in a project, or omit project for a workspace page"
+        description = "Create a page. Omit project for a workspace page, even when repo-bound."
     )]
     fn create_page(&self, Parameters(input): Parameters<CreatePageInput>) -> String {
         self.create_page_inner(input).unwrap_or_else(error_response)
@@ -4668,7 +4668,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Update a page. Only the fields you pass change."
+        description = "Update only supplied page fields, including folder and pin."
     )]
     fn update_page(&self, Parameters(input): Parameters<UpdatePageInput>) -> String {
         self.update_page_inner(input).unwrap_or_else(error_response)
@@ -4749,7 +4749,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Replace one exact string in a page's content, or title with field='title'."
+        description = "Replace an exact string in page content or title."
     )]
     fn edit_page(&self, Parameters(input): Parameters<EditPageInput>) -> String {
         self.edit_page_inner(input).unwrap_or_else(error_response)
@@ -4834,7 +4834,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Delete an issue, page, plan, feature, milestone, project, module, label, or folder."
+        description = "Delete an issue, page, plan, feature, milestone, project, module, label or folder. Project deletion permanently removes all contents."
     )]
     fn delete(&self, Parameters(input): Parameters<DeleteInput>) -> String {
         self.delete_inner(input).unwrap_or_else(error_response)
@@ -4940,7 +4940,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List projects, modules, labels, folders, pages, issues, plans, features, or milestones. Most types need project. Project rows show a one-line description, members, your role, and counts per status.",
+        description = "List projects, modules, labels, folders, pages, issues, plans, features or milestones. Project rows include members, your role and issue counts.",
         output_schema = outputs::schema::<outputs::ResourceList>()
     )]
     fn list_resources(&self, Parameters(input): Parameters<ListResourcesInput>) -> StructuredReply {
@@ -5430,7 +5430,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Create or update a project, module, label, or folder. Project: name and identifier to create, project to update; before creating one, ask the user how it will work with agents to choose conventions. Others: project, plus name to create or current_name to update."
+        description = "Create or update a project, module, label or folder. Before creating a project, ask the user how it will work with agents to choose conventions."
     )]
     fn manage_resource(&self, Parameters(input): Parameters<ManageResourceInput>) -> String {
         self.manage_resource_inner(input.normalize_quotes())
@@ -5745,7 +5745,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Add a comment to an issue or page. The author is the caller."
+        description = "Comment on an issue or page as the caller."
     )]
     fn add_comment(&self, Parameters(input): Parameters<AddCommentInput>) -> String {
         self.add_comment_inner(input).unwrap_or_else(error_response)
@@ -5825,7 +5825,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List comments on an issue or page: the 50 newest by default. Page with offset, or order=asc for oldest first."
+        description = "List comments on an issue or page in batches, newest first."
     )]
     fn list_comments(&self, Parameters(input): Parameters<ListCommentsInput>) -> String {
         let mut log = ReadLog::new("list_comments");
@@ -5991,7 +5991,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Edit a comment: old_string/new_string replaces one exact string, content replaces the body. Author or admin only."
+        description = "Edit a comment as author or admin: replace the body with content or exact text with old_string and new_string."
     )]
     fn edit_comment(&self, Parameters(input): Parameters<EditCommentInput>) -> String {
         self.edit_comment_inner(input)
@@ -6074,7 +6074,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Delete a comment by id. Author or admin only."
+        description = "Delete a comment as author or admin."
     )]
     fn delete_comment(&self, Parameters(input): Parameters<DeleteCommentInput>) -> String {
         self.delete_comment_inner(input)
@@ -6132,7 +6132,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Create a nested step plan that outlives the session. A step with issue mirrors it: closing either closes both."
+        description = "Create a nested plan. Linked steps and issues mirror completion."
     )]
     fn create_plan(&self, Parameters(input): Parameters<CreatePlanInput>) -> String {
         self.create_plan_inner(input).unwrap_or_else(error_response)
@@ -6216,7 +6216,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Get a plan's full step tree. Each step shows its #id (the step_id), done state, and linked issue."
+        description = "Read a plan's steps as a full tree with IDs, descriptions, completion and linked issues."
     )]
     fn get_plan(&self, Parameters(input): Parameters<GetPlanInput>) -> String {
         let mut log = ReadLog::new("get_plan");
@@ -6252,7 +6252,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Replace one exact string in a plan step's description, or title with field='title'."
+        description = "Replace an exact string in a plan step's description or title."
     )]
     fn edit_plan_step(&self, Parameters(input): Parameters<EditPlanStepInput>) -> String {
         self.edit_plan_step_inner(input)
@@ -6317,7 +6317,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Change one step (step_id): done, rename, attach or detach an issue, add a child, move, delete. Without step_id: change the plan or add a top-level step. Plan status never closes the anchor issue."
+        description = "Update, move or delete a step. Omit step_id to edit the plan or append a root step. Plan status never closes its anchor issue."
     )]
     fn update_plan_step(&self, Parameters(input): Parameters<UpdatePlanStepInput>) -> String {
         self.update_plan_step_inner(input)
@@ -6611,7 +6611,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Upload a file (max 10 MiB) and get Markdown to embed. Over stdio pass a local path; over HTTP pass size for a one-time upload URL, or base64 for small files. Types: PNG, JPEG, GIF, WebP, SVG, PDF, plain text, ZIP, MP4, WebM, Ogg, MP3, SQLite, HWP. Optionally link it to an issue, page, or comment."
+        description = "Upload a file with path, size or content_base64. Returns Markdown. Max 10 MiB. PNG, JPEG, GIF, WebP, SVG, PDF, plain text, ZIP, MP4, WebM, Ogg, MP3, SQLite, HWP."
     )]
     fn upload_attachment(&self, Parameters(input): Parameters<UploadAttachmentInput>) -> String {
         self.upload_attachment_inner(input)
@@ -6790,7 +6790,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Read attachment text, images, or binary content; HTTP may return a download URL."
+        description = "Read attachment text, images or binary content. HTTP may return a download URL."
     )]
     fn get_attachment(
         &self,
@@ -7028,7 +7028,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List attachments on an issue or page, or in a project."
+        description = "List attachments for an issue, page or project."
     )]
     fn list_attachments(&self, Parameters(input): Parameters<ListAttachmentsInput>) -> String {
         let mut log = ReadLog::new("list_attachments");

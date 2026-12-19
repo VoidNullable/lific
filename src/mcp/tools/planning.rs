@@ -37,41 +37,39 @@ pub struct GetFeatureInput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetMilestoneInput {
-    #[schemars(
-        description = "Milestone ID like PRO-MS-1, or a check like PRO-MS-1-C1 for its full history"
-    )]
+    #[schemars(description = "PRO-MS-1 or PRO-MS-1-C1 for check history")]
     pub identifier: String,
-    #[schemars(description = "Plan ID: preview the issues its steps would add")]
+    #[schemars(description = "Plan ID to preview the issues it would add")]
     pub plan: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManageFeatureInput {
-    #[schemars(description = "create, update, link, or unlink")]
+    #[schemars(description = "create, update, link or unlink")]
     pub action: String,
-    #[schemars(description = "Feature ID like PRO-FEAT-1; not for create")]
+    #[schemars(description = "PRO-FEAT-1; omit on create")]
     pub identifier: Option<String>,
-    #[schemars(description = "Project ID, to create. Optional in a repo-bound session")]
+    #[schemars(description = "Project ID for create unless repo-bound")]
     pub project: Option<String>,
-    #[schemars(description = "Name of the capability")]
+    #[schemars(description = "Required on create")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Emoji or lucide:Name icon; \"\" clears it on update")]
+    #[schemars(description = "Emoji or lucide:Name; \"\" clears")]
     pub emoji: Option<String>,
-    #[schemars(description = "What it does today (markdown)")]
+    #[schemars(description = "Current behavior in Markdown")]
     pub description: Option<String>,
-    #[schemars(description = "Home module name; \"\" clears. Linked issues keep their own")]
+    #[schemars(description = "Home module name; \"\" clears without moving issues")]
     pub module: Option<String>,
-    #[schemars(description = "active or archived")]
+    #[schemars(description = "Update: active or archived")]
     pub status: Option<String>,
-    #[schemars(description = "Issue IDs to link or unlink")]
+    #[schemars(description = "Issue IDs")]
     pub issues: Option<Vec<String>>,
-    #[schemars(description = "Plan IDs to link or unlink")]
+    #[schemars(description = "Plan IDs; excludes their issues")]
     pub plans: Option<Vec<String>>,
     #[serde(default, skip_serializing)]
     #[schemars(
-        description = "Any unique string. When retrying after a timeout or lost reply, reuse it: the first result comes back and nothing is written twice"
+        description = "Create only: reuse this unique key when retrying to replay the result"
     )]
     pub op_key: Option<String>,
 }
@@ -80,48 +78,45 @@ pub struct ManageFeatureInput {
 #[serde(deny_unknown_fields)]
 pub struct ManageMilestoneInput {
     #[schemars(
-        description = "create, update, add, remove, activate, complete, cancel, add_check, update_check, delete_check, or record"
+        description = "create, update, add, remove, activate, complete, cancel, add_check, update_check, delete_check or record"
     )]
     pub action: String,
-    #[schemars(description = "Milestone ID like PRO-MS-1; not for create")]
+    #[schemars(description = "PRO-MS-1; omit on create")]
     pub identifier: Option<String>,
-    #[schemars(description = "Project ID, to create. Optional in a repo-bound session")]
+    #[schemars(description = "Project ID for create unless repo-bound")]
     pub project: Option<String>,
-    #[schemars(description = "Milestone title, or the check's for add_check and update_check")]
+    #[schemars(description = "Required on create. Check title for add_check/update_check")]
     pub title: Option<String>,
-    #[schemars(description = "The agreed outcome")]
     pub goal: Option<String>,
-    #[schemars(description = "Check description: how to verify it")]
+    #[schemars(description = "How to verify the check")]
     pub description: Option<String>,
     #[schemars(description = "YYYY-MM-DD; \"\" clears")]
     pub start_date: Option<String>,
     #[schemars(description = "YYYY-MM-DD; \"\" clears. Informational only")]
     pub target_date: Option<String>,
-    #[schemars(description = "Issue IDs to add or remove directly")]
+    #[schemars(description = "Issue IDs; remove drops them from all scope sources")]
     pub issues: Option<Vec<String>>,
-    #[schemars(
-        description = "Plan IDs to add (each brings the issues its steps point at now) or remove"
-    )]
+    #[schemars(description = "Plan IDs; first add includes current step issues")]
     pub plans: Option<Vec<String>>,
-    #[schemars(description = "Feature IDs to add (brings none of its issues) or remove")]
+    #[schemars(description = "Feature IDs; excludes their issues unless chosen")]
     pub features: Option<Vec<String>>,
-    #[schemars(description = "With exactly one plan or feature to add: only these of its issues")]
+    #[schemars(description = "Include only these issue IDs from one plan or feature being added")]
     pub choose: Option<Vec<String>>,
-    #[schemars(description = "Check ID like C1 or PRO-MS-1-C1")]
+    #[schemars(description = "C1 or PRO-MS-1-C1")]
     pub check: Option<String>,
-    #[schemars(description = "Whether a check must pass before completing (default true)")]
+    #[schemars(description = "Must pass to complete (default true on add_check)")]
     pub required: Option<bool>,
-    #[schemars(description = "record: passed, failed, or pending")]
+    #[schemars(description = "record: passed, failed or pending")]
     pub result: Option<String>,
-    #[schemars(description = "record: what was observed")]
+    #[schemars(description = "record: observation")]
     pub note: Option<String>,
-    #[schemars(description = "record: link to the evidence")]
+    #[schemars(description = "record: HTTP(S) evidence link")]
     pub url: Option<String>,
-    #[schemars(description = "record: attachment id from upload_attachment, as evidence")]
+    #[schemars(description = "record: evidence from upload_attachment")]
     pub attachment_id: Option<i64>,
     #[serde(default, skip_serializing)]
     #[schemars(
-        description = "Any unique string. When retrying after a timeout or lost reply, reuse it: the first result comes back and nothing is written twice"
+        description = "Unique key for create, add_check, activate, complete, cancel or record; reuse when retrying to replay the result"
     )]
     pub op_key: Option<String>,
 }
@@ -861,7 +856,7 @@ impl LificMcp {
 impl LificMcp {
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Read a feature: what a lasting capability does today, its linked issues and plans, and milestones that include it."
+        description = "Read a feature's current behavior, linked issues, plans and milestones."
     )]
     fn get_feature(&self, Parameters(input): Parameters<GetFeatureInput>) -> String {
         let mut log = ReadLog::new("get_feature");
@@ -876,7 +871,7 @@ impl LificMcp {
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Create, update, link or unlink an optional feature: a lasting capability that links issues and plans of its project without moving them. A one-off fix needs only an issue."
+        description = "Create or update a feature. Link or unlink same-project issues and plans without moving them. One-off fixes need only an issue."
     )]
     fn manage_feature(&self, Parameters(input): Parameters<ManageFeatureInput>) -> String {
         self.manage_feature_inner(input)
@@ -885,7 +880,7 @@ impl LificMcp {
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Read a milestone: goal, scope since activation, acceptance checks with evidence, and blockers."
+        description = "Read a milestone's goal, scope changes, blockers, acceptance checks and evidence."
     )]
     fn get_milestone(&self, Parameters(input): Parameters<GetMilestoneInput>) -> String {
         let mut log = ReadLog::new("get_milestone");
@@ -900,7 +895,7 @@ impl LificMcp {
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Change an optional milestone, an agreed delivery goal. Record one only when the user or project set it. activate records the starting scope; finishing work or passing checks never completes it, only action='complete' does."
+        description = "Manage an agreed milestone, its project scope and checks. Only create goals set by the user or project. activate records starting scope; complete is explicit and requires an active milestone and passing required checks."
     )]
     fn manage_milestone(&self, Parameters(input): Parameters<ManageMilestoneInput>) -> String {
         self.manage_milestone_inner(input)

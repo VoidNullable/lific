@@ -1213,8 +1213,7 @@ pub struct Comment {
     pub kind: CommentKind,
 }
 
-/// What a comment is (migration 056). The string forms match the column's
-/// CHECK constraint exactly.
+// The string forms match the column's CHECK constraint in migration 056.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema,
 )]
@@ -1223,7 +1222,7 @@ pub struct Comment {
 pub enum CommentKind {
     #[default]
     Comment,
-    /// Completion evidence written by `update_issue` alongside a close.
+    /// Evidence recorded by update_issue on close.
     Verification,
     Decision,
 }
@@ -1262,7 +1261,7 @@ pub struct CreateComment {
     pub kind: CommentWriteKind,
 }
 
-/// Kinds callers can write directly. Verification is reserved for closing issues.
+/// Verification requires closing an issue.
 #[derive(
     Debug, Clone, Copy, Default, Serialize, Deserialize, rmcp::schemars::JsonSchema, clap::ValueEnum,
 )]
