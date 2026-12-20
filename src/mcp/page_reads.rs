@@ -430,8 +430,8 @@ pub(crate) fn page_body(
     let mut out = String::new();
     let rendered = match (heading, offset) {
         (_, Some(offset)) => write_offset(&mut out, &reading, seq, offset),
-        (Some(heading), None) => write_section(&mut out, &reading, seq, heading, outline),
-        (None, None) if outline => write_outline(&mut out, &reading, seq),
+        (_, None) if outline => write_outline(&mut out, &reading, seq),
+        (Some(heading), None) => write_section(&mut out, &reading, seq, heading),
         (None, None) if oversized => write_oversized(&mut out, &reading, seq),
         (None, None) if content.is_empty() => Ok(()),
         (None, None) => writeln!(out, "\n{content}"),
@@ -460,9 +460,28 @@ fn select_section<'a>(
 ) -> Result<&'a Heading, String> {
     match find_section(headings, query) {
         SectionLookup::Found(heading) => Ok(heading),
-        SectionLookup::Missing => Err(format!(
-            "no heading in {identifier} matches '{query}'. Pass outline=true to list its headings."
-        )),
+        SectionLookup::Missing => {
+            let mut message = format!("no heading in {identifier} matches '{query}'.");
+            // Suggest only complete selectors. Keep hints under a few hundred
+            // bytes even on a page with many matches or very long headings.
+            const MAX_ANCHOR_BYTES: usize = 96;
+            let fragment = slug(query.trim().trim_start_matches('#'));
+            if (3..=MAX_ANCHOR_BYTES).contains(&fragment.len()) {
+                let mut hits = headings
+                    .iter()
+                    .filter(|h| h.anchor.len() <= MAX_ANCHOR_BYTES && h.anchor.contains(&fragment))
+                    .take(3);
+                if let Some(first) = hits.next() {
+                    let _ = write!(message, " Try section=\"{}\"", first.anchor);
+                    for hit in hits {
+                        let _ = write!(message, " or section=\"{}\"", hit.anchor);
+                    }
+                    message.push('.');
+                }
+            }
+            message.push_str(" Pass outline=true to list its headings.");
+            Err(message)
+        }
         SectionLookup::Ambiguous(candidates) => {
             let mut message = format!(
                 "'{query}' matches {} headings in {identifier}; pass one anchor as section:",
@@ -499,20 +518,23 @@ fn write_section(
     reading: &Reading<'_>,
     seq: i64,
     heading: &Heading,
-    outline: bool,
 ) -> fmt::Result {
     let body = reading.body();
+    let size = char_len(body);
     write!(out, "Section: ")?;
-    heading_line(out, heading)?;
+    // The body starts with the original heading. Repeat it only when
+    // identifying a particular occurrence or introducing a cut response.
+    if heading.needs_anchor || size > PAGE_READ_BUDGET {
+        heading_line(out, heading)?;
+        write!(out, " ")?;
+    }
     writeln!(
         out,
-        " ({} of {} chars, seq {seq})",
-        Chars(char_len(body)),
+        "({} of {} chars, seq {seq})",
+        Chars(size),
         Chars(char_len(reading.content))
     )?;
-    if outline {
-        write_outline(out, reading, seq)
-    } else if char_len(body) > PAGE_READ_BUDGET {
+    if size > PAGE_READ_BUDGET {
         write_oversized(out, reading, seq)
     } else {
         writeln!(out, "\n{}", body.trim_end())

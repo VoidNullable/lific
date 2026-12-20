@@ -4531,16 +4531,21 @@ No issues found."
         Ok(render_response(|output| {
             writeln!(
                 output,
-                "{}{} — {}\nStatus: {} | Folder: {} | seq: {}\nCreated: {} | Updated: {}",
+                "{}{} — {}\nStatus: {} | Folder: {} | seq: {}",
                 if page.pinned { "📌 " } else { "" },
                 page_reference(context.as_deref(), &page),
                 page.title,
                 page.status,
                 folder_name.as_deref().unwrap_or("none"),
-                page.seq,
-                page.created_at,
-                page.updated_at
+                page.seq
             )?;
+            if input.section.is_none() && !input.outline.unwrap_or(false) {
+                writeln!(
+                    output,
+                    "Created: {} | Updated: {}",
+                    page.created_at, page.updated_at
+                )?;
+            }
             if page.conventions {
                 writeln!(output, "{}", conventions_label(&page))?;
             }

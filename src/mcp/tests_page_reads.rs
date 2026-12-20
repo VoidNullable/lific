@@ -68,7 +68,9 @@ fn section_returns_one_heading_and_nothing_after_it() {
 
     let result = read(&m, &identifier, Some("Beta"), false);
 
-    assert!(result.contains("Section: ## Beta ("), "got: {result}");
+    assert!(result.contains("Section: ("), "got: {result}");
+    assert_eq!(result.matches("## Beta").count(), 1);
+    assert!(!result.contains("Created:") && !result.contains("Updated:"));
     assert!(result.ends_with("## Beta\nbeta body\n"), "got: {result}");
     assert!(!result.contains("alpha body"), "got: {result}");
     assert!(!result.contains("Intro line"), "got: {result}");
@@ -184,7 +186,44 @@ fn an_unknown_section_is_an_error_that_points_at_the_outline() {
 
     let result = read(&m, &identifier, Some("Gamma"), false);
     assert!(result.starts_with("Error: no heading"), "got: {result}");
+    assert!(!result.contains("Try section"), "got: {result}");
     assert!(result.contains("outline=true"), "got: {result}");
+}
+
+#[test]
+fn a_missing_section_suggests_up_to_three_usable_anchors_without_reading_the_bodies() {
+    let (m, _guard) = mcp();
+    seed_project(&m, "Test", "HNT");
+    let text = format!(
+        "```\n## Rollback code\n```\n## Rollback {}\n## Rollback checklist\nold body\n\
+         ## Rollback checklist\nnew body\n## Rollback (manual)\nmanual body\n## Rollback plan\n",
+        "x".repeat(100)
+    );
+    let id = seed_page(&m, "HNT", &text);
+    let miss = read(&m, &id, Some("## Rollback"), false);
+    assert!(miss.starts_with("Error: no heading"), "{miss}");
+    assert!(
+        !miss.contains("body") && miss.contains("outline=true"),
+        "{miss}"
+    );
+    let suggestions: Vec<_> = miss
+        .split("section=\"")
+        .skip(1)
+        .map(|s| s.split_once('"').unwrap().0)
+        .collect();
+    assert_eq!(
+        suggestions,
+        [
+            "rollback-checklist",
+            "rollback-checklist-1",
+            "rollback-manual"
+        ]
+    );
+    let result = read(&m, &id, Some(suggestions[1]), false);
+    assert!(
+        result.ends_with("## Rollback checklist\nnew body\n"),
+        "{result}"
+    );
 }
 
 #[test]
@@ -211,6 +250,7 @@ fn outline_lists_headings_with_levels_section_sizes_and_the_seq() {
     );
     assert!(result.ends_with(&expected), "got: {result}");
     assert!(!result.contains("alpha body"), "outline only: {result}");
+    assert!(!result.contains("Created:") && !result.contains("Updated:"));
 }
 
 #[test]
