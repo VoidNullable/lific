@@ -221,7 +221,7 @@ In a batch, an item's `blocks`, `blocked_by` and `relates_to` may also name anot
 
 ### `update_issue`
 
-Changes the fields you pass and leaves the rest alone. Text fields are replaced whole; for a small change to a long description, use `edit_issue`.
+Changes the fields you pass and leaves the rest alone. The reply includes the issue's `seq` after the write, including any verification comment. Pass it as `expected_seq` to guard your next update. For a small change to a long description, use `edit_issue` instead of replacing the whole field.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -281,7 +281,7 @@ Without filters, closed issues also match. If more than 500 issues match, narrow
 
 ### `edit_issue`
 
-Replaces one exact string in an issue's description or title, without resending the rest.
+Replaces one exact string in an issue's description or title. The reply names the field, reports how many matches it replaced and gives the issue's new `seq`.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -433,7 +433,9 @@ A deleted issue goes to the [trash](/docs/concepts/issues#deleting-and-restoring
 
 ### `get_page`
 
-Returns one page: whether it is the project's conventions page, its status, folder, `seq` (what [`update_page`](#update_page) checks `expected_seq` against), labels, pin state and timestamps, then its content. A page of up to 30,000 characters comes back whole. A longer one comes back as its outline plus its opening, and you read the rest by section or by offset. The budget keeps a response under the roughly 50 KB at which agent harnesses silently cut tool output off.
+Returns the page's title, status, folder, `seq`, labels, pin state and any conventions notice. A plain read includes creation and update times. Section and outline reads omit those timestamps but keep the `seq` that [`update_page`](#update_page) checks against `expected_seq`.
+
+A page of up to 30,000 characters comes back whole. A longer one comes back as its outline plus its opening. Read the rest by section or offset.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -443,7 +445,9 @@ Returns one page: whether it is the project's conventions page, its status, fold
 | `since_seq` | `integer` | No | A `seq` from an earlier read. Returns only what changed in the content since then, as a diff, plus the current `seq`. Cannot be combined with `section`, `outline` or `offset`. |
 | `offset` | `integer` | No | Character offset at which to continue a cut read: into the page, or into the section when `section` is given. Cannot be combined with `outline`. |
 
-A section runs from its heading to the next heading of the same or a higher level, so it includes its subsections. An exact anchor wins over a text match. When several headings share the text, the call is an error that lists each one's anchor, its parent heading and its size; pass the anchor. A heading that matches nothing is an error that points at `outline=true`. Only ATX headings (`#` to `######`) count, and lines inside fenced code blocks are never headings. Anchors are the heading lowercased, with spaces turned into hyphens, characters other than letters, digits, `-` and `_` dropped, and `-1`, `-2` appended to repeats.
+A section includes its subsections and ends at the next heading of the same or a higher level. Only ATX headings (`#` to `######`) outside fenced code blocks count. Anchors use lowercase letters, digits, `-` and `_`, with spaces turned into hyphens and other characters dropped. Repeated anchors get `-1`, `-2` and so on across the **whole page**, even in a section outline.
+
+An exact anchor wins over a text match. For an ambiguous title, the error lists each anchor, parent heading and size. For a missing heading, the error can suggest up to three anchors. For example, `section="Rollback"` might suggest `section="rollback-checklist"`. Retry with that anchor or use `outline=true` to see all headings.
 
 How each read comes back:
 
@@ -477,11 +481,11 @@ Creates a page in a project, or a workspace page when `project` is omitted.
 
 Workspace pages take an administrator.
 
-`create_page`, `update_page` and `edit_page` all accept content over the 30,000-character read budget of `get_page`. When the saved content is over it, the response adds one line saying so and suggesting a split, or moving old history to an archive page, because readers will get an outline instead of the whole page.
+`create_page`, `update_page` and `edit_page` accept content over the 30,000-character read budget. The reply warns that `get_page` will return only the outline and opening, and suggests splitting the page.
 
 ### `update_page`
 
-Changes the fields you pass and leaves the rest alone. Content is replaced whole; for a small change, use `edit_page`. Like `create_page`, it notes when the content is over the read budget.
+Changes the fields you pass and returns the page's title and `seq` after the write. Pass that `seq` as `expected_seq` to guard the next update. `content` replaces the whole body, so use `edit_page` for a small change.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -496,7 +500,7 @@ Changes the fields you pass and leaves the rest alone. Content is replaced whole
 
 ### `edit_page`
 
-Replaces one exact string in a page's content or title. The contract is the same as `edit_issue`.
+Replaces one exact string in a page's content or title. The reply reports the replacement count and the page's new `seq`. A title edit also returns the new title.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -544,7 +548,7 @@ Returns a plan's full step tree, for resuming work. Each step line shows its num
 
 ### `edit_plan_step`
 
-Replaces one exact string in a step's description or title, then returns the plan's tree.
+Replaces one exact string in a step's description or title. The reply identifies the step and field, gives the match count and shows the plan's status and progress. Use `get_plan` for the full tree.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -597,7 +601,7 @@ Returns one feature: status, home module, issue and plan counts, the milestones 
 
 ### `manage_feature`
 
-Creates, updates, links or unlinks a feature. Takes `maintainer`. Answers with the feature as `get_feature` shows it, without its milestones.
+Creates, updates, links or unlinks a feature. Takes `maintainer`. The reply reports the action, feature status and counts of linked issues and plans. Link and unlink replies name the affected records and flag existing links. Use `get_feature` for the description and full lists.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
