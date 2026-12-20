@@ -24,7 +24,7 @@ fn edit_issue_accepts_camel_case_keys() {
         ..Default::default()
     }));
 
-    let edited = m.edit_issue(Parameters(parse(json!({
+    let edited = m.update_issue(Parameters(parse(json!({
         "identifier": "CML-1",
         "oldString": "one",
         "newString": "two",
@@ -48,7 +48,7 @@ fn edit_page_accepts_camel_case_keys() {
         ..Default::default()
     }));
 
-    let edited = m.edit_page(Parameters(parse(json!({
+    let edited = m.update_page(Parameters(parse(json!({
         "identifier": "CML-DOC-1",
         "oldString": "draft",
         "newString": "final",
@@ -122,15 +122,15 @@ fn edit_plan_step_accepts_camel_case_keys() {
 
 #[test]
 fn edit_inputs_still_accept_snake_case_keys() {
-    let snake: EditIssueInput = parse(json!({
+    let snake: UpdateIssueInput = parse(json!({
         "identifier": "CML-1",
         "old_string": "a",
         "new_string": "b",
         "replace_all": true,
     }));
     assert_eq!(
-        (snake.old_string.as_str(), snake.new_string.as_str()),
-        ("a", "b")
+        (snake.old_string.as_deref(), snake.new_string.as_deref()),
+        (Some("a"), Some("b"))
     );
     assert_eq!(snake.replace_all, Some(true));
 }
@@ -817,7 +817,7 @@ async fn camel_case_edit_keys_survive_unknown_field_rejection() {
 
     let edited = session
         .call(
-            "edit_issue",
+            "update_issue",
             json!({"identifier": "WIR-1", "oldString": "before", "newString": "after", "replaceAll": false}),
         )
         .await
@@ -827,6 +827,255 @@ async fn camel_case_edit_keys_survive_unknown_field_rejection() {
         .read(|conn| queries::get_issue(conn, queries::resolve_identifier(conn, "WIR-1")?))
         .unwrap();
     assert_eq!(issue.description, "after");
+}
+
+#[tokio::test]
+async fn retired_edit_names_refuse_the_call_and_point_to_the_matching_update() {
+    let (m, _guard) = mcp();
+    seed_project(&m, "Wire", "WIR");
+    seed_issue(&m, "WIR", "Original");
+    let names = m.list_tool_names();
+    let mut session = wire::Session::start(m.clone()).await;
+    for (old, new) in [("edit_issue", "update_issue"), ("edit_page", "update_page")] {
+        assert!(!names.iter().any(|name| name == old));
+        let error = session.call(old, json!({
+            "identifier":"WIR-1","field":"title","old_string":"Original","new_string":"Changed"
+        })).await.unwrap_err();
+        assert!(
+            error.contains(new) && error.contains("old_string"),
+            "{error}"
+        );
+    }
+    let read = session
+        .call("get_issue", json!({"identifier":"WIR-1"}))
+        .await
+        .unwrap();
+    assert!(read.contains("Original"), "{read}");
+}
+
+#[tokio::test]
+async fn body_replacement_requires_explicit_intent_and_the_right_records_revision() {
+    let (m, _guard) = mcp();
+    seed_project(&m, "Wire", "WIR");
+    let mut session = wire::Session::start(m.clone()).await;
+    let original = "Keep literal \\n and \\t\nDelete this line";
+    session
+        .call(
+            "create_issue",
+            json!({
+                "project":"WIR","title":"Issue","description":original
+            }),
+        )
+        .await
+        .unwrap();
+    session
+        .call(
+            "create_page",
+            json!({
+                "project":"WIR","title":"Page","content":original
+            }),
+        )
+        .await
+        .unwrap();
+    let added = session
+        .call(
+            "add_comment",
+            json!({
+                "identifier":"WIR-1","content":original
+            }),
+        )
+        .await
+        .unwrap();
+    let cid = comment_id_from(&added);
+
+    for (tool, target, body, query) in [
+        (
+            "update_issue",
+            json!({"identifier":"WIR-1","status":"active"}),
+            "description",
+            "SELECT description,seq FROM issues WHERE title='Issue'",
+        ),
+        (
+            "update_page",
+            json!({"identifier":"WIR-DOC-1","pinned":true}),
+            "content",
+            "SELECT content,seq FROM pages WHERE title='Page'",
+        ),
+        (
+            "edit_comment",
+            json!({"comment_id":cid}),
+            "content",
+            "SELECT content,seq FROM comments",
+        ),
+    ] {
+        let state = || {
+            m.read(|conn| {
+                let (body, seq): (String, i64) =
+                    conn.query_row(query, [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let audit: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))?;
+                Ok((body, seq, audit))
+            })
+            .unwrap()
+        };
+        let before = state();
+        assert_eq!(before.0, original);
+        let seq = before.1;
+        let args = |fields: serde_json::Value| {
+            let mut args = target.clone();
+            args.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            args
+        };
+        let error = session
+            .call(tool, args(json!({(body):"snippet"})))
+            .await
+            .unwrap_err();
+        for hint in ["overwrite=true", "expected_seq", "old_string", "new_string"] {
+            assert!(error.contains(hint), "{tool}: {error}");
+        }
+        for invalid in [
+            json!({(body):"snippet","expected_seq":seq}),
+            json!({(body):"snippet","overwrite":false,"expected_seq":seq}),
+            json!({(body):"snippet","overwrite":true}),
+            json!({(body):"snippet","overwrite":true,"expected_seq":null}),
+            json!({(body):"snippet","overwrite":true,"expected_seq":seq-1}),
+            json!({(body):"snippet","overwrite":true,"expected_seq":seq,"replace_all":false}),
+            json!({(body):"snippet","overwrite":true,"expected_seq":seq,"old_string":"Keep","new_string":"Drop"}),
+            json!({"overwrite":true,"expected_seq":seq}),
+            json!({"overwrite":true,"old_string":"Keep","new_string":"Drop"}),
+            json!({"old_string":"Keep","new_string":"Drop","expected_seq":seq-1}),
+            json!({"old_string":"Keep"}),
+            json!({"new_string":"Drop"}),
+            json!({"replace_all":true}),
+        ] {
+            assert!(
+                session.call(tool, args(invalid.clone())).await.is_err(),
+                "{tool} accepted {invalid}"
+            );
+        }
+        assert_eq!(
+            state(),
+            before,
+            "{tool} wrote data or audit rows on refusal"
+        );
+
+        // Removing the only newline must not reinterpret literal escapes
+        // elsewhere in an already stored code sample.
+        let edited = session
+            .call(
+                tool,
+                args(json!({
+                    "old_string":"\nDelete this line","new_string":"","expected_seq":seq
+                })),
+            )
+            .await
+            .unwrap();
+        let (kept, revision, _) = state();
+        assert_eq!(kept, r"Keep literal \n and \t");
+        assert!(
+            revision > seq && edited.contains(&format!("seq: {revision}")),
+            "{edited}"
+        );
+        let stale = session
+            .call(
+                tool,
+                args(json!({
+                    (body):"stale","overwrite":true,"expected_seq":seq
+                })),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            stale.contains(&format!("current seq {revision}")),
+            "{stale}"
+        );
+        let replaced = session
+            .call(
+                tool,
+                args(json!({
+                    (body):"new\\nbody","overwrite":true,"expected_seq":revision
+                })),
+            )
+            .await
+            .unwrap();
+        let (saved, latest, _) = state();
+        assert_eq!(saved, "new\nbody");
+        assert!(
+            latest > revision && replaced.contains(&format!("seq: {latest}")),
+            "{replaced}"
+        );
+    }
+    let issue = session
+        .call("get_issue", json!({"identifier":"WIR-1"}))
+        .await
+        .unwrap();
+    assert!(issue.contains("Status: active"), "{issue}");
+    let page = session
+        .call("get_page", json!({"identifier":"WIR-DOC-1"}))
+        .await
+        .unwrap();
+    assert!(page.starts_with("📌 "), "{page}");
+}
+
+#[tokio::test]
+async fn a_failed_exact_edit_cannot_close_an_issue_or_save_evidence() {
+    let (m, _guard) = mcp();
+    seed_project(&m, "Wire", "WIR");
+    let mut session = wire::Session::start(m.clone()).await;
+    session
+        .call(
+            "create_issue",
+            json!({
+                "project":"WIR","title":"Draft","description":"draft text"
+            }),
+        )
+        .await
+        .unwrap();
+    for text in [
+        json!({"old_string":"absent","new_string":"done"}),
+        json!({"title":"Rename","field":"title","old_string":"Draft","new_string":"Done"}),
+        json!({"field":"title"}),
+    ] {
+        let mut request = text;
+        request["identifier"] = json!("WIR-1");
+        request["status"] = json!("done");
+        request["evidence"] = json!("Must not be recorded");
+        session.call("update_issue", request).await.unwrap_err();
+    }
+    let read = session
+        .call("get_issue", json!({"identifier":"WIR-1"}))
+        .await
+        .unwrap();
+    assert!(
+        read.contains("Status: backlog") && !read.contains("Must not be recorded"),
+        "{read}"
+    );
+    let edited = session
+        .call(
+            "update_issue",
+            json!({
+                "identifier":"WIR-1","old_string":"draft","new_string":"final",
+                "title":"Final","status":"done","evidence":"Tests passed"
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        edited.contains("1 replaced") && edited.contains("Verification recorded"),
+        "{edited}"
+    );
+    let read = session
+        .call("get_issue", json!({"identifier":"WIR-1"}))
+        .await
+        .unwrap();
+    assert!(
+        read.contains("Status: done")
+            && read.contains("final text")
+            && read.contains("Tests passed"),
+        "{read}"
+    );
 }
 
 /// The remote stdio proxy fills an omitted `project` from the repository

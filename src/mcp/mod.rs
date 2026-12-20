@@ -438,13 +438,27 @@ pub(crate) fn issue_link_context_reads() -> usize {
 /// sessions, and the optional features and milestones. It appears here once
 /// and nowhere else; briefings report the project's real records instead.
 const SERVER_INSTRUCTIONS: &str = "Open every session with get_briefing(project='X', since='last'). Follow its conventions page. \
-     list_resources(resource_type='project') lists projects. Pick from list_issues(status='todo', assignee='none', workable=true). search finds issues and pages. \
-     One issue per change (prevent duplicate refunds). Reuse modules for areas (Billing). \
+     Projects: list_resources(resource_type='project'). Pick from list_issues(status='todo', assignee='none', workable=true). search: issues and pages. \
+     One issue per change (prevent duplicate refunds). Reuse modules (Billing). \
      Plans organize steps across sessions (save request ID, retry, verify). \
      Optional: features track lasting capabilities (refunds); milestones track agreed outcomes (pilot: 100 retries, one refund). \
-     Reuse existing records. Set status='done' when finished. create_plan steps can mirror issues. \
+     Reuse existing records. Finish with status='done'. create_plan steps can mirror issues. \
      get_plan(plan='X-PLAN-1') gives a plan's full tree. Use pages for documentation. \
-     Prefer edit_issue and edit_page for small edits.";
+     Edits: old_string and new_string. Whole body: overwrite=true and expected_seq.";
+
+/// A cached tool name must never grant access to a broader update operation.
+/// Give the caller the new spelling instead of forwarding the old request.
+pub(crate) fn retired_edit_hint(name: &str) -> Option<&'static str> {
+    match name {
+        "edit_issue" => {
+            Some("edit_issue was removed. Use update_issue with old_string and new_string.")
+        }
+        "edit_page" => {
+            Some("edit_page was removed. Use update_page with old_string and new_string.")
+        }
+        _ => None,
+    }
+}
 
 /// LIF-452: the one sentence a repository-bound stdio session appends to
 /// [`SERVER_INSTRUCTIONS`]. Kept to a single clause for the same reason the
@@ -976,6 +990,12 @@ impl ServerHandler for LificMcp {
                         arguments::explain_unknown_parameter(&tool, params, &provided, result);
                     Ok(mark_tool_error(result).into())
                 }
+                Err(error) if error.code == rmcp::model::ErrorCode::INVALID_PARAMS => {
+                    match retired_edit_hint(&tool) {
+                        Some(hint) => Err(rmcp::ErrorData::invalid_params(hint, None)),
+                        None => Err(error),
+                    }
+                }
                 other => other,
             }
         }
@@ -1389,7 +1409,7 @@ mod tests {
     //
     // Every connected agent receives these at session start, so the string
     // must keep the discovery guidance AND surface the key conventions
-    // (mark done, prefer edit_* for small changes, use plans/pages/modules).
+    // (mark done, edit text safely, use plans/pages/modules).
     #[test]
     fn get_info_instructions_include_conventions() {
         let pool = crate::db::open_memory().expect("test db");
@@ -1410,11 +1430,9 @@ mod tests {
             instructions.contains("done"),
             "instructions must tell agents to mark finished issues done"
         );
-        assert!(
-            instructions.contains("edit_issue"),
-            "instructions must steer agents to edit_issue for small changes"
-        );
-        assert!(instructions.contains("edit_page"));
+        assert!(instructions.contains("old_string and new_string"));
+        assert!(instructions.contains("overwrite=true") && instructions.contains("expected_seq"));
+        assert!(!instructions.contains("edit_issue") && !instructions.contains("edit_page"));
         assert!(instructions.contains("modules"));
         assert!(instructions.contains("create_plan"));
         // LIF-483: resuming starts with one briefing instead of a plan listing.

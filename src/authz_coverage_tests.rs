@@ -772,14 +772,12 @@ fn mcp_manifest() -> HashMap<&'static str, Classification> {
         ("update_issue", Gated(Maintainer)),
         ("move_issue", Gated(Maintainer)),
         ("bulk_update", Gated(Maintainer)),
-        ("edit_issue", Gated(Maintainer)),
         ("get_board", Gated(Read)),
         ("link_issues", Gated(Maintainer)),
         ("unlink_issues", Gated(Maintainer)),
         ("get_page", Gated(Read)),
         ("create_page", Gated(Maintainer)),
         ("update_page", Gated(Maintainer)),
-        ("edit_page", Gated(Maintainer)),
         (
             "delete",
             Mixed(

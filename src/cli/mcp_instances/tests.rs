@@ -2553,8 +2553,6 @@ fn the_allowlist_is_reads_only_and_every_writing_tool_is_outside_it() {
         "delete",
         "delete_comment",
         "edit_comment",
-        "edit_issue",
-        "edit_page",
         "edit_plan_step",
         "link_issues",
         "manage_resource",

@@ -126,7 +126,8 @@ fn seeded() -> (LificMcp, McpTestGuard, String) {
     set_status(&m, "BRF-1", "active");
     let edited = m.update_page(Parameters(UpdatePageInput {
         identifier: "BRF-DOC-1".into(),
-        content: Some("The rules, revised.".into()),
+        old_string: Some("The rules.".into()),
+        new_string: Some("The rules, revised.".into()),
         ..Default::default()
     }));
     assert!(!edited.starts_with("Error"), "got: {edited}");

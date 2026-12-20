@@ -107,21 +107,23 @@ When OpenCode closed `APP-42` on the board above, Lific checked off the linked [
 Put project rules on the [Conventions page](https://lific.dev/docs/concepts/pages#conventions-page) to include them at the top of each briefing. Run [`lific bind SYNC`](https://lific.dev/docs/repository-bindings) in a Git checkout so agents that start `lific mcp` there can infer the project.
 
 <details>
-<summary>All 36 MCP tools</summary>
+<summary>All 34 MCP tools</summary>
 
 | Task | Tools |
 | --- | --- |
 | Catch up | `get_briefing` · `get_activity` · `search` |
-| Work on issues | `list_issues` · `get_issue` · `get_board` · `create_issue` · `update_issue` · `edit_issue` · `move_issue` · `bulk_update` |
+| Work on issues | `list_issues` · `get_issue` · `get_board` · `create_issue` · `update_issue` · `move_issue` · `bulk_update` |
 | Set dependencies and waits | `link_issues` · `unlink_issues` |
 | Follow a plan | `create_plan` · `get_plan` · `edit_plan_step` · `update_plan_step` |
 | Track features and milestones (optional) | `get_feature` · `manage_feature` · `get_milestone` · `manage_milestone` |
-| Write pages | `get_page` · `create_page` · `update_page` · `edit_page` |
+| Write pages | `get_page` · `create_page` · `update_page` |
 | Discuss work | `add_comment` · `list_comments` · `edit_comment` · `delete_comment` |
 | Attach files | `upload_attachment` · `get_attachment` · `list_attachments` |
 | Manage the project | `list_resources` · `manage_resource` · `delete` · `export` |
 
-The 36 `tools/list` definitions take 7,794 tokens as compact JSON with tiktoken’s `o200k_base` encoding. Clients that load tools on demand can start with less.
+Use `old_string` and `new_string` on `update_issue`, `update_page` or `edit_comment` to change just the matching text. Replacing the whole body requires `overwrite=true` and the record's current `expected_seq`.
+
+The 34 `tools/list` definitions take 7,673 tokens as compact JSON with tiktoken’s `o200k_base` encoding. Clients that load tools on demand can start with less.
 
 [Parameters and examples](https://lific.dev/docs/mcp/tools) · [Agent guide](https://lific.dev/docs/mcp/agents)
 

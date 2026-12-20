@@ -23,6 +23,9 @@ use super::schemas::*;
 use super::{LificMcp, current_issue_link_context, sanitize_error};
 use crate::db::queries::op_keys::Written;
 
+mod text_change;
+use text_change::TextInput;
+
 /// Self-onboarding nudge (LIF-257): shown by cold read tools when the DB has
 /// **zero** projects, so the first agent connecting to a fresh install learns
 /// the bootstrap sequence instead of staring at an empty list. Kept in one
@@ -1209,7 +1212,7 @@ struct AnnotatedRelations {
     duplicated_by: Vec<String>,
 }
 
-/// Surgical string replacement for `edit_issue` / `edit_page`.
+/// Exact text replacement for issues, pages and comments.
 ///
 /// Mirrors the semantics of the Edit tool that coding agents already know:
 /// fail loudly when `old_string` is missing or ambiguous so the agent gets a
@@ -1244,60 +1247,6 @@ fn apply_edit(
         n => Err(crate::error::LificError::BadRequest(format!(
             "old_string matches {n} locations; provide more surrounding context to make it unique, or set replace_all=true"
         ))),
-    }
-}
-
-/// What an `edit_comment` call asks for, validated before any database work.
-///
-/// GitHub #64: the tool used to take only `content`, so an agent that assumed
-/// the `edit_issue` contract and sent a snippet overwrote the whole comment.
-/// Both modes now exist, and a call must pick exactly one of them.
-enum CommentEdit {
-    Replace(String),
-    Substitute {
-        old: String,
-        new: String,
-        replace_all: bool,
-    },
-}
-
-impl CommentEdit {
-    fn from_input(input: &EditCommentInput) -> Result<Self, crate::error::LificError> {
-        let bad = |msg: &str| Err(crate::error::LificError::BadRequest(msg.into()));
-        match (&input.content, &input.old_string, &input.new_string) {
-            (Some(_), Some(_), _) | (Some(_), _, Some(_)) => bad(
-                "pass either content (replaces the entire comment) or old_string/new_string (exact string replacement), not both",
-            ),
-            (Some(content), None, None) => {
-                if input.replace_all.is_some() {
-                    return bad("replace_all only applies with old_string/new_string");
-                }
-                Ok(Self::Replace(content.clone()))
-            }
-            // Same double-escape repair `edit_issue` applies to a description
-            // edit, so the needle matches what the comment write path stored.
-            (None, Some(old), Some(new)) => Ok(Self::Substitute {
-                old: queries::unescape_text(old),
-                new: queries::unescape_text(new),
-                replace_all: input.replace_all.unwrap_or(false),
-            }),
-            (None, Some(_), None) => bad("old_string requires new_string"),
-            (None, None, Some(_)) => bad("new_string requires old_string"),
-            (None, None, None) => bad(
-                "nothing to edit: pass old_string/new_string for exact string replacement, or content to replace the entire comment",
-            ),
-        }
-    }
-
-    fn apply(&self, current: &str) -> Result<String, crate::error::LificError> {
-        match self {
-            Self::Replace(content) => Ok(content.clone()),
-            Self::Substitute {
-                old,
-                new,
-                replace_all,
-            } => apply_edit(current, old, new, *replace_all).map(|(text, _)| text),
-        }
     }
 }
 
@@ -3607,7 +3556,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Change only supplied issue fields, claim work or close with evidence. Dates: YYYY-MM-DD."
+        description = "Edit issue text or fields, claim work or close with evidence. Dates: YYYY-MM-DD."
     )]
     fn update_issue(&self, Parameters(input): Parameters<UpdateIssueInput>) -> String {
         self.update_issue_inner(input)
@@ -3615,6 +3564,19 @@ No issues found."
     }
 
     fn update_issue_inner(&self, input: UpdateIssueInput) -> Result<String, String> {
+        let change = TextInput {
+            field: input.field,
+            old_string: input.old_string,
+            new_string: input.new_string,
+            replace_all: input.replace_all,
+            overwrite: input.overwrite,
+        }
+        .validate(
+            "description",
+            input.description,
+            input.title.is_some(),
+            input.expected_seq,
+        )?;
         // LIF-486: evidence documents a close, so it rides only on a
         // transition to done. Cancelled work has nothing to verify, and a
         // verification badge on abandoned work would mislead the reader.
@@ -3672,7 +3634,7 @@ No issues found."
         let caller = self.caller_username(input.assignees.as_deref())?;
         let mut claim_note = None;
         let mut previous_seq = None;
-        let (issue, cascade_action, cascaded_steps, cascaded_plans, verification) = self
+        let (issue, cascade_action, cascaded_steps, cascaded_plans, verification, replaced) = self
             .transaction(|conn| {
             // The plan cascades (migrations 020, 061, 062) key on an issue
             // entering or leaving done/cancelled. Keep an audit checkpoint
@@ -3713,6 +3675,8 @@ No issues found."
                 Some(previous_issue.project_id),
                 models::Role::Maintainer,
             )?;
+            let source = change.source();
+            let text = change.apply(input.title, &previous_issue.title, &previous_issue.description)?;
             let mut status = models::Status::parse_opt(input.status.as_deref())
                 .map_err(crate::error::LificError::BadRequest)?;
             // LIF-525: claim or release first, so a refused claim refuses the
@@ -3744,12 +3708,12 @@ No issues found."
                     claim_note = Some(ClaimNote::Released(released.is_some()));
                 }
             }
-            let issue = queries::update_issue(
+            let issue = queries::update_issue_with_source(
                 conn,
                 id,
                 &models::UpdateIssue {
-                    title: input.title.clone(),
-                    description: input.description.clone(),
+                    title: text.title,
+                    description: text.body,
                     status,
                     priority: models::Priority::parse_opt(input.priority.as_deref())
                         .map_err(crate::error::LificError::BadRequest)?,
@@ -3763,12 +3727,12 @@ No issues found."
                             names::stored_label_names(conn, previous_issue.project_id, labels)
                         })
                         .transpose()?,
-                    // LIF-441: omitted means last-writer-wins, unchanged.
                     expected_seq: input.expected_seq,
                     assignees: resolve_assignee_names(input.assignees.clone(), caller.as_deref())?,
                     attachments,
                     ..Default::default()
                 },
+                source,
             )?;
             // Mirrors migration 061: done and cancelled both resolve a step.
             let resolved = |status: &str| matches!(status, "done" | "cancelled");
@@ -3810,6 +3774,7 @@ No issues found."
                 cascaded_steps,
                 cascaded_plans,
                 verification,
+                text.replaced,
             ))
         })?;
         let event = crate::realtime::RealtimeEvent::IssueUpdated {
@@ -3836,14 +3801,22 @@ No issues found."
         Ok(render_response(|output| {
             write!(
                 output,
-                "Updated {} | seq: {}",
+                "{} {}",
+                if replaced.is_some() {
+                    "Edited"
+                } else {
+                    "Updated"
+                },
                 IssueLine {
                     issue: &issue,
                     module: None,
                     context: context.as_deref(),
                 },
-                issue.seq
             )?;
+            if let Some((field, count)) = replaced {
+                write!(output, " | {field}: {count} replaced")?;
+            }
+            write!(output, " | seq: {}", issue.seq)?;
             cascade_action.map_or(Ok(()), |action| {
                 write!(
                     output,
@@ -4108,98 +4081,6 @@ No issues found."
             });
         }
         Ok(format!("Updated {} issue(s)", events.len()))
-    }
-
-    #[tool(
-        annotations(
-            read_only_hint = false,
-            destructive_hint = true,
-            idempotent_hint = false,
-            open_world_hint = false
-        ),
-        description = "Replace an exact string in an issue description or title."
-    )]
-    fn edit_issue(&self, Parameters(input): Parameters<EditIssueInput>) -> String {
-        self.edit_issue_inner(input).unwrap_or_else(error_response)
-    }
-
-    fn edit_issue_inner(&self, input: EditIssueInput) -> Result<String, String> {
-        let (id, project_id) = self.read(|conn| {
-            let id = queries::resolve_identifier(conn, &input.identifier)?;
-            let project_id = queries::get_issue(conn, id)?.project_id;
-            Ok((id, project_id))
-        })?;
-        require_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
-        let field = input.field.as_deref().unwrap_or("description");
-        let (issue, count) = self.transaction(|conn| {
-            let issue = queries::get_issue(conn, id)?;
-            // Read inside the transaction: the gate above ran on a read
-            // connection, and this is the project the write actually lands in.
-            let issue_project_id = issue.project_id;
-
-            // Normalize string-field inputs through the same proper-JSON
-            // heuristic that `update_issue` applies, so an edit sourced from
-            // a double-escaping client matches stored content.
-            let (current, old_norm, new_norm) = match field {
-                "description" => (
-                    issue.description,
-                    queries::unescape_text(&input.old_string),
-                    queries::unescape_text(&input.new_string),
-                ),
-                "title" => (
-                    issue.title,
-                    input.old_string.clone(),
-                    input.new_string.clone(),
-                ),
-                other => {
-                    return Err(crate::error::LificError::BadRequest(format!(
-                        "invalid field '{other}'; expected 'description' or 'title'"
-                    )));
-                }
-            };
-
-            let (updated, count) = apply_edit(
-                &current,
-                &old_norm,
-                &new_norm,
-                input.replace_all.unwrap_or(false),
-            )?;
-
-            let mut patch = models::UpdateIssue::default();
-            match field {
-                "title" => patch.title = Some(updated),
-                "description" => patch.description = Some(updated),
-                _ => unreachable!(),
-            }
-            // LIF-369: an edit can add or drop an attachment reference, and it
-            // does so with the editor's reach.
-            patch.attachments =
-                sync_link_actor_conn(conn, Some(issue_project_id), models::Role::Maintainer)?;
-
-            Ok((queries::update_issue(conn, id, &patch)?, count))
-        })?;
-        self.emit_with_seq(
-            crate::realtime::RealtimeEvent::IssueUpdated {
-                project_id: issue.project_id,
-                issue_id: issue.id,
-            },
-            issue.seq,
-        );
-        let mut issue = issue;
-        self.retain_visible_relations(std::slice::from_mut(&mut issue))?;
-        let context = current_issue_link_context();
-        Ok(render_response(|output| {
-            write!(
-                output,
-                "Edited {} | {field}: {count} replaced | seq: {}",
-                IssueLine {
-                    issue: &issue,
-                    module: None,
-                    context: context.as_deref(),
-                },
-                issue.seq
-            )
-        }))
     }
 
     #[tool(
@@ -4663,27 +4544,45 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Update only supplied page fields, including folder and pin."
+        description = "Edit page text or update supplied fields, including folder and pin."
     )]
     fn update_page(&self, Parameters(input): Parameters<UpdatePageInput>) -> String {
         self.update_page_inner(input).unwrap_or_else(error_response)
     }
 
     fn update_page_inner(&self, input: UpdatePageInput) -> Result<String, String> {
+        let change = TextInput {
+            field: input.field,
+            old_string: input.old_string,
+            new_string: input.new_string,
+            replace_all: input.replace_all,
+            overwrite: input.overwrite,
+        }
+        .validate(
+            "content",
+            input.content,
+            input.title.is_some(),
+            input.expected_seq,
+        )?;
         let (id, project_id) = self.read(|conn| {
             let id = queries::resolve_page_identifier(conn, &input.identifier)?;
             let project_id = queries::get_page(conn, id)?.project_id;
             Ok((id, project_id))
         })?;
         require_page_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
-        let page = self.transaction(|conn| {
+        let (page, replaced) = self.transaction(|conn| {
+            let current = queries::get_page(conn, id)?;
+            let page_project_id = current.project_id;
+            let attachments =
+                sync_link_actor_conn(conn, page_project_id, models::Role::Maintainer)?;
+            let source = change.source();
+            let text = change.apply(input.title, &current.title, &current.content)?;
             // LIF-145 sentinel: field omitted (None) = skip, empty string = clear
             // (move page to root), non-empty = resolve folder + set.
             let folder_id = match &input.folder {
                 Some(name) if name.is_empty() => Some(None),
                 Some(name) => {
-                    let page = queries::get_page(conn, id)?;
-                    let pid = page.project_id.ok_or_else(|| {
+                    let pid = page_project_id.ok_or_else(|| {
                         crate::error::LificError::BadRequest(
                             "page has no project for folder resolution".into(),
                         )
@@ -4692,17 +4591,12 @@ No issues found."
                 }
                 None => None,
             };
-            // LIF-369/LIF-409: resolved before the write it authorizes,
-            // against the page's project as it stands inside this transaction.
-            let page_project_id = queries::get_page(conn, id)?.project_id;
-            let attachments =
-                sync_link_actor_conn(conn, page_project_id, models::Role::Maintainer)?;
-            queries::update_page(
+            let page = queries::update_page_with_source(
                 conn,
                 id,
                 &models::UpdatePage {
-                    title: input.title.clone(),
-                    content: input.content.clone(),
+                    title: text.title,
+                    content: text.body,
                     folder_id,
                     status: input.status.clone(),
                     pinned: input.pinned,
@@ -4712,12 +4606,13 @@ No issues found."
                         }
                         (labels, _) => labels.map(<[String]>::to_vec),
                     },
-                    // LIF-441: omitted means last-writer-wins, unchanged.
                     expected_seq: input.expected_seq,
                     attachments,
                     ..Default::default()
                 },
-            )
+                source,
+            )?;
+            Ok((page, text.replaced))
         })?;
         if let Some(project_id) = page.project_id {
             self.emit(crate::realtime::RealtimeEvent::ProjectUpdated { project_id });
@@ -4726,99 +4621,14 @@ No issues found."
         // LIF-481: warn the writer when readers will get an outline.
         let warning = super::page_reads::oversize_warning(&page.content);
         Ok(render_response(|output| {
-            write!(
-                output,
-                "Updated {}: {} | seq: {}",
-                page_reference(context.as_deref(), &page),
-                page.title,
-                page.seq
-            )?;
-            output.push_str(warning.as_deref().unwrap_or_default());
-            Ok(())
-        }))
-    }
-
-    #[tool(
-        annotations(
-            read_only_hint = false,
-            destructive_hint = true,
-            idempotent_hint = false,
-            open_world_hint = false
-        ),
-        description = "Replace an exact string in page content or title."
-    )]
-    fn edit_page(&self, Parameters(input): Parameters<EditPageInput>) -> String {
-        self.edit_page_inner(input).unwrap_or_else(error_response)
-    }
-
-    fn edit_page_inner(&self, input: EditPageInput) -> Result<String, String> {
-        let (id, project_id) = self.read(|conn| {
-            let id = queries::resolve_page_identifier(conn, &input.identifier)?;
-            let project_id = queries::get_page(conn, id)?.project_id;
-            Ok((id, project_id))
-        })?;
-        require_page_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
-        let field = input.field.as_deref().unwrap_or("content");
-        let (page, count) = self.transaction(|conn| {
-            let page = queries::get_page(conn, id)?;
-            // Read inside the transaction: this is the project the write
-            // actually lands in, not the one a read connection saw earlier.
-            let page_project_id = page.project_id;
-
-            // Mirror update_page's proper-JSON heuristic on content so an
-            // edit from a double-escaping client matches stored content.
-            let (current, old_norm, new_norm) = match field {
-                "content" => (
-                    page.content,
-                    queries::unescape_text(&input.old_string),
-                    queries::unescape_text(&input.new_string),
-                ),
-                "title" => (
-                    page.title,
-                    input.old_string.clone(),
-                    input.new_string.clone(),
-                ),
-                other => {
-                    return Err(crate::error::LificError::BadRequest(format!(
-                        "invalid field '{other}'; expected 'content' or 'title'"
-                    )));
-                }
-            };
-
-            let (updated, count) = apply_edit(
-                &current,
-                &old_norm,
-                &new_norm,
-                input.replace_all.unwrap_or(false),
-            )?;
-
-            let mut patch = models::UpdatePage::default();
-            match field {
-                "title" => patch.title = Some(updated),
-                "content" => patch.content = Some(updated),
-                _ => unreachable!(),
+            let reference = page_reference(context.as_deref(), &page);
+            if let Some((field, count)) = replaced {
+                let target = if field == "title" { &page.title } else { field };
+                write!(output, "Edited {reference}: {target} | {count} replaced")?;
+            } else {
+                write!(output, "Updated {reference}: {}", page.title)?;
             }
-            // LIF-369: an edit can add or drop an attachment reference, and it
-            // does so with the editor's reach.
-            patch.attachments =
-                sync_link_actor_conn(conn, page_project_id, models::Role::Maintainer)?;
-
-            Ok((queries::update_page(conn, id, &patch)?, count))
-        })?;
-        if let Some(project_id) = page.project_id {
-            self.emit(crate::realtime::RealtimeEvent::ProjectUpdated { project_id });
-        }
-        let context = current_issue_link_context();
-        // LIF-481: warn the writer when readers will get an outline.
-        let warning = super::page_reads::oversize_warning(&page.content);
-        Ok(render_response(|output| {
-            write!(
-                output,
-                "Edited {}: {} | {count} replaced | seq: {}",
-                page_reference(context.as_deref(), &page),
-                if field == "title" { &page.title } else { field },
-                page.seq
-            )?;
+            write!(output, " | seq: {}", page.seq)?;
             output.push_str(warning.as_deref().unwrap_or_default());
             Ok(())
         }))
@@ -5528,7 +5338,7 @@ No issues found."
                         Some(choice) => {
                             if let Some(existing) = queries::conventions_page(conn, pid)? {
                                 return Err(crate::error::LificError::Conflict(format!(
-                                    "{} is already this project's conventions page. Edit it with edit_page or update_page; empty or delete it to turn it off.",
+                                    "{} is already this project's conventions page. Edit it with update_page; empty or delete it to turn it off.",
                                     existing.identifier
                                 )));
                             }
@@ -5989,7 +5799,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Edit a comment as author or admin: replace the body with content or exact text with old_string and new_string."
+        description = "Edit comment text as author or admin. Use old_string and new_string for exact edits."
     )]
     fn edit_comment(&self, Parameters(input): Parameters<EditCommentInput>) -> String {
         self.edit_comment_inner(input)
@@ -6001,7 +5811,14 @@ No issues found."
         // itself is applied only after the authorization checks below, so a
         // "not found" or "matches N locations" error can never describe a
         // comment the caller is not allowed to read.
-        let edit = CommentEdit::from_input(&input).map_err(|e| e.to_string())?;
+        let change = TextInput {
+            field: None,
+            old_string: input.old_string,
+            new_string: input.new_string,
+            replace_all: input.replace_all,
+            overwrite: input.overwrite,
+        }
+        .validate("content", input.content, false, input.expected_seq)?;
         let (comment, context) = self.transaction(|conn| {
             let actor = resolve_comment_actor_conn(conn)?;
             let existing = queries::comments::get_comment(conn, input.comment_id)?;
@@ -6023,16 +5840,32 @@ No issues found."
                     "you can only edit your own comments".into(),
                 ));
             }
-            let body = edit.apply(&existing.content)?;
+            if let Some(expected) = input.expected_seq
+                && expected != existing.seq
+            {
+                return Err(crate::error::LificError::update_conflict(
+                    &format!("comment #{}", existing.id),
+                    expected,
+                    existing.seq,
+                    &existing,
+                ));
+            }
+            let source = change.source();
+            let body = change.apply(None, "", &existing.content)?.body.ok_or_else(|| {
+                crate::error::LificError::BadRequest(
+                    "Nothing to edit. Pass old_string and new_string, or content with overwrite=true and expected_seq.".into()
+                )
+            })?;
             // LIF-375: shared with the REST edit path; re-derives mentions
             // and attachment links from the new body (LIF-369).
-            let comment = queries::comments::update_comment_with_mentions(
+            let comment = queries::comments::update_comment_with_source(
                 conn,
                 input.comment_id,
                 context.project_id(),
                 // The editor's reach, not the original author's.
                 models::AttachmentActor::Authenticated(models::CommentActor::from(&actor.user)),
                 &body,
+                source,
             )?;
             Ok((comment, context))
         })?;
@@ -8312,7 +8145,7 @@ mod tests {
         .expect("issue seq")
     }
 
-    fn page_seq_of(m: &LificMcp, identifier: &str) -> i64 {
+    pub(super) fn page_seq_of(m: &LificMcp, identifier: &str) -> i64 {
         m.read(|conn| {
             let id = queries::resolve_page_identifier(conn, identifier)?;
             Ok(queries::get_page(conn, id)?.seq)
@@ -8407,6 +8240,8 @@ mod tests {
         m.update_page(Parameters(UpdatePageInput {
             identifier: "OCP-DOC-1".into(),
             content: Some("someone else got here first".into()),
+            overwrite: Some(true),
+            expected_seq: Some(stale_seq),
             ..Default::default()
         }));
         let current_seq = page_seq_of(&m, "OCP-DOC-1");
@@ -8414,6 +8249,7 @@ mod tests {
         let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "OCP-DOC-1".into(),
             content: Some("clobber".into()),
+            overwrite: Some(true),
             expected_seq: Some(stale_seq),
             ..Default::default()
         }));
@@ -8528,6 +8364,7 @@ mod tests {
         let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "SQP-DOC-1".into(),
             content: Some("## One\nedited\n".into()),
+            overwrite: Some(true),
             expected_seq: Some(header_seq(&full)),
             ..Default::default()
         }));
@@ -9626,12 +9463,7 @@ mod tests {
         let updated = m.update_page(Parameters(UpdatePageInput {
             identifier: "PG-DOC-1".into(),
             title: Some("Updated Doc".into()),
-            content: None,
-            folder: None,
-            status: None,
-            pinned: None,
-            labels: None,
-            expected_seq: None,
+            ..Default::default()
         }));
         assert!(updated.contains("Updated Doc"), "got: {updated}");
     }
@@ -10682,6 +10514,8 @@ mod tests {
         let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "ATU-1".into(),
             description: Some(format!("/api/attachments/{new}")),
+            overwrite: Some(true),
+            expected_seq: Some(issue_seq_of(&m, "ATU-1")),
             ..Default::default()
         }));
         assert!(result.starts_with("Updated ATU-1"), "got: {result}");
@@ -10710,10 +10544,10 @@ mod tests {
             ..Default::default()
         }));
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "ATE-1".into(),
-            old_string: "placeholder".into(),
-            new_string: format!("/api/attachments/{att}"),
+            old_string: Some("placeholder".into()),
+            new_string: Some(format!("/api/attachments/{att}")),
             ..Default::default()
         }));
         assert!(result.starts_with("Edited ATE-1"), "got: {result}");
@@ -10778,6 +10612,8 @@ mod tests {
         let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "ATQ-DOC-1".into(),
             content: Some(format!("/api/attachments/{new}")),
+            overwrite: Some(true),
+            expected_seq: Some(page_seq_of(&m, "ATQ-DOC-1")),
             ..Default::default()
         }));
         assert!(result.starts_with("Updated ATQ-DOC-1"), "got: {result}");
@@ -10806,10 +10642,10 @@ mod tests {
             ..Default::default()
         }));
 
-        let result = m.edit_page(Parameters(EditPageInput {
+        let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "ATR-DOC-1".into(),
-            old_string: "placeholder".into(),
-            new_string: format!("/api/attachments/{att}"),
+            old_string: Some("placeholder".into()),
+            new_string: Some(format!("/api/attachments/{att}")),
             ..Default::default()
         }));
         assert!(result.starts_with("Edited ATR-DOC-1"), "got: {result}");
@@ -10865,6 +10701,8 @@ mod tests {
         let result = m.edit_comment(Parameters(EditCommentInput {
             comment_id,
             content: Some(format!("/api/attachments/{new}")),
+            overwrite: Some(true),
+            expected_seq: Some(comment_seq_of(&m, comment_id)),
             ..Default::default()
         }));
         assert!(result.starts_with("Comment #"), "got: {result}");
@@ -11036,6 +10874,8 @@ mod tests {
         m.update_issue(Parameters(UpdateIssueInput {
             identifier: "PRJ-1".into(),
             description: Some("d".repeat(900 * 1024)),
+            overwrite: Some(true),
+            expected_seq: Some(issue_seq_of(&m, "PRJ-1")),
             ..Default::default()
         }));
         let heavy = m.get_issue(Parameters(GetIssueInput {
@@ -11081,6 +10921,8 @@ mod tests {
         m.update_issue(Parameters(UpdateIssueInput {
             identifier: "PRJ-1".into(),
             description: Some("d".repeat(3 * 1024 * 1024)),
+            overwrite: Some(true),
+            expected_seq: Some(issue_seq_of(&m, "PRJ-1")),
             ..Default::default()
         }));
 
@@ -11697,6 +11539,8 @@ mod tests {
         let edited = m.edit_comment(Parameters(EditCommentInput {
             comment_id,
             content: Some("revised".into()),
+            overwrite: Some(true),
+            expected_seq: Some(comment_seq_of(&m, comment_id)),
             ..Default::default()
         }));
         assert!(edited.starts_with("Comment #"), "got: {edited}");
@@ -11801,7 +11645,7 @@ mod tests {
         );
     }
 
-    // ── LIF-113: edit_issue / edit_page (surgical string replacement) ────
+    // ── LIF-113: exact string replacement ────
 
     // Pure-function tests of the apply_edit helper. Kept thin because the
     // tool-level tests below exercise the same paths through the real DB.
@@ -11852,7 +11696,7 @@ mod tests {
         assert_eq!(result, ("tea 🍵 shop".into(), 1));
     }
 
-    // ── edit_issue (MCP tool) ────
+    // ── Exact edits with update_issue ────
 
     fn seed_issue_with_description(
         mcp: &LificMcp,
@@ -11880,12 +11724,11 @@ mod tests {
         seed_project(&m, "Test", "EDI");
         seed_issue_with_description(&m, "EDI", "T", "The quick brown fox");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDI-1".into(),
-            old_string: "brown".into(),
-            new_string: "red".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("brown".into()),
+            new_string: Some("red".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Edited"), "got: {result}");
 
@@ -11995,12 +11838,11 @@ mod tests {
             "export mangled content: {exported}"
         );
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "ESC-1".into(),
-            old_string: "```c\nprintf(\"\\n\");\n```".into(),
-            new_string: "```c\nputs(\"hello\");\n```".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("```c\nprintf(\"\\n\");\n```".into()),
+            new_string: Some("```c\nputs(\"hello\");\n```".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Edited"), "got: {result}");
 
@@ -12024,12 +11866,11 @@ mod tests {
         let issue_id = issue_id_for(&m, "EDE-1");
         drain_realtime(&mut rx);
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDE-1".into(),
-            old_string: "world".into(),
-            new_string: "there".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("world".into()),
+            new_string: Some("there".into()),
+            ..Default::default()
         }));
 
         assert!(result.starts_with("Edited"), "got: {result}");
@@ -12048,12 +11889,11 @@ mod tests {
         seed_project(&m, "Test", "EDN");
         seed_issue_with_description(&m, "EDN", "T", "hello world");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDN-1".into(),
-            old_string: "missing".into(),
-            new_string: "x".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("missing".into()),
+            new_string: Some("x".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("not found"), "got: {result}");
@@ -12072,12 +11912,11 @@ mod tests {
         seed_project(&m, "Test", "EDM");
         seed_issue_with_description(&m, "EDM", "T", "foo foo foo");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDM-1".into(),
-            old_string: "foo".into(),
-            new_string: "bar".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("foo".into()),
+            new_string: Some("bar".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("3 locations"), "got: {result}");
@@ -12092,12 +11931,12 @@ mod tests {
 
         let context = crate::links::IssueLinkContext::parse("https://tracker.example").unwrap();
         let result = crate::mcp::with_request_context(None, Some(context), || async {
-            m.edit_issue(Parameters(EditIssueInput {
+            m.update_issue(Parameters(UpdateIssueInput {
                 identifier: "EDA-1".into(),
-                old_string: "foo".into(),
-                new_string: "bar".into(),
-                field: None,
+                old_string: Some("foo".into()),
+                new_string: Some("bar".into()),
                 replace_all: Some(true),
+                ..Default::default()
             }))
         })
         .await;
@@ -12123,12 +11962,11 @@ mod tests {
         seed_project(&m, "Test", "EDE");
         seed_issue_with_description(&m, "EDE", "T", "anything");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDE-1".into(),
-            old_string: "".into(),
-            new_string: "x".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("".into()),
+            new_string: Some("x".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("empty"), "got: {result}");
@@ -12140,12 +11978,11 @@ mod tests {
         seed_project(&m, "Test", "EDS");
         seed_issue_with_description(&m, "EDS", "T", "hello");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDS-1".into(),
-            old_string: "hello".into(),
-            new_string: "hello".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("hello".into()),
+            new_string: Some("hello".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("differ"), "got: {result}");
@@ -12157,12 +11994,12 @@ mod tests {
         seed_project(&m, "Test", "EDT");
         seed_issue_with_description(&m, "EDT", "Old name here", "body");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDT-1".into(),
-            old_string: "Old".into(),
-            new_string: "New".into(),
+            old_string: Some("Old".into()),
+            new_string: Some("New".into()),
             field: Some("title".into()),
-            replace_all: None,
+            ..Default::default()
         }));
         assert!(result.starts_with("Edited"), "got: {result}");
         assert!(result.contains("New name here"), "got: {result}");
@@ -12181,12 +12018,12 @@ mod tests {
         seed_project(&m, "Test", "EDX");
         seed_issue_with_description(&m, "EDX", "T", "body");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDX-1".into(),
-            old_string: "body".into(),
-            new_string: "x".into(),
+            old_string: Some("body".into()),
+            new_string: Some("x".into()),
             field: Some("status".into()),
-            replace_all: None,
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("invalid field"), "got: {result}");
@@ -12208,12 +12045,11 @@ mod tests {
             ..Default::default()
         }));
 
-        m.edit_issue(Parameters(EditIssueInput {
+        m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDP-1".into(),
-            old_string: "change".into(),
-            new_string: "kept".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("change".into()),
+            new_string: Some("kept".into()),
+            ..Default::default()
         }));
 
         let detail = m.get_issue(Parameters(GetIssueInput {
@@ -12229,7 +12065,7 @@ mod tests {
         );
     }
 
-    // ── edit_page (MCP tool) ────
+    // ── Exact edits with update_page ────
 
     #[test]
     fn edit_page_content_works() {
@@ -12247,12 +12083,11 @@ mod tests {
             op_key: None,
         }));
 
-        let result = m.edit_page(Parameters(EditPageInput {
+        let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "EPC-DOC-1".into(),
-            old_string: "old body".into(),
-            new_string: "new body".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("old body".into()),
+            new_string: Some("new body".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Edited"), "got: {result}");
 
@@ -12299,12 +12134,11 @@ mod tests {
             vec![crate::realtime::RealtimeEvent::ProjectUpdated { project_id }]
         );
 
-        let edited = m.edit_page(Parameters(EditPageInput {
+        let edited = m.update_page(Parameters(UpdatePageInput {
             identifier: "PGE-DOC-1".into(),
-            old_string: "draft".into(),
-            new_string: "published".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("draft".into()),
+            new_string: Some("published".into()),
+            ..Default::default()
         }));
         assert!(edited.starts_with("Edited"), "got: {edited}");
         assert_eq!(
@@ -12329,12 +12163,12 @@ mod tests {
             op_key: None,
         }));
 
-        let result = m.edit_page(Parameters(EditPageInput {
+        let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "EPT-DOC-1".into(),
-            old_string: "Draft".into(),
-            new_string: "Final".into(),
+            old_string: Some("Draft".into()),
+            new_string: Some("Final".into()),
             field: Some("title".into()),
-            replace_all: None,
+            ..Default::default()
         }));
         assert!(result.starts_with("Edited"), "got: {result}");
         assert!(result.contains("Final Spec"), "got: {result}");
@@ -12370,12 +12204,11 @@ mod tests {
             op_key: None,
         }));
 
-        m.edit_page(Parameters(EditPageInput {
+        m.update_page(Parameters(UpdatePageInput {
             identifier: "EPP-DOC-1".into(),
-            old_string: "change".into(),
-            new_string: "kept".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("change".into()),
+            new_string: Some("kept".into()),
+            ..Default::default()
         }));
 
         let detail = m.get_page(Parameters(GetPageInput {
@@ -12421,12 +12254,11 @@ mod tests {
             op_key: None,
         }));
 
-        let result = m.edit_page(Parameters(EditPageInput {
+        let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "EPN-DOC-1".into(),
-            old_string: "missing".into(),
-            new_string: "x".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("missing".into()),
+            new_string: Some("x".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("not found"), "got: {result}");
@@ -12448,12 +12280,12 @@ mod tests {
             op_key: None,
         }));
 
-        let result = m.edit_page(Parameters(EditPageInput {
+        let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "EPX-DOC-1".into(),
-            old_string: "body".into(),
-            new_string: "x".into(),
+            old_string: Some("body".into()),
+            new_string: Some("x".into()),
             field: Some("folder".into()),
-            replace_all: None,
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("invalid field"), "got: {result}");
@@ -12525,13 +12357,8 @@ mod tests {
 
         m.update_page(Parameters(UpdatePageInput {
             identifier: "PUL-DOC-1".into(),
-            title: None,
-            content: None,
-            folder: None,
-            status: None,
-            pinned: None,
             labels: Some(vec!["draft".into()]),
-            expected_seq: None,
+            ..Default::default()
         }));
 
         let detail = m.get_page(Parameters(GetPageInput {
@@ -12638,13 +12465,8 @@ mod tests {
         // Move into folder.
         let moved = m.update_page(Parameters(UpdatePageInput {
             identifier: "CLF-DOC-1".into(),
-            title: None,
-            content: None,
             folder: Some("Docs".into()),
-            status: None,
-            pinned: None,
-            labels: None,
-            expected_seq: None,
+            ..Default::default()
         }));
         assert!(!moved.starts_with("Error"), "move failed: {moved}");
         {
@@ -12656,13 +12478,8 @@ mod tests {
         // Move back to root via empty-string sentinel.
         let rooted = m.update_page(Parameters(UpdatePageInput {
             identifier: "CLF-DOC-1".into(),
-            title: None,
-            content: None,
             folder: Some(String::new()),
-            status: None,
-            pinned: None,
-            labels: None,
-            expected_seq: None,
+            ..Default::default()
         }));
         assert!(!rooted.starts_with("Error"), "root failed: {rooted}");
         let conn = m.db.read().unwrap();
@@ -13301,6 +13118,11 @@ mod tests {
             .unwrap_or_else(|| panic!("no comment id in: {result}"))
     }
 
+    pub(super) fn comment_seq_of(m: &LificMcp, id: i64) -> i64 {
+        m.read(|conn| queries::comments::comment_seq(conn, id))
+            .unwrap()
+    }
+
     #[test]
     fn edit_comment_author_can_edit_own() {
         let (m, _guard) = mcp();
@@ -13320,6 +13142,8 @@ mod tests {
         let edited = m.edit_comment(Parameters(EditCommentInput {
             comment_id: cid,
             content: Some("revised".into()),
+            overwrite: Some(true),
+            expected_seq: Some(comment_seq_of(&m, cid)),
             ..Default::default()
         }));
         assert!(
@@ -13377,6 +13201,8 @@ mod tests {
         let rejected = m.edit_comment(Parameters(EditCommentInput {
             comment_id: cid,
             content: Some(oversized),
+            overwrite: Some(true),
+            expected_seq: Some(comment_seq_of(&m, cid)),
             ..Default::default()
         }));
         assert!(
@@ -13453,6 +13279,8 @@ mod tests {
                 let edited = m.edit_comment(Parameters(EditCommentInput {
                     comment_id,
                     content: Some("revised".into()),
+                    overwrite: Some(true),
+                    expected_seq: Some(comment_seq_of(&m, comment_id)),
                     ..Default::default()
                 }));
                 let deleted = m.delete_comment(Parameters(DeleteCommentInput { comment_id }));
@@ -13496,6 +13324,8 @@ mod tests {
         m.edit_comment(Parameters(EditCommentInput {
             comment_id,
             content: Some("revised".into()),
+            overwrite: Some(true),
+            expected_seq: Some(comment_seq_of(&m, comment_id)),
             ..Default::default()
         }));
         assert_eq!(
@@ -13541,6 +13371,8 @@ mod tests {
         let edit = m.edit_comment(Parameters(EditCommentInput {
             comment_id: cid,
             content: Some("hijacked".into()),
+            overwrite: Some(true),
+            expected_seq: Some(comment_seq_of(&m, cid)),
             ..Default::default()
         }));
         assert!(
@@ -13654,7 +13486,9 @@ mod tests {
                 content: Some("snippet".into()),
                 old_string: Some("keep".into()),
                 new_string: Some("full new body".into()),
-                replace_all: None,
+                overwrite: Some(true),
+                expected_seq: Some(comment_seq_of(&m, cid)),
+                ..Default::default()
             },
             EditCommentInput {
                 comment_id: cid,
@@ -13674,6 +13508,8 @@ mod tests {
                 comment_id: cid,
                 content: Some("whole".into()),
                 replace_all: Some(true),
+                overwrite: Some(true),
+                expected_seq: Some(comment_seq_of(&m, cid)),
                 ..Default::default()
             },
         ];
@@ -13757,6 +13593,8 @@ mod tests {
         let edit = m.edit_comment(Parameters(EditCommentInput {
             comment_id: 9999,
             content: Some("nope".into()),
+            overwrite: Some(true),
+            expected_seq: Some(1),
             ..Default::default()
         }));
         assert!(edit.contains("Error"), "unknown edit must error: {edit}");
@@ -13951,12 +13789,11 @@ mod tests {
             labels: None,
             op_key: None,
         }));
-        m.edit_page(Parameters(EditPageInput {
+        m.update_page(Parameters(UpdatePageInput {
             identifier: "TST-DOC-1".into(),
-            old_string: "old body".into(),
-            new_string: "new body\nmore".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("old body".into()),
+            new_string: Some("new body\nmore".into()),
+            ..Default::default()
         }));
 
         let out = m.get_activity(Parameters(GetActivityInput {
@@ -16877,6 +16714,8 @@ mod authz_gating_tests {
             m.edit_comment(Parameters(EditCommentInput {
                 comment_id,
                 content: Some("still mine".into()),
+                overwrite: Some(true),
+                expected_seq: Some(super::tests::comment_seq_of(&m, comment_id)),
                 ..Default::default()
             }))
         });
@@ -16892,6 +16731,8 @@ mod authz_gating_tests {
             m.edit_comment(Parameters(EditCommentInput {
                 comment_id,
                 content: Some("sneaking back in".into()),
+                overwrite: Some(true),
+                expected_seq: Some(super::tests::comment_seq_of(&m, comment_id)),
                 ..Default::default()
             }))
         });
@@ -17410,6 +17251,8 @@ mod authz_gating_tests {
             m.edit_comment(Parameters(EditCommentInput {
                 comment_id: edit_comment_id,
                 content: Some("tampered".into()),
+                overwrite: Some(true),
+                expected_seq: Some(1),
                 ..Default::default()
             }))
         });
@@ -17426,6 +17269,8 @@ mod authz_gating_tests {
             m.edit_comment(Parameters(EditCommentInput {
                 comment_id: foreign_edit_id,
                 content: Some("tampered".into()),
+                overwrite: Some(true),
+                expected_seq: Some(1),
                 ..Default::default()
             }))
         });

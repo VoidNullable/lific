@@ -338,7 +338,7 @@ mod tests {
             "{rewritten}"
         );
         let aliased = describe(
-            "edit_page",
+            "update_page",
             None,
             &[],
             "unknown field `old`, expected one of `identifier`, `old_string`, `oldString`",

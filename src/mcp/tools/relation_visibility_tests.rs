@@ -104,17 +104,17 @@ async fn write_echoes_leave_out_relations_to_projects_the_caller_cannot_view() {
                 priority: Some("high".into()),
                 ..Default::default()
             }));
-            let edited = m2.edit_issue(Parameters(EditIssueInput {
+            let edited = m2.update_issue(Parameters(UpdateIssueInput {
                 identifier: blocker2.clone(),
                 field: Some("title".into()),
-                old_string: "Blocker".into(),
-                new_string: "Blocker (edited)".into(),
+                old_string: Some("Blocker".into()),
+                new_string: Some("Blocker (edited)".into()),
                 ..Default::default()
             }));
             (updated, edited)
         })
         .await;
-    for (surface, output) in [("update_issue", updated), ("edit_issue", edited)] {
+    for (surface, output) in [("priority update", updated), ("title edit", edited)] {
         assert!(
             output.starts_with("Updated") || output.starts_with("Edited"),
             "{surface}: {output}"

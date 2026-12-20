@@ -432,6 +432,15 @@ pub fn dismiss_conventions_hint(conn: &Connection, project_id: i64) -> Result<()
 }
 
 pub fn update_page(conn: &Connection, id: i64, input: &UpdatePage) -> Result<Page, LificError> {
+    update_page_with_source(conn, id, input, super::TextSource::Client)
+}
+
+pub(crate) fn update_page_with_source(
+    conn: &Connection,
+    id: i64,
+    input: &UpdatePage,
+    source: super::TextSource,
+) -> Result<Page, LificError> {
     let page = get_page(conn, id)?;
     if let Some(folder_id) = input.folder_id {
         validate_page_folder(conn, page.project_id, folder_id)?;
@@ -466,7 +475,7 @@ pub fn update_page(conn: &Connection, id: i64, input: &UpdatePage) -> Result<Pag
             let before = crate::db::page_audit::last_audit_id(conn)?;
             conn.execute(
                 "UPDATE pages SET content = ?1 WHERE id = ?2",
-                params![unescape_text(content), id],
+                params![source.prepare(content), id],
             )?;
             crate::db::page_audit::compact(conn, Some(id), before)?;
         }

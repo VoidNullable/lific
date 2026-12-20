@@ -287,7 +287,12 @@ fn find_tool<'a>(tools: &'a [Value], name: &str) -> Result<&'a Value, String> {
     tools
         .iter()
         .find(|tool| tool.get("name").and_then(Value::as_str) == Some(name))
-        .ok_or_else(|| format!("no tool named '{name}' (run `lific tool list`)"))
+        .ok_or_else(|| {
+            crate::mcp::retired_edit_hint(name).map_or_else(
+                || format!("no tool named '{name}' (run `lific tool list`)"),
+                str::to_owned,
+            )
+        })
 }
 
 /// The first line of a tool's description.
@@ -1737,7 +1742,7 @@ mod tests {
         let (failed, out, err) = local(
             &pool,
             call_json(
-                "edit_issue",
+                "update_issue",
                 &json!({"identifier": "TOOL-1", "oldString": "old", "newString": "new"}),
             ),
         )

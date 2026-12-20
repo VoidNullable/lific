@@ -767,6 +767,15 @@ pub fn create_issue(conn: &Connection, input: &CreateIssue) -> Result<Issue, Lif
 }
 
 pub fn update_issue(conn: &Connection, id: i64, input: &UpdateIssue) -> Result<Issue, LificError> {
+    update_issue_with_source(conn, id, input, super::TextSource::Client)
+}
+
+pub(crate) fn update_issue_with_source(
+    conn: &Connection,
+    id: i64,
+    input: &UpdateIssue,
+    source: super::TextSource,
+) -> Result<Issue, LificError> {
     let issue = get_issue(conn, id)?;
 
     if let Some(Some(module_id)) = input.module_id {
@@ -798,7 +807,7 @@ pub fn update_issue(conn: &Connection, id: i64, input: &UpdateIssue) -> Result<I
         if let Some(ref description) = input.description {
             conn.execute(
                 "UPDATE issues SET description = ?1 WHERE id = ?2",
-                params![unescape_text(description), id],
+                params![source.prepare(description), id],
             )?;
         }
         if let Some(ref status) = input.status {

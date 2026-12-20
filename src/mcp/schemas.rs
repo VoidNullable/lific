@@ -190,8 +190,18 @@ pub struct UpdateIssueInput {
     #[schemars(description = "Issue ID like PRO-42")]
     pub identifier: String,
     pub title: Option<String>,
-    #[schemars(description = "Replace Markdown body; use edit_issue for small changes")]
+    #[schemars(description = "Whole body; requires overwrite=true and expected_seq")]
     pub description: Option<String>,
+    pub overwrite: Option<bool>,
+    #[schemars(description = "Exact edit with new_string. Must match once unless replace_all")]
+    #[serde(alias = "oldString")]
+    pub old_string: Option<String>,
+    #[serde(alias = "newString")]
+    pub new_string: Option<String>,
+    #[serde(alias = "replaceAll")]
+    pub replace_all: Option<bool>,
+    #[schemars(description = "Exact edit: description (default) or title")]
+    pub field: Option<String>,
     #[schemars(description = "backlog, todo, active, done or cancelled")]
     pub status: Option<String>,
     #[schemars(description = "urgent, high, medium, low or none")]
@@ -343,8 +353,18 @@ pub struct UpdatePageInput {
     #[schemars(description = "PRO-DOC-1 or workspace DOC-1")]
     pub identifier: String,
     pub title: Option<String>,
-    #[schemars(description = "Replace Markdown body; use edit_page for small changes")]
+    #[schemars(description = "Whole body; requires overwrite=true and expected_seq")]
     pub content: Option<String>,
+    pub overwrite: Option<bool>,
+    #[schemars(description = "Exact edit with new_string. Must match once unless replace_all")]
+    #[serde(alias = "oldString")]
+    pub old_string: Option<String>,
+    #[serde(alias = "newString")]
+    pub new_string: Option<String>,
+    #[serde(alias = "replaceAll")]
+    pub replace_all: Option<bool>,
+    #[schemars(description = "Exact edit: content (default) or title")]
+    pub field: Option<String>,
     #[schemars(description = "Folder name; \"\" moves to project root")]
     pub folder: Option<String>,
     #[schemars(description = "draft, active, complete or archived")]
@@ -354,41 +374,6 @@ pub struct UpdatePageInput {
     pub labels: Option<Vec<String>>,
     #[schemars(description = "Reject changes if seq differs")]
     pub expected_seq: Option<i64>,
-}
-
-/// LIF-472: the four edit tools also accept `oldString`, `newString` and
-/// `replaceAll`, the spelling agents trained on camelCase edit tools send.
-/// Serde aliases only: the advertised schema stays snake_case.
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EditIssueInput {
-    #[schemars(description = "Issue ID like PRO-42")]
-    pub identifier: String,
-    #[schemars(description = "Must match once unless replace_all; new_string must differ")]
-    #[serde(alias = "oldString")]
-    pub old_string: String,
-    #[serde(alias = "newString")]
-    pub new_string: String,
-    #[schemars(description = "description (default) or title")]
-    pub field: Option<String>,
-    #[serde(alias = "replaceAll")]
-    pub replace_all: Option<bool>,
-}
-
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EditPageInput {
-    #[schemars(description = "PRO-DOC-1 or workspace DOC-1")]
-    pub identifier: String,
-    #[schemars(description = "Must match once unless replace_all; new_string must differ")]
-    #[serde(alias = "oldString")]
-    pub old_string: String,
-    #[serde(alias = "newString")]
-    pub new_string: String,
-    #[schemars(description = "content (default) or title")]
-    pub field: Option<String>,
-    #[serde(alias = "replaceAll")]
-    pub replace_all: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -530,17 +515,17 @@ pub struct ListCommentsInput {
     pub offset: Option<i64>,
 }
 
-/// Two modes, exactly one per call: `content` replaces the whole body, or
-/// `old_string` + `new_string` does the exact-string replacement that
-/// `edit_issue` and `edit_page` do. Unknown fields are rejected so a caller
-/// that guesses the contract wrong gets an error instead of a silently
-/// rewritten comment (GitHub #64).
+/// Comments have no metadata-only mode. The revision belongs to the comment.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditCommentInput {
     pub comment_id: i64,
+    #[schemars(description = "Whole body; requires overwrite=true and expected_seq")]
     pub content: Option<String>,
-    #[schemars(description = "Must match once unless replace_all; new_string must differ")]
+    pub overwrite: Option<bool>,
+    #[schemars(description = "Comment seq from list_comments, not the parent seq")]
+    pub expected_seq: Option<i64>,
+    #[schemars(description = "Exact edit with new_string. Must match once unless replace_all")]
     #[serde(alias = "oldString")]
     pub old_string: Option<String>,
     #[serde(alias = "newString")]

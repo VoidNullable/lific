@@ -313,7 +313,7 @@ pub(crate) fn update_comment(
     id: i64,
     content: &str,
 ) -> Result<Comment, LificError> {
-    write_comment_content(conn, id, content)
+    write_comment_content(conn, id, &unescape_text(content))
 }
 
 /// GitHub #122: the author's owner's username, for an agent author. Needs
@@ -1030,9 +1030,8 @@ fn oversized_comment(
 ///
 /// LIF-409: private for the same reason as [`insert_comment_row`] — an edit
 /// that skips reconciliation strands the mentions and links the previous body
-/// established. Production edits go through [`update_comment_with_mentions`].
+/// established. Production edits go through [`update_comment_with_source`].
 fn write_comment_content(conn: &Connection, id: i64, content: &str) -> Result<Comment, LificError> {
-    let content = unescape_text(content);
     // SQLite's `length(TEXT)` counts characters; the cap counts UTF-8 bytes,
     // so the stored body is measured through its BLOB form. Reading the length
     // rather than the row keeps a 3 MiB legacy comment out of memory just to
@@ -1048,7 +1047,7 @@ fn write_comment_content(conn: &Connection, id: i64, content: &str) -> Result<Co
     let Some(previous_bytes) = previous_bytes else {
         return Err(LificError::NotFound(format!("comment {id} not found")));
     };
-    validate_comment_edit(&content, Some(usize::try_from(previous_bytes).unwrap_or(0)))?;
+    validate_comment_edit(content, Some(usize::try_from(previous_bytes).unwrap_or(0)))?;
 
     let changed = conn.execute(
         "UPDATE comments SET content = ?1, updated_at = datetime('now')
@@ -1416,9 +1415,27 @@ pub fn update_comment_with_mentions(
     attachments: AttachmentActor,
     content: &str,
 ) -> Result<Comment, LificError> {
+    update_comment_with_source(
+        conn,
+        comment_id,
+        project_id,
+        attachments,
+        content,
+        super::TextSource::Client,
+    )
+}
+
+pub(crate) fn update_comment_with_source(
+    conn: &Connection,
+    comment_id: i64,
+    project_id: Option<i64>,
+    attachments: AttachmentActor,
+    content: &str,
+    source: super::TextSource,
+) -> Result<Comment, LificError> {
     super::savepoint(conn, "update_comment_with_mentions", || {
         let candidates = mention_candidates(conn, project_id)?;
-        let comment = write_comment_content(conn, comment_id, content)?;
+        let comment = write_comment_content(conn, comment_id, &source.prepare(content))?;
         sync_mentions(conn, comment.id, &comment.content, &candidates)?;
         super::attachments::sync_links(
             conn,

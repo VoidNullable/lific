@@ -404,10 +404,10 @@ fn read_since(m: &LificMcp, identifier: &str, since_seq: i64) -> String {
 }
 
 fn edit(m: &LificMcp, identifier: &str, old: &str, new: &str) {
-    let result = m.edit_page(Parameters(EditPageInput {
+    let result = m.update_page(Parameters(UpdatePageInput {
         identifier: identifier.into(),
-        old_string: old.into(),
-        new_string: new.into(),
+        old_string: Some(old.into()),
+        new_string: Some(new.into()),
         ..Default::default()
     }));
     assert!(result.starts_with("Edited "), "got: {result}");
@@ -664,6 +664,8 @@ fn update_page_warns_only_when_the_resulting_content_exceeds_the_read_budget() {
     let update = |content: Option<String>, title: Option<&str>| {
         m.update_page(Parameters(UpdatePageInput {
             identifier: identifier.clone(),
+            overwrite: content.as_ref().map(|_| true),
+            expected_seq: content.as_ref().map(|_| page_seq(&m, &identifier)),
             content,
             title: title.map(Into::into),
             ..Default::default()
@@ -703,10 +705,10 @@ fn edit_page_warns_only_when_the_edited_content_exceeds_the_read_budget() {
         &format!("head\n{}", "z".repeat(PAGE_READ_BUDGET - 10)),
     );
     let edit_to = |old: &str, new: &str| {
-        m.edit_page(Parameters(EditPageInput {
+        m.update_page(Parameters(UpdatePageInput {
             identifier: identifier.clone(),
-            old_string: old.into(),
-            new_string: new.into(),
+            old_string: Some(old.into()),
+            new_string: Some(new.into()),
             ..Default::default()
         }))
     };

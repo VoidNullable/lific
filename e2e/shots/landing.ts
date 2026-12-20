@@ -304,7 +304,7 @@ async function seed(project: number): Promise<Seeded> {
     evs.push({ t, run: () => mcp("opencode", "update_plan_step", { plan: "APP-PLAN-2", step_id: (reader.query("SELECT id FROM plan_steps WHERE title = ?").get(title) as any).id, done: true }) });
   }
   evs.push({ t: 10 * H, run: () => web("ada", "PUT", `/issues/${nums.conflict}`, { priority: "high" }) });
-  evs.push({ t: 9 * H, run: () => mcp("cursor", "edit_issue", { identifier: ids.conflict, old_string: "Merge by last write per field", new_string: "Merge by last write per field, using the server's clock" }) });
+  evs.push({ t: 9 * H, run: () => mcp("cursor", "update_issue", { identifier: ids.conflict, old_string: "Merge by last write per field", new_string: "Merge by last write per field, using the server's clock" }) });
   status(5 * H, "conflict", "opencode", "done", "cargo test: 412 passed, 0 failed.");
 
   status(40, "header", "ada", "active");

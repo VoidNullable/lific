@@ -595,7 +595,7 @@ fn write_diff(out: &mut String, before: &str, after: &str, since: i64, seq: i64)
     Ok(())
 }
 
-/// The line `create_page`, `update_page` and `edit_page` append when the
+/// The line `create_page` and `update_page` append when the
 /// stored content is over the read budget (LIF-481), so the writer learns
 /// that readers will no longer get the page whole.
 pub(crate) fn oversize_warning(content: &str) -> Option<String> {

@@ -48,6 +48,24 @@ pub(crate) fn unescape_text(s: &str) -> String {
     s.replace("\\n", "\n").replace("\\t", "\t")
 }
 
+/// Only repair text received from a client. An exact edit has already
+/// normalized its two operands. Reprocessing the assembled body can change
+/// untouched code when the edit removes the last actual newline.
+#[derive(Clone, Copy)]
+pub(crate) enum TextSource {
+    Client,
+    ExactEdit,
+}
+
+impl TextSource {
+    fn prepare(self, text: &str) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Client => std::borrow::Cow::Owned(unescape_text(text)),
+            Self::ExactEdit => std::borrow::Cow::Borrowed(text),
+        }
+    }
+}
+
 /// The SQL expression that stamps a tombstone's `deleted_at` (LIF-438).
 ///
 /// Millisecond resolution, unlike every other timestamp in the schema, and the
