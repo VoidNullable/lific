@@ -242,6 +242,11 @@ fn a_feature_keeps_its_plans_and_linked_work_across_plans_without_moving_issues(
         },
     ));
     assert!(refunds.starts_with("Created SHOP-FEAT-1"), "{refunds}");
+    assert!(
+        refunds.contains("Icon: 🪙 | Home module: Billing"),
+        "{refunds}"
+    );
+    assert!(!refunds.contains("Customers return"), "{refunds}");
     assert!(get_feature(&m, "SHOP-FEAT-1").contains("Icon: 🪙"));
     ok(feature(
         &m,
@@ -278,6 +283,11 @@ fn a_feature_keeps_its_plans_and_linked_work_across_plans_without_moving_issues(
         linked.starts_with(&format!("Linked {retry}, SHOP-PLAN-1 to SHOP-FEAT-1")),
         "{linked}"
     );
+    assert!(linked.contains("1 issues (1 open) | 1 plans"), "{linked}");
+    assert!(
+        !linked.contains("Issues:") && !linked.contains("Plans:"),
+        "{linked}"
+    );
 
     // Finish the plan, then a second plan and an email issue join Refunds.
     set_status(&m, &retry, "done");
@@ -300,6 +310,10 @@ fn a_feature_keeps_its_plans_and_linked_work_across_plans_without_moving_issues(
     ));
 
     let read = ok(get_feature(&m, "SHOP-FEAT-1"));
+    assert!(
+        read.contains("Customers return all or part of a payment."),
+        "{read}"
+    );
     assert!(read.starts_with("SHOP-FEAT-1 — Refunds"), "{read}");
     assert!(read.contains("Home module: Billing"), "{read}");
     assert!(read.contains("SHOP-PLAN-1 | done"), "{read}");

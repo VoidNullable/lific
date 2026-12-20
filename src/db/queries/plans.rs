@@ -45,7 +45,7 @@ pub fn resolve_plan_identifier(conn: &Connection, identifier: &str) -> Result<i6
 }
 
 /// Read a plan's header row (no step tree). Computes identifier + anchor.
-fn read_plan_row(conn: &Connection, id: i64) -> Result<Plan, LificError> {
+pub(crate) fn read_plan_row(conn: &Connection, id: i64) -> Result<Plan, LificError> {
     conn.query_row(
         "SELECT pl.id, pl.project_id, pl.sequence, p.identifier, pl.issue_id, pl.title,
                 pl.status, pl.created_at, pl.updated_at,
@@ -459,7 +459,7 @@ pub fn add_step(
     Ok(conn.last_insert_rowid())
 }
 
-/// Find/replace on a step's title or description (mirrors edit_issue/edit_page).
+/// Replace text in a step's title or description and return the match count.
 pub fn edit_step_text(
     conn: &Connection,
     step_id: i64,
@@ -467,7 +467,7 @@ pub fn edit_step_text(
     find: &str,
     replace: &str,
     replace_all: bool,
-) -> Result<(), LificError> {
+) -> Result<usize, LificError> {
     let column = match field {
         "title" => "title",
         "description" | "" => "description",
@@ -506,7 +506,7 @@ pub fn edit_step_text(
         &format!("UPDATE plan_steps SET {column} = ?1, edited_at = datetime('now') WHERE id = ?2"),
         params![updated, step_id],
     )?;
-    Ok(())
+    Ok(matches)
 }
 
 /// Toggle a step's done state. When marking done and the step references an

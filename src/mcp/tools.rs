@@ -6260,13 +6260,13 @@ No issues found."
     }
 
     fn edit_plan_step_inner(&self, input: EditPlanStepInput) -> Result<String, String> {
-        let field = input.field.clone().unwrap_or_else(|| "description".into());
+        let field = input.field.as_deref().unwrap_or("description");
         let plan_project_id = self.read(|conn| {
             let plan_id = queries::plans::resolve_plan_identifier(conn, &input.plan)?;
-            Ok(queries::plans::get_plan(conn, plan_id)?.project_id)
+            Ok(queries::plans::read_plan_row(conn, plan_id)?.project_id)
         })?;
         require_role_mcp(&self.db, plan_project_id, models::Role::Maintainer)?;
-        let plan = self.write(|conn| {
+        let (plan, count) = self.write(|conn| {
             let plan_id = queries::plans::resolve_plan_identifier(conn, &input.plan)?;
             queries::plans::assert_step_in_plan(conn, plan_id, input.step_id)?;
             let (find, replace) = if field == "description" {
@@ -6277,35 +6277,34 @@ No issues found."
             } else {
                 (input.old_string.clone(), input.new_string.clone())
             };
-            queries::plans::edit_step_text(
+            let count = queries::plans::edit_step_text(
                 conn,
                 input.step_id,
-                &field,
+                field,
                 &find,
                 &replace,
                 input.replace_all.unwrap_or(false),
             )?;
-            queries::plans::get_plan(conn, plan_id)
+            Ok((queries::plans::read_plan_row(conn, plan_id)?, count))
         })?;
         self.emit(crate::realtime::RealtimeEvent::ProjectUpdated {
             project_id: plan.project_id,
         });
         let context = current_issue_link_context();
         Ok(render_response(|output| {
-            writeln!(
-                output,
-                "Edited step #{} in {}",
-                input.step_id,
-                plan_reference(context.as_deref(), &plan)
-            )?;
             write!(
                 output,
-                "{}",
-                PlanView {
-                    plan: &plan,
-                    context: context.as_deref(),
-                    full_descriptions: false,
-                }
+                "Edited step #{} in {}: {} (matches: {count}) | {} | {}/{} done",
+                input.step_id,
+                plan_reference(context.as_deref(), &plan),
+                if field.is_empty() {
+                    "description"
+                } else {
+                    field
+                },
+                plan.status,
+                plan.done_count,
+                plan.step_count
             )
         }))
     }
@@ -14434,7 +14433,12 @@ mod tests {
             new_string: "Finished".into(),
             ..Default::default()
         }));
-        assert!(edited.contains("Edited step"), "{edited}");
+        assert_eq!(
+            edited,
+            format!(
+                "Edited step #{target_id} in PLN-PLAN-2: title (matches: 1) | active | 1/2 done"
+            )
+        );
         let after = get("PLN-PLAN-2");
         assert!(
             after.contains(&format!("- [ ] #{keep_id} Keep\n")),
@@ -14890,7 +14894,7 @@ mod tests {
             anchor_issue: None,
             steps: Some(vec![PlanStepInput {
                 title: "step".into(),
-                description: Some("old text".into()),
+                description: Some("old text, old text".into()),
                 ..Default::default()
             }]),
             op_key: None,
@@ -14908,13 +14912,21 @@ mod tests {
             old_string: "old text".into(),
             new_string: "new text".into(),
             field: None,
-            replace_all: None,
+            replace_all: Some(true),
         }));
-        assert!(out.contains("Edited step"), "got: {out}");
+        assert_eq!(
+            out,
+            format!(
+                "Edited step #{step_id} in PLN-PLAN-1: description (matches: 2) | active | 0/1 done"
+            )
+        );
         let got = m.get_plan(Parameters(GetPlanInput {
             plan: "PLN-PLAN-1".into(),
         }));
-        assert!(got.contains("new text"), "edit should persist: {got}");
+        assert!(
+            got.contains("new text, new text"),
+            "edit should persist: {got}"
+        );
     }
 
     #[test]

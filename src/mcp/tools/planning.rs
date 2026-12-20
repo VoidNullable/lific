@@ -301,11 +301,10 @@ fn check_ref<'a>(
     )
 }
 
-fn write_feature(
+fn write_feature_header(
     output: &mut String,
     context: Option<&IssueLinkContext>,
     feature: &models::Feature,
-    in_milestones: &[models::Milestone],
 ) -> fmt::Result {
     writeln!(
         output,
@@ -324,7 +323,16 @@ fn write_feature(
         output,
         " | {} issues ({} open) | {} plans",
         feature.issue_count, feature.open_issue_count, feature.plan_count
-    )?;
+    )
+}
+
+fn write_feature(
+    output: &mut String,
+    context: Option<&IssueLinkContext>,
+    feature: &models::Feature,
+    in_milestones: &[models::Milestone],
+) -> fmt::Result {
+    write_feature_header(output, context, feature)?;
     if !in_milestones.is_empty() {
         let named: Vec<String> = in_milestones
             .iter()
@@ -945,7 +953,7 @@ impl LificMcp {
         let render = |note: &str, feature: &models::Feature| {
             render_response(|output| {
                 writeln!(output, "{note}")?;
-                write_feature(output, context.as_deref(), feature, &[])
+                write_feature_header(output, context.as_deref(), feature)
             })
         };
 
