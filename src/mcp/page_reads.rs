@@ -30,9 +30,8 @@ pub(crate) struct Heading {
     pub(crate) anchor: String,
     pub(crate) start: usize,
     pub(crate) end: usize,
-    /// Another heading has the same text (case-insensitively), so only the
-    /// anchor selects this one.
-    pub(crate) duplicate: bool,
+    /// Text alone is ambiguous or would select a different heading's anchor.
+    pub(crate) needs_anchor: bool,
 }
 
 /// Character count with thousands separators, for sizes agents compare.
@@ -122,7 +121,7 @@ pub(crate) fn headings(content: &str) -> Vec<Heading> {
                 anchor: String::new(),
                 start,
                 end: content.len(),
-                duplicate: false,
+                needs_anchor: false,
             });
         }
     }
@@ -148,7 +147,9 @@ pub(crate) fn headings(content: &str) -> Vec<Heading> {
         *texts.entry(heading.text.to_lowercase()).or_default() += 1;
     }
     for heading in &mut found {
-        heading.duplicate = texts[&heading.text.to_lowercase()] > 1;
+        heading.needs_anchor = texts[&heading.text.to_lowercase()] > 1
+            || (heading.text != heading.anchor && used.contains(&heading.text))
+            || heading.text.starts_with('#');
     }
     found
 }
@@ -181,7 +182,7 @@ fn find_section<'a>(headings: &'a [Heading], query: &str) -> SectionLookup<'a> {
 
 fn heading_line(out: &mut String, heading: &Heading) -> fmt::Result {
     write!(out, "{} {}", "#".repeat(heading.level), heading.text)?;
-    if heading.duplicate {
+    if heading.needs_anchor {
         write!(out, " [{}]", heading.anchor)?;
     }
     Ok(())
@@ -204,17 +205,16 @@ fn outline_lines(content: &str, headings: &[Heading], max_level: usize) -> Strin
     out
 }
 
-fn write_outline(out: &mut String, content: &str, seq: i64) -> fmt::Result {
-    let headings = headings(content);
+fn write_outline(out: &mut String, reading: &Reading<'_>, seq: i64) -> fmt::Result {
     writeln!(
         out,
         "\nOutline (seq {seq}, {} chars; sizes include subsections):",
-        Chars(char_len(content))
+        Chars(char_len(reading.body()))
     )?;
-    if headings.is_empty() {
+    if reading.headings.is_empty() {
         return writeln!(out, "No headings.");
     }
-    out.push_str(&outline_lines(content, &headings, 6));
+    out.push_str(&outline_lines(reading.content, reading.headings, 6));
     Ok(())
 }
 
@@ -239,13 +239,19 @@ fn prefix(body: &str, max_chars: usize) -> &str {
 /// The body one `get_page` call reads: the whole page, or one section.
 struct Reading<'a> {
     identifier: &'a str,
-    body: &'a str,
-    /// The selected section: the `section` argument that selects it again
-    /// (its text, or its anchor when the text is ambiguous) and its text.
-    section: Option<(String, &'a str)>,
+    content: &'a str,
+    section: Option<&'a Heading>,
+    /// Headings in this reading, with anchors and byte positions from the
+    /// whole page. Reparsing a section would restart duplicate suffixes.
+    headings: &'a [Heading],
 }
 
 impl Reading<'_> {
+    fn body(&self) -> &str {
+        self.section
+            .map_or(self.content, |h| &self.content[h.start..h.end])
+    }
+
     fn noun(&self) -> &'static str {
         if self.section.is_some() {
             "section"
@@ -265,7 +271,7 @@ fn write_continuation(
     end_chars: usize,
     start_chars: usize,
 ) -> fmt::Result {
-    let total = char_len(reading.body);
+    let total = char_len(reading.body());
     write!(
         out,
         "[Chars {} to {} of {} shown; {} remain. Next: get_page(identifier=\"{}\"",
@@ -275,11 +281,13 @@ fn write_continuation(
         Chars(total - end_chars),
         reading.identifier
     )?;
-    if let Some((argument, _)) = &reading.section {
+    if let Some(heading) = reading.section {
+        let argument = section_argument(heading);
         write!(out, ", section=\"{argument}\"")?;
     }
     write!(out, ", offset={end_chars}).")?;
-    if headings(reading.body).iter().any(|h| h.start >= end_byte) {
+    let page_end = reading.section.map_or(0, |h| h.start) + end_byte;
+    if reading.headings.last().is_some_and(|h| h.start >= page_end) {
         let sub = if reading.section.is_some() { "sub" } else { "" };
         write!(
             out,
@@ -292,14 +300,14 @@ fn write_continuation(
 /// `offset` reads: a position line and the next window of the body, with
 /// the call after it when the body goes on. No outline is repeated.
 fn write_offset(out: &mut String, reading: &Reading<'_>, seq: i64, offset: usize) -> fmt::Result {
-    let start = reading
-        .body
+    let body = reading.body();
+    let start = body
         .char_indices()
         .nth(offset)
-        .map_or(reading.body.len(), |(index, _)| index);
-    let shown = prefix(&reading.body[start..], PAGE_READ_BUDGET);
+        .map_or(body.len(), |(index, _)| index);
+    let shown = prefix(&body[start..], PAGE_READ_BUDGET);
     let end_chars = offset + char_len(shown);
-    let total = char_len(reading.body);
+    let total = char_len(body);
     write!(
         out,
         "Chars {} to {} of {}",
@@ -307,8 +315,8 @@ fn write_offset(out: &mut String, reading: &Reading<'_>, seq: i64, offset: usize
         Chars(end_chars),
         Chars(total)
     )?;
-    if let Some((_, text)) = &reading.section {
-        write!(out, " of section \"{text}\"")?;
+    if let Some(heading) = reading.section {
+        write!(out, " of section \"{}\"", heading.text)?;
     }
     writeln!(out, " (seq {seq}):\n{shown}")?;
     if end_chars < total {
@@ -320,15 +328,15 @@ fn write_offset(out: &mut String, reading: &Reading<'_>, seq: i64, offset: usize
 /// An oversized page or section: the outline (trimmed to its share of the
 /// budget) and the start of the body, with the call that continues it.
 fn write_oversized(out: &mut String, reading: &Reading<'_>, seq: i64) -> fmt::Result {
-    let body = reading.body;
+    let body = reading.body();
     let noun = reading.noun();
     let total = char_len(body);
-    let headings = headings(body);
+    let headings = reading.headings;
     let mut max_level = 6;
-    let mut outline = outline_lines(body, &headings, max_level);
+    let mut outline = outline_lines(reading.content, headings, max_level);
     while max_level > 1 && char_len(&outline) > FALLBACK_OUTLINE_BUDGET {
         max_level -= 1;
-        outline = outline_lines(body, &headings, max_level);
+        outline = outline_lines(reading.content, headings, max_level);
     }
     let cut_short = char_len(&outline) > FALLBACK_OUTLINE_BUDGET;
     if cut_short {
@@ -346,9 +354,7 @@ fn write_oversized(out: &mut String, reading: &Reading<'_>, seq: i64) -> fmt::Re
     let shown_chars = char_len(shown);
 
     // A section's own heading alone is not worth an outline.
-    let subheadings = headings
-        .iter()
-        .any(|h| reading.section.is_none() || h.start > 0);
+    let subheadings = headings.len() > usize::from(reading.section.is_some());
     if !subheadings {
         writeln!(
             out,
@@ -389,18 +395,29 @@ pub(crate) fn page_body(
     if offset.is_some() && outline {
         return Err("offset cannot be combined with outline".into());
     }
-    let all_headings = section.map(|_| headings(content)).unwrap_or_default();
+    let oversized = section.is_none() && !outline && char_len(content) > PAGE_READ_BUDGET;
+    let all_headings = if section.is_some() || outline || oversized {
+        headings(content)
+    } else {
+        Vec::new()
+    };
     let heading = match section {
         Some(query) => Some(select_section(&all_headings, identifier, content, query)?),
         None => None,
     };
+    let visible = heading.map_or(all_headings.as_slice(), |h| {
+        let start = all_headings.partition_point(|other| other.start < h.start);
+        let end = all_headings.partition_point(|other| other.start < h.end);
+        &all_headings[start..end]
+    });
     let reading = Reading {
         identifier,
-        body: heading.map_or(content, |h| &content[h.start..h.end]),
-        section: heading.map(|h| (section_argument(h), h.text.as_str())),
+        content,
+        section: heading,
+        headings: visible,
     };
     if let Some(offset) = offset {
-        let total = char_len(reading.body);
+        let total = char_len(reading.body());
         if offset > 0 && offset >= total {
             return Err(format!(
                 "offset {offset} is past the end of the {}, which has {} chars",
@@ -413,11 +430,9 @@ pub(crate) fn page_body(
     let mut out = String::new();
     let rendered = match (heading, offset) {
         (_, Some(offset)) => write_offset(&mut out, &reading, seq, offset),
-        (Some(heading), None) => write_section(&mut out, &reading, content, seq, heading, outline),
-        (None, None) if outline => write_outline(&mut out, content, seq),
-        (None, None) if char_len(content) > PAGE_READ_BUDGET => {
-            write_oversized(&mut out, &reading, seq)
-        }
+        (Some(heading), None) => write_section(&mut out, &reading, seq, heading, outline),
+        (None, None) if outline => write_outline(&mut out, &reading, seq),
+        (None, None) if oversized => write_oversized(&mut out, &reading, seq),
         (None, None) if content.is_empty() => Ok(()),
         (None, None) => writeln!(out, "\n{content}"),
     };
@@ -427,11 +442,11 @@ pub(crate) fn page_body(
 
 /// The `section` value that selects `heading` again in a continuation call:
 /// its text, unless another heading shares it or it would need escaping.
-fn section_argument(heading: &Heading) -> String {
-    if heading.duplicate || heading.text.contains(['"', '\\']) {
-        heading.anchor.clone()
+fn section_argument(heading: &Heading) -> &str {
+    if heading.needs_anchor || heading.text.contains(['"', '\\']) {
+        &heading.anchor
     } else {
-        heading.text.clone()
+        &heading.text
     }
 }
 
@@ -482,22 +497,21 @@ fn select_section<'a>(
 fn write_section(
     out: &mut String,
     reading: &Reading<'_>,
-    content: &str,
     seq: i64,
     heading: &Heading,
     outline: bool,
 ) -> fmt::Result {
-    let body = reading.body;
+    let body = reading.body();
     write!(out, "Section: ")?;
     heading_line(out, heading)?;
     writeln!(
         out,
         " ({} of {} chars, seq {seq})",
         Chars(char_len(body)),
-        Chars(char_len(content))
+        Chars(char_len(reading.content))
     )?;
     if outline {
-        write_outline(out, body, seq)
+        write_outline(out, reading, seq)
     } else if char_len(body) > PAGE_READ_BUDGET {
         write_oversized(out, reading, seq)
     } else {

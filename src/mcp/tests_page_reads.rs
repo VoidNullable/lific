@@ -151,6 +151,32 @@ fn an_ambiguous_section_lists_each_candidate_with_its_anchor() {
 }
 
 #[test]
+fn scoped_outlines_and_continuations_use_the_same_anchors_as_the_whole_page() {
+    let (m, _guard) = mcp();
+    seed_project(&m, "Test", "SCP");
+    let text = format!(
+        "## Archive\n### notes\nObsolete\n### Next steps\nold\n\
+         ## Current\n### notes\nLive\n### next-steps\n{}\nNew ending\n\
+         ## Appendix\n### notes\nOther\n",
+        "é".repeat(PAGE_READ_BUDGET + 100)
+    );
+    let id = seed_page(&m, "SCP", &text);
+    for outline in [true, false] {
+        let result = read(&m, &id, Some("Current"), outline);
+        assert!(result.contains("### notes [notes-1] (15)"), "{result}");
+        assert!(result.contains("### next-steps [next-steps-1]"), "{result}");
+        assert!(!result.contains("Obsolete") && !result.contains("Appendix"));
+    }
+    let notes = read(&m, &id, Some("notes-1"), false);
+    assert!(notes.ends_with("### notes\nLive\n"), "{notes}");
+    let long = read(&m, &id, Some("next-steps-1"), false);
+    assert!(long.contains("section=\"next-steps-1\", offset="));
+    let (_, offset) = shown_after(&long, "Start of the section:\n");
+    let rest = read_at(&m, &id, Some("next-steps-1"), offset.unwrap());
+    assert!(rest.ends_with("New ending\n\n"));
+}
+
+#[test]
 fn an_unknown_section_is_an_error_that_points_at_the_outline() {
     let (m, _guard) = mcp();
     seed_project(&m, "Test", "UNK");
