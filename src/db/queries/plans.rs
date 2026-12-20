@@ -486,6 +486,18 @@ pub fn edit_step_text(
         .optional()?
         .ok_or_else(|| LificError::NotFound(format!("plan step {step_id} not found")))?;
 
+    // An empty needle matches every character boundary. Only allow it to
+    // initialize a description that is still empty when the edit runs.
+    if find.is_empty() && (column != "description" || !current.is_empty() || replace_all) {
+        return Err(LificError::BadRequest(
+            "old_string can be empty only for an empty step description without replace_all".into(),
+        ));
+    }
+    if find == replace {
+        return Err(LificError::BadRequest(
+            "old_string and new_string must differ".into(),
+        ));
+    }
     let matches = current.matches(find).count();
     if matches == 0 {
         return Err(LificError::BadRequest(format!(
@@ -1263,6 +1275,58 @@ mod tests {
             got.status,
             Status::Active,
             "plan completion must not close the anchor issue"
+        );
+    }
+
+    #[test]
+    fn empty_step_search_only_initializes_a_blank_description_once() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let plan = create_plan(
+            &conn,
+            &CreatePlan {
+                project_id: seed_project(&conn, "TST"),
+                title: "Plan".into(),
+                issue_id: None,
+                steps: vec![
+                    CreatePlanStep {
+                        description: "abc".into(),
+                        ..simple_step("Title", None)
+                    },
+                    simple_step("Blank", None),
+                ],
+            },
+        )
+        .unwrap();
+        let populated = plan.steps[0].id;
+        let blank = plan.steps[1].id;
+        let before = audit_rows(&conn, "plan_step");
+        for (id, field, old, new, all) in [
+            (populated, "description", "", "X", true),
+            (populated, "description", "", "X", false),
+            (populated, "title", "", "X", true),
+            (populated, "title", "Title", "Title", false),
+            (populated, "description", "abc", "abc", true),
+            (blank, "description", "", "X", true),
+            (blank, "description", "", "", false),
+        ] {
+            let err = edit_step_text(&conn, id, field, old, new, all).unwrap_err();
+            assert!(matches!(err, LificError::BadRequest(_)));
+        }
+        let unchanged = get_plan(&conn, plan.id).unwrap();
+        for (step, original) in unchanged.steps.iter().zip(&plan.steps) {
+            assert_eq!(step.title, original.title);
+            assert_eq!(step.description, original.description);
+            assert_eq!(step.edited_at, original.edited_at);
+        }
+        assert_eq!(audit_rows(&conn, "plan_step"), before);
+
+        let initialize = || edit_step_text(&conn, blank, "description", "", "First note", false);
+        assert_eq!(initialize().unwrap(), 1);
+        assert!(initialize().is_err());
+        assert_eq!(
+            get_plan(&conn, plan.id).unwrap().steps[1].description,
+            "First note"
         );
     }
 

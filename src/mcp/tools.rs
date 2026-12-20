@@ -6098,7 +6098,8 @@ No issues found."
             Ok(queries::plans::read_plan_row(conn, plan_id)?.project_id)
         })?;
         require_role_mcp(&self.db, plan_project_id, models::Role::Maintainer)?;
-        let (plan, count) = self.write(|conn| {
+        // Keep the match and the write together across stdio processes too.
+        let (plan, count) = self.transaction(|conn| {
             let plan_id = queries::plans::resolve_plan_identifier(conn, &input.plan)?;
             queries::plans::assert_step_in_plan(conn, plan_id, input.step_id)?;
             let (find, replace) = if field == "description" {
