@@ -817,22 +817,18 @@ impl Display for CommentLines<'_> {
             } else if comment.kind == models::CommentKind::Decision {
                 formatter.write_str("[decision] ")?;
             }
-            write!(
+            writeln!(
                 formatter,
-                "{} ({})",
-                comment.author, comment.author_display_name
-            )?;
-            self.context.map_or(Ok(()), |context| {
-                write!(
-                    formatter,
-                    " — {}",
-                    reference_with_context(
-                        Some(context),
-                        comment_reference_kind(self.parent_identifier, self.parent, comment.id),
-                    )
-                )
-            })?;
-            writeln!(formatter, ": {}", comment.content)
+                "{} ({}) | {} (seq: {}): {}",
+                comment.author,
+                comment.author_display_name,
+                reference_with_context(
+                    self.context,
+                    comment_reference_kind(self.parent_identifier, self.parent, comment.id),
+                ),
+                comment.seq,
+                comment.content
+            )
         })
     }
 }
@@ -5767,7 +5763,7 @@ No issues found."
             Some(context) => render_response(|output| {
                 write!(
                     output,
-                    "{} added to {} by {} at {}",
+                    "{} added to {} by {} at {} | seq: {}",
                     reference_with_context(
                         Some(context.as_context()),
                         comment_reference_kind(parent_identifier, parent, comment.id),
@@ -5777,14 +5773,15 @@ No issues found."
                         comment_parent_reference_kind(parent_identifier, parent),
                     ),
                     comment.author,
-                    comment.created_at
+                    comment.created_at,
+                    comment.seq
                 )
             }),
             None => render_response(|output| {
                 write!(
                     output,
-                    "Comment #{} added to {} by {} at {}",
-                    comment.id, parent_identifier, comment.author, comment.created_at
+                    "Comment #{} added to {} by {} at {} | seq: {}",
+                    comment.id, parent_identifier, comment.author, comment.created_at, comment.seq
                 )
             }),
         };
@@ -6050,19 +6047,20 @@ No issues found."
             Some(context) => render_response(|output| {
                 write!(
                     output,
-                    "{} edited at {}",
+                    "{} edited at {} | seq: {}",
                     reference_with_context(
                         Some(context.as_context()),
                         comment_reference_kind(parent_identifier, parent, comment.id),
                     ),
-                    comment.updated_at
+                    comment.updated_at,
+                    comment.seq
                 )
             }),
             None => render_response(|output| {
                 write!(
                     output,
-                    "Comment #{} edited at {}",
-                    comment.id, comment.updated_at
+                    "Comment #{} edited at {} | seq: {}",
+                    comment.id, comment.updated_at, comment.seq
                 )
             }),
         })
@@ -10876,6 +10874,51 @@ mod tests {
             links_for(&m, new),
             vec![("comment".to_string(), comment_id)]
         );
+    }
+
+    #[test]
+    fn unlinked_threads_identify_each_comment_and_its_own_revision() {
+        let (m, _guard) = mcp();
+        seed_project(&m, "Test", "REV");
+        seed_issue(&m, "REV", "Notes");
+        let _user = seed_user(&m);
+        m.create_page(Parameters(CreatePageInput {
+            project: Some("REV".into()),
+            title: "Page".into(),
+            ..Default::default()
+        }));
+        for parent in ["REV-1", "REV-DOC-1"] {
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                let added = m.add_comment(Parameters(AddCommentInput {
+                    identifier: parent.into(),
+                    content: "Same text".into(),
+                    ..Default::default()
+                }));
+                let id = comment_id_from(&added);
+                let seq = m
+                    .read(|conn| queries::comments::comment_seq(conn, id))
+                    .unwrap();
+                assert!(added.ends_with(&format!(" | seq: {seq}")), "{added}");
+                handles.push(format!("comment #{id} (seq: {seq}): Same text"));
+            }
+            let listing = m.list_comments(Parameters(ListCommentsInput {
+                identifier: parent.into(),
+                ..Default::default()
+            }));
+            for handle in &handles {
+                assert!(listing.contains(handle), "{listing}");
+            }
+            if parent == "REV-1" {
+                let detail = m.get_issue(Parameters(GetIssueInput {
+                    identifier: parent.into(),
+                    ..Default::default()
+                }));
+                for handle in &handles {
+                    assert!(detail.contains(handle), "{detail}");
+                }
+            }
+        }
     }
 
     #[test]
