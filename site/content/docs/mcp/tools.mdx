@@ -3,7 +3,7 @@ title: MCP tools
 description: Every MCP tool Lific exposes, with each parameter, its default and its limits.
 ---
 
-Lific exposes 36 MCP tools. This page lists every parameter each one accepts, as published in its input schema. "Yes" in the Required column means the call fails without it; everything else can be omitted. [MCP](/docs/mcp) covers transports, errors and paging, and [Working with Lific as an agent](/docs/mcp/agents) covers how the tools fit together.
+Lific exposes 34 MCP tools. This page lists each tool's parameters. "Yes" means the call always requires that parameter. Some combinations require additional fields, such as [whole-body replacements](#exact-edits-and-overwrites). [MCP](/docs/mcp) covers transports, errors and paging, and [Working with Lific as an agent](/docs/mcp/agents) covers how the tools fit together.
 
 Arguments are checked against the schema before a tool runs. A missing required parameter, a value of the wrong type, or a parameter the tool does not declare is rejected as a failed tool result (`isError: true`), and the tool never runs. Unknown parameters are refused on every tool, so a misspelled optional parameter cannot be dropped while the tool answers a different question. The message names the unknown key, suggests the closest valid name when one is close, and lists the valid ones:
 
@@ -13,7 +13,7 @@ Unknown parameter `comments` in get_issue. Did you mean `include_comments`? Vali
 
 The same check applies inside nested objects, such as plan steps and `create_issue` batch items, where the message says `Unknown field` and names the nested object. Everything a tool itself refuses comes back as a result whose text starts with `Error:`.
 
-`edit_issue`, `edit_page`, `edit_comment` and `edit_plan_step` also accept the camelCase spellings `oldString`, `newString` and `replaceAll`. The published schemas list only the snake_case names.
+`update_issue`, `update_page`, `edit_comment` and `edit_plan_step` also accept `oldString`, `newString` and `replaceAll`. The published schemas list only the snake_case names.
 
 Module, label and folder names are matched as sent first. When nothing matches, a name that a client HTML-escaped on the way in (`Infra &amp; Ops`) is tried once more with `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;` and `&#x27;` decoded. A name that really contains one of those sequences still matches itself, and a second miss reports the name as you sent it.
 
@@ -63,7 +63,7 @@ The `initialize` result says which version of this tool list the server has, so 
 "capabilities": {
   "experimental": {
     "dev.lific/toolSurface": {
-      "version": 1,
+      "version": 6,
       "fingerprint": "sha256:<64 hex digits>"
     }
   }
@@ -73,6 +73,20 @@ The `initialize` result says which version of this tool list the server has, so 
 `version` goes up by one whenever anything in `tools/list` changes: a tool added or removed, a name, description, parameter, schema or annotation. Releases that leave the tools alone keep the number. `fingerprint` is the SHA-256 of `tools/list` with the tools sorted by name and every object's keys sorted, serialized without whitespace. It is the same for every session, bound or not. Servers older than 3.0 send neither. The field is in capabilities rather than the instructions, so agents do not pay context for it.
 
 The [multi-instance proxy](/docs/mcp/multi-instance) compares these versions before it compares definitions, and relays the shared version and fingerprint in its own `initialize`. Those describe the servers' tools before the proxy adds the `instance` argument and `list_instances`.
+
+**Migrating to version 6:** Refresh tool discovery. Change `edit_issue` calls to `update_issue` and `edit_page` calls to `update_page`, keeping the exact-edit arguments. The old names return a migration hint without writing. Review tool permissions: allowing an update tool also allows metadata changes and explicit overwrites. Check scripts that send whole bodies against the rules below. `lific tool call` follows the same rules.
+
+## Exact edits and overwrites
+
+`update_issue`, `update_page` and `edit_comment` use the same text rules:
+
+- To change part of a body, pass `old_string` and `new_string`. Include enough surrounding text to match once, or pass `replace_all=true` to change every match. `old_string` cannot be empty and `new_string` must differ.
+- To replace a whole body, send `description` for an issue or `content` for a page or comment. Include **both** `overwrite=true` and `expected_seq` from the record you read. For a comment, use the `seq` beside its own id.
+- To change only issue or page metadata, omit the text arguments. For example, `update_page(identifier="APP-DOC-3", pinned=true)` leaves the body alone.
+
+Metadata can accompany either text mode. A call that mixes modes, fails to match or supplies a stale revision writes nothing. `expected_seq` is optional for metadata and exact edits. If a revision has changed, read the record again and merge your change before retrying.
+
+Matching is byte-exact after double-escape repair. In body text with no real newline or tab, Lific converts literal `\n` and `\t` to those characters. An exact edit applies this repair to each incoming string, leaving the surrounding text untouched. Titles are matched as sent. Attachment links follow the saved body.
 
 ## Which tools use a repository binding
 
@@ -221,20 +235,25 @@ In a batch, an item's `blocks`, `blocked_by` and `relates_to` may also name anot
 
 ### `update_issue`
 
-Changes the fields you pass and leaves the rest alone. The reply includes the issue's `seq` after the write, including any verification comment. Pass it as `expected_seq` to guard your next update. For a small change to a long description, use `edit_issue` instead of replacing the whole field.
+Changes the supplied fields in one transaction. For example, `update_issue(identifier="APP-42", old_string="In review", new_string="Verified", status="done")` edits the description and closes the issue. The reply reports the replacement count for an exact edit and the issue's `seq` after all changes, including any verification comment.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `identifier` | `string` | Yes | Issue identifier, e.g. `PRO-42`. |
 | `title` | `string` | No | New title. |
-| `description` | `string` | No | New Markdown description. |
+| `old_string` | `string` | For exact edits | Text to find in `field`. |
+| `new_string` | `string` | For exact edits | Replacement text. |
+| `field` | `string` | No | Exact edits only: `description` (default) or `title`. Do not also set `title` when editing it. |
+| `replace_all` | `boolean` | No | Exact edits only: replace every match. Default `false`. |
+| `description` | `string` | For overwrites | Complete new Markdown description. |
+| `overwrite` | `boolean` | With `description` | Must be `true`. See [Exact edits and overwrites](#exact-edits-and-overwrites). |
 | `status` | `string` | No | `backlog`, `todo`, `active`, `done` or `cancelled`. |
 | `priority` | `string` | No | `urgent`, `high`, `medium`, `low` or `none`. |
 | `module` | `string` | No | Module name. Pass `""` to unassign. |
 | `labels` | `string[]` | No | Replaces the whole label set. Unknown names are ignored. Pass `[]` to clear it. |
 | `start_date` | `string` | No | ISO 8601 date. |
 | `target_date` | `string` | No | ISO 8601 date. |
-| `expected_seq` | `integer` | No | Concurrency check. The update is refused if the issue's `seq` is no longer this value. Omit for last-writer-wins. |
+| `expected_seq` | `integer` | With `description` | The issue's `seq` from `get_issue`. If supplied, must still match. |
 | `assignees` | `string[]` | No | Replaces who must do it. `[]` frees it for agents, `["human"]` marks it for any person, usernames name people. |
 | `evidence` | `string` | No | How the work was verified, in Markdown. Only with `status: "done"` on an issue that is not already done. Saved as a verification comment. |
 | `claim` | `boolean` | No | `true` holds the issue for you for a limited time, or extends the claim you hold. `false` releases it. See [Claims](/docs/concepts/issues#claims). |
@@ -278,20 +297,6 @@ Sets the same fields on the first 500 matching issues in a project and returns t
 | `set_assignees` | `string[]` | No | Assignment to set, as in `update_issue`'s `assignees`. |
 
 Without filters, closed issues also match. If more than 500 issues match, narrow the filters: repeating the call can select the same 500 again. The selected batch is one transaction. If any update fails, none are applied.
-
-### `edit_issue`
-
-Replaces one exact string in an issue's description or title. The reply names the field, reports how many matches it replaced and gives the issue's new `seq`.
-
-| Name | Type | Required | Description |
-| --- | --- | --- | --- |
-| `identifier` | `string` | Yes | Issue identifier. |
-| `old_string` | `string` | Yes | Exact text to find. Must match exactly once unless `replace_all` is `true`. Cannot be empty. |
-| `new_string` | `string` | Yes | Replacement. Must differ from `old_string`. |
-| `field` | `string` | No | `description` (default) or `title`. |
-| `replace_all` | `boolean` | No | Replace every occurrence. Default `false`. |
-
-Matching is byte-exact. No match, or more than one without `replace_all`, is an error and nothing is written. For the description, a string containing no real newline or tab has any literal `\n` and `\t` turned into real ones before matching, which repairs input from clients that double-escape JSON. Titles are matched as sent. Attachment links the edit adds are linked to the issue, and links it removes are dropped.
 
 ### `get_board`
 
@@ -481,36 +486,27 @@ Creates a page in a project, or a workspace page when `project` is omitted.
 
 Workspace pages take an administrator.
 
-`create_page`, `update_page` and `edit_page` accept content over the 30,000-character read budget. The reply warns that `get_page` will return only the outline and opening, and suggests splitting the page.
+`create_page` and `update_page` accept content over the 30,000-character read budget. The reply warns that `get_page` will return only the outline and opening, and suggests splitting the page.
 
 ### `update_page`
 
-Changes the fields you pass and returns the page's title and `seq` after the write. Pass that `seq` as `expected_seq` to guard the next update. `content` replaces the whole body, so use `edit_page` for a small change.
+Changes the supplied fields in one transaction. For example, `update_page(identifier="APP-DOC-3", old_string="July 8", new_string="July 9")` changes one date. The reply includes the new `seq` and, for an exact edit, the replacement count.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `identifier` | `string` | Yes | Page identifier. |
 | `title` | `string` | No | New title. |
-| `content` | `string` | No | New Markdown content. |
+| `old_string` | `string` | For exact edits | Text to find in `field`. |
+| `new_string` | `string` | For exact edits | Replacement text. |
+| `field` | `string` | No | Exact edits only: `content` (default) or `title`. Do not also set `title` when editing it. |
+| `replace_all` | `boolean` | No | Exact edits only: replace every match. Default `false`. |
+| `content` | `string` | For overwrites | Complete new Markdown body, including any sections you want to keep. |
+| `overwrite` | `boolean` | With `content` | Must be `true`. See [Exact edits and overwrites](#exact-edits-and-overwrites). |
 | `folder` | `string` | No | Move to this folder. Pass `""` to move the page to the project root. |
 | `status` | `string` | No | `draft`, `active`, `complete` or `archived`. |
 | `pinned` | `boolean` | No | Pin the page to the top of the page list, or unpin it. |
 | `labels` | `string[]` | No | Replaces the whole label set. Unknown names are ignored. Pass `[]` to clear it. |
-| `expected_seq` | `integer` | No | Concurrency check. The update is refused if the page's `seq` is no longer this value. Omit for last-writer-wins. |
-
-### `edit_page`
-
-Replaces one exact string in a page's content or title. The reply reports the replacement count and the page's new `seq`. A title edit also returns the new title.
-
-| Name | Type | Required | Description |
-| --- | --- | --- | --- |
-| `identifier` | `string` | Yes | Page identifier. |
-| `old_string` | `string` | Yes | Exact text to find. Must match exactly once unless `replace_all` is `true`. Cannot be empty. |
-| `new_string` | `string` | Yes | Replacement. Must differ from `old_string`. |
-| `field` | `string` | No | `content` (default) or `title`. |
-| `replace_all` | `boolean` | No | Replace every occurrence. Default `false`. |
-
-The double-escape repair applies to `content`, not to titles. Attachment links the edit adds or removes are linked or unlinked. Like `create_page`, it notes when the content is over the read budget.
+| `expected_seq` | `integer` | With `content` | The page's `seq` from `get_page`. If supplied, must still match. |
 
 ## Plans
 
@@ -669,7 +665,7 @@ A completed or cancelled milestone keeps its final figures and accepts no furthe
 
 ### `add_comment`
 
-Adds a comment to an issue or page, authored by the caller. Returns the comment's numeric id.
+Adds a comment to an issue or page, authored by the caller. Returns the comment's numeric id and `seq`.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -682,7 +678,7 @@ Commenting takes `viewer`. `@username` [mentions](/docs/concepts/comments-and-ac
 
 ### `list_comments`
 
-Returns one page of a thread, newest first by default.
+Returns one page of a thread, newest first by default. Each comment includes its id and `seq`, even without a public URL.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -697,7 +693,7 @@ When the page is not the whole thread, the first line says how many of the total
 
 ### `edit_comment`
 
-Changes a comment by its id, in one of two modes. Only the author or an administrator can edit.
+Changes a comment by its id and returns its new `seq`. Only the author or an administrator can edit.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -705,9 +701,11 @@ Changes a comment by its id, in one of two modes. Only the author or an administ
 | `old_string` | `string` | No | Exact-string mode: text to find. Must match exactly once unless `replace_all` is `true`. Needs `new_string`. |
 | `new_string` | `string` | No | Exact-string mode: replacement. Must differ from `old_string`. Needs `old_string`. |
 | `replace_all` | `boolean` | No | Exact-string mode only: replace every occurrence. Default `false`. |
-| `content` | `string` | No | Replacement mode: the new body, replacing the whole comment. At most 262144 bytes. |
+| `content` | `string` | For overwrites | Complete new body. At most 262144 bytes. |
+| `overwrite` | `boolean` | With `content` | Must be `true`. |
+| `expected_seq` | `integer` | With `content` | The comment's own `seq` from `list_comments` or its write receipt. If supplied, must still match. |
 
-Pass either `old_string` and `new_string`, or `content`. Mixing the two modes, passing neither, sending one of the string pair alone, or sending `replace_all` with `content` returns an error and leaves the comment unchanged. Parameters outside this table are rejected by the schema before the tool runs, so a misspelled `old_str` cannot silently become a full rewrite. Exact-string mode applies the same double-escape repair as `edit_issue`. Mentions and attachment links are re-read from the new body.
+Choose one of [the two text modes](#exact-edits-and-overwrites). The call fails if you mix them or supply neither. Lific updates mentions and attachment links from the saved body.
 
 ### `delete_comment`
 

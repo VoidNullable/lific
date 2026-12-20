@@ -30,7 +30,7 @@ A step is identified by its **step id**, a number assigned when the step is crea
 
 You can move a step under another parent in the same plan, or to the root, and set its position among its new siblings. A step cannot move into a different plan, or beneath one of its own descendants. Deleting a step deletes every step beneath it.
 
-`create_plan` accepts the whole tree in one call. `edit_plan_step` replaces one exact string in a step's title or description, like `edit_issue`.
+`create_plan` accepts the whole tree in one call. `edit_plan_step` replaces one exact string in a step's title or description using `old_string` and `new_string`.
 
 ## Status
 

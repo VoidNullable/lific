@@ -1,6 +1,6 @@
 ---
 title: Working with Lific as an agent
-description: "Conventions for an MCP client using Lific: resuming with a briefing, identifiers, triaging workable and waiting issues, closing with evidence, edit versus update, long pages, plans, paging, errors and attribution."
+description: "Conventions for an MCP client using Lific: resuming with a briefing, identifiers, triage, closing with evidence, exact edits, whole-body replacements, long pages, plans, paging, errors and attribution."
 ---
 
 This page is for the agent making the calls. It assumes a working connection; [MCP](/docs/mcp) covers transports and authentication, and the [tool reference](/docs/mcp/tools) lists every parameter. The server sends a shorter version of this guidance in its initialization instructions.
@@ -71,19 +71,29 @@ Link an issue as you create it rather than with a separate `link_issues` call: `
 
 ## Edit instead of rewriting
 
-`update_issue` and `update_page` replace whole fields, so changing one sentence of a long description means resending all of it. `edit_issue`, `edit_page`, `edit_plan_step` and `edit_comment` replace one exact string instead.
+To change a sentence, use `old_string` and `new_string` on `update_issue`, `update_page` or `edit_comment`. You can change metadata in the same call:
 
-Use an edit tool for a targeted change to existing text. Use an update tool to set structured fields (status, priority, module, labels, dates, folder, pin) or to replace a body wholesale.
+```text
+update_page(identifier="APP-DOC-3", pinned=true)
+update_page(identifier="APP-DOC-3", old_string="July 8", new_string="July 9")
+update_issue(identifier="APP-42", old_string="Blocked", new_string="Ready", status="todo")
+```
 
-The edit tools share one contract. `old_string` must appear exactly once, or the call fails and says whether it matched nowhere or how many places it matched; pass `replace_all=true` to change every occurrence. Matching is byte-exact, so whitespace and newlines count. If your client double-escapes JSON, a string with no real newline or tab has its literal `\n` and `\t` turned into real ones before matching; this applies to issue descriptions, page contents, step descriptions and comments, not to titles. Nothing is written when an edit fails.
+On issues and pages, use `field="title"` to target the title instead of the body. To set the entire title, just pass `title`. For a plan step, use `edit_plan_step` with the step id and the same string pair.
 
-`edit_issue`, `edit_page` and `edit_comment` also reject an empty `old_string` and a `new_string` identical to it. `edit_comment` has a second mode, `content`, that replaces the whole body; use one mode per call.
+Copy `old_string` exactly, including whitespace. It must match once unless you set `replace_all=true`. If a match fails, nothing in that call changes. [Exact edits and overwrites](/docs/mcp/tools#exact-edits-and-overwrites) covers double-escaped JSON and how to migrate older calls.
 
 ## Avoid overwriting someone else
 
-By default the last write wins. `update_issue` and `update_page` accept `expected_seq`, a record's change counter, and refuse the update if the record has changed since. The refusal names the current `seq` and summarizes the current state in one line, so you can decide how to merge without another read.
+To replace an entire issue description, page or comment, read it first. Send the complete new body with `overwrite=true` and the `seq` you read as `expected_seq`. For example, if the page's revision was 118:
 
-`get_issue` and `get_page` print the record's `seq` on their status line, for example `Status: active | Priority: high | Module: Core | seq: 118`; pass that number as `expected_seq`. `get_briefing` shows it for the pages it lists, the REST API's issue and page responses carry it, and a refusal names it. When you have no `seq`, prefer an exact-string edit: it cannot clobber text it did not match.
+```text
+update_page(identifier="APP-DOC-3", content="Complete new page.", overwrite=true, expected_seq=118)
+```
+
+Pass `description` for an issue or `content` for a page or comment. `get_issue` and `get_page` show `seq` on the status line. For a comment, use its own `seq` beside the comment id in `list_comments`. On a conflict, read again and merge the changes. Retrying the same text with a newer number can erase someone else's work.
+
+For metadata and exact edits, `expected_seq` is optional. A page section or a truncated read is enough for an exact edit. Sending it as `content` would replace the entire page.
 
 ## Retry a create without filing it twice
 

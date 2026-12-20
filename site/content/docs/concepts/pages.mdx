@@ -35,7 +35,7 @@ Over MCP, `create_page` makes a workspace page when you leave out `project`.
 | `pinned` | Whether the page is pinned. See [Pinning](#pinning). |
 | `created_at`, `updated_at` | Set by Lific. |
 
-For a small change to a long page, `edit_page` replaces one exact string and leaves the rest untouched. Like issues, a page update accepts the `expected_seq` you last read and is refused if someone changed the page since. See [Concurrent edits](/docs/concepts/issues#concurrent-edits).
+For a small change to a long page, pass `old_string` and `new_string` to `update_page`. To replace the entire page body over MCP, pass `content`, `overwrite=true` and the page's `seq` as `expected_seq`. A stale revision stops the write. See [Concurrent edits](/docs/concepts/issues#concurrent-edits).
 
 ## Status
 

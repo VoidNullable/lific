@@ -17,7 +17,7 @@ const agentCalls: { key: string; call: string; result: React.ReactNode }[] = [
   },
   {
     key: "edit",
-    call: "edit_issue(old_string=..., new_string=...)",
+    call: "update_issue(old_string=..., new_string=...)",
     result: "Changes one string in the description without resending the rest.",
   },
 ];
@@ -77,7 +77,7 @@ export function ForAgents() {
           ))}
         </ul>
         <Body className="mt-8">
-          The full catalog of 36 tools takes 7,794 tokens as compact JSON.{" "}
+          The full catalog of 34 tools takes 7,673 tokens as compact JSON.{" "}
           <Cmd>lific connect</Cmd> sets them up in 11 AI clients.
         </Body>
       </Reveal>
