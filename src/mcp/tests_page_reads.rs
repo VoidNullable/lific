@@ -565,7 +565,7 @@ fn page_history_is_deleted_with_the_page() {
 
 // ── LIF-481: page writes warn above the read budget ──
 
-const OVERSIZE_NOTE: &str = "over the 30,000-char read budget, so get_page returns its outline and opening instead of the whole page. Consider splitting it or moving history to an archive page.";
+const OVERSIZE_NOTE: &str = "over the 30,000-char read budget. get_page returns the outline and opening. Consider splitting.";
 
 #[test]
 fn create_page_warns_only_when_the_content_exceeds_the_read_budget() {
@@ -586,7 +586,7 @@ fn create_page_warns_only_when_the_content_exceeds_the_read_budget() {
     let big = create("x".repeat(PAGE_READ_BUDGET + 1));
     assert_eq!(
         big,
-        format!("Created WCR-DOC-2: Notes\nNote: this page is 30,001 chars, {OVERSIZE_NOTE}")
+        format!("Created WCR-DOC-2: Notes\nNote: 30,001 chars, {OVERSIZE_NOTE}")
     );
 }
 
@@ -606,7 +606,10 @@ fn update_page_warns_only_when_the_resulting_content_exceeds_the_read_budget() {
 
     assert_eq!(
         update(Some("still short".into()), None),
-        "Updated WUP-DOC-1: Working notes"
+        format!(
+            "Updated WUP-DOC-1: Working notes | seq: {}",
+            page_seq(&m, &identifier)
+        )
     );
     let grown = update(Some("y".repeat(40_000)), None);
     assert!(
@@ -616,7 +619,10 @@ fn update_page_warns_only_when_the_resulting_content_exceeds_the_read_budget() {
     // The warning follows the stored content, not just this write's fields.
     let renamed = update(None, Some("Renamed"));
     assert!(
-        renamed.starts_with("Updated WUP-DOC-1: Renamed\nNote: "),
+        renamed.starts_with(&format!(
+            "Updated WUP-DOC-1: Renamed | seq: {}\nNote: ",
+            page_seq(&m, &identifier)
+        )),
         "got: {renamed}"
     );
 }
@@ -639,10 +645,19 @@ fn edit_page_warns_only_when_the_edited_content_exceeds_the_read_budget() {
         }))
     };
 
-    assert_eq!(edit_to("head", "top"), "Edited WED-DOC-1: Working notes");
+    assert_eq!(
+        edit_to("head", "top"),
+        format!(
+            "Edited WED-DOC-1: content | 1 replaced | seq: {}",
+            page_seq(&m, &identifier)
+        )
+    );
     let over = edit_to("top", "top line that pushes the page over");
     assert!(
-        over.starts_with("Edited WED-DOC-1: Working notes\nNote: this page is "),
+        over.starts_with(&format!(
+            "Edited WED-DOC-1: content | 1 replaced | seq: {}\nNote: ",
+            page_seq(&m, &identifier)
+        )),
         "got: {over}"
     );
     assert!(over.ends_with(OVERSIZE_NOTE), "got: {over}");

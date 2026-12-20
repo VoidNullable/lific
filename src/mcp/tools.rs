@@ -1219,13 +1219,13 @@ struct AnnotatedRelations {
 /// fail loudly when `old_string` is missing or ambiguous so the agent gets a
 /// clear error and can self-correct, rather than silently mangling content.
 ///
-/// Returns the new content on success.
+/// Returns the new content and number of replacements.
 fn apply_edit(
     content: &str,
     old: &str,
     new: &str,
     replace_all: bool,
-) -> Result<String, crate::error::LificError> {
+) -> Result<(String, usize), crate::error::LificError> {
     if old.is_empty() {
         return Err(crate::error::LificError::BadRequest(
             "old_string cannot be empty".into(),
@@ -1243,8 +1243,8 @@ fn apply_edit(
             "old_string not found in the current content; read it fresh and copy the exact text"
                 .into(),
         )),
-        1 => Ok(content.replacen(old, new, 1)),
-        _ if replace_all => Ok(content.replace(old, new)),
+        1 => Ok((content.replacen(old, new, 1), 1)),
+        _ if replace_all => Ok((content.replace(old, new), count)),
         n => Err(crate::error::LificError::BadRequest(format!(
             "old_string matches {n} locations; provide more surrounding context to make it unique, or set replace_all=true"
         ))),
@@ -1300,7 +1300,7 @@ impl CommentEdit {
                 old,
                 new,
                 replace_all,
-            } => apply_edit(current, old, new, *replace_all),
+            } => apply_edit(current, old, new, *replace_all).map(|(text, _)| text),
         }
     }
 }
@@ -3840,16 +3840,13 @@ No issues found."
         Ok(render_response(|output| {
             write!(
                 output,
-                "Updated {}: {}",
-                IssueReference {
-                    context: context.as_deref(),
-                    identifier: &issue.identifier,
-                },
+                "Updated {} | seq: {}",
                 IssueLine {
                     issue: &issue,
                     module: None,
                     context: context.as_deref(),
-                }
+                },
+                issue.seq
             )?;
             cascade_action.map_or(Ok(()), |action| {
                 write!(
@@ -4137,13 +4134,13 @@ No issues found."
             Ok((id, project_id))
         })?;
         require_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
-        let issue = self.transaction(|conn| {
+        let field = input.field.as_deref().unwrap_or("description");
+        let (issue, count) = self.transaction(|conn| {
             let issue = queries::get_issue(conn, id)?;
             // Read inside the transaction: the gate above ran on a read
             // connection, and this is the project the write actually lands in.
             let issue_project_id = issue.project_id;
 
-            let field = input.field.as_deref().unwrap_or("description");
             // Normalize string-field inputs through the same proper-JSON
             // heuristic that `update_issue` applies, so an edit sourced from
             // a double-escaping client matches stored content.
@@ -4165,7 +4162,7 @@ No issues found."
                 }
             };
 
-            let updated = apply_edit(
+            let (updated, count) = apply_edit(
                 &current,
                 &old_norm,
                 &new_norm,
@@ -4183,7 +4180,7 @@ No issues found."
             patch.attachments =
                 sync_link_actor_conn(conn, Some(issue_project_id), models::Role::Maintainer)?;
 
-            queries::update_issue(conn, id, &patch)
+            Ok((queries::update_issue(conn, id, &patch)?, count))
         })?;
         self.emit_with_seq(
             crate::realtime::RealtimeEvent::IssueUpdated {
@@ -4198,16 +4195,13 @@ No issues found."
         Ok(render_response(|output| {
             write!(
                 output,
-                "Edited {}: {}",
-                IssueReference {
-                    context: context.as_deref(),
-                    identifier: &issue.identifier,
-                },
+                "Edited {} | {field}: {count} replaced | seq: {}",
                 IssueLine {
                     issue: &issue,
                     module: None,
                     context: context.as_deref(),
-                }
+                },
+                issue.seq
             )
         }))
     }
@@ -4733,9 +4727,10 @@ No issues found."
         Ok(render_response(|output| {
             write!(
                 output,
-                "Updated {}: {}",
+                "Updated {}: {} | seq: {}",
                 page_reference(context.as_deref(), &page),
-                page.title
+                page.title,
+                page.seq
             )?;
             output.push_str(warning.as_deref().unwrap_or_default());
             Ok(())
@@ -4762,13 +4757,13 @@ No issues found."
             Ok((id, project_id))
         })?;
         require_page_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
-        let page = self.transaction(|conn| {
+        let field = input.field.as_deref().unwrap_or("content");
+        let (page, count) = self.transaction(|conn| {
             let page = queries::get_page(conn, id)?;
             // Read inside the transaction: this is the project the write
             // actually lands in, not the one a read connection saw earlier.
             let page_project_id = page.project_id;
 
-            let field = input.field.as_deref().unwrap_or("content");
             // Mirror update_page's proper-JSON heuristic on content so an
             // edit from a double-escaping client matches stored content.
             let (current, old_norm, new_norm) = match field {
@@ -4789,7 +4784,7 @@ No issues found."
                 }
             };
 
-            let updated = apply_edit(
+            let (updated, count) = apply_edit(
                 &current,
                 &old_norm,
                 &new_norm,
@@ -4807,7 +4802,7 @@ No issues found."
             patch.attachments =
                 sync_link_actor_conn(conn, page_project_id, models::Role::Maintainer)?;
 
-            queries::update_page(conn, id, &patch)
+            Ok((queries::update_page(conn, id, &patch)?, count))
         })?;
         if let Some(project_id) = page.project_id {
             self.emit(crate::realtime::RealtimeEvent::ProjectUpdated { project_id });
@@ -4818,9 +4813,10 @@ No issues found."
         Ok(render_response(|output| {
             write!(
                 output,
-                "Edited {}: {}",
+                "Edited {}: {} | {count} replaced | seq: {}",
                 page_reference(context.as_deref(), &page),
-                page.title
+                if field == "title" { &page.title } else { field },
+                page.seq
             )?;
             output.push_str(warning.as_deref().unwrap_or_default());
             Ok(())
@@ -8294,7 +8290,11 @@ mod tests {
         }));
 
         assert_eq!(
-            result, "Updated PLN-1: PLN-1 | done | none | Standalone",
+            result,
+            format!(
+                "Updated PLN-1 | done | none | Standalone | seq: {}",
+                issue_seq_of(&m, "PLN-1")
+            ),
             "unlinked issue must not invent a cascade note"
         );
     }
@@ -11761,7 +11761,7 @@ mod tests {
     #[test]
     fn apply_edit_replaces_single_match() {
         let result = apply_edit("hello world", "world", "there", false).unwrap();
-        assert_eq!(result, "hello there");
+        assert_eq!(result, ("hello there".into(), 1));
     }
 
     #[test]
@@ -11794,14 +11794,14 @@ mod tests {
     #[test]
     fn apply_edit_replace_all_substitutes_every_occurrence() {
         let result = apply_edit("foo foo foo", "foo", "bar", true).unwrap();
-        assert_eq!(result, "bar bar bar");
+        assert_eq!(result, ("bar bar bar".into(), 3));
     }
 
     #[test]
     fn apply_edit_handles_unicode() {
         // Make sure str::matches + str::replace are unicode-safe.
         let result = apply_edit("café ☕ shop", "café ☕", "tea 🍵", false).unwrap();
-        assert_eq!(result, "tea 🍵 shop");
+        assert_eq!(result, ("tea 🍵 shop".into(), 1));
     }
 
     // ── edit_issue (MCP tool) ────
@@ -12036,20 +12036,31 @@ mod tests {
         assert!(result.contains("replace_all"), "got: {result}");
     }
 
-    #[test]
-    fn edit_issue_replace_all_succeeds_when_set() {
+    #[tokio::test]
+    async fn edit_issue_replace_all_reports_one_link_count_and_committed_revision() {
         let (m, _guard) = mcp();
         seed_project(&m, "Test", "EDA");
         seed_issue_with_description(&m, "EDA", "T", "foo foo foo");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
-            identifier: "EDA-1".into(),
-            old_string: "foo".into(),
-            new_string: "bar".into(),
-            field: None,
-            replace_all: Some(true),
-        }));
-        assert!(result.starts_with("Edited"), "got: {result}");
+        let context = crate::links::IssueLinkContext::parse("https://tracker.example").unwrap();
+        let result = crate::mcp::with_request_context(None, Some(context), || async {
+            m.edit_issue(Parameters(EditIssueInput {
+                identifier: "EDA-1".into(),
+                old_string: "foo".into(),
+                new_string: "bar".into(),
+                field: None,
+                replace_all: Some(true),
+            }))
+        })
+        .await;
+        let link = "[EDA-1](https://tracker.example/EDA/issues/EDA-1)";
+        assert!(result.starts_with(&format!("Edited {link} | ")), "{result}");
+        assert_eq!(result.matches(link).count(), 1);
+        let seq = issue_seq_of(&m, "EDA-1");
+        assert!(
+            result.ends_with(&format!("description: 3 replaced | seq: {seq}")),
+            "{result}"
+        );
 
         let detail = m.get_issue(Parameters(GetIssueInput {
             identifier: "EDA-1".into(),
@@ -15140,7 +15151,11 @@ mod tests {
         }));
 
         assert_eq!(
-            updated, "Updated ARC-1: ARC-1 | done | none | Mirrored work",
+            updated,
+            format!(
+                "Updated ARC-1 | done | none | Mirrored work | seq: {}",
+                issue_seq_of(&m, "ARC-1")
+            ),
             "archived-plan steps are frozen and must not produce a note"
         );
         let plan = m.get_plan(Parameters(GetPlanInput {

@@ -566,7 +566,7 @@ pub(crate) fn oversize_warning(content: &str) -> Option<String> {
     let size = char_len(content);
     (size > PAGE_READ_BUDGET).then(|| {
         format!(
-            "\nNote: this page is {} chars, over the {}-char read budget, so get_page returns its outline and opening instead of the whole page. Consider splitting it or moving history to an archive page.",
+            "\nNote: {} chars, over the {}-char read budget. get_page returns the outline and opening. Consider splitting.",
             Chars(size),
             Chars(PAGE_READ_BUDGET)
         )
