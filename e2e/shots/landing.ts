@@ -459,16 +459,16 @@ async function capture(browser: Browser, s: Seeded) {
     await ctx.close();
   }
 
-  // APP-42's history and its evidence, beside the plan that closing it advanced.
+  // APP-42's discussion and evidence beside the plan that closing it advanced.
   // The two sit side by side at one height, so both clips are this tall.
   const TEAMS_HEIGHT = 468;
   if (want("issue")) {
     const { ctx, page, go } = await desktop(1180, 900);
     await go(`/APP/issues/${s.ids.conflict}`);
-    const activity = await box(page.locator("section.mt-10").filter({ hasText: "Activity" }));
+    const discussion = await box(page.getByRole("region", { name: "Discussion" }));
     const thread = await box(page.locator(".cmt__thread"));
-    if (bottom(thread) + 12 > activity.y - 20 + TEAMS_HEIGHT) throw new Error("issue: the history and its comment no longer fit TEAMS_HEIGHT");
-    await shot(page, "teams-activity", span(activity.x - 28, activity.y - 20, right(activity) + 28, activity.y - 20 + TEAMS_HEIGHT));
+    if (bottom(thread) + 12 > discussion.y - 20 + TEAMS_HEIGHT) throw new Error("issue: the discussion no longer fits TEAMS_HEIGHT");
+    await shot(page, "teams-activity", span(discussion.x - 28, discussion.y - 20, right(discussion) + 28, discussion.y - 20 + TEAMS_HEIGHT));
     await ctx.close();
   }
   if (want("plan")) {

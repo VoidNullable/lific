@@ -245,7 +245,9 @@ async function main() {
   await visible(destination, "Archive graph root");
   await visible(destination, "A comment carried across instances");
   await visible(destination, "archive-note.txt");
-  await destination.getByText("archive-note.txt", { exact: true }).first().click();
+  await destination.getByRole("button", { name: "Also attached: archive-note.txt" }).click();
+  await destination.getByRole("dialog", { name: "Files" })
+    .getByRole("button", { name: "Details for archive-note.txt" }).click();
   await visible(destination, "Archive attachment bytes");
   const attachmentDownload = destination.waitForEvent("download");
   await destination.getByRole("button", { name: "Download archive-note.txt", exact: true }).click();

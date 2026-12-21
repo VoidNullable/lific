@@ -1,22 +1,15 @@
 <script lang="ts">
-  // LIF-125 — comment thread, rebuilt from scratch.
-  //
-  // The old version rendered comments as bare prose indistinguishable
-  // from the issue/page description, with faint low-contrast chrome. This
-  // is a threaded conversation: an avatar gutter with a connector line
-  // ties messages into an obvious discussion, a display-weight header +
-  // count badge marks where it begins, and the composer reads as a
-  // first-class input (bordered surface card, focus ring, real button).
-  //
-  // Drop-in contract preserved so DocumentDetail can swap it for the old
-  // CommentThread with no other changes.
+  // The composer stays mounted when switching between the conversation
+  // and its history so drafts, selections and uploads survive the switch.
 
   import Markdown from "./Markdown.svelte";
+  import ActivityTimeline from "./ActivityTimeline.svelte";
   import { createMermaidBudget } from "./mermaidLimits";
   import TimeAgo from "./TimeAgo.svelte";
   import {
     listMentionCandidates,
     type Comment,
+    type Activity,
     type MentionCandidate,
     type AttachmentEntity,
   } from "./api";
@@ -25,7 +18,7 @@
   import SignInButton from "./SignInButton.svelte";
   import { isSignedOut } from "./signedOut";
   import { MENTION_RE } from "./mentions";
-  import { MessageSquare, CornerDownLeft, MoreHorizontal } from "lucide-svelte";
+  import { BookmarkCheck, Bot, ChevronDown, CornerDownLeft, MoreHorizontal, ShieldCheck } from "lucide-svelte";
   import { fly } from "svelte/transition";
   import { tick, onDestroy, onMount } from "svelte";
   import {
@@ -37,6 +30,7 @@
   import AttachComposer from "./attachments/AttachComposer.svelte";
   import AttachTrigger from "./attachments/AttachTrigger.svelte";
   import {
+    anchorNeedsOlderPage,
     canManageComment,
     commentKeyboardAction,
     commentThreadRevision,
@@ -48,6 +42,7 @@
 
   let {
     comments,
+    activity = [],
     editable = true,
     onSubmit,
     decisionsOnly = false,
@@ -66,10 +61,8 @@
     // and its body is re-scanned server-side — we pass no id here and let that
     // re-scan record the link.
     attachTo = null,
-    // A long thread arrives one page at a time (newest first, shown oldest
-    // first). `hasOlder` says the server holds comments before the ones on
-    // screen; `onLoadOlder` fetches the next page back. Without them the
-    // count below would quietly read as a total it isn't.
+    // A long thread arrives one page at a time. `hasOlder` says the server
+    // holds earlier comments and `onLoadOlder` fetches the next page back.
     hasOlder = false,
     loadingOlder = false,
     onLoadOlder = undefined,
@@ -79,6 +72,7 @@
     parentKey = "",
   }: {
     comments: Comment[];
+    activity?: Activity[];
     editable?: boolean;
     onSubmit: (content: string, kind?: "comment" | "decision") => Promise<Comment | null>;
     decisionsOnly?: boolean;
@@ -97,6 +91,40 @@
 
   // Only a partial thread may advertise itself as one.
   let showOlderControl = $derived(hasOlder && onLoadOlder !== undefined);
+  let section = $state<HTMLElement>();
+  let historyOpen = $state(false);
+  let latestFirst = $state(true);
+  // Paging and reconciliation always use the original chronological order.
+  const displayed = $derived(latestFirst ? [...comments].reverse() : comments);
+
+  function changeView(choice: string) {
+    pendingCommentTarget = null;
+    latestFirst = choice !== "oldest";
+    const decisions = choice === "decisions";
+    if (decisionsOnly !== decisions) onFilterDecisions?.(decisions);
+  }
+
+  export async function showThread() {
+    historyOpen = false;
+    await tick();
+    section?.scrollIntoView({ block: "start" });
+  }
+
+  function reveal(target: string | null) {
+    if (target) {
+      historyOpen = false;
+      if (decisionsOnly) onFilterDecisions?.(false);
+    }
+    pendingCommentTarget = target;
+  }
+
+  export function jumpToComment(id: number) {
+    const target = `comment-${id}`;
+    // App turns a comment fragment into the canonical hash route. The
+    // explicit reveal also handles requesting the same target twice.
+    reveal(target);
+    window.location.hash = target;
+  }
 
   let draft = $state("");
   let draftKind = $state<"comment" | "decision">("comment");
@@ -111,11 +139,12 @@
   let confirmDeleteId = $state<number | null>(null);
 
   let pendingCommentTarget = $state(commentTargetFromHash(window.location.hash));
+  let pausedTarget = $state<string | null>(null);
   let scrollingTarget: string | null = null;
 
   onMount(() => {
     function onHashChange(event: HashChangeEvent) {
-      pendingCommentTarget = commentTargetFromHash(new URL(event.newURL).hash);
+      reveal(commentTargetFromHash(new URL(event.newURL).hash));
     }
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -141,26 +170,39 @@
       loadingOlder,
       lastAnchorAttempt,
     );
-    if (!attempt) return;
-    lastAnchorAttempt = attempt;
-    onLoadOlder?.();
+    if (attempt) {
+      lastAnchorAttempt = attempt;
+      onLoadOlder?.();
+    }
+    // Files can link much further back than the automatic paging budget.
+    // Keep the next action in view instead of stranding the reader at the top.
+    pausedTarget = !attempt && anchorNeedsOlderPage(pendingCommentTarget, comments, hasOlder, loadingOlder)
+      ? pendingCommentTarget : null;
+  });
+
+  $effect(() => {
+    if (!pausedTarget || historyOpen) return;
+    const button = section?.querySelector<HTMLButtonElement>(".cmt__older-button");
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView({ block: "center" });
   });
 
   $effect(() => {
     const target = pendingCommentTarget;
-    if (!target || scrollingTarget === target || comments.length === 0) return;
+    if (!target || historyOpen || scrollingTarget === target || comments.length === 0) return;
     scrollingTarget = target;
     void tick().then(() => {
       if (pendingCommentTarget !== target) {
         if (scrollingTarget === target) scrollingTarget = null;
         return;
       }
-      const comment = document.getElementById(target);
+      const comment = section?.querySelector<HTMLElement>(`.cmt__item[id="${target}"]`);
       if (!comment) {
         scrollingTarget = null;
         return;
       }
-      comment.scrollIntoView({ block: "center" });
+      comment.focus({ preventScroll: true });
+      comment.scrollIntoView({ block: "start" });
       const resourcePath = splitResourcePath(window.location.pathname);
       if (resourcePath && window.location.hash === `#${target}`) {
         const route = resourcePath.route + window.location.search;
@@ -342,6 +384,12 @@
       // with it rather than lingering over an empty composer.
       attach.destroy();
       requestAnimationFrame(resize);
+      if (decisionsOnly && created.kind !== "decision") {
+        reveal(`comment-${created.id}`);
+      } else if (latestFirst && !historyOpen) {
+        await tick();
+        section?.querySelector(`#comment-${created.id}`)?.scrollIntoView({ block: "nearest" });
+      }
     }
   }
 
@@ -495,7 +543,9 @@
 
   // LIF-159 — palette "Add comment" action: scroll the composer into
   // view and put the caret in it.
-  export function focusComposer() {
+  export async function focusComposer() {
+    historyOpen = false;
+    await tick();
     const el = textareaEl;
     if (!el) return;
     el.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -507,6 +557,7 @@
   // then focuses it, resizes, drops the caret at the end, and scrolls the
   // composer into view.
   export async function insertQuote(text: string) {
+    historyOpen = false;
     const quoted = text.split("\n").map((l) => "> " + l).join("\n") + "\n\n";
     if (editingId === null) draft = quoted + draft;
     else editDraft = quoted + editDraft;
@@ -522,26 +573,52 @@
   }
 </script>
 
-<section class="cmt">
+<section class="cmt" bind:this={section} aria-label="Discussion">
   <header class="cmt__head">
-    <h2 class="cmt__title">Comments</h2>
-    {#if onFilterDecisions}
-      <label class="cmt__filter">
-        <input type="checkbox" checked={decisionsOnly} onchange={(event) => onFilterDecisions?.(event.currentTarget.checked)} />
-        Decisions only
-      </label>
+    <button type="button" class="cmt__tab" aria-pressed={!historyOpen} onclick={() => (historyOpen = false)}>
+      Comments
+      {#if comments.length > 0}
+        <span class="cmt__count" title={showOlderControl ? `${comments.length} newest shown, older comments not loaded yet` : undefined}>
+          {comments.length}{showOlderControl ? "+" : ""}
+        </span>
+      {/if}
+    </button>
+    {#if activity.length > 0 || historyOpen}
+      <button type="button" class="cmt__tab" aria-pressed={historyOpen} onclick={() => (historyOpen = true)}>
+        Activity <span class="cmt__count">{activity.length}</span>
+      </button>
     {/if}
-    {#if comments.length > 0}
-      <span
-        class="cmt__count"
-        title={showOlderControl
-          ? `${comments.length} newest shown, older comments not loaded yet`
-          : undefined}
-      >{comments.length}{showOlderControl ? "+" : ""}</span>
+    {#if !historyOpen && (comments.length || decisionsOnly)}
+      <label class="cmt__order">
+        <select
+          aria-label="Show comments"
+          value={decisionsOnly ? "decisions" : latestFirst ? "latest" : "oldest"}
+          onchange={(event) => changeView(event.currentTarget.value)}
+        >
+          <option value="latest">Latest first</option>
+          <option value="oldest">Oldest first</option>
+          {#if onFilterDecisions}<option value="decisions">Decisions only</option>{/if}
+        </select>
+        <ChevronDown size={14} />
+      </label>
     {/if}
   </header>
 
-  {#if showOlderControl}
+  {#if historyOpen}
+    <ActivityTimeline items={activity} embedded />
+  {/if}
+  <div hidden={historyOpen}>
+    {@render conversation()}
+  </div>
+</section>
+
+{#snippet conversation()}
+  {#snippet loadMore()}
+    {#if pausedTarget}
+      <p class="text-center text-body-sm text-[var(--text-muted)]" role="status">
+        Comment #{pausedTarget.slice("comment-".length)} is outside the loaded discussion.
+      </p>
+    {/if}
     <div class="cmt__older">
       <button
         type="button"
@@ -553,27 +630,30 @@
         {loadingOlder ? "Loading older comments\u2026" : "Load older comments"}
       </button>
     </div>
-  {/if}
+  {/snippet}
 
+  {#if showOlderControl && !latestFirst}{@render loadMore()}{/if}
   {#if comments.length > 0}
     <ol class="cmt__thread">
-      {#each comments as comment (comment.id)}
+      {#each displayed as comment (comment.id)}
         {@const author = comment.author_display_name || comment.author}
-        <li id={`comment-${comment.id}`} class="cmt__item" in:fly={{ y: 6, duration: 180 }}>
-          <div class="cmt__avatar" aria-hidden="true">{initials(author)}</div>
+        <li id={`comment-${comment.id}`} tabindex="-1" class="cmt__item" in:fly={{ y: 6, duration: 180 }}>
+          <div class="cmt__avatar" aria-hidden="true">
+            {#if comment.author_owner_username}<Bot size={18} />{:else}{initials(author)}{/if}
+          </div>
           <div class="cmt__body">
             <div class="cmt__meta">
-              <a href="#comment-{comment.id}" class="cmt__anchor">#{comment.id}</a>
               <span class="cmt__author">{ownedName(author, comment.author_owner_username)}</span>
               {#if comment.kind === "verification"}
-                <span class="cmt__kind" title="Evidence recorded when this issue was closed">Verification</span>
+                <span class="cmt__kind" title="Evidence recorded when this issue was closed"><ShieldCheck size={14} /> Verification</span>
               {:else if comment.kind === "decision"}
-                <span class="cmt__kind" title="Decision recorded in this comment">Decision</span>
+                <span class="cmt__kind decision" title="Decision recorded in this comment"><BookmarkCheck size={14} /> Decision</span>
               {/if}
               <span class="cmt__time"><TimeAgo date={comment.created_at} /></span>
               {#if commentWasEdited(comment)}
                 <span class="cmt__edited" title={`Edited ${comment.updated_at}`}>edited</span>
               {/if}
+              <a href="#comment-{comment.id}" class="cmt__anchor">#{comment.id}</a>
               {#if canManageComment(comment, currentUser, onUpdate !== undefined && onDelete !== undefined)}
                 <div class="cmt__menu-wrap">
                   <button
@@ -625,7 +705,7 @@
             {:else}
               <div class="cmt__md">
                 {#key mermaidBudget}
-                  <Markdown content={comment.content} mentions={candidates} class="text-sm" {mermaidBudget} />
+                  <Markdown content={comment.content} mentions={candidates} class="text-sm" {mermaidBudget} commentImages />
                 {/key}
               </div>
             {/if}
@@ -633,17 +713,10 @@
         </li>
       {/each}
     </ol>
-  {:else}
-    <div class="cmt__empty">
-      <span class="cmt__empty-icon"><MessageSquare size={16} /></span>
-      <div>
-        <p class="cmt__empty-title">{decisionsOnly ? "No decisions to show" : "No comments yet"}</p>
-        {#if editable}
-          <p class="cmt__empty-sub">{decisionsOnly ? "Record a decision below, or turn off the filter to read the discussion." : "Start the conversation below."}</p>
-        {/if}
-      </div>
-    </div>
+  {:else if decisionsOnly || !editable}
+    <p class="cmt__empty">{decisionsOnly ? "No decisions to show" : "No comments yet"}</p>
   {/if}
+  {#if showOlderControl && latestFirst}{@render loadMore()}{/if}
 
   {#if editable}
     <div class="cmt__composer">
@@ -701,7 +774,7 @@
       <SignInButton label="Sign in to comment" />
     </div>
   {/if}
-</section>
+{/snippet}
 
 {#snippet newFooter()}
   <div class="cmt__toolbar">
@@ -765,20 +838,63 @@
 {/snippet}
 
 <style>
-  /* Clear break from the description above. A real rule + a display-weight
-     header is the "comments start here" signal the old design lacked. */
   .cmt {
-    margin-top: 2.5rem;
-    padding-top: 2rem;
-    border-top: 1px solid var(--border);
+    margin-top: 1.5rem;
+    scroll-margin-top: 0.5rem;
   }
 
   .cmt__head {
+    container-type: inline-size;
     display: flex;
     align-items: center;
-    gap: 0.625rem;
+    gap: 0 1.5rem;
     flex-wrap: wrap;
-    margin-bottom: 1.5rem;
+    margin-bottom: 1.25rem;
+    box-shadow: inset 0 -1px var(--border);
+  }
+  .cmt__tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.875rem;
+    border-bottom: 2px solid transparent;
+    color: var(--text-muted);
+    font-size: var(--text-body);
+    font-weight: 500;
+  }
+  .cmt__tab[aria-pressed="true"] {
+    color: var(--text);
+    border-bottom-color: var(--accent);
+    font-weight: 600;
+  }
+  .cmt__order {
+    margin-left: auto;
+    position: relative;
+    font-size: var(--text-caption);
+    color: var(--text-muted);
+  }
+  .cmt__order > :global(svg) {
+    position: absolute;
+    top: 50%;
+    right: 0;
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+  .cmt__order select {
+    cursor: pointer;
+    text-align: right;
+    text-align-last: right;
+    appearance: none;
+    field-sizing: content;
+    background: transparent;
+    min-height: 2.75rem;
+    padding-right: 1.125rem;
+  }
+  .cmt__order option { color: var(--text); background: var(--surface); }
+  .cmt__order:hover, .cmt__tab:hover { color: var(--text); }
+  @container (max-width: 20rem) {
+    .cmt__tab + .cmt__tab .cmt__count { display: none; }
+    .cmt__order select { font-size: var(--text-caption); }
   }
   @media (pointer: coarse) {
     .cmt__filter input { flex: none; width: 24px; height: 24px; }
@@ -791,26 +907,10 @@
     color: var(--text-muted);
     font-size: 0.75rem;
   }
-  .cmt__title {
-    font-family: var(--font-display);
-    font-size: 1.0625rem;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    color: var(--text);
-    margin: 0;
-  }
   .cmt__count {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 1.375rem;
-    height: 1.375rem;
-    padding: 0 0.4375rem;
-    border-radius: 999px;
-    background: var(--bg-subtle);
-    color: var(--text-muted);
-    font-size: 0.6875rem;
-    font-weight: 600;
+    color: var(--text-faint);
+    font-size: var(--text-caption);
+    font-weight: 500;
     font-variant-numeric: tabular-nums;
   }
 
@@ -860,22 +960,17 @@
     position: relative;
     display: grid;
     grid-template-columns: 2rem minmax(0, 1fr);
-    gap: 0.875rem;
+    column-gap: 0.75rem;
+    scroll-margin-top: 1rem;
   }
-  .cmt__item:not(:last-child) {
-    padding-bottom: 1.5rem;
+  .cmt__item + .cmt__item {
+    margin-top: 1.375rem;
+    border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+    padding-top: 1.25rem;
   }
-  /* Connector line down the avatar gutter — ties the messages into an
-     obvious conversation rather than a stack of loose paragraphs. */
-  .cmt__item:not(:last-child)::before {
-    content: "";
-    position: absolute;
-    left: 15px;
-    top: 2.5rem;
-    bottom: 0;
-    width: 2px;
-    border-radius: 999px;
-    background: var(--border);
+  .cmt__item:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 0.25rem;
   }
 
   .cmt__avatar {
@@ -885,8 +980,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: var(--accent-subtle);
-    color: var(--accent);
+    background: var(--chrome);
+    color: var(--text-muted);
     border: 1px solid var(--border);
     font-size: 0.6875rem;
     font-weight: 700;
@@ -904,9 +999,9 @@
     position: relative;
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0.125rem 0.5rem;
-    margin-bottom: 0.125rem;
+    align-items: center;
+    gap: 0.25rem 0.75rem;
+    margin-bottom: 0.375rem;
     min-width: 0;
   }
   .cmt__meta:has(.cmt__menu-wrap) {
@@ -916,6 +1011,8 @@
     white-space: nowrap;
   }
   .cmt__anchor {
+    margin-left: auto;
+    font-family: var(--font-mono);
     font-size: 0.75rem;
     font-variant-numeric: tabular-nums;
     color: var(--text-faint);
@@ -938,18 +1035,15 @@
     font-size: 0.75rem;
     color: var(--text-muted);
   }
-  /* Same pill as the project role badges (ProjectMembers). */
   .cmt__kind {
-    align-self: center;
-    padding: 0.125rem 0.375rem;
-    border-radius: 9999px;
-    background: var(--success-bg);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
     color: var(--success);
-    font-size: var(--text-micro);
-    font-weight: 600;
-    letter-spacing: 0.025em;
-    text-transform: uppercase;
+    font-size: var(--text-caption);
+    font-weight: 550;
   }
+  .cmt__kind.decision { color: var(--accent); }
   .cmt__edited {
     font-size: 0.6875rem;
     color: var(--text-faint);
@@ -963,7 +1057,8 @@
   }
   /* A finger-sized target that keeps the same visual footprint. */
   @media (pointer: coarse) {
-    .cmt__menu-button { width: 2.75rem; height: 2.75rem; margin: -0.5rem -0.5rem 0 0; }
+    .cmt__menu-button { width: 2.75rem; height: 2.75rem; margin-top: -0.5rem; }
+    .cmt__meta:has(.cmt__menu-wrap) { padding-right: 2.75rem; }
     .cmt__menu > button, .cmt__menu-confirm > button { min-height: 2.75rem; font-size: 0.875rem; }
   }
   .cmt__menu-button:focus-visible { background: var(--bg-subtle); color: var(--text); outline: none; }
@@ -1007,32 +1102,24 @@
   /* ── Empty state ────────────────────────────────────── */
 
   .cmt__empty {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    margin-bottom: 1.75rem;
-  }
-  .cmt__empty-icon {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 2rem;
-    height: 2rem;
-    border-radius: 999px;
-    background: var(--bg-subtle);
+    margin-bottom: 1rem;
     color: var(--text-muted);
-    flex-shrink: 0;
+    font-size: var(--text-body-sm);
   }
-  .cmt__empty-title {
-    font-size: 0.875rem;
-    font-weight: 500;
-    color: var(--text);
-    margin: 0;
+  @media (max-width: 767px) {
+    .cmt { margin-top: 1rem; }
+    .cmt__head { gap: 0 0.875rem; margin-bottom: 1rem; }
+    .cmt__tab { font-size: var(--text-body-sm); gap: 0.25rem; }
+    .cmt__item { grid-template-columns: 1.75rem minmax(0, 1fr); gap: 0.5rem; }
+    .cmt__avatar { width: 1.75rem; height: 1.75rem; }
+    .cmt__body { display: contents; }
+    .cmt__meta { gap: 0.125rem 0.5rem; margin-bottom: 0; }
+    .cmt__author { font-size: var(--text-body-sm); }
+    .cmt__menu-wrap { top: 0; }
+    .cmt__md, .cmt__editor { grid-column: 1 / -1; }
   }
-  .cmt__empty-sub {
-    font-size: 0.8125rem;
-    color: var(--text-muted);
-    margin: 0;
+  @media (max-width: 374px) {
+    .cmt__head { gap: 0 0.625rem; }
   }
 
   /* ── Composer ───────────────────────────────────────── */

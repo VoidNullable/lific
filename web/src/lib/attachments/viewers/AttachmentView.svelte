@@ -3,7 +3,7 @@
   //
   // Both surfaces that show attachments go through here: the markdown body
   // (Markdown.svelte swaps each attachment link for one of these) and the
-  // "Attachments (n)" section on issue and page detail. Anything this
+  // Files dialog on issue and page detail. Anything this
   // dispatcher cannot place lands on FileChip, which is the download chip the
   // app has always shown, so an unknown type, a missing preview endpoint, or a
   // backend older than the frontend all degrade to the previous behavior

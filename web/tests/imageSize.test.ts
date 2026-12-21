@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { marked } from "marked";
 import {
+  groupCommentImages,
   imageOnlyParagraph,
   joinImageAlt,
   splitImageAlt,
@@ -19,6 +20,49 @@ function render(markdown: string): string {
 function renderDefault(markdown: string): string {
   return marked.parse(markdown, { breaks: true, gfm: true }) as string;
 }
+
+describe("screenshots in comments", () => {
+  function comment(text: string) {
+    const renderer = new marked.Renderer();
+    renderer.image = withImageWidths(renderer.image.bind(renderer));
+    renderer.paragraph = withImageParagraphs(renderer.paragraph.bind(renderer), () => renderer.parser, true);
+    const options = { renderer, gfm: true, breaks: true };
+    const tokens = marked.lexer(text, options);
+    const original = JSON.stringify(tokens);
+    const html = marked.parser(groupCommentImages(tokens), options);
+    expect(JSON.stringify(tokens)).toBe(original);
+    return html;
+  }
+  const first = "![Home](/api/attachments/1)";
+  const second = '![Menu](/api/attachments/2 "Choose a view")';
+
+  test("joins adjacent image paragraphs and line breaks, preferring authored captions", () => {
+    const text = `Two views:\n\n${first}\n\n${second}\n${first}\n\nBusiness as usual.`;
+    const html = comment(text);
+    expect(html.match(/class="comment-pictures"/g)).toHaveLength(1);
+    expect(html.match(/<figure/g)).toHaveLength(3);
+    expect(html).toContain("<figcaption>Home</figcaption>");
+    expect(html).toContain("<figcaption>Choose a view</figcaption>");
+    expect(html).toMatch(/Two views:[\s\S]*<figure[\s\S]*Business as usual/);
+    expect(render(text)).not.toContain("comment-pictures");
+  });
+
+  test("stops at text, code, lists, external images and explicit sizes", () => {
+    for (const divider of [
+      `In between: ${first}`, `\`\`\`\n${second}\n\`\`\``, `- ${first}`,
+      "![Remote](https://example.org/api/attachments/5)", "![Menu|200](/api/attachments/2)",
+    ]) {
+      const text = `${first}\n\n${divider}\n\n${second}`;
+      expect(comment(text)).toBe(render(text));
+    }
+  });
+
+  test("escapes captions even if alt text or titles contain markup", () => {
+    const html = comment('![<b>alt</b>](/api/attachments/10)\n\n![X](/api/attachments/11 "<i>caption</i>")');
+    expect(html).toContain("<figcaption>&lt;b&gt;alt&lt;/b&gt;</figcaption>");
+    expect(html).toContain("<figcaption>&lt;i&gt;caption&lt;/i&gt;</figcaption>");
+  });
+});
 
 describe("splitImageAlt", () => {
   test("reads a trailing pipe and number as the width", () => {

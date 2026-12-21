@@ -24,12 +24,15 @@
     items,
     /** How many entries show before the "Show all" expander. */
     initialCount = 6,
+    embedded = false,
     /** The Feature or Milestone whose own feed this is: its rows leave out
      *  their own identifier ("marked C1 failed", not "... on PAY-MS-1"). */
     self,
   }: {
     items: Activity[];
     initialCount?: number;
+    /** In a discussion the tab already carries the heading and count. */
+    embedded?: boolean;
     self?: string;
   } = $props();
 
@@ -149,25 +152,19 @@
 </script>
 
 {#if items.length > 0}
-  <section class="mt-10">
-    <!-- Header: same uppercase-tracking vocabulary as the sidebar field
-         labels and list group headers. -->
-    <div class="flex items-center gap-2 mb-4 pb-2 border-b border-[var(--border)]">
-      <History size={13} class="text-[var(--text-faint)]" />
-      <h2
-        class="text-micro font-semibold uppercase tracking-widest
-               text-[var(--text-muted)]"
-      >
-        Activity
-      </h2>
-      <span class="text-micro text-[var(--text-faint)] tabular-nums">
-        {items.length}
-      </span>
-    </div>
-
-    <ol class="m-0 p-0 list-none relative">
-      <!-- Gutter rail: ties entries into one history, mirroring the
-           comment thread's connector vocabulary. -->
+  <section class={embedded ? "" : "mt-10"} aria-label="Activity">
+    {#if !embedded}
+      <div class="flex items-center gap-2 mb-4 pb-2 border-b border-[var(--border)]">
+        <History size={13} class="text-[var(--text-faint)]" />
+        <h2 class="text-micro font-semibold uppercase tracking-widest text-[var(--text-muted)]">
+          Activity
+        </h2>
+        <span class="text-micro text-[var(--text-faint)] tabular-nums">
+          {items.length}
+        </span>
+      </div>
+    {/if}
+    <ol class="m-0 p-0 list-none relative [overflow-wrap:anywhere]">
       <div
         class="absolute left-[3px] top-1.5 bottom-1.5 w-px bg-[var(--border)]"
         aria-hidden="true"

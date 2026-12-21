@@ -1,6 +1,7 @@
 import type { ChangesPage, IndexSnapshot } from "./sync/types";
 import { clearReadModelAccount, invalidateReadModelAccount, readModelAccount, readModelAccountRevision, readModelScope, reconcileReadModelProjects, setReadModelAccount } from "./sync/account";
 import { clearPrivateSnapshots, pruneProjectSnapshots, removeScopeSnapshots } from "./sync/persistence";
+import { normalizeParentAttachments } from "./attachments/fileIndex";
 
 const BASE = "/api";
 
@@ -1545,12 +1546,12 @@ export interface CommentPage {
  *  (LIF-421). Absent from a server too old to send it. */
 const COMMENT_HAS_MORE_HEADER = "x-comment-has-more";
 
-/** Fetch one page of a comment thread, newest first, oldest-first on screen.
+/** Fetch newest first and keep the thread in chronological order internally.
  *
  *  The REST default is `order=asc` for compatibility, which means the default
  *  page of a long thread is the *oldest* 50 comments: exactly the ones nobody
  *  opening an issue wants to see. So the UI always asks for `desc`, takes the
- *  newest window, and reverses it back into reading order. One extra row is
+ *  newest window, and reverses it for reconciliation. One extra row is
  *  requested so `hasMore` is an answer rather than a guess, and the request
  *  stays inside the server's 500-row cap either way.
  *
@@ -1828,6 +1829,34 @@ export async function listEntityAttachments(
   return request<Attachment[]>(
     `/attachments?entity_type=${entityType}&entity_id=${entityId}`,
   );
+}
+
+/** A live comment of the parent issue or page that links a file. */
+export interface AttachmentCommentRef {
+  id: number;
+  /** "comment", "decision" or "verification"; unknown kinds read as comments. */
+  kind: string;
+  created_at: string;
+}
+
+/** One file an issue or page uses, in its own text or in its comments. */
+export interface ParentAttachment extends Attachment {
+  /** Linked by the issue or page itself (its text, or uploaded to it). */
+  on_document: boolean;
+  /** The parent's comments that link it, newest first. */
+  comments: AttachmentCommentRef[];
+}
+
+/** Every file an issue or page uses, including the ones only its comments
+ *  link (the detail view's Files index). */
+export async function listParentAttachments(
+  entityType: "issue" | "page",
+  entityId: number,
+): Promise<RequestResult<ParentAttachment[]>> {
+  const res = await request<unknown>(
+    `/attachments?entity_type=${entityType}&entity_id=${entityId}&include_comments=true`,
+  );
+  return res.ok ? { ok: true, data: normalizeParentAttachments(res.data) } : res;
 }
 
 /** Download an attachment via the shared `download` helper (auth header +

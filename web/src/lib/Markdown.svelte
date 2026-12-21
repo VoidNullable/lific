@@ -24,7 +24,7 @@
   import { linkMentionsInText, type MentionUser } from "./mentions"; // LIF-263
   import { attachmentThumbnailUrl, attachmentUrl } from "./api"; // LIF-418
   import { isSignedOut } from "./signedOut"; // LIF-583
-  import { THUMBNAIL_EDGE, withImageParagraphs, withImageWidths } from "./imageSize";
+  import { groupCommentImages, THUMBNAIL_EDGE, withImageParagraphs, withImageWidths } from "./imageSize";
 
   // LIF-471: for a signed-out reader an <img> may only point at this
   // instance's own attachments. Registered once (hooks are global to
@@ -51,6 +51,7 @@
     // that resolve against this set render as chips showing the display
     // name; unknown tokens stay literal text.
     mentions = [],
+    commentImages = false,
     // A diagram budget is a property of one *render pass*, not of this
     // component. Left unset, each content revision gets its own (see
     // `activeBudget` below). Callers that render several bodies which must
@@ -60,6 +61,7 @@
     content: string;
     class?: string;
     mentions?: MentionUser[];
+    commentImages?: boolean;
     mermaidBudget?: MermaidBudget | undefined;
   } = $props();
 
@@ -202,16 +204,16 @@
   // `![alt|320](url)` renders at most 320 px wide, and a lone image with a
   // title renders as a captioned figure (see imageSize.ts).
   renderer.image = withImageWidths(renderer.image.bind(renderer));
-  renderer.paragraph = withImageParagraphs(
-    renderer.paragraph.bind(renderer),
-    () => renderer.parser,
-  );
+  const paragraph = renderer.paragraph.bind(renderer);
 
   // Normalize literal \n sequences left over from the escaped-newline bug (LIF-10).
   let normalized = $derived(content.replace(/\\n/g, "\n"));
 
   let rendered = $derived.by(() => {
-    return marked.parse(normalized, { breaks: true, gfm: true, renderer }) as string;
+    const options = { breaks: true, gfm: true, renderer };
+    renderer.paragraph = withImageParagraphs(paragraph, () => renderer.parser, commentImages);
+    if (!commentImages) return marked.parse(normalized, options) as string;
+    return marked.parser(groupCommentImages(marked.lexer(normalized, options)), options);
   });
 
   // LIF-262: attachment references. Images embedded as
@@ -569,9 +571,11 @@
   // overlay. State lives here so the overlay can render at the component root.
   // The lightbox steps through every attachment image in this body.
   let lightboxImages = $state<LightboxImage[] | null>(null);
+  let lightboxOpener: HTMLImageElement | null = null;
   let lightboxStart = $state(0);
 
   function openLightbox(root: HTMLElement, clicked: HTMLImageElement) {
+    lightboxOpener = clicked;
     const imgs = Array.from(root.querySelectorAll<HTMLImageElement>("img.attachment-image"));
     lightboxImages = imgs.map((img) => ({
       src: attachmentUrl(Number(img.dataset.attachmentId)),
@@ -630,6 +634,17 @@
       img.style.cursor = "zoom-in";
       img.dataset.attachmentId = match[1];
       img.addEventListener("click", () => openLightbox(root, img));
+      if (commentImages && !img.closest("a,button")) {
+        img.tabIndex = 0;
+        img.setAttribute("role", "button");
+        img.setAttribute("aria-label", `Open image: ${img.alt || `attachment ${match[1]}`}`);
+        img.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openLightbox(root, img);
+          }
+        });
+      }
       img.addEventListener("error", () => {
         if (img.dataset.attachmentFullSrc === "true") return;
         img.dataset.attachmentFullSrc = "true";
@@ -640,6 +655,40 @@
         img.src = src;
       } else {
         img.src = attachmentThumbnailUrl(Number(match[1]));
+      }
+    }
+
+    if (commentImages) {
+      for (const group of root.querySelectorAll<HTMLElement>(".comment-pictures")) {
+        const images = group.querySelectorAll<HTMLImageElement>(":scope > figure > img.attachment-image");
+        if (images.length === 2) {
+          // Wide screenshots can use more of the line than portrait shots.
+          for (const image of images) {
+            const size = () => {
+              if (image.naturalHeight) image.parentElement?.style.setProperty(
+                "--ratio", String(Math.min(3, Math.max(0.8, image.naturalWidth / image.naturalHeight))),
+              );
+            };
+            if (image.complete) size();
+            else image.addEventListener("load", size, { once: true });
+          }
+        } else if (images.length > 3 && !group.querySelector("button")) {
+          // Keep every image in the lightbox without expanding a long batch.
+          const more = document.createElement("button");
+          more.type = "button";
+          more.setAttribute("aria-expanded", "false");
+          more.className = "more-pictures";
+          more.textContent = `Show all ${images.length} images`;
+          group.classList.add("compact-pictures");
+          group.append(more);
+          more.onclick = () => {
+            const compact = group.classList.toggle("compact-pictures");
+            more.textContent = compact ? `Show all ${images.length} images` : "Show fewer images";
+            more.setAttribute("aria-expanded", String(!compact));
+            images[compact ? 0 : 3].focus({ preventScroll: true });
+            images[compact ? 0 : 3].scrollIntoView({ block: "nearest" });
+          };
+        }
       }
     }
 
@@ -713,7 +762,11 @@
   <ImageLightbox
     images={lightboxImages}
     start={lightboxStart}
-    onClose={() => (lightboxImages = null)}
+    onClose={() => {
+      lightboxImages = null;
+      lightboxOpener?.focus({ preventScroll: true });
+      lightboxOpener = null;
+    }}
   />
 {/if}
 
@@ -769,6 +822,60 @@
   :global(.prose .md-image-row figure.md-figure) {
     width: auto;
     margin: 0;
+  }
+  :global(.prose .comment-pictures) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin-block: 0.875rem;
+  }
+  :global(.prose .comment-pictures:has(> figure:last-child:nth-child(2))) {
+    display: flex;
+  }
+  :global(.prose .comment-pictures > figure.md-figure) {
+    min-width: 0;
+    flex: var(--ratio, 1) 1 0;
+    width: auto;
+    margin: 0;
+  }
+  :global(.prose .comment-pictures > figure.md-figure > img) {
+    width: 100%;
+    height: 10.75rem;
+    object-fit: contain;
+    background: var(--bg-subtle);
+    margin: 0;
+  }
+  :global(.prose .comment-pictures figcaption) {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+  :global(.prose .compact-pictures > figure:nth-child(n+4)) { display: none; }
+  :global(.prose .comment-pictures .more-pictures) {
+    grid-column: 1 / -1;
+    justify-self: start;
+    color: var(--accent);
+    font-size: var(--text-body-sm);
+    min-height: 2rem;
+  }
+  @media (max-width: 639px) {
+    :global(.prose .comment-pictures) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.625rem; }
+    :global(.prose .comment-pictures > figure.md-figure > img) { height: 7rem; }
+    :global(.prose .comment-pictures:has(> figure:last-child:nth-child(2))) { display: grid; grid-template-columns: minmax(0,1fr); }
+    :global(.prose .comment-pictures:has(> figure:last-child:nth-child(2)) > figure:first-child > img) {
+      height: auto;
+      max-height: 14rem;
+    }
+    :global(.prose .comment-pictures > figure.md-figure:last-child:nth-child(2)) {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+    }
+    :global(.prose .comment-pictures > figure.md-figure:last-child:nth-child(2) > img) { width: 5rem; height: 3.5rem; }
+    :global(.prose .comment-pictures > figure.md-figure:last-child:nth-child(2) > figcaption) { flex: 1; min-width: 0; padding: 0; }
   }
   @media (hover: hover) {
     :global(.prose img.attachment-image:hover) {

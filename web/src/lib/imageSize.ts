@@ -89,6 +89,33 @@ export function imageOnlyParagraph(tokens: Token[]): Tokens.Image[] | null {
   return images.length > 0 ? images : null;
 }
 
+function localImage(image: Tokens.Image): boolean {
+  return /^\/api\/attachments\/\d+\/?$/.test(image.href) && splitImageAlt(image.text).width === null;
+}
+
+/** An upload batch can be written as several paragraphs. Combine only
+ *  consecutive standalone attachment images in a comment, leaving prose,
+ *  explicit sizes, remote images, lists and code where the author put them. */
+export function groupCommentImages(tokens: Token[]): Token[] {
+  const result: Token[] = [];
+  let batch: Tokens.Paragraph | null = null;
+  for (const token of tokens) {
+    if (token.type === "space" && batch) continue;
+    const images = token.type === "paragraph" && token.tokens ? imageOnlyParagraph(token.tokens) : null;
+    if (images?.every(localImage)) {
+      if (batch) batch.tokens.push(...images);
+      else {
+        batch = { ...token as Tokens.Paragraph, tokens: [...images] };
+        result.push(batch);
+      }
+    } else {
+      batch = null;
+      result.push(token);
+    }
+  }
+  return result;
+}
+
 function figure(img: string, title: string): string {
   return `<figure class="md-figure">${img}<figcaption>${escapeHtml(title)}</figcaption></figure>`;
 }
@@ -103,10 +130,17 @@ function figure(img: string, title: string): string {
 export function withImageParagraphs(
   original: (token: Tokens.Paragraph) => string,
   parser: () => { parseInline: (tokens: Token[]) => string },
+  comment = false,
 ): (token: Tokens.Paragraph) => string {
   return function (this: unknown, token: Tokens.Paragraph): string {
     const images = imageOnlyParagraph(token.tokens);
     if (!images) return original.call(this, token);
+    if (comment && images.length > 1 && images.every(localImage)) {
+      const figures = images.map((image) =>
+        figure(parser().parseInline([image]), image.title || image.text),
+      );
+      return `<div class="comment-pictures">${figures.join("")}</div>\n`;
+    }
     const render = (image: Tokens.Image) => {
       const img = parser().parseInline([image]);
       return image.title ? figure(img, image.title) : img;

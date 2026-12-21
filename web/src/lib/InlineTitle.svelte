@@ -16,13 +16,15 @@
   }: {
     value: string;
     editable?: boolean;
-    size?: "md" | "lg";
+    size?: "md" | "lg" | "document";
     onSave: (next: string) => Promise<void> | void;
   } = $props();
 
   // Full class strings so Tailwind's scanner keeps them.
   const sizeClass = $derived(
-    size === "lg" ? "text-display mb-3" : "text-title mb-4",
+    size === "document"
+      ? "text-[1.3125rem] sm:text-[1.625rem] leading-[1.24] font-[550] mb-2"
+      : size === "lg" ? "text-display mb-3" : "text-title mb-4",
   );
 
   let editing = $state(false);
@@ -100,6 +102,7 @@
 {:else if editable}
   <button
     type="button"
+    class:balanced={size === "document"}
     class="{sizeClass} font-display tracking-tight text-[var(--text)]
            py-1 rounded transition-colors w-full text-left [overflow-wrap:anywhere]
            bg-transparent border-0 cursor-text hover:bg-[var(--bg-subtle)]"
@@ -115,8 +118,16 @@
   </button>
 {:else}
   <h1
+    class:balanced={size === "document"}
     class="{sizeClass} font-display tracking-tight text-[var(--text)] py-1 [overflow-wrap:anywhere]"
   >
     {value}
   </h1>
 {/if}
+
+<style>
+  .balanced { text-wrap: pretty; }
+  @media (min-width: 768px) {
+    .balanced { text-wrap: balance; }
+  }
+</style>
