@@ -259,6 +259,7 @@ in
             bun run document-reading
             bun run issue-scope
             bun run dock-menus
+            bun run dock-pins
             bun run cookie-session
             bun run archives
             bun run status-move

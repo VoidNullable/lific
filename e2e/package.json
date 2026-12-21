@@ -35,6 +35,7 @@
     "planning-overview": "bun planning-overview.ts",
     "dock-quality": "bun dock-quality.ts",
     "dock-menus": "bun dock-menus.ts",
+    "dock-pins": "bun dock-pins.ts",
     "dock-preview": "bun dock-preview.ts",
     "shots:landing": "bun shots/landing.ts"
   },
