@@ -42,6 +42,16 @@ use rusqlite::{Connection, params};
 use crate::db::models::*;
 use crate::error::LificError;
 
+mod details;
+
+#[derive(Debug, serde::Serialize)]
+pub struct InsightsReport {
+    #[serde(flatten)]
+    pub summary: InsightsPayload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<details::ReportDetails>,
+}
+
 pub const DEFAULT_WEEKS: i64 = 12;
 pub const MAX_WEEKS: i64 = 52;
 
@@ -54,8 +64,7 @@ pub fn clamp_weeks(weeks: Option<i64>) -> i64 {
 /// The Monday-aligned week-start dates covering the requested window,
 /// oldest first, ending with the week containing "today" (UTC). Always
 /// `count` entries long.
-fn week_starts(count: i64) -> Vec<NaiveDate> {
-    let today = Utc::now().date_naive();
+fn week_starts(count: i64, today: NaiveDate) -> Vec<NaiveDate> {
     let this_monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
     (0..count)
         .rev()
@@ -117,8 +126,15 @@ fn created_per_week(
     )
 }
 
-/// See the module doc comment for the "latest transition per issue"
-/// semantics this query implements.
+// Keep Overview and the detailed report on the same definition of a
+// close, including issues since removed.
+const LATEST_CLOSE: &str = "FROM audit_log a
+    WHERE a.project_id = ?1 AND a.entity_type = 'issue' AND a.field = 'status'
+      AND a.ts >= ?2 AND a.new_value IN ('done', 'cancelled')
+      AND a.id = (SELECT MAX(a2.id) FROM audit_log a2
+                  WHERE a2.entity_type = 'issue' AND a2.entity_id = a.entity_id
+                    AND a2.field = 'status')";
+
 fn closed_per_week(
     conn: &Connection,
     project_id: i64,
@@ -127,20 +143,9 @@ fn closed_per_week(
 ) -> Result<Vec<WeekPoint>, LificError> {
     bucket_weekly(
         conn,
-        "SELECT date(a.ts, 'weekday 0', '-6 days') AS wk, COUNT(*)
-         FROM audit_log a
-         WHERE a.project_id = ?1
-           AND a.entity_type = 'issue'
-           AND a.field = 'status'
-           AND a.ts >= ?2
-           AND a.new_value IN ('done', 'cancelled')
-           AND a.id = (
-               SELECT MAX(a2.id) FROM audit_log a2
-               WHERE a2.entity_type = 'issue'
-                 AND a2.entity_id = a.entity_id
-                 AND a2.field = 'status'
-           )
-         GROUP BY wk",
+        &format!(
+            "SELECT date(a.ts, 'weekday 0', '-6 days') AS wk, COUNT(*) {LATEST_CLOSE} GROUP BY wk"
+        ),
         project_id,
         since,
         starts,
@@ -242,19 +247,35 @@ pub fn get_insights(
     conn: &Connection,
     project_id: i64,
     weeks: i64,
-) -> Result<InsightsPayload, LificError> {
-    let starts = week_starts(weeks);
+    detailed: bool,
+) -> Result<InsightsReport, LificError> {
+    let today = Utc::now().date_naive();
+    let starts = week_starts(weeks, today);
     let since = starts[0].format("%Y-%m-%d").to_string();
-
-    Ok(InsightsPayload {
+    let details = detailed
+        .then(|| details::read(conn, project_id, &starts, today))
+        .transpose()?;
+    let closed_per_week = match &details {
+        Some(report) => report
+            .weeks
+            .iter()
+            .map(|week| WeekPoint {
+                week_start: week.week_start.clone(),
+                count: week.done + week.cancelled,
+            })
+            .collect(),
+        None => closed_per_week(conn, project_id, &since, &starts)?,
+    };
+    let summary = InsightsPayload {
         weeks,
         created_per_week: created_per_week(conn, project_id, &since, &starts)?,
-        closed_per_week: closed_per_week(conn, project_id, &since, &starts)?,
+        closed_per_week,
         status_counts: super::count_issues_by_status(conn, project_id)?,
         priority_counts: priority_counts(conn, project_id)?,
         module_counts: module_counts(conn, project_id)?,
         top_actors: top_actors(conn, project_id, &since)?,
-    })
+    };
+    Ok(InsightsReport { summary, details })
 }
 
 #[cfg(test)]
@@ -292,6 +313,121 @@ mod tests {
         .unwrap()
     }
 
+    fn set_status(conn: &Connection, id: i64, status: Status) {
+        queries::update_issue(
+            conn,
+            id,
+            &UpdateIssue {
+                status: Some(status),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn history_uses_first_active_and_final_done_even_when_work_started_before_the_window() {
+        let (pool, pid) = seeded();
+        let conn = pool.write().unwrap();
+        let done = quick_issue(&conn, pid, "Reclosed", Priority::Medium);
+        let reopened = quick_issue(&conn, pid, "Reopened", Priority::None);
+        let cancelled = quick_issue(&conn, pid, "Dropped", Priority::High);
+        for issue in [&done, &reopened, &cancelled] {
+            set_status(&conn, issue.id, Status::Active);
+            set_status(&conn, issue.id, Status::Done);
+            set_status(&conn, issue.id, Status::Active);
+        }
+        set_status(&conn, done.id, Status::Done);
+        set_status(&conn, cancelled.id, Status::Cancelled);
+        conn.execute(
+            "UPDATE audit_log SET ts = datetime(
+                (SELECT MAX(ts) FROM audit_log WHERE entity_type='issue'
+                    AND entity_id=?1 AND field='status'), '-10 days'
+             ) WHERE id = (SELECT MIN(id) FROM audit_log WHERE entity_type='issue'
+                    AND entity_id=?1 AND field='status' AND new_value='active')",
+            [done.id],
+        )
+        .unwrap();
+        let report = get_insights(&conn, pid, 1, true).unwrap();
+        let data = report.details.unwrap();
+        assert_eq!(report.summary.closed_per_week[0].count, 2);
+        assert_eq!(data.weeks[0].done, 1);
+        assert_eq!(data.weeks[0].cancelled, 1);
+        assert_eq!(data.outcomes.len(), 2);
+        let elapsed = |id| {
+            data.outcomes
+                .iter()
+                .find(|o| o.issue_id == id)
+                .unwrap()
+                .elapsed_seconds
+        };
+        assert_eq!(elapsed(done.id), Some(864_000));
+        assert_eq!(elapsed(cancelled.id), None);
+        assert!(data.work.contains_key(&reopened.id));
+        assert!(!data.work.contains_key(&done.id));
+    }
+
+    #[test]
+    fn deleted_and_moved_issues_cannot_be_opened_from_historical_totals() {
+        let (pool, pid) = seeded();
+        let conn = pool.write().unwrap();
+        let other = queries::create_project(
+            &conn,
+            &CreateProject {
+                name: "Private".into(),
+                identifier: "OTHR".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let deleted = quick_issue(&conn, pid, "Trashed", Priority::None);
+        let moved = quick_issue(&conn, pid, "Moved", Priority::None);
+        set_status(&conn, deleted.id, Status::Done);
+        set_status(&conn, moved.id, Status::Cancelled);
+        queries::delete_issue(&conn, deleted.id).unwrap();
+        queries::issue_move::move_issue(&conn, moved.id, other.id, &Default::default()).unwrap();
+        let private = quick_issue(&conn, other.id, "Not visible", Priority::High);
+        set_status(&conn, private.id, Status::Done);
+        let report = get_insights(&conn, pid, 1, true).unwrap();
+        let compact = get_insights(&conn, pid, 1, false).unwrap();
+        let data = report.details.unwrap();
+        assert!(data.issues.is_empty());
+        assert!(data.outcomes.is_empty());
+        assert!(data.relations.is_empty());
+        assert_eq!(data.weeks[0].done, 1);
+        assert_eq!(
+            report.summary.closed_per_week[0].count,
+            compact.summary.closed_per_week[0].count
+        );
+    }
+
+    #[test]
+    fn project_changes_use_the_same_mondays_as_issue_flow() {
+        let (pool, pid) = seeded();
+        let conn = pool.write().unwrap();
+        conn.execute("DELETE FROM audit_log", []).unwrap();
+        for (at, kind) in [
+            ("2026-04-05 23:59:59", "page"),
+            ("2026-04-06 00:00:00", "page"),
+            ("2026-04-06 12:00:00", "plan_step"),
+            ("2026-04-12 23:59:59", "page"),
+            ("2026-04-13 00:00:00", "comment"),
+        ] {
+            conn.execute(
+                "INSERT INTO audit_log(ts,transport,entity_type,entity_id,project_id,action)
+                 VALUES (?1,'web',?2,1,?3,'update')",
+                params![at, kind, pid],
+            )
+            .unwrap();
+        }
+        let today = NaiveDate::from_ymd_opt(2026, 4, 14).unwrap();
+        let data = details::read(&conn, pid, &week_starts(2, today), today).unwrap();
+        assert_eq!(data.weeks[0].page_changes, 2);
+        assert_eq!(data.weeks[0].planning_changes, 1);
+        assert_eq!(data.weeks[1].page_changes, 0);
+        assert_eq!(data.weeks[1].comment_changes, 1);
+    }
+
     // ── clamp_weeks ───────────────────────────────────────────
 
     #[test]
@@ -308,7 +444,7 @@ mod tests {
 
     #[test]
     fn week_starts_are_dense_ascending_mondays() {
-        let starts = week_starts(6);
+        let starts = week_starts(6, Utc::now().date_naive());
         assert_eq!(starts.len(), 6);
         for w in &starts {
             assert_eq!(w.weekday(), chrono::Weekday::Mon, "{w} must be a Monday");
@@ -337,7 +473,7 @@ mod tests {
         drop(conn);
 
         let conn = pool.read().unwrap();
-        let payload = get_insights(&conn, pid, 4).unwrap();
+        let payload = get_insights(&conn, pid, 4, false).unwrap().summary;
         assert_eq!(payload.weeks, 4);
         assert_eq!(
             payload.created_per_week.len(),
@@ -376,7 +512,7 @@ mod tests {
         drop(conn);
 
         let conn = pool.read().unwrap();
-        let payload = get_insights(&conn, pid, 4).unwrap();
+        let payload = get_insights(&conn, pid, 4, false).unwrap().summary;
         let total: i64 = payload.closed_per_week.iter().map(|p| p.count).sum();
         assert_eq!(total, 1, "one close event must be counted exactly once");
     }
@@ -408,7 +544,7 @@ mod tests {
         drop(conn);
 
         let conn = pool.read().unwrap();
-        let payload = get_insights(&conn, pid, 4).unwrap();
+        let payload = get_insights(&conn, pid, 4, false).unwrap().summary;
         let total: i64 = payload.closed_per_week.iter().map(|p| p.count).sum();
         assert_eq!(
             total, 0,
@@ -451,7 +587,7 @@ mod tests {
         drop(conn);
 
         let conn = pool.read().unwrap();
-        let payload = get_insights(&conn, pid, 4).unwrap();
+        let payload = get_insights(&conn, pid, 4, false).unwrap().summary;
         let total: i64 = payload.closed_per_week.iter().map(|p| p.count).sum();
         assert_eq!(
             total, 1,
@@ -480,7 +616,7 @@ mod tests {
         drop(conn);
 
         let conn = pool.read().unwrap();
-        let payload = get_insights(&conn, pid, 4).unwrap();
+        let payload = get_insights(&conn, pid, 4, false).unwrap().summary;
         assert_eq!(payload.status_counts.total, 3);
         assert_eq!(payload.status_counts.backlog, 2);
         assert_eq!(payload.status_counts.done, 1);
@@ -519,7 +655,7 @@ mod tests {
         drop(conn);
 
         let conn = pool.read().unwrap();
-        let payload = get_insights(&conn, pid, 4).unwrap();
+        let payload = get_insights(&conn, pid, 4, false).unwrap().summary;
         assert_eq!(payload.module_counts.len(), 2);
         let backend = payload
             .module_counts
@@ -564,7 +700,7 @@ mod tests {
         drop(conn);
 
         let conn = pool.read().unwrap();
-        let payload = get_insights(&conn, pid, 4).unwrap();
+        let payload = get_insights(&conn, pid, 4, false).unwrap().summary;
         assert!(!payload.top_actors.is_empty());
         assert_eq!(payload.top_actors[0].username.as_deref(), Some("alice"));
         assert_eq!(payload.top_actors[0].actions, 2);
@@ -595,7 +731,7 @@ mod tests {
         drop(conn);
 
         let conn = pool.read().unwrap();
-        let payload = get_insights(&conn, pid, 4).unwrap();
+        let payload = get_insights(&conn, pid, 4, false).unwrap().summary;
         assert_eq!(payload.status_counts.total, 1);
     }
 }

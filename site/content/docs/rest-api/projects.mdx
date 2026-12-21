@@ -209,11 +209,17 @@ Charts for Insights, available from the project overview. **Viewer.** Query: `we
 Returns:
 
 - `weeks`
-- `created_per_week` and `closed_per_week`: arrays of `week_start` and `count`
+- `created_per_week` and `closed_per_week`: arrays of `week_start` and `count`. Each week begins on Monday in UTC. The last week is in progress. Created counts current issues by creation date. Closed counts the latest recorded status change per issue when it landed on Done or Cancelled. A reopened issue drops out; closing it again counts only the last close.
 - `status_counts`: the issue-count object above
 - `priority_counts`: `urgent`, `high`, `medium`, `low`, `none` and `total`
 - `module_counts`: `module_id` (null for no module), `name` and `count`
 - `top_actors`: the actor summary described under [project activity](#get-apiprojectsidactivityactors)
+
+Add `details=true` for the interactive report. The response adds a `details` object from the same database snapshot:
+
+- `through`: the current UTC date. `weeks` has one entry per `week_start`, with `done` and `cancelled` separately. `issue_changes`, `page_changes`, `comment_changes`, `planning_changes` and `other_changes` count audit entries. Planning includes plans, steps, features and milestones. Several edits to one item count as several changes.
+- `issues`, `pages`, `relations` and `work`: current rows, project-local links and work availability as in the [project index](/docs/rest-api/sync). These describe the project now, regardless of the chosen number of weeks.
+- `outcomes`: `issue_id` and `closed_at` for closures that still map to live issues in this project. Historical counts can include removed issues without exposing a link to them. `elapsed_seconds` measures elapsed time from the first recorded Active transition in this project to the final Done transition, including time spent reopened. It is null for cancellations and missing or inconsistent timestamps.
 
 ### GET `/api/projects/{id}/mention-candidates`
 
