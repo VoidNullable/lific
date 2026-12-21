@@ -1209,8 +1209,6 @@
   @media (max-width: 639px) {
     .files {
       width: 100%;
-      height: 88dvh;
-      max-height: 88dvh;
       margin: auto 0 0;
       border-width: 1px 0 0;
       border-radius: 1rem 1rem 0 0;
