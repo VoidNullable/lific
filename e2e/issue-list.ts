@@ -1,5 +1,5 @@
 // Use the populated, published project from dock-fixture. Each reader gets
-// their own scope, seen snapshot and panel preference.
+// their own scope and seen snapshot.
 import { strict as assert } from "node:assert";
 import type { Browser } from "playwright";
 import type { Fixture } from "./dock-fixture";
@@ -16,22 +16,17 @@ export async function checkIssueList(browser: Browser, { base, token, ids }: Fix
     const title = row.getByText("Simulate a lost provider reply and check the ledger", { exact: true });
     await title.waitFor();
     await desktop.evaluate(() => document.fonts.ready);
-    const panel = desktop.locator(".pulse");
-    assert.equal(await panel.isVisible(), false);
+    const main = await desktop.getByRole("main").boundingBox();
+    const list = await desktop.locator("[data-issue-scroller]").boundingBox();
+    assert.ok(main && list && list.width === main.width, "the desktop list fills the content area");
     const atRest = await title.boundingBox();
     await row.hover();
     await row.getByRole("button", { name: /preview/i }).waitFor();
     const hovered = await title.boundingBox();
     assert.ok(atRest && hovered && atRest.x === hovered.x && atRest.y === hovered.y,
       "revealing row controls must not move the title");
-    await desktop.getByRole("button", { name: "View options", exact: true }).click();
-    await desktop.getByRole("switch", { name: "Statistics" }).click();
-    await panel.waitFor();
-    await desktop.reload();
-    await panel.waitFor();
-    assert.ok((await panel.innerText()).includes("Billing"), "reopened project statistics survive reload");
     assert.deepEqual(errors, []);
-    console.log("ok   desktop list: stable title on hover and remembered project statistics");
+    console.log("ok   desktop list: full width and stable title on hover");
   } finally {
     await desktop.close();
   }

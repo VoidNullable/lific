@@ -19,7 +19,7 @@
   import {
     Plus, Search, ChevronDown, Signal, SlidersHorizontal, ListFilter,
     ArrowDown, ArrowUp, Hash, Clock, History, Check, PenLine,
-    Rows3, Layers, Ellipsis, X, SquareCheckBig, ChartColumn, Keyboard,
+    Rows3, Layers, Ellipsis, X, SquareCheckBig, Keyboard,
   } from "lucide-svelte";
   import { tick } from "svelte";
   import Tooltip from "../Tooltip.svelte";
@@ -591,8 +591,7 @@
 
     <FilterModal {view} {labels} {modules} {assignees} {priorityCssColor} />
 
-    <!-- View: display, sort, saved views, selection and statistics. On a
-         phone the same menu also carries the other ways to create. -->
+    <!-- View: display, sort, saved views, selection and creation options. -->
     {#if hasViewMenu}
       <div class="@xl:relative">
         <button
@@ -689,23 +688,8 @@
               Pick the active sort again to flip its direction.
             </p>
 
-            {#if layout === "list"}
-              <div class="my-1.5 mx-1 h-px bg-[var(--border)]"></div>
-              <!-- The statistics panel only fits beside the list from xl. -->
-              <button
-                class="max-xl:hidden {menuRow} text-[var(--text)] hover:bg-[var(--bg-subtle)]"
-                role="switch"
-                aria-checked={view.statsOpen}
-                onclick={() => view.toggleStats()}
-              >
-                <ChartColumn size={14} class="text-[var(--text-muted)]" />
-                <span class="flex-1">Statistics</span>
-                <span class="relative inline-flex h-4 w-7 shrink-0 rounded-full transition-colors {view.statsOpen ? 'bg-[var(--accent)]' : 'bg-[var(--border)]'}">
-                  <span class="absolute top-0.5 left-0.5 size-3 rounded-full bg-[var(--surface)] shadow motion-safe:transition-transform {view.statsOpen ? 'translate-x-3' : 'translate-x-0'}"></span>
-                </span>
-              </button>
-            {/if}
             {#if canEdit && layout === "list"}
+              <div class="my-1.5 mx-1 h-px bg-[var(--border)]"></div>
               <div class={menuHead}>Create</div>
               <button
                 class="{menuRow} text-[var(--text)] hover:bg-[var(--bg-subtle)]"

@@ -60,7 +60,6 @@
   import BulkActionBar, {
     type BulkMenu,
   } from "../lib/issues/BulkActionBar.svelte";
-  import RightSidebar from "../lib/issues/RightSidebar.svelte";
   import IssueRow from "../lib/issues/IssueRow.svelte";
   import { idColumnWidth } from "../lib/issues/idColumn";
   import Topbar from "../lib/issues/Topbar.svelte";
@@ -111,10 +110,8 @@
   /** LIF-442: this project's read model. Warm from the first frame on a
    *  revisit; bootstrapped from `/index` on a genuine cold start. */
   let model = $state<ProjectReadModel | null>(null);
-  // `issues` is the FULL, unfiltered project set. Status / priority / label
-  // / module filters are applied client-side downstream (LIF-222 perf), so
-  // this array always reflects the whole project — which is exactly what the
-  // right sidebar's project-wide breakdowns (LIF-186) need.
+  // `issues` holds the full project set. The list and board apply filters
+  // locally so changing a filter never needs another fetch.
   //
   // It stays a local `$state` array rather than a `$derived` of the model
   // because every mutation path in this component stamps its result onto it
@@ -1841,11 +1838,8 @@
   </div>
 {/snippet}
 
-<div class="h-full flex">
- <!-- The list column is the bulk bar's positioning box and size container,
-      so the bar centres over the rows (not the sidebar or the pulse) and
-      always sits above whatever the shell puts below the content. -->
- <div class="@container relative flex-1 min-w-0">
+<!-- Position the bulk bar over the rows, above the mobile dock. -->
+<div class="@container relative h-full min-w-0">
 {#if layout === "board"}
   <!-- ── BOARD LAYOUT ──────────────────────────────────────────
        Horizontally-scrolling kanban. Columns are statuses (filterable
@@ -2300,8 +2294,7 @@
     </div>
   {/if}
 
-  <!-- Issue list. The select-all toggle lives in the Topbar's sub-tab
-       strip (right edge) rather than on its own row here. -->
+  <!-- Scroll the rows independently of the toolbar and bulk actions. -->
   <div
     class="@container relative flex-1 overflow-y-auto"
     bind:this={listEl}
@@ -2551,7 +2544,6 @@
     {/if}
   </div>
 
-
   <!-- LIF-149: floating bulk-action bar (component in lib/issues). Appears
        while anything is selected. bulkMenu is bound so the parent's Escape
        handler and outside-click can close the open menu. -->
@@ -2575,14 +2567,6 @@
   {/if}
 </div>
 {/if}
- </div>
-
- <!-- LIF-186: the project pulse sidebar. Shown from xl up (below that the
-      rows need the width more) and collapsible to an edge tab. Breakdowns
-      come from the unfiltered `issues`; every row is a filter toggle. -->
- {#if layout !== "board" && !loading && !error}
-   <RightSidebar {issues} {modules} {labels} {view} onPeek={peekIssue} />
- {/if}
 </div>
 
 {#snippet issueRow(issue: Issue, idx: number, isLast: boolean = false, groupAllChanged: boolean = false)}

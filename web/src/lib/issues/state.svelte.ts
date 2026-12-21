@@ -14,7 +14,6 @@
 import type { SortField, SortDir } from "./sort";
 import { defaultSortDir } from "./sort";
 import type { GroupBy, Density, LaneBy } from "./grouping";
-import { loadRightSidebarCollapsed, saveRightSidebarCollapsed } from "./rightSidebarPrefs";
 import {
   loadListState,
   saveCollapsedGroups,
@@ -318,12 +317,6 @@ export class IssueListState {
   /** The scope picker (All / Recent / Open / Closed issues) at the start
    *  of the toolbar. */
   scopeOpen = $state(false);
-  statsOpen = $state(!loadRightSidebarCollapsed());
-
-  toggleStats(): void {
-    this.statsOpen = !this.statsOpen;
-    saveRightSidebarCollapsed(!this.statsOpen);
-  }
 
   // ── Row interaction: keyboard focus, multi-select, inline dropdowns ──
   // Shared between the keyboard handler, the bulk handlers, and IssueRow.
