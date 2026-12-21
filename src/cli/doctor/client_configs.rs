@@ -2,7 +2,7 @@ use super::{Check, Status};
 use crate::cli::connect::{
     PATH_TOKEN_GUIDANCE,
     clients::{self, Format, PathBase, Scope},
-    production_base, writer,
+    production_base,
 };
 use crate::config::Config;
 
@@ -34,7 +34,7 @@ fn check_at(base: &PathBase, cfg: &Config) -> Vec<Check> {
             if !visited.insert(path.clone()) {
                 continue;
             }
-            let contents = match writer::config_contents(&path) {
+            let contents = match read(&path) {
                 Ok(Some(contents)) => contents,
                 Ok(None) => continue,
                 Err(_) => {
@@ -128,9 +128,70 @@ fn removed_server_url_status(
     }
 }
 
+/// The writer refuses links because it replaces the file. Doctor only reads, so
+/// it follows them.
+fn read(path: &std::path::Path) -> std::io::Result<Option<String>> {
+    use std::io::ErrorKind;
+    match std::fs::metadata(path) {
+        // Reading a FIFO would block.
+        Ok(metadata) if !metadata.is_file() => Err(ErrorKind::InvalidInput.into()),
+        Ok(_) => std::fs::read_to_string(path).map(Some),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Drop comments and trailing commas, which editors such as Zed allow in their
+/// JSON settings.
+fn strip_jsonc(contents: &str) -> String {
+    let mut out = String::with_capacity(contents.len());
+    let mut chars = contents.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('/', Some('/')) => {
+                while chars.next_if(|c| *c != '\n').is_some() {}
+                continue;
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut previous = ' ';
+                for c in chars.by_ref() {
+                    if previous == '*' && c == '/' {
+                        break;
+                    }
+                    previous = c;
+                }
+                out.push(' ');
+                continue;
+            }
+            ('}' | ']', _) => {
+                // Comments are gone and strings end in a quote, so this comma
+                // is a trailing one.
+                let end = out.trim_end().len();
+                if out[..end].ends_with(',') {
+                    out.remove(end - 1);
+                }
+            }
+            _ => {}
+        }
+        out.push(c);
+        if c == '"' {
+            while let Some(c) = chars.next() {
+                out.push(c);
+                match c {
+                    '\\' => out.extend(chars.next()),
+                    '"' => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
 fn parse(contents: &str, format: Format) -> Option<serde_json::Value> {
     match format {
-        Format::Json => serde_json::from_str(contents).ok(),
+        Format::Json => serde_json::from_str(&strip_jsonc(contents)).ok(),
         Format::Toml => toml::from_str::<toml::Value>(contents)
             .ok()
             .and_then(|value| serde_json::to_value(value).ok()),
@@ -177,6 +238,68 @@ fn entry_url_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::connect::writer;
+
+    #[test]
+    fn strips_comments_and_trailing_commas_but_leaves_strings_alone() {
+        for (jsonc, expected) in [
+            (
+                "// header\n{\"a\": [1, 2, /* x */ ], // y\n}",
+                serde_json::json!({"a": [1, 2]}),
+            ),
+            (
+                r#"{"url": "https://x.test/mcp", "s": "/* \" // ,}", "b": "\\",}"#,
+                serde_json::json!({"url": "https://x.test/mcp", "s": "/* \" // ,}", "b": "\\"}),
+            ),
+            ("{/*/ \"a\": 1 /**/}", serde_json::json!({})),
+        ] {
+            assert_eq!(parse(jsonc, Format::Json), Some(expected), "{jsonc}");
+        }
+        for broken in ["{\"a\": 1,, }", "{\"a\": 1 / 2}", "{\"a\": \"b"] {
+            assert_eq!(parse(broken, Format::Json), None, "{broken}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_through_links_but_only_regular_files() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let [file, hard, dangling, device] =
+            ["file", "hard", "dangling", "device"].map(|name| dir.path().join(name));
+        std::fs::write(&file, "{}").unwrap();
+        std::fs::hard_link(&file, &hard).unwrap();
+        symlink(dir.path().join("missing"), &dangling).unwrap();
+        symlink("/dev/null", &device).unwrap();
+        assert_eq!(read(&hard).unwrap().as_deref(), Some("{}"));
+        assert_eq!(read(&dangling).unwrap(), None);
+        assert!(read(&device).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checks_a_symlinked_config_with_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = PathBase {
+            home: dir.path().join("home"),
+            project: dir.path().join("project"),
+            os: clients::Os::Linux,
+            appdata: None,
+        };
+        std::fs::create_dir_all(&base.project).unwrap();
+        let target = dir.path().join("dotfiles.json");
+        std::fs::write(
+            &target,
+            r#"// managed by dotfiles
+            {"mcpServers": {"lific": {"url": "https://example.test/mcp/SECRET",},},}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&target, base.project.join(".mcp.json")).unwrap();
+        let checks = check_at(&base, &Config::default());
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert_eq!(checks[0].status, Status::Fail);
+        assert!(!checks[0].detail.contains("SECRET"));
+    }
 
     #[test]
     fn legacy_url_severity_requires_lific_identity_or_a_matching_origin() {
