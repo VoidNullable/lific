@@ -697,6 +697,15 @@
     border-top: 1px solid var(--sidebar-guide);
   }
 
+  /* Leave the text its full size when a saved narrow width meets a
+     larger font. The project switcher and Settings share this space. */
+  @container dock-column (max-width: 8rem) {
+    .dock-row { padding-inline: 0.45rem; gap: 0.43rem; }
+    .dock-switch { padding-inline: 0.35rem 0.1rem; gap: 0.4rem; }
+    .dock-switch-mark { width: 0.96rem; min-height: 1rem; }
+    .dock-foot .dock-row { padding-inline: 0.4rem 0.15rem; gap: 0.43rem; }
+  }
+
   /* ── Tooltip (portaled to <body>) ── */
   .dock-tip {
     position: fixed;
