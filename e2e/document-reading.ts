@@ -194,6 +194,20 @@ async function exercise(browser: Browser, f: Fixture) {
   assert.equal((await request(`/pages/${book.id}`)).content, content);
   console.log("ok   page outline, pin, labels and folder link preserve the body");
 
+  // A direct link must open an unvisited discussion and page back to
+  // the attachment, even when the first response has only newer replies.
+  await p.goto(`${pageUrl}#comment-${note.id}`);
+  const linked = p.locator(`#page-discussion #comment-${note.id}:focus`);
+  await linked.locator(".comment-pictures").waitFor();
+  await p.waitForURL(new RegExp(`comment=${note.id}$`));
+  await p.reload();
+  await linked.waitFor();
+  assert.ok(await linked.evaluate((el) => {
+    const bounds = el.getBoundingClientRect();
+    return bounds.top < innerHeight && bounds.bottom > 0;
+  }), "reloading the page link brings the older reply into view");
+  console.log("ok   desktop links open an older page comment and survive reload");
+
   const blank = await request("/pages", { title: "Notes from the pilot", project_id: book.project_id });
   const blankUrl = `${f.base}/PAY/pages/${blank.id}`;
   await p.goto(blankUrl);
