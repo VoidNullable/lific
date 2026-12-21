@@ -1,0 +1,244 @@
+/** Run with `bun run document-reading` after building web/dist and the server.
+ *  These checks exercise the actual issue and page routes, including files
+ *  which aren't in the window of comments the browser has loaded. */
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, type Browser, type Page } from "playwright";
+import { startFixture, type Fixture } from "./dock-fixture";
+import { png } from "./png";
+
+async function seed({ base, token, ids }: Fixture) {
+  const headers = { Authorization: `Bearer ${token}` };
+  async function request(path: string, data?: object, method = data ? "POST" : "GET") {
+    const response = await fetch(`${base}/api${path}`, {
+      method, headers: { ...headers, "Content-Type": "application/json" },
+      body: data && JSON.stringify(data),
+    });
+    assert.ok(response.ok, `${method} ${path}: ${response.status}`);
+    return response.json();
+  }
+  async function upload(file: File, issueId?: number) {
+    const form = new FormData();
+    form.append("file", file);
+    if (issueId) {
+      form.append("entity_type", "issue");
+      form.append("entity_id", String(issueId));
+    }
+    const res = await fetch(`${base}/api/attachments`, { method: "POST", headers, body: form });
+    assert.ok(res.ok, `upload ${file.name}: ${res.status}`);
+    return (await res.json()).id as number;
+  }
+
+  const { retry, history } = ids.issues;
+  // retry has one completed prerequisite and one direct, unreferenced PNG.
+  await request("/issues/link", { source: history.identifier, target: retry.identifier, relation_type: "blocks" });
+  const log = await upload(new File(["one\ntwo\nthree\n"], "replay.txt", { type: "text/plain" }), retry.id);
+  const photos: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const file = new File([png(100 + i, 50)], `step-${i}.png`, { type: "image/png" });
+    photos.push(await upload(file, i === 0 ? retry.id : undefined));
+  }
+  const gallery = photos.map((id, i) => `![Step ${i}](/api/attachments/${id})`).join("\n\n");
+  const comments = `/issues/${retry.id}/comments`;
+  const old = await request(comments, { content: "First run:\n\n" + gallery });
+  for (let i = 0; i < 55; i++) await request(comments, { content: `Replay ${i}` });
+  await request(comments, { kind: "decision", content: "Keep the first run." });
+
+  const page = await request(`/pages/${ids.pages.runbook}`);
+  const content = page.content + "\n\n## Repeat\n\n" + "Check the ledger.\n\n".repeat(38);
+  await request(`/pages/${page.id}`, { content }, "PUT");
+  const note = await request(`/pages/${page.id}/comments`, { content: "Screenshots:\n\n" + gallery });
+  return { log, old, page, content, note, request };
+}
+
+async function exercise(browser: Browser, f: Fixture) {
+  const { log, old, page: book, content, note, request } = await seed(f);
+  const errors: string[] = [];
+  const issueUrl = `${f.base}/PAY/issues/${f.ids.issues.retry.identifier}`;
+  const pageUrl = `${f.base}/PAY/pages/${book.id}`;
+  async function open(signedIn: boolean, width: number): Promise<Page> {
+    const mobile = width < 768;
+    const page = await browser.newPage({
+      viewport: { width, height: mobile ? 752 : 850 }, hasTouch: mobile, isMobile: mobile,
+      reducedMotion: "reduce",
+    });
+    if (signedIn) await page.context().addCookies([{ name: "lific_token", value: f.token, url: f.base, httpOnly: true }]);
+    await page.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.setDefaultTimeout(8000);
+    return page;
+  }
+
+  const p = await open(true, 1400);
+  await p.goto(issueUrl);
+  const details = p.locator("#document-details");
+  const thread = p.getByRole("region", { name: "Discussion" });
+  const files = p.getByRole("dialog", { name: "Files", exact: true });
+  const count = p.locator("[data-document-files]");
+  await p.getByRole("button", { name: "6 files", exact: true }).waitFor();
+  assert.ok(await details.isHidden());
+  assert.equal(await p.getByTestId("issue-hold-blocker").count(), 1);
+  await p.getByTestId("issue-hold-blocker").getByText(f.ids.issues.history.identifier).waitFor();
+  for (const [key, selector] of [["s", ".summary-line .prop-menu"], ["p", ".prop-menu"], ["m", ".prop-menu"],
+    ["l", 'input[placeholder="Filter or create…"]'], ["d", 'input[type="date"]']]) {
+    await p.keyboard.press(key);
+    const picker = p.locator(selector);
+    await picker.waitFor();
+    assert.ok(await picker.evaluate((el) => el.contains(document.activeElement)), key);
+    await p.keyboard.press("Escape");
+    await picker.waitFor({ state: "hidden" });
+    assert.equal(await details.isVisible(), key !== "s");
+  }
+  await p.keyboard.press("Escape");
+  await details.waitFor({ state: "hidden" });
+  assert.match(await p.locator(".files-other").innerText(), /replay\.txt/);
+  console.log("ok   cancelled prerequisites, field shortcuts and layered Escape");
+
+  await thread.getByLabel("Show comments").selectOption("decisions");
+  await thread.getByText("Keep the first run.").waitFor();
+  const draft = thread.locator("textarea");
+  await draft.fill("Keep this draft");
+  await thread.getByRole("button", { name: /^Activity/ }).click();
+  await thread.getByRole("region", { name: "Activity" }).waitFor();
+  assert.equal(await p.locator(`#comment-${old.id}`).count(), 0);
+  await count.click();
+  assert.equal(await files.locator(".files__tile").count(), 6);
+  await files.getByRole("button", { name: `Go to comment #${old.id}` }).click();
+  const target = p.locator(`#comment-${old.id}`);
+  await p.locator(`#comment-${old.id}:focus`).waitFor();
+  await p.waitForURL(new RegExp(`comment=${old.id}$`));
+  assert.equal(await thread.getByLabel("Show comments").inputValue(), "latest");
+  assert.equal(await draft.inputValue(), "Keep this draft");
+  const group = target.locator(".comment-pictures");
+  assert.equal(await group.locator("img:visible").count(), 3);
+  const picture = group.getByRole("button", { name: "Open image: Step 0" });
+  await picture.press("Enter");
+  const preview = p.getByRole("dialog", { name: "Image preview" });
+  await preview.waitFor();
+  await p.keyboard.press("ArrowLeft");
+  await preview.locator('img[alt="Step 3"]').waitFor();
+  await p.keyboard.press("Escape");
+  await preview.waitFor({ state: "hidden" });
+  assert.ok(await picture.evaluate((el) => document.activeElement === el));
+  await group.getByText("Show all 4 images").click();
+  assert.equal(await group.locator("img:visible").count(), 4);
+  await group.getByText("Show fewer images").click();
+  // Simulate short responses, as with large comments. A deep link stops
+  // after five automatic requests and offers a way to continue by hand.
+  let olderRequests = 0;
+  const pages = /\/api\/issues\/\d+\/comments\?.*before_id=/;
+  await p.route(pages, (route) => {
+    const url = new URL(route.request().url());
+    if (++olderRequests <= 5) url.searchParams.set("limit", "1");
+    return route.continue({ url: url.href });
+  });
+  await p.reload();
+  const more = thread.getByRole("button", { name: "Load older comments" });
+  await thread.getByText(`Comment #${old.id} is outside the loaded discussion.`).waitFor();
+  assert.equal(olderRequests, 5);
+  assert.ok(await more.evaluate((el) => document.activeElement === el));
+  await more.click();
+  await p.locator(`#comment-${old.id}:focus`).waitFor();
+  await p.unroute(pages);
+  console.log("ok   Files reaches an older comment through a filter and Activity, keeps the draft and reloads the link");
+
+  await p.goto(`${issueUrl}#att${log}-L2`);
+  await files.locator('.tv__row--sel[data-line="2"]').getByText("two").waitFor();
+  await files.getByRole("button", { name: "Delete replay.txt" }).click();
+  await files.getByText(/Removes the file and its 1 reference/).waitFor();
+  await files.getByRole("button", { name: "Delete", exact: true }).click();
+  await files.getByRole("heading", { name: "5 files" }).waitFor();
+  await p.keyboard.press("Escape");
+  await p.getByRole("button", { name: "5 files", exact: true }).click();
+  await files.getByRole("button", { name: `Go to comment #${old.id}` }).click();
+  await p.locator(`#comment-${old.id}:focus`).waitFor();
+  await target.getByRole("button", { name: /actions/ }).click();
+  await target.getByRole("menuitem", { name: "Edit" }).click();
+  assert.equal(await target.locator("textarea").inputValue(), old.content);
+  await target.locator("textarea").fill("First run reviewed.");
+  await target.getByRole("button", { name: "Save", exact: true }).click();
+  await p.getByRole("button", { name: "2 files", exact: true }).waitFor();
+  console.log("ok   line links, deletion, original comment Markdown and live file counts after edits");
+
+  // Keep the editor chunk in flight until the first outline click.
+  const editor = Promise.withResolvers<void>();
+  await p.route("**/assets/cm-*.js", async (route) => {
+    await editor.promise;
+    await route.continue();
+  });
+  await p.goto(pageUrl, { waitUntil: "domcontentloaded" });
+  await p.locator(".md-editor--loading").waitFor();
+  await p.getByRole("navigation", { name: "On this page" }).getByText("Repeat").click();
+  editor.resolve();
+  await p.locator(".cm-content").waitFor();
+  await p.waitForFunction(() => document.querySelector("[data-document=page] > div")!.scrollTop > 100);
+  await p.getByRole("button", { name: "Show details" }).click();
+  await p.locator("summary").filter({ hasText: "On this page" }).waitFor();
+  await details.getByRole("button", { name: "Pin page" }).click();
+  await details.getByRole("button", { name: "Unpin page" }).waitFor();
+  await details.getByRole("button", { name: "Add label" }).click();
+  await details.getByRole("button", { name: "refunds", exact: true }).click();
+  await details.getByTitle("Remove label").waitFor();
+  await p.keyboard.press("Escape");
+  await details.getByRole("link", { name: "Runbooks" }).click();
+  await p.locator(`[data-folder-id="${book.folder_id}"] [aria-current="true"]`).waitFor();
+  assert.equal((await request(`/pages/${book.id}`)).content, content);
+  console.log("ok   page outline, pin, labels and folder link preserve the body");
+
+  const phone = await open(true, 384);
+  await phone.goto(pageUrl);
+  await phone.getByRole("button", { name: /^Page status:/ }).tap();
+  await phone.getByRole("button", { name: "Active", exact: true }).tap();
+  await phone.getByRole("button", { name: "Page status: Active" }).waitFor();
+  await phone.getByRole("button", { name: "Show details" }).tap();
+  const sheet = phone.getByRole("dialog", { name: "Details", exact: true });
+  await sheet.getByText("Runbooks").waitFor();
+  await sheet.getByRole("button", { name: "Close details" }).tap();
+  await phone.locator("summary").filter({ hasText: "On this page" }).tap();
+  await phone.getByRole("button", { name: "Repeat", exact: true }).tap();
+  await phone.waitForFunction(() => document.querySelector("[data-document=page] > div")!.scrollTop > 100);
+  await phone.locator("[data-document-files]").tap();
+  await phone.getByRole("button", { name: `Go to comment #${note.id}` }).tap();
+  await phone.locator(`#comment-${note.id}:focus`).waitFor();
+  assert.equal(await phone.locator(".comment-pictures").count(), 1);
+  await phone.getByLabel("Show comments").selectOption("decisions");
+  await phone.getByText("No decisions to show").waitFor();
+  await phone.locator(".cmt textarea").fill("An ordinary reply");
+  await phone.getByRole("button", { name: "Comment", exact: true }).tap();
+  await phone.getByText("An ordinary reply", { exact: true }).waitFor();
+  assert.equal(await phone.getByLabel("Show comments").inputValue(), "latest");
+  console.log("ok   phone status, bottom sheet, folded outline and file jump");
+
+  const reader = await open(false, 320);
+  await reader.goto(pageUrl);
+  await reader.getByRole("button", { name: "4 files" }).tap();
+  await reader.getByRole("button", { name: "Details for step-0.png" }).tap();
+  const dialog = reader.getByRole("dialog", { name: "Files", exact: true });
+  await dialog.getByRole("button", { name: "Download", exact: true }).waitFor();
+  assert.equal(await dialog.locator("input, [aria-label^='Delete '], [aria-label^='Insert ']").count(), 0);
+  await dialog.getByRole("button", { name: "Close files" }).tap();
+  await reader.getByRole("button", { name: "Show details" }).tap();
+  assert.equal(await reader.locator("#document-details button:not([data-drawer-close])").count(), 0);
+  assert.equal(await reader.locator(".cm-content, .cmt__composer").count(), 0);
+  assert.deepEqual(errors, []);
+  console.log("ok   public readers can view the shared files without edit or delete controls");
+}
+
+const scratch = mkdtempSync(join(tmpdir(), "lific-reading-"));
+try {
+  const fixture = await startFixture(process.env.LIFIC_BIN ?? join(import.meta.dir, "../target/debug/lific"), scratch);
+  try {
+    const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH });
+    try {
+      await exercise(browser, fixture);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await fixture.stop();
+  }
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}

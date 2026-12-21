@@ -256,6 +256,7 @@ in
           cwd = "${repoRoot}/e2e";
           exec = ''
             bun run smoke
+            bun run document-reading
             bun run issue-scope
             bun run dock-menus
             bun run cookie-session
@@ -281,6 +282,7 @@ in
             bun run peek-permissions
             bun run issue-topbar
             bun run body-editor
+            bun run attachment-panel
           '';
           after = [
             "lific:web:build"
