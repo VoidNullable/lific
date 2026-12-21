@@ -291,6 +291,31 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Whether a requested redirect URI is one the client registered.
+///
+/// Native clients listen on whichever port is free, so an `http` loopback
+/// redirect may differ from the registered one in its port (RFC 8252 section
+/// 7.3). Everything else has to match once both are parsed. `localhost` counts
+/// as loopback because MCP clients register it.
+fn redirect_uri_is_registered(registered: &[String], requested: &str) -> bool {
+    registered
+        .iter()
+        .any(|uri| uri == requested || is_same_loopback_redirect(uri, requested))
+}
+
+fn is_same_loopback_redirect(registered: &str, requested: &str) -> bool {
+    let without_port = |uri: &str| {
+        let mut url = reqwest::Url::parse(uri).ok()?;
+        let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if url.scheme() != "http" || !loopback {
+            return None;
+        }
+        url.set_port(None).ok()?;
+        Some(url)
+    };
+    without_port(registered).is_some_and(|url| without_port(requested) == Some(url))
+}
+
 pub fn router(state: OAuthState) -> Router {
     Router::new()
         .route(
@@ -806,9 +831,7 @@ async fn authorize_page(
         })
         .and_then(|(name, uris_json)| {
             let uris: Vec<String> = serde_json::from_str(&uris_json).ok()?;
-            uris.iter()
-                .any(|uri| uri == &params.redirect_uri)
-                .then_some(name)
+            redirect_uri_is_registered(&uris, &params.redirect_uri).then_some(name)
         });
     let Some(client_name) = client_name else {
         return (
@@ -1151,7 +1174,7 @@ async fn authorize_approve(
             match registered {
                 Ok(uris_json) => {
                     let uris: Vec<String> = serde_json::from_str(&uris_json).unwrap_or_default();
-                    uris.iter().any(|u| u == &form.redirect_uri)
+                    redirect_uri_is_registered(&uris, &form.redirect_uri)
                 }
                 Err(_) => false,
             }
@@ -3203,24 +3226,20 @@ mod tests {
     async fn a_metadata_document_client_completes_the_code_flow() {
         let (app, db, source) = test_oauth_app_with_documents(document_source());
         let session = create_test_session(&db);
+        // The document lists this redirect without a port.
+        let redirect_uri = "http://localhost:33418/callback";
         let verifier = "test_verifier_abcdefghijklmnopqrstuvwxyz_0123456789";
         let challenge = base64_url_encode(&Sha256::digest(verifier.as_bytes()));
 
-        let (status, page) = consent_page(
-            &app,
-            &session,
-            DOCUMENT_CLIENT,
-            "http://localhost/callback",
-            &challenge,
-        )
-        .await;
+        let (status, page) =
+            consent_page(&app, &session, DOCUMENT_CLIENT, redirect_uri, &challenge).await;
         assert_eq!(status, StatusCode::OK, "{page}");
         assert!(page.contains("Document Client"), "{page}");
         assert_eq!(source.fetched.lock().unwrap().len(), 1);
 
         let request = AuthorizationRequest {
             client_id: DOCUMENT_CLIENT,
-            redirect_uri: "http://localhost/callback",
+            redirect_uri,
             response_type: "code",
             state: None,
             code_challenge: Some(&challenge),
@@ -3231,7 +3250,7 @@ mod tests {
         let body = format!(
             "client_id={}&redirect_uri={}&response_type=code&code_challenge={}&code_challenge_method=S256&scope=mcp&csrf_token={}&tool=claude-code&decision=approve",
             urlencoding::encode(DOCUMENT_CLIENT),
-            urlencoding::encode("http://localhost/callback"),
+            urlencoding::encode(redirect_uri),
             urlencoding::encode(&challenge),
             urlencoding::encode(&csrf),
         );
@@ -3261,7 +3280,7 @@ mod tests {
 
         let token_body = format!(
             "grant_type=authorization_code&code={code}&redirect_uri={}&client_id={}&code_verifier={verifier}",
-            urlencoding::encode("http://localhost/callback"),
+            urlencoding::encode(redirect_uri),
             urlencoding::encode(DOCUMENT_CLIENT),
         );
         let resp = app
@@ -3292,14 +3311,7 @@ mod tests {
         );
 
         // A second visit within the cache lifetime does not refetch.
-        consent_page(
-            &app,
-            &session,
-            DOCUMENT_CLIENT,
-            "http://localhost/callback",
-            &challenge,
-        )
-        .await;
+        consent_page(&app, &session, DOCUMENT_CLIENT, redirect_uri, &challenge).await;
         assert_eq!(source.fetched.lock().unwrap().len(), 1);
     }
 
@@ -4649,6 +4661,80 @@ mod tests {
     fn validate_redirect_uri_rejects_fragments() {
         assert!(validate_redirect_uri("https://example.com/callback#fragment").is_err());
         assert!(validate_redirect_uri("https://example.com/callback?mode=full").is_ok());
+    }
+
+    #[test]
+    fn a_loopback_redirect_may_use_any_port() {
+        for (registered, requested) in [
+            (
+                "http://localhost/callback",
+                "http://localhost:33418/callback",
+            ),
+            (
+                "http://127.0.0.1/callback",
+                "http://127.0.0.1:19876/callback",
+            ),
+            ("http://[::1]/callback", "http://[::1]:5000/callback"),
+            (
+                "http://localhost:3000/cb?a=1",
+                "http://localhost:4000/cb?a=1",
+            ),
+            ("https://app.example/cb", "https://app.example/cb"),
+        ] {
+            assert!(
+                redirect_uri_is_registered(&[registered.into()], requested),
+                "{registered} should allow {requested}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_redirect_that_differs_in_more_than_a_loopback_port_is_refused() {
+        for (registered, requested) in [
+            (
+                "http://localhost/callback",
+                "http://localhost\\@evil.example/callback",
+            ),
+            (
+                "http://localhost/callback",
+                "http://localhost:3000/elsewhere",
+            ),
+            (
+                "http://localhost/callback",
+                "http://localhost:3000/callback?a=1",
+            ),
+            (
+                "http://localhost/callback",
+                "https://localhost:3000/callback",
+            ),
+            (
+                "http://localhost/callback",
+                "http://127.0.0.1:3000/callback",
+            ),
+            (
+                "http://localhost/callback",
+                "http://user@localhost:3000/callback",
+            ),
+            (
+                "http://localhost/callback",
+                "http://localhost:80@evil.example/callback",
+            ),
+            (
+                "http://localhost/callback",
+                "http://localhost.evil.example:3000/callback",
+            ),
+            (
+                "https://localhost/callback",
+                "https://localhost:3000/callback",
+            ),
+            ("https://app.example/cb", "https://app.example:8443/cb"),
+            ("http://192.168.1.5/cb", "http://192.168.1.5:3000/cb"),
+        ] {
+            assert!(
+                !redirect_uri_is_registered(&[registered.into()], requested),
+                "{registered} should not allow {requested}"
+            );
+        }
     }
 
     #[tokio::test]
