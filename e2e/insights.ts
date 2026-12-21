@@ -80,6 +80,38 @@ export async function seedReports(f: Fixture, scratch: string) {
   return { shop, guides, api, opened: opened.reduce((n, v) => n + v, 0), closed: closed.reduce((n, v) => n + v, 0) };
 }
 
+/** A real activation, 40 completions and 60 selections from a Feature.
+ *  The 61st Feature issue is intentionally outside the commitment. */
+export async function seedGrowth(scratch: string, api: Awaited<ReturnType<typeof seedReports>>["api"]) {
+  const release = await api("/projects", { name: "Store opening", identifier: "SHIP" });
+  const db = new Database(join(scratch, "dock-quality.db"));
+  const ids: number[] = [];
+  try {
+    db.run("PRAGMA busy_timeout=5000");
+    db.transaction(() => {
+      const add = db.prepare("INSERT INTO issues(project_id,sequence,title,status) VALUES(?,?,?,'todo')");
+      for (let i = 1; i <= 161; i++) {
+        const title = i <= 100 ? `Configure checkout for store ${i}` : `Test the handheld scanner at store ${i - 100}`;
+        ids.push(Number(add.run(release.id, i, title).lastInsertRowid));
+      }
+    })();
+    const ms = await api("/milestones", {
+      project_id: release.id, title: "Open the new stores", issue_ids: ids.slice(0, 100),
+      goal: "Every store can take a payment and print the receipt.",
+    });
+    await api(`/milestones/${ms.id}/activate`, undefined, "POST");
+    db.run("UPDATE issues SET status='done' WHERE project_id=? AND sequence<=40", [release.id]);
+    const feature = await api("/features", { project_id: release.id, title: "Handheld checkout", issue_ids: ids.slice(100, 160) });
+    await api(`/milestones/${ms.id}/features`, { feature_id: feature.id, issue_ids: ids.slice(100, 160) });
+    await api(`/features/${feature.id}/issues`, { issue_id: ids[160] });
+    const plan = await api("/plans", { project_id: release.id, title: "First store rehearsal", steps: [
+      { title: "Confirm checkout", issue_id: ids[0] }, { title: "Try the scanner", issue_id: ids[100] },
+    ] });
+    await api(`/milestones/${ms.id}/plans`, { plan_id: plan.id, issue_ids: [ids[0], ids[100]] });
+    return { ms, ids, feature, plan };
+  } finally { db.close(); }
+}
+
 async function run(browser: Browser, f: Fixture, scratch: string) {
   const { shop, api, opened, closed } = await seedReports(f, scratch);
   const errors: string[] = [];
@@ -95,7 +127,7 @@ async function run(browser: Browser, f: Fixture, scratch: string) {
     return page;
   }
   const overflow = (p: Page) => p.evaluate(() => {
-    const bad = document.querySelectorAll<HTMLElement>(".insights,.ir-report,.group-row,.ir-head,.readout,.results,.record");
+    const bad = document.querySelectorAll<HTMLElement>(".insights,.ir-report,.group-row,.ir-head,.readout,.results,.record,.balance,.source-row,.week,.attention");
     return [...bad].filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.className);
   });
   const p = await visit(1440);
@@ -107,6 +139,7 @@ async function run(browser: Browser, f: Fixture, scratch: string) {
   assert.ok(report.status_counts.total > 500);
   const work = p.getByTestId("insights-work");
   await work.waitFor();
+  assert.equal(await p.getByTestId("insights-scope").count(), 0);
   assert.equal(requests, 1, "resolving a project must not restart the report load");
   const exact = (name: string) => p.getByRole("button", { name, exact: true });
   await exact(`Show ${opened} opened issues`).click();
@@ -204,6 +237,121 @@ async function run(browser: Browser, f: Fixture, scratch: string) {
   await exact("52 weeks").click();
   await p.locator('[role=slider][aria-valuemax="52"]').waitFor();
   console.log("ok   a quiet period still shows current work and access to earlier weeks");
+
+  const pilot = await api(`/milestones/resolve/${f.ids.milestones.pilot}`);
+  const planned = await api(`/milestones/resolve/${f.ids.milestones.planned}`);
+  const scope = p.getByTestId("insights-scope");
+  const pay = `${f.base}/PAY/insights`;
+  const delivery = p.getByTestId("insights-delivery");
+  await p.goto(pay);
+  await delivery.getByText(/Too little completion history/).waitFor();
+  assert.equal(await scope.inputValue(), String(pilot.id));
+  const attention = p.getByTestId("scope-attention");
+  await attention.getByText(/Store 7 received two credits/).waitFor();
+  await attention.getByText("C2 pending").waitFor();
+  await attention.getByText("C1 failed").click();
+  await p.waitForURL(/PAY-MS-1\?check=1/);
+  await p.goBack();
+  await scope.selectOption(String(planned.id));
+  await delivery.getByText("Not started").waitFor();
+  await delivery.getByText(/Target .+, draft/).waitFor();
+  assert.equal(await delivery.getByText("At start").count(), 0);
+  await scope.selectOption("project");
+  await work.waitFor();
+  await p.reload();
+  await delivery.waitFor();
+  assert.equal(await scope.inputValue(), String(pilot.id));
+  await p.route(`**/api/milestones/${planned.id}`, route => route.fulfill({ status: 503, json: { error: "Milestone unavailable" } }), { times: 1 });
+  await scope.selectOption(String(planned.id));
+  await p.getByText("Milestone unavailable", { exact: true }).waitFor();
+  assert.equal(await delivery.count(), 0, "a failed switch must not display the previous milestone under another name");
+  await exact("Try again").click();
+  await delivery.getByText("Not started").waitFor();
+  await p.evaluate(() => { location.hash = "/GUIDE/insights"; });
+  await p.getByTestId("insight-pages").waitFor();
+  assert.equal(await scope.count(), 0);
+  assert.equal(await delivery.count(), 0);
+  console.log("ok   active, planned and whole project, including required check evidence");
+
+  const secret = await api("/issues", { project_id: shop.id, title: "Private contract review" });
+  await api("/issues/link", { source: secret.identifier, target: f.ids.issues.retry.identifier, relation_type: "blocks" });
+  const visitor = await visit(320, false);
+  await visitor.goto(pay);
+  await visitor.getByTestId("scope-attention").getByText(/in a project you can’t open/).waitFor();
+  assert.doesNotMatch(await visitor.getByTestId("insights").innerText(), /SHOP-|Private contract review/);
+  await visitor.getByTestId("scope-weeks").locator("summary").tap();
+  assert.deepEqual(await overflow(visitor), []);
+  await visitor.getByTestId("insights-scope").selectOption("project");
+  await visitor.getByRole("button", { name: /^\d+ blocked$/ }).tap();
+  const visible = await visitor.getByTestId("insight-records").innerText();
+  assert.doesNotMatch(visible, /SHOP-|Private contract review/);
+  assert.match(visible, /Blocked/);
+  await visitor.close();
+  console.log("ok   published phone view counts restricted blockers without naming them");
+
+  const { ms, ids, feature, plan } = await seedGrowth(scratch, api);
+  const ship = `${f.base}/SHIP/insights`;
+  const sources = p.getByTestId("scope-sources");
+  await p.goto(ship);
+  await delivery.getByText("120 issues remaining").waitFor();
+  await delivery.getByText(/40 of 160 delivered\. 20 more open/).waitFor();
+  await exact("At start · Open: 100").waitFor();
+  await exact("Added since the start: 60").click();
+  await records.getByRole("searchbox").fill("scanner at store 60");
+  assert.equal(await records.getByRole("link").count(), 1);
+  await p.keyboard.press("Escape");
+  await sources.getByRole("button", { name: "Handheld checkout · Open: 60" }).click();
+  await records.getByRole("searchbox").fill("scanner at store 61");
+  await records.getByText("No matching records.").waitFor();
+  await p.keyboard.press("Escape");
+  assert.equal(await sources.getByRole("link", { name: /Handheld checkout/ }).getAttribute("href"), `#/SHIP/features/${feature.identifier}`);
+  assert.equal(await sources.getByRole("link", { name: /First store rehearsal/ }).getAttribute("href"), `#/SHIP/plans/${plan.id}`);
+  await sources.getByRole("button", { name: "First store rehearsal · Open: 1" }).waitFor();
+  const weekly = p.getByTestId("scope-weeks");
+  await weekly.locator("summary").click();
+  await weekly.getByRole("button", { name: /Done: 40/ }).waitFor();
+  await weekly.getByRole("button", { name: /Added: 60/ }).waitFor();
+  await p.getByTestId("project-view-switch").getByText("Overview").click();
+  await p.getByTestId("overview-delivery").getByText("40 of 160", { exact: true }).waitFor();
+  await p.getByTestId("delivery-open").click();
+  await p.locator("[data-planning-instrument]").getByText("40 of 160", { exact: true }).waitFor();
+  await phone.goto(ship);
+  await phone.getByTestId("scope-weeks").locator("summary").tap();
+  assert.deepEqual(await overflow(phone), []);
+  console.log("ok   100 open, 40 done, 60 added, 120 left, matched with Overview and Milestones");
+
+  await api(`/milestones/${ms.id}/issues/${ids[44]}`, undefined, "DELETE");
+  await api(`/issues/${ids[45]}`, { status: "cancelled" }, "PUT");
+  await p.goto(ship);
+  await delivery.getByText("118 issues remaining").waitFor();
+  await exact("Now · Done: 40").waitFor();
+  await exact("Removed since the start: 1").click();
+  await records.getByText("SHIP-45", { exact: false }).waitFor();
+  await p.keyboard.press("Escape");
+  await weekly.locator("summary").click();
+  await weekly.getByRole("button", { name: /Removed: 1/ }).waitFor();
+  await weekly.getByRole("button", { name: /Cancelled: 1/ }).waitFor();
+  await api(`/milestones/${ms.id}/complete`, undefined, "POST");
+  await api(`/issues/${ids[0]}`, { status: "active" }, "PUT");
+  await p.reload();
+  await work.waitFor();
+  await scope.selectOption(String(ms.id));
+  await delivery.getByText(/118 issues open at close/).waitFor();
+  const close = delivery.locator(".balance.line").last();
+  assert.deepEqual(await close.locator(".value").allTextContents(), ["118", "40", "1", "159"]);
+  assert.equal(await close.getByRole("button").count(), 0);
+  assert.equal(await sources.count(), 0);
+  console.log("ok   removals and cancellations never deliver work, closed figures survive reopening");
+
+  await api(`/milestones/${planned.id}/activate`, undefined, "POST");
+  await p.goto(pay);
+  await scope.selectOption(String(planned.id));
+  await p.reload();
+  await delivery.waitFor();
+  assert.equal(await scope.inputValue(), String(planned.id));
+  await p.getByTestId("project-view-switch").getByText("Overview").click();
+  await p.getByTestId("overview-delivery").getByRole("tab", { selected: true, name: planned.title }).waitFor();
+  console.log("ok   the active choice is shared with Overview and survives reload");
   assert.deepEqual(errors, []);
 }
 

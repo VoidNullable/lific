@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { InsightsReport } from "../src/lib/api";
+import type { InsightsReport, Milestone, MilestoneIssue } from "../src/lib/api";
+import { comparison, impediments, scopeHistory, type ScopeHistory } from "../src/lib/insights/milestone";
 import type { IssueRow } from "../src/lib/sync/types";
 import {
   currentWork, durations, flowHeadline, flowRecords, timedIssues, timeline, timeLabel,
@@ -124,5 +125,120 @@ describe("time to done", () => {
     expect(timedIssues(data.issues, data.outcomes)).toHaveLength(0);
     data.outcomes[1].elapsed_seconds = 0;
     expect(durations(timedIssues(data.issues, data.outcomes))?.median).toBe(0);
+  });
+});
+
+const activation = "2026-11-01 12:00:00";
+function chosen(id: number, status: string, extra: Partial<MilestoneIssue> = {}): MilestoneIssue {
+  return {
+    id, identifier: `PAY-${id}`, title: `Order ${id}`, status, priority: "none", module_id: null,
+    in_baseline: true, baseline_status: "todo", added_at: activation, sources: [], blocked_by: [], ...extra,
+  };
+}
+
+function milestone(issues: MilestoneIssue[]): Milestone {
+  const done = issues.filter(i => i.status === "done");
+  const cancelled = issues.filter(i => i.status === "cancelled").length;
+  const added = issues.filter(i => !i.in_baseline).length;
+  return {
+    id: 2, project_id: 1, sequence: 2, identifier: "PAY-MS-2", title: "Open ten stores", goal: "",
+    status: "active", start_date: null, target_date: "2026-12-10", activated_at: activation, activated_by: null,
+    closed_at: null, closed_by: null, created_at: activation, updated_at: activation, figures_final: false,
+    figures: {
+      baseline: issues.length - added, scope: issues.length, added, removed: 0, delivered: done.length,
+      baseline_delivered: done.filter(i => i.in_baseline).length, cancelled,
+      open: issues.length - done.length - cancelled, blocked: 0,
+    },
+    plan_count: 0, feature_count: 0, check_summary: { total: 0, required: 0, passed: 0, failed: 0, pending: 0, blocking: 0 },
+    can_complete: true, issues, plans: [], features: [], removed: [], checks: [],
+  };
+}
+
+function history(): ScopeHistory {
+  const template = report().details.weeks[0];
+  return {
+    weeks: ["2026-11-09", "2026-11-16", "2026-11-23", "2026-11-30", "2026-12-07"]
+      .map(week_start => ({ ...template, week_start })),
+    through: "2026-12-08", detached: new Map(), outcomes: [],
+  };
+}
+
+describe("milestone report", () => {
+  test("adding 60 after completing 40 leaves 120 of 160, even with overlapping sources", () => {
+    const issues = Array.from({ length: 100 }, (_, id) => chosen(id, id < 40 ? "done" : "todo"));
+    for (let i = 100; i < 160; i++) issues.push(chosen(i, "todo", {
+      in_baseline: false, baseline_status: undefined, sources: [
+        { kind: "feature", id: 1, identifier: "PAY-FEAT-1", added_at: activation },
+        { kind: "plan", id: 1, identifier: "PAY-PLAN-1", added_at: activation },
+      ],
+    }));
+    const view = comparison(milestone(issues), "PAY");
+    expect(view.start?.counts.open).toBe(100);
+    expect(view.current.counts).toEqual({ done: 40, open: 120, cancelled: 0 });
+    expect(view.difference).toBe(20);
+    expect(view.added).toHaveLength(60);
+    expect(view.sources.filter(s => s.kind).map(s => s.rows.open.length)).toEqual([60, 60]);
+  });
+
+  test("closed figures and the starting snapshot survive later changes and lost issue links", () => {
+    const m = milestone([chosen(1, "done"), chosen(2, "cancelled")]);
+    m.figures.baseline = 3;
+    m.figures.removed = 1;
+    m.removed = [{ id: 3, title: "Removed", identifier: "PAY-3", baseline_status: "done", status: null }];
+    const before = comparison(m, "PAY");
+    expect(before.start?.counts).toEqual({ open: 2, done: 1, cancelled: 0 });
+    expect(before.current.counts).toEqual({ open: 0, done: 1, cancelled: 1 });
+    expect(before.removed[0].path).toBeUndefined();
+    m.figures_final = true;
+    m.status = "completed";
+    m.issues[0].status = "active";
+    const after = comparison(m, "PAY");
+    expect(after.current.counts).toEqual(before.current.counts);
+    expect(after.current.rows).toBeNull();
+    expect(scopeHistory(m, history())).toBeNull();
+  });
+
+  test("only new in-scope completions support a pace, separate from prefinished and cancelled work", () => {
+    const m = milestone([
+      chosen(1, "done", { baseline_status: "done" }),
+      chosen(2, "done", { in_baseline: false, added_at: "2026-11-23 14:00:00" }),
+      chosen(3, "cancelled"), chosen(4, "todo"), chosen(5, "done"),
+    ]);
+    m.removed = [{ id: 6, title: "Gone", identifier: "PAY-6", baseline_status: "todo", status: "done" }];
+    const h = history();
+    h.detached.set(6, "2026-11-29 17:00:00");
+    h.outcomes = [1, 2, 3, 5, 6].map(id => ({
+      issue_id: id, elapsed_seconds: 480, closed_at: id === 1 ? activation : "2026-11-23 13:00:00",
+    }));
+    const result = scopeHistory(m, h)!;
+    expect(result.active[0].rows.done.map(row => row.id)).toEqual(["PAY-5"]);
+    expect(result.active[0].rows.cancelled).toHaveLength(1);
+    expect(result.active[0].rows.removed).toHaveLength(1);
+    expect(result.active[0].rows.added).toHaveLength(1);
+    expect(result.timing?.count).toBe(1);
+    expect(result.pace).toBeNull();
+  });
+
+  test("pace needs sustained completions in full weeks and excludes the current week", () => {
+    const m = milestone(Array.from({ length: 13 }, (_, i) => chosen(i, i < 9 ? "done" : "todo")));
+    const h = history();
+    h.outcomes = Array.from({ length: 9 }, (_, i) => ({
+      issue_id: i, closed_at: `${h.weeks[Math.floor(i / 2)].week_start} 12:00:00`, elapsed_seconds: null,
+    }));
+    expect(scopeHistory(m, h)?.pace).toEqual({ recent: 8, weeks: 2, beyondTarget: true });
+    m.activated_at = "2026-11-09 15:00:00";
+    expect(scopeHistory(m, h)?.pace).toBeNull();
+    m.activated_at = activation;
+    for (const o of h.outcomes) o.closed_at = "2026-11-30 12:00:00";
+    expect(scopeHistory(m, h)?.pace).toBeNull();
+  });
+
+  test("a shared prerequisite is one bottleneck with only its open dependents", () => {
+    const blocker = { id: 4, identifier: "BILL-4", title: "Tax", status: "cancelled", project_id: 8 };
+    const m = milestone(["active", "todo", "done"].map((s, i) => chosen(i, s, { blocked_by: [blocker] })));
+    const { blockers } = impediments(m, "PAY");
+    expect(blockers).toHaveLength(1);
+    expect(blockers[0].held).toHaveLength(2);
+    expect(blockers[0].source.path).toBe("/BILL/issues/BILL-4");
   });
 });

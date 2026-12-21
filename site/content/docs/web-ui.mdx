@@ -288,6 +288,12 @@ Expand **Time to done** to compare modules or labels. Elapsed time runs from the
 
 Switch to **Activity** for changes to pages, issues, comments and planning records, plus the people and agents who made them. A page edited five times can have five changes and still count as one edited page. Projects with pages and no issues open here.
 
+With an active [milestone](/docs/concepts/features-and-milestones), Insights opens on the same milestone as Overview. Use the scope menu at the top to switch milestones or choose **Whole project**. Projects without milestones skip this menu.
+
+Compare the starting scope with today’s open, done and cancelled issues. For example, if 100 issues were open at the start, 40 finished and 60 joined, 120 remain. Select **60 added** to see where the extra work came from. Removing an issue never counts as delivering it. An issue selected through two plans appears under each plan and counts once in the milestone. Open a failed check to see the evidence.
+
+**Weekly changes** covers up to 12 weeks since activation. It dates the additions and removals that still differ from the starting scope. For the pace estimate, Lific counts issues still in scope that reached Done after they joined. An estimate needs at least eight completions across the last four full weeks, with completions in at least three of them. It assumes the same pace and scope, and leaves out acceptance checks. The target date is the one you set. Closed milestones keep their recorded figures even if an issue reopens.
+
 ### Send changes to another service
 
 An administrator can open **Settings → Instance → Webhooks** to send events for every project. Choose **On**, enter the receiver's URL and generate a signing secret. Copy the secret into your receiver before saving. Lific won't show it again.

@@ -3140,8 +3140,8 @@ export async function deleteMilestone(id: number) {
   return request<{ deleted: boolean }>(`/milestones/${id}`, { method: "DELETE" });
 }
 
-export async function listMilestoneActivity(id: number, limit = 100) {
-  return request<ActivityFeed>(`/milestones/${id}/activity?limit=${limit}`);
+export async function listMilestoneActivity(id: number, limit = 100, offset = 0) {
+  return request<ActivityFeed>(`/milestones/${id}/activity?limit=${limit}&offset=${offset}`);
 }
 
 export async function addMilestoneIssue(id: number, issueId: number) {
