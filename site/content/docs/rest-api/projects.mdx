@@ -76,7 +76,17 @@ Your folders, depth-first.
 
 ### GET `/api/project-groups/layout`
 
-Your whole sidebar tree: `root` (the top level, as items), `groups` (every folder, depth-first) and `max_depth`.
+Your whole sidebar tree: `root` (the top level, as items), `groups` (every folder, depth-first), `max_depth` and `dock_pins`.
+
+`dock_pins` lists the project ids you can read in shortcut order. `null` means you haven't edited the dock yet, so it shows the first four projects in sidebar order. `[]` leaves the dock empty.
+
+### PUT `/api/project-groups/dock-pins`
+
+Send `{"project_id": 7, "pinned": true}` to pin a project at the front or `{"project_id": 7, "pinned": false}` to remove it. You must be able to read the project. Repeating a request leaves the order alone. The first edit starts with the four default shortcuts, or fewer if you have fewer projects.
+
+To import an older browser's shortcuts, send `{"import_ids": [7, 3]}`. The server skips duplicates and projects you can't read. It accepts the list only if your account has no saved dock yet. Both forms return the current shortcuts, for example `{"dock_pins": [7, 3]}`.
+
+Clients that share a login cookie can send `X-Lific-Expected-User` with the user id they loaded. If the active account has changed, the server returns `409` and leaves both accounts' pins alone.
 
 ### POST `/api/project-groups`
 
