@@ -5,6 +5,8 @@
 // Run inside `devenv --profile e2e shell`: bun run sidebar. Screenshots:
 // $E2E_SCREENSHOT_DIR or the OS temp directory.
 // This checks the client's per-session ordering contract, not server isolation.
+// Dock pins belong to the account: the mocked layout carries `dock_pins`, and
+// PUT /project-groups/dock-pins changes them the way the server does.
 //
 // Desktop: the dock (aside.desktop-sidebar [data-dock]) holds the workspace,
 // the current project's four destinations (Overview, then Issues, Planning
@@ -86,7 +88,7 @@ const labels: Record<Section, string> = { issues: "Issues", planning: "Planning"
 const browserViews = (key: string, optional: string[] = []) =>
   ["overview", "issues", "board", "graph", "plans", "modules", ...optional, "pages", "files", "activity", "settings"].map(v => `#/${key}/${v}`);
 type Call = { method: string; path: string; query: string; body: any };
-type Gate = { method: string; path: string; status: number; release: () => void; promise: Promise<void> };
+type Gate = { method: string; path: string; status: number; late: boolean; release: () => void; promise: Promise<void> };
 type Item = { kind: "folder" | "project"; id: number };
 const project = (id: number): Item => ({ kind: "project", id });
 const folder = (id: number): Item => ({ kind: "folder", id });
@@ -107,6 +109,10 @@ class API {
   root: Item[] = [folder(11), folder(12), project(4)];
   nextFolder = 13;
   seenMoves = 0;
+  /** The account's saved dock pins, unreadable projects included. `null`
+   *  until the first change or import: the dock then shows the first four
+   *  projects in sidebar order. `[]` is a dock someone emptied. */
+  dockPins: number[] | null = null;
   /** The caller's project role. `lead` may create planning records. */
   role: "viewer" | "maintainer" | "lead" | null = "lead";
   counts = { plans: 1, modules: 1, features: 0, milestones: 0 };
@@ -118,10 +124,13 @@ class API {
   failingGets = new Set<string>();
   gates: Gate[] = [];
   pending = 0;
-  hold(method: string, path: string, status = 200) {
+  /** Hold the next `method path` until released. A late gate answers with
+   *  the state from when the request arrived, like a reply that was already
+   *  on its way when something else changed. */
+  hold(method: string, path: string, status = 200, late = false) {
     let release!: () => void;
     const promise = new Promise<void>(r => release = r);
-    const gate = { method, path, status, release, promise };
+    const gate = { method, path, status, late, release, promise };
     this.gates.push(gate);
     return gate;
   }
@@ -182,7 +191,45 @@ class API {
       for (const i of items) if (i.kind === "folder") { groups.push(this.group(i.id, parent, depth)); walk(this.folders.get(i.id)!.items, i.id, depth + 1); }
     };
     walk(this.root, null, 1);
-    return { root: [...this.root], groups, max_depth: 4 };
+    return { root: [...this.root], groups, max_depth: 4, dock_pins: this.pins() };
+  }
+  /** Readable projects in sidebar order, depth-first, then any the tree
+   *  doesn't place, as the client's buildTree lists them. */
+  order(): number[] {
+    const readable = new Set(this.projects.map(p => p.id));
+    const out = new Set<number>();
+    const walk = (items: Item[]) => {
+      for (const i of items) {
+        if (i.kind === "folder") walk(this.folders.get(i.id)!.items);
+        else if (readable.has(i.id)) out.add(i.id);
+      }
+    };
+    walk(this.root);
+    for (const id of readable) out.add(id);
+    return [...out];
+  }
+  /** The saved pins this account can see. A project it can no longer read
+   *  stays saved, hidden. */
+  pins() { return this.dockPins && this.dockPins.filter(id => this.projects.some(p => p.id === id)); }
+  /** PUT /project-groups/dock-pins as src/db/queries/project_groups.rs
+   *  applies it. Returns what is wrong with a body the client should never send. */
+  changePins(body: any): string | null {
+    const readable = (id: unknown) => this.projects.some(p => p.id === id);
+    const keys = Object.keys(body ?? {}).sort().join();
+    if (keys === "import_ids" && Array.isArray(body.import_ids) && body.import_ids.every(Number.isSafeInteger)) {
+      // Only an account that has never saved a dock adopts a browser's old list.
+      if (this.dockPins === null) this.dockPins = [...new Set<number>(body.import_ids)].filter(readable);
+      return null;
+    }
+    if (keys === "pinned,project_id" && typeof body.pinned === "boolean" && readable(body.project_id)) {
+      // One project's change, not a list, so two tabs never erase each other's
+      // edits. The first change starts from the four default shortcuts.
+      const saved = this.dockPins ?? this.order().slice(0, 4);
+      this.dockPins = !body.pinned ? saved.filter(id => id !== body.project_id)
+        : saved.includes(body.project_id) ? saved : [body.project_id, ...saved];
+      return null;
+    }
+    return `Malformed or unreadable dock pin change: ${JSON.stringify(body)}`;
   }
   /** The server's refusals. The client checks first, so reaching one is a bug. */
   refusal(item: Item, parent: number | null): string | null {
@@ -208,8 +255,8 @@ class API {
           return await route.abort();
         }
         const index = this.gates.findIndex(g => g.method === method && g.path === path);
-        if (index >= 0) {
-          const gate = this.gates.splice(index, 1)[0];
+        const gate = index >= 0 ? this.gates.splice(index, 1)[0] : null;
+        if (gate && !gate.late) {
           await gate.promise;
           if (gate.status !== 200) {
             this.expectedConsole.add(req.url());
@@ -235,6 +282,14 @@ class API {
           }
           this.place(body.item, body.parent_id, body.before);
           data = this.layout();
+        } else if (path === "/project-groups/dock-pins" && method === "PUT") {
+          const refused = req.headers()["x-lific-expected-user"] === String(this.user.id)
+            ? this.changePins(body) : "Dock change missing the current account check";
+          if (refused) {
+            this.unexpected.push(refused);
+            return await route.fulfill({ status: 400, json: { error: refused } });
+          }
+          data = { dock_pins: this.pins() };
         } else if (path === "/project-groups" && method === "POST") {
           const id = this.nextFolder++;
           this.folders.set(id, { name: body.name, items: [] });
@@ -285,6 +340,7 @@ class API {
           this.unexpected.push(`${method} ${path}${url.search}`);
           return await route.fulfill({ status: 501, json: { error: "Unmocked API request" } });
         }
+        if (gate?.late) await gate.promise;
         await route.fulfill({ json: data });
       } catch (error) {
         if (!context.pages().every(p => p.isClosed())) this.unexpected.push(String(error));
@@ -303,7 +359,8 @@ const allGates: Gate[] = [];
 /** `aside` is the desktop dock's container; `panel` the project browser in it. */
 type Session = { page: Page; api: API; aside: Locator; dock: Locator; panel: Locator; context: BrowserContext };
 
-async function session(options: { route?: string; mobile?: boolean; collapsed?: number[]; api?: API; height?: number; width?: number } = {}): Promise<Session> {
+/** `localPins`: the pins an older Lific kept in this browser, by account id. */
+async function session(options: { route?: string; mobile?: boolean; collapsed?: number[]; api?: API; height?: number; width?: number; localPins?: Record<number, number[]> } = {}): Promise<Session> {
   const api = options.api ?? new API();
   const viewport = options.mobile ? { width: options.width ?? 390, height: options.height ?? 844 } : { width: options.width ?? 1280, height: options.height ?? 1000 };
   const context = await browser.newContext({ viewport, reducedMotion: "reduce", colorScheme: "light" });
@@ -313,6 +370,13 @@ async function session(options: { route?: string; mobile?: boolean; collapsed?: 
     if (localStorage.getItem("lific:sidebar:collapsed-groups") === null)
       localStorage.setItem("lific:sidebar:collapsed-groups", JSON.stringify(ids));
   }, options.collapsed);
+  // Seeded once per tab, before the app's first load: a reload then sees
+  // whatever the app left behind.
+  if (options.localPins) await context.addInitScript(pins => {
+    if (location.protocol !== "http:" || sessionStorage.getItem("e2e:local-pins")) return;
+    sessionStorage.setItem("e2e:local-pins", "1");
+    for (const [account, ids] of Object.entries(pins)) localStorage.setItem(`lific:dock:${account}:pins`, JSON.stringify(ids));
+  }, options.localPins);
   const errors: string[] = [];
   context.on("page", page => {
     page.setDefaultTimeout(5_000);
@@ -372,6 +436,25 @@ async function attr(el: Locator, name: string, value: string | null) {
 }
 const menuItem = (page: Page, name: string) => page.getByRole("menuitem", { name, exact: true });
 const storedCollapsed = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("lific:sidebar:collapsed-groups")!) as number[]);
+
+const pinPath = "/project-groups/dock-pins";
+/** Every dock pin change the client sent, in order. */
+const pinWrites = (api: API) => api.calls.filter(c => c.method === "PUT" && c.path === pinPath).map(c => c.body);
+const layoutReads = (api: API) => api.calls.filter(c => c.method === "GET" && c.path === "/project-groups/layout").length;
+/** The desktop dock's project shortcuts, in order. */
+const dockIds = (s: Pick<Session, "aside">) =>
+  s.aside.locator("[data-dock-project]").evaluateAll(els => els.map(el => Number(el.getAttribute("data-dock-project"))));
+/** Waits for the dock to show exactly `ids`. Whether a change paints before
+ *  or after the server answers is the client's choice; where it ends is not. */
+async function docked(s: Pick<Session, "page" | "aside">, ids: number[], message?: string) {
+  await s.page.waitForFunction(ids => JSON.stringify([...document.querySelectorAll("aside.desktop-sidebar [data-dock-project]")]
+    .map(el => Number(el.getAttribute("data-dock-project")))) === JSON.stringify(ids), ids).catch(() => {});
+  assert.deepEqual(await dockIds(s), ids, message);
+}
+/** What the server's event stream does for this tab: App hands each event to
+ *  the window as `lific:realtime` (REALTIME_INVALIDATE_EVENT). */
+const realtime = (page: Page, type: string) =>
+  page.evaluate(type => { window.dispatchEvent(new CustomEvent("lific:realtime", { detail: { type } })); }, type);
 
 /** A dock menu: the flyout Layout mounts once, beside the shell. */
 const flyout = (page: Page, section?: Section) => page.locator(section ? `[data-dock-menu="${section}"]` : "[data-dock-menu]");
@@ -463,8 +546,8 @@ async function action(s: Session, name: string, choice: string) {
   await trigger.focus(); await trigger.click();
   await menuItem(s.page, choice).click();
 }
-function held(api: API, method: string, path: string, status = 200) {
-  const gate = api.hold(method, path, status); allGates.push(gate); return gate;
+function held(api: API, method: string, path: string, status = 200, late = false) {
+  const gate = api.hold(method, path, status, late); allGates.push(gate); return gate;
 }
 async function called(api: API, count: number, method: string, path: string) {
   for (let i = 0; i < 100; i++) {
@@ -619,11 +702,10 @@ try {
   });
 
   await test("dock shortcuts return to each project's last safe place and follow pins", async () => {
-    const s = await session({ route: "/ONE/issues" }); const { page, aside, panel } = s;
+    const s = await session({ route: "/ONE/issues" }); const { page, aside, panel, api } = s;
     const shortcut = (id: number) => aside.locator(`[data-dock-project="${id}"]`);
-    const ids = () => aside.locator("[data-dock-project]").evaluateAll(els => els.map(el => Number(el.getAttribute("data-dock-project"))));
     // Before any pin is edited: the first four projects in the user's own order.
-    assert.deepEqual(await ids(), [1, 2, 3, 4]);
+    assert.deepEqual(await dockIds(s), [1, 2, 3, 4]);
     await attr(shortcut(1), "aria-current", "true");
     assert.equal(await shortcut(2).getAttribute("aria-current"), null);
     assert.equal(await shortcut(2).getAttribute("href"), "#/TWO/overview", "An unvisited project opens on Overview");
@@ -651,35 +733,209 @@ try {
     await page.getByRole("tooltip").filter({ hasText: longName }).waitFor();
     await page.mouse.move(900, 600);
 
-    // The browser's pin button and the project menu both pin and unpin. A new
-    // pin goes first.
+    // Showing the default shortcuts saves nothing.
+    await settle(s);
+    assert.deepEqual(pinWrites(api), []);
+    assert.equal(api.dockPins, null);
+
+    // The browser's pin button, its project menu and a shortcut's own menu all
+    // pin and unpin, one project at a time. The first change starts from the
+    // four shown, and a new pin goes first.
     await browse(s, "strip");
     await panel.getByRole("button", { name: "Unpin Four from dock", exact: true }).click();
-    await page.waitForFunction(() => !document.querySelector('aside.desktop-sidebar [data-dock-project="4"]'));
-    assert.deepEqual(await ids(), [1, 2, 3]);
+    await docked(s, [1, 2, 3]);
+    await page.locator('[role="status"]').filter({ hasText: /^Unpinned Four\b/ }).waitFor({ state: "attached" });
     assert.ok(await panel.isVisible(), "Pinning is not navigation");
     await panel.getByRole("button", { name: "Pin Four to dock", exact: true }).waitFor();
     await panel.getByRole("button", { name: "Actions for Four", exact: true }).click();
     await menuItem(page, "Pin to dock").click();
-    await page.waitForFunction(() => !!document.querySelector('aside.desktop-sidebar [data-dock-project="4"]'));
-    assert.deepEqual(await ids(), [4, 1, 2, 3]);
-    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("lific:dock:1:pins")!)), [4, 1, 2, 3]);
-    await panel.getByRole("button", { name: "Actions for Two", exact: true }).click();
-    await menuItem(page, "Unpin from dock").click();
-    await page.waitForFunction(() => !document.querySelector('aside.desktop-sidebar [data-dock-project="2"]'));
-    assert.deepEqual(await ids(), [4, 1, 3]);
+    await docked(s, [4, 1, 2, 3]);
     await dismiss(s);
+    await shortcut(2).click({ button: "right" });
+    await menuItem(page, "Unpin from dock").click();
+    await docked(s, [4, 1, 3]);
+    await settle(s);
+    assert.deepEqual(pinWrites(api), [{ project_id: 4, pinned: false }, { project_id: 4, pinned: true }, { project_id: 2, pinned: false }]);
+    assert.deepEqual(api.dockPins, [4, 1, 3]);
+    assert.equal(await page.evaluate(() => localStorage.getItem("lific:dock:1:pins")), null, "Pins are saved to the account, not this browser");
 
-    // Stored pins win after a reload. Projects that no longer exist are dropped.
-    await page.evaluate(() => localStorage.setItem("lific:dock:1:pins", JSON.stringify([3, 99, 2])));
+    // What the account saved wins after a reload, over an old copy in this
+    // browser too. A pinned project the account can no longer read stays hidden.
+    api.dockPins = [3, 99, 2];
+    await page.evaluate(() => localStorage.setItem("lific:dock:1:pins", JSON.stringify([1, 2, 3, 4])));
     await page.reload(); await ready(page); await settle(s);
-    assert.deepEqual(await ids(), [3, 2]);
-    // Unpinning everything is not first use: no shortcuts, the browser still opens.
-    await page.evaluate(() => localStorage.setItem("lific:dock:1:pins", "[]"));
-    await page.reload(); await ready(page); await settle(s);
-    assert.deepEqual(await ids(), []);
+    await docked(s, [3, 2]);
+    assert.equal(pinWrites(api).length, 3, "Nothing imported over a saved dock");
+    assert.deepEqual(api.dockPins, [3, 99, 2]);
+  });
+
+  await test("this browser's old pins seed an account that has none saved, once", async () => {
+    // In their own order, without repeats or projects the account can't read.
+    const api = new API();
+    const s = await session({ api, route: "/ONE/issues", localPins: { 1: [3, 99, 2, 3], 2: [4] } });
+    await docked(s, [3, 2]);
+    await settle(s);
+    const [seed, ...more] = pinWrites(api);
+    assert.ok(seed, "The old pins were imported");
+    assert.deepEqual(Object.keys(seed), ["import_ids"]);
+    assert.deepEqual([...new Set<number>(seed.import_ids)].filter(id => api.projects.some(p => p.id === id)), [3, 2], "The old order survives");
+    assert.deepEqual(more, [], "One import, and nothing else");
+    assert.deepEqual(api.dockPins, [3, 2]);
+    assert.equal(await s.page.evaluate(() => localStorage.getItem("lific:dock:2:pins")), "[4]", "Another account's old pins on this device are left alone");
+    // Once saved, the old copy is ignored: later changes and reloads never import again.
     await browse(s, "strip");
-    assert.equal(await domTree(page), s.api.describe());
+    await s.panel.getByRole("button", { name: "Pin Four to dock", exact: true }).click();
+    await docked(s, [4, 3, 2]);
+    await dismiss(s);
+    await s.page.reload(); await ready(s.page); await settle(s);
+    await docked(s, [4, 3, 2]);
+    assert.deepEqual(pinWrites(api).slice(1), [{ project_id: 4, pinned: true }]);
+
+    // An old list someone emptied on purpose stays empty.
+    const emptiedAPI = new API();
+    const emptied = await session({ api: emptiedAPI, localPins: { 1: [] } });
+    await docked(emptied, []);
+    await settle(emptied);
+    await emptied.aside.getByText("No projects pinned.", { exact: true }).waitFor();
+    assert.deepEqual(pinWrites(emptiedAPI), [{ import_ids: [] }]);
+    assert.deepEqual(emptiedAPI.dockPins, []);
+
+    // Another account signing in on this device keeps its own first-use dock.
+    const otherAPI = new API(); otherAPI.user.id = 2;
+    const other = await session({ api: otherAPI, localPins: { 1: [3, 2] } });
+    await settle(other);
+    await docked(other, [1, 2, 3, 4]);
+    assert.deepEqual(pinWrites(otherAPI), []);
+    assert.equal(otherAPI.dockPins, null);
+  });
+
+  await test("a saved empty dock stays empty until something is pinned", async () => {
+    const api = new API(); api.dockPins = [];
+    const s = await session({ api, route: "/ONE/issues", localPins: { 1: [1, 2] } }); const { page, panel } = s;
+    await settle(s);
+    await docked(s, [], "Saved empty is not first use, and this browser's old copy doesn't refill it");
+    assert.deepEqual(pinWrites(api), []);
+    await browse(s, "strip");
+    assert.equal(await domTree(page), api.describe(), "Every project is still in the browser");
+    await panel.getByRole("button", { name: "Pin Two to dock", exact: true }).click();
+    await docked(s, [2]);
+    // Unpinning the last one empties it again, rather than restoring the default four.
+    await panel.getByRole("button", { name: "Unpin Two from dock", exact: true }).click();
+    await docked(s, []);
+    await dismiss(s);
+    await settle(s);
+    assert.deepEqual(api.dockPins, []);
+    await page.reload(); await ready(page); await settle(s);
+    await docked(s, []);
+    assert.deepEqual(pinWrites(api), [{ project_id: 2, pinned: true }, { project_id: 2, pinned: false }]);
+  });
+
+  await test("a refused pin change leaves the dock as saved and says so", async () => {
+    const s = await session({ route: "/ONE/issues" }); const { page, panel, api } = s;
+    const unpin = panel.getByRole("button", { name: "Unpin Four from dock", exact: true });
+    await browse(s, "strip");
+    const gate = held(api, "PUT", pinPath, 409);
+    await unpin.click();
+    await called(api, 1, "PUT", pinPath);
+    gate.release();
+    await page.getByRole("alert").first().waitFor();
+    await settle(s);
+    await docked(s, [1, 2, 3, 4], "The refused change doesn't stick");
+    await unpin.waitFor();
+    assert.equal(api.dockPins, null);
+    assert.equal(await page.locator('[role="status"]').filter({ hasText: /^Unpinned Four\b/ }).count(), 0, "An unsaved change is never announced as done");
+    // Trying again works.
+    await unpin.click();
+    await docked(s, [1, 2, 3]);
+    await settle(s);
+    assert.deepEqual(api.dockPins, [1, 2, 3]);
+  });
+
+  await test("a slow pin change outlasts refreshes that read the dock before it landed", async () => {
+    const s = await session({ route: "/ONE/issues" }); const { page, panel, api } = s;
+    const button = (name: string) => panel.getByRole("button", { name, exact: true });
+    await browse(s, "strip");
+    // A refresh while the change is still on its way reads the old dock.
+    const write = held(api, "PUT", pinPath);
+    await button("Unpin Four from dock").click();
+    await called(api, 1, "PUT", pinPath);
+    await page.evaluate(() => (window as any).fixture.refresh());
+    await docked(s, [1, 2, 3], "The refresh preserves the pending unpin");
+    write.release();
+    await settle(s);
+    await docked(s, [1, 2, 3]);
+    assert.deepEqual(api.dockPins, [1, 2, 3]);
+
+    // A refresh already under way answers, with the dock from before the next
+    // change, only after that change has landed.
+    const read = held(api, "GET", "/project-groups/layout", 200, true);
+    const reads = layoutReads(api);
+    const refreshing = page.evaluate(() => (window as any).fixture.refresh());
+    await called(api, reads + 1, "GET", "/project-groups/layout");
+    await button("Unpin Two from dock").click();
+    await page.locator('[role="status"]').filter({ hasText: /^Unpinned Two\b/ }).waitFor({ state: "attached" });
+    read.release();
+    await refreshing;
+    await settle(s);
+    await docked(s, [1, 3], "The old read doesn't bring Two back");
+    assert.deepEqual(api.dockPins, [1, 3]);
+    assert.ok(await panel.isVisible(), "Refreshes and pins are not navigation");
+  });
+
+  await test("quick pin changes show at once and save in order", async () => {
+    const s = await session({ route: "/ONE/issues" }); const { panel, api } = s;
+    const button = (name: string) => panel.getByRole("button", { name, exact: true });
+    await browse(s, "strip");
+    // The server saves the first change but its answer is delayed.
+    const first = held(api, "PUT", pinPath, 200, true);
+    await button("Unpin Two from dock").click();
+    await called(api, 1, "PUT", pinPath);
+    await button("Unpin Four from dock").click();
+    await docked(s, [1, 3]);
+    assert.deepEqual(pinWrites(api), [{ project_id: 2, pinned: false }]);
+    first.release();
+    await called(api, 2, "PUT", pinPath);
+    await settle(s);
+    await docked(s, [1, 3], "The late answer doesn't bring Four back");
+    assert.deepEqual(api.dockPins, [1, 3]);
+    // The next change starts from what was saved.
+    await button("Pin Two to dock").click();
+    await docked(s, [2, 1, 3]);
+    await settle(s);
+    assert.deepEqual(api.dockPins, [2, 1, 3]);
+  });
+
+  await test("pins saved on another device arrive with project_groups.changed", async () => {
+    const s = await session({ route: "/ONE/issues" }); const { page, api } = s;
+    await settle(s);
+    // Including an emptied dock, which is not first use.
+    for (const saved of [[3, 1], []]) {
+      api.dockPins = saved;
+      const reads = layoutReads(api);
+      await realtime(page, "project_groups.changed");
+      await called(api, reads + 1, "GET", "/project-groups/layout");
+      await settle(s);
+      await docked(s, saved);
+    }
+    assert.deepEqual(pinWrites(api), [], "Following another device writes nothing");
+  });
+
+  await test("the phone shows the saved pins and pins from a project's menu", async () => {
+    const api = new API(); api.dockPins = [3, 2];
+    const s = await session({ api, mobile: true }); const { page } = s;
+    const rootPane = page.locator("[data-mobile-root]");
+    const pins = rootPane.getByRole("navigation", { name: "Pinned projects", exact: true });
+    const pinned = () => pins.getByRole("link").evaluateAll(els => els.map(el => el.getAttribute("title")));
+    await page.getByRole("button", { name: "Open navigation: Home", exact: true }).click();
+    await pins.getByRole("link").first().waitFor();
+    assert.deepEqual(await pinned(), [longName, "Two"]);
+    await rootPane.getByRole("button", { name: "Actions for One", exact: true }).click();
+    await menuItem(page, "Pin to dock").click();
+    await pins.getByRole("link", { name: "One (ONE)", exact: true }).waitFor();
+    assert.deepEqual(await pinned(), ["One", longName, "Two"]);
+    await settle(s);
+    assert.deepEqual(pinWrites(api), [{ project_id: 1, pinned: true }]);
+    assert.deepEqual(api.dockPins, [1, 3, 2]);
   });
 
   await test("dock selection and readable accents in both themes", async () => {
@@ -1326,11 +1582,9 @@ try {
   await test("a long pin list scrolls the strip instead of squashing it", async () => {
     const api = new API();
     for (let i = 5; i <= 30; i++) api.projects.push({ ...api.projects[3], id: i, name: `Project ${i}`, identifier: `P${i}`, sort_order: i });
+    api.dockPins = Array.from({ length: 30 }, (_, i) => i + 1);
     const { page, aside } = await session({ api, route: "/inbox" });
-    await page.evaluate(() => {
-      localStorage.setItem("lific:sidebar:collapsed", "1");
-      localStorage.setItem("lific:dock:1:pins", JSON.stringify(Array.from({ length: 30 }, (_, i) => i + 1)));
-    });
+    await page.evaluate(() => localStorage.setItem("lific:sidebar:collapsed", "1"));
     await page.reload(); await ready(page);
     const tiles = aside.locator("[data-dock-project]");
     await aside.locator('[data-dock-project="30"]').waitFor({ state: "attached" });

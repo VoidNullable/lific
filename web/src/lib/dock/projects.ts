@@ -1,7 +1,7 @@
-import type { Project } from "../api";
+import type { DockPinChange, Project } from "../api";
 
-/** Pin order belongs to one account on this device. Only project ids are
- * stored. Names and destinations always come from the current session. */
+/** Where this browser kept an account's pins before the server saved them.
+ * Only read while the account has no saved pins, and never written. */
 export function pinsKey(account: number): string {
   return `lific:dock:${account}:pins`;
 }
@@ -23,6 +23,22 @@ export function pinnedProjects(projects: Project[], ids: number[] | null): Proje
   if (ids === null) return projects.slice(0, 4);
   const byId = new Map(projects.map((p) => [p.id, p]));
   return ids.flatMap((id) => byId.get(id) ?? []);
+}
+
+/** The pins the server holds after `change`, given the visible projects in
+ * sidebar order. A first edit starts from the first four, as shown; an
+ * import only sets up an account with no saved pins. Pins of projects
+ * outside `order` are kept, since the server keeps them. */
+export function applyPinChange(pins: number[] | null, change: DockPinChange, order: number[]): number[] | null {
+  if ("import_ids" in change) return pins ?? [...new Set(change.import_ids)].filter((id) => order.includes(id));
+  const current = pins ?? order.slice(0, 4);
+  if (!change.pinned) return current.filter((id) => id !== change.project_id);
+  return current.includes(change.project_id) ? current : [change.project_id, ...current];
+}
+
+/** Saved pins with the edits still on their way applied in order. */
+export function replayPins(base: number[] | null, changes: DockPinChange[], order: number[]): number[] | null {
+  return changes.reduce<number[] | null>((pins, change) => applyPinChange(pins, change, order), base);
 }
 
 /** Keep a place in a project, not an arbitrary URL. In particular, never

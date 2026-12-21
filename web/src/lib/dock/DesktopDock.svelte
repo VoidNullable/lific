@@ -26,6 +26,7 @@
     user,
     signedOut,
     project,
+    hasProjects,
     shortcuts,
     projectHref,
     collapsed,
@@ -47,6 +48,7 @@
     user: AuthUser | null;
     signedOut: boolean;
     project: Project | null;
+    hasProjects: boolean;
     shortcuts: Project[];
     projectHref: (p: Project) => string;
     collapsed: boolean;
@@ -381,7 +383,9 @@
               </a>
             {:else}
               <p class="dock-empty">
-                {#if signedOut}No published projects yet.{:else}No projects yet. Create one to start tracking work.{/if}
+                {#if signedOut}No published projects yet.
+                {:else if hasProjects}No projects pinned.
+                {:else}No projects yet. Create one to start tracking work.{/if}
               </p>
             {/each}
             <button type="button" class="dock-row sidebar-destination" aria-haspopup="dialog"

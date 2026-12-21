@@ -879,7 +879,11 @@ export interface SidebarLayout {
   root: SidebarItem[];
   groups: ProjectGroup[];
   max_depth: number;
+  /** null follows sidebar order, [] keeps the dock empty. Older servers omit this. */
+  dock_pins?: number[] | null;
 }
+
+export type DockPinChange = { project_id: number; pinned: boolean } | { import_ids: number[] };
 
 /** Put `item` inside `parent_id` (null: the top level), directly before
  *  `before`, or last when `before` is null. */
@@ -891,6 +895,16 @@ export interface SidebarMove {
 
 export async function getSidebarLayout() {
   return request<SidebarLayout>("/project-groups/layout");
+}
+
+export async function updateDockPins(account: number, change: DockPinChange) {
+  // Two ports on one host share a login cookie but have separate storage
+  // and session broadcasts. An old tab must not import into a new login.
+  return request<{ dock_pins: number[] }>("/project-groups/dock-pins", {
+    method: "PUT",
+    headers: { "X-Lific-Expected-User": String(account) },
+    body: JSON.stringify(change),
+  });
 }
 
 export async function moveSidebarItem(move: SidebarMove) {

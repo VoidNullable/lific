@@ -14,6 +14,7 @@
     renameProjectGroup,
     deleteProjectGroup,
     getAttention,
+    updateDockPins,
     type Project,
     type ProjectGroup,
     type SidebarItem,
@@ -45,7 +46,8 @@
   import { ensurePresence } from "./planning/shared/presence.svelte";
   import { currentLeaf, projectViewGroups, type DockSection } from "./dock/views";
   import { onPhoneMenuBack } from "./dock/phoneBack";
-  import { loadPins, pinnedProjects, pinsKey, returnPath } from "./dock/projects";
+  import { loadPins, pinnedProjects, replayPins, returnPath } from "./dock/projects";
+  import { DockPins, type PinView } from "./dock/pins";
   import DesktopDock from "./dock/DesktopDock.svelte";
   import DockFlyout from "./dock/DockFlyout.svelte";
   import MobileHeader from "./dock/MobileHeader.svelte";
@@ -332,30 +334,29 @@
   let groups = $derived<ProjectGroup[]>(layout?.groups ?? []);
   let maxDepth = $derived(layout?.max_depth ?? DEFAULT_MAX_DEPTH);
   let railProjects = $derived(flatProjects(tree));
-  let pins = $state<number[] | null>(null);
-  const shortcuts = $derived(pinnedProjects(railProjects, pins));
-  const pinned = $derived(new Set(shortcuts.map((p) => p.id)));
-  const account = $derived(signedOut ? null : user?.id ?? null);
-  $effect(() => {
-    const id = account;
-    if (id === null) return;
-    pins = loadPins(id);
-    const sync = (event: StorageEvent) => {
-      if (event.key === pinsKey(id) || event.key === null) pins = loadPins(id);
-    };
-    window.addEventListener("storage", sync);
-    return () => window.removeEventListener("storage", sync);
+  // Dock pins are saved per account and arrive with the layout. An edit
+  // shows at once and is put back, with a message, if it isn't saved.
+  let pinView = $state.raw<PinView>({ base: null, changes: [] });
+  // During a session switch the shared profile can still describe the
+  // previous account. Wait for this Layout's own me() before reading pins.
+  let dockPins: DockPins | undefined;
+  let destroyed = false;
+  onDestroy(() => {
+    destroyed = true;
+    dockPins?.stop();
   });
+  const shortcuts = $derived(pinnedProjects(
+    railProjects, replayPins(pinView.base, pinView.changes, railProjects.map((p) => p.id)),
+  ));
+  const pinned = $derived(new Set(shortcuts.map((p) => p.id)));
 
-  function togglePin(project: Project) {
-    if (account == null) return;
-    const isPinned = pinned.has(project.id);
-    pins = isPinned ? [...pinned].filter((id) => id !== project.id) : [project.id, ...pinned];
-    liveMessage = `${isPinned ? "Unpinned" : "Pinned"} ${project.name}.`;
-    try {
-      localStorage.setItem(pinsKey(account), JSON.stringify(pins));
-    } catch {
-      toast("Dock changes will last until you reload this tab.", { kind: "info" });
+  async function togglePin(project: Project) {
+    if (!dockPins) return;
+    const pin = !pinned.has(project.id);
+    const outcome = await dockPins.edit({ project_id: project.id, pinned: pin });
+    if (outcome?.ok) liveMessage = `${pin ? "Pinned" : "Unpinned"} ${project.name}.`;
+    else if (outcome) {
+      toast(`${project.name} wasn't ${pin ? "pinned to" : "unpinned from"} the dock: ${outcome.error}`, { kind: "error" });
     }
   }
 
@@ -748,7 +749,9 @@
   $effect(() =>
     startAutoRefresh({
       refresh: refreshProjects,
-      isBusy: () => dragActive || orderSaving,
+      // Defer a live update until local writes settle. Another device can
+      // change the dock while our own, older response is still in transit.
+      isBusy: () => dragActive || orderSaving || pinView.changes.length > 0,
       // `project_groups.changed` uses an underscore, so the `project.` prefix
       // test below does not cover it — it needs its own clause.
       shouldRefresh: (event) =>
@@ -768,9 +771,17 @@
     const revision = getUserRevision();
     const session = sessionKey();
     const res = await me();
-    if (session !== sessionKey()) return;
+    if (destroyed || session !== sessionKey()) return;
     if (res.ok) {
       publishUser(res.data, revision);
+      dockPins = new DockPins({
+        account: res.data.id,
+        save: updateDockPins,
+        session: sessionKey,
+        legacy: loadPins,
+        importFailed: (error) => toast(`Couldn't sync this browser's dock pins. ${error}`, { kind: "error" }),
+        publish: (view) => (pinView = view),
+      });
     } else {
       clearSession();
       currentUser.set(null);
@@ -785,8 +796,9 @@
   async function refreshProjects() {
     // Never swap the tree out from under a drag or a save in flight: the
     // drop and the save each settle from the server's own answer.
-    if (dragActive || orderSaving) return;
+    if (dragActive || orderSaving || (!signedOut && !dockPins)) return;
     const request = ++refreshRequest;
+    const pinEpoch = dockPins?.epoch;
     groupsLoaded = false;
     // Folders are an account's own filing; a signed-out reader has none.
     const [projectsRes, layoutRes] = await Promise.all([
@@ -804,6 +816,7 @@
     }
     if (layoutRes.ok) {
       layout = layoutRes.data;
+      if (pinEpoch !== undefined) dockPins?.read(layoutRes.data.dock_pins, pinEpoch);
       groupsLoaded = true;
     }
   }
@@ -1388,7 +1401,7 @@
         use:observeSidebarFontSize={(size) => sidebarFontSize = size}></span>
       <DesktopDock
         {route} {navigate} {user} {signedOut} {shortcuts} {projectHref} {openMenu} {onMenu}
-        project={activeProjectRecord}
+        project={activeProjectRecord} hasProjects={projects.length > 0}
         collapsed={sidebarCollapsed} onToggle={toggleSidebar}
         onProjects={openProjects} onSearch={() => palette?.openPalette()}
         onTheme={themeMenu} onCreate={openCreateMenu} onProjectMenu={openProjectMenu}
