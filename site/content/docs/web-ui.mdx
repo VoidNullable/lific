@@ -79,19 +79,21 @@ Deleting an issue removes it from the list straight away and shows a toast with 
 
 ## Edit an issue
 
-The issue view puts the description on the left and the fields on the right: Status, Priority, Module, Assignee, Labels, Start and Due, then **Waiting on**, then any relations (Blocked by, Blocks, Related, Duplicate of, Duplicated by), then Created and Updated. On a phone the fields open from a strip of the issue's properties under the title. `S`, `P`, `M`, `L` and `D` open the status, priority, module, label and due date pickers.
+Click the status under the issue title to change it. The same line shows who owns the issue, high or urgent priority, deadlines, active claims and links to any features or milestones. Below it, **Blocked by** links to unfinished prerequisites. A cancelled prerequisite still blocks the issue.
+
+Open **Details** to see all fields, including the module, labels, start date, relations and creation time. On a wide screen the fields open beside the description. On a phone they open at the bottom of the screen. With a keyboard, `S`, `P`, `M`, `L` and `D` open the status, priority, module, label and due date pickers. Press `Esc` to close a picker, then again to close **Details**.
 
 Start and Due take a date from a date picker, which also offers to clear it. On an open issue, a due date is marked when it is close or today, and shown in red with **overdue** once it has passed.
 
 Each relation shows the other issue's status and title, and changes when it does. `Shift`-click one to preview that issue instead of opening it.
 
-To add a relation, click **Add relation** under the relations, choose its kind, then pick the other issue. The picker searches the current project; type a full identifier such as `OPS-12` to link an issue in another project. Click the × beside a relation to remove it. That removes every relation between the two issues, so a pair that both blocks and relates loses both. Viewers see the relations without these controls.
+In **Details**, click **Add relation**, choose its kind, then pick the other issue. The picker searches the current project; type a full identifier such as `OPS-12` to link an issue in another project. Click the × beside a relation to remove it. That removes every relation between the two issues, so a pair that both blocks and relates loses both. Viewers see the relations without these controls.
 
 The **Waiting on** field holds blockers that are not issues: a person, or a window of days with an optional note. Choose **Add blocker**, then **Person** or **Dates**. Each one shows whether it is still waiting, due to check or overdue, and its clear button removes it. List rows and board cards show a small marker naming who or when the issue waits on, in red once overdue. See [waiting on a person or a date](/docs/concepts/issues#waiting-on-a-person-or-a-date).
 
 While an agent holds a [claim](/docs/concepts/issues#claims) on the issue, a **Claimed by** field names the holder, its worker and the time left, and the peek panel shows the same as a chip. Both disappear when the claim is released or runs out.
 
-The status chip in the top bar is also a picker, so you can change status from there. Status, priority and module changes show a toast with **Undo**.
+Status, priority and module changes show a toast with **Undo**.
 
 The top bar also shows when the issue was last saved and how many comments it has; click the count to jump to the thread. The **⋯** menu has **Copy link** for everyone, **Export as Markdown** for anyone signed in, and for maintainers **Move to project…** and **Delete issue**. Deleting from the issue view works like deleting from the list: the toast offers **Undo**, with no confirmation first.
 
@@ -124,7 +126,9 @@ To add a relation, drag from the dot on a card's right edge onto another card, t
 
 ## Discuss in comments
 
-Issues and pages have one comment thread each. Comments are Markdown and can carry attachments. Type `@` to mention someone. Press `C` anywhere on an issue or page to jump to the comment box.
+**Comments** follows the issue description or page text. The latest comment comes first. Choose **Oldest first** to read the loaded comments in order. Switch to **Activity** to see what changed and who changed it. Your draft stays in the comment box when you switch back.
+
+Comments are Markdown and can carry attachments. Type `@` to mention someone. Press `C` anywhere on an issue or page to jump to the comment box.
 
 Check **Record as decision** before posting to mark a comment as a [decision](/docs/concepts/comments-and-activity#decisions). Decisions carry a **Decision** badge, and **Decisions only** filters the thread to them.
 
@@ -132,7 +136,7 @@ Only your own comments show an actions menu, with **Edit** and **Delete**. An ed
 
 Each comment has a link next to its author, so you can send someone one comment instead of the whole thread. In Markdown, `#42` links to comment 42 on the same issue or page, and `APP-25#comment-42` links to a comment elsewhere. Neither becomes a link inside code.
 
-A long thread opens on its newest comments, with **Load older comments** above them. While older comments are not loaded, the count beside the heading ends in `+`. Opening a link to an older comment loads the comments in between and scrolls to it. If the comment is very far back, or was deleted, it stops after a few hundred; keep going with **Load older comments**.
+A `+` beside the comment count means the thread has more history. Choose **Load older comments** below the thread, or above it in **Oldest first** order. A link to an older comment loads the comments in between and scrolls to it. If the comment is very far back, or was deleted, the search stops after a few hundred. Keep going with **Load older comments**.
 
 ## Write pages
 
@@ -150,7 +154,11 @@ Pinned pages sit in one row above the list while it shows all pages without filt
 
 `J`/`K` move through the list, `Enter` opens the page, `P` pins or unpins it, and `X` selects it (`Ctrl/Cmd+A` selects every page shown). Selected pages can be moved to a folder, given a status or a label, pinned, or exported as one Markdown file. Right-click a page, or press and hold it on a touch screen, to open or peek it, copy its link or identifier, pin it, move it, change its status or archive it.
 
-A page itself reads in a 760 px column. Under the title sit the status picker, the pin toggle and the labels, then a line with when it was created, its length and its reading time. A status change saves at once. On wide screens an outline of the page's headings sits beside the body and follows your scroll; on narrower screens it folds into **On this page** above it. Pages are edited in place like issue descriptions (see above) and share the issue view's comment thread, top bar and **⋯** menu. **Delete page** in that menu offers **Undo** instead of a confirmation.
+Under the page title are its status, last update and reading time. Click the status to change it. Open **Details** to pin the page, change labels or check the word count and dates. Click the folder name to see the other pages in that folder.
+
+On wide screens, **On this page** lists the headings beside the text and follows your scroll. On smaller screens, or while **Details** is open, expand it above the text. Click a heading to jump to it. Tables and code blocks can use the space beyond the reading column.
+
+Edit a page in place like an [issue description](#the-markdown-editor). Pages share the issue view's comments, activity, files and **⋯** menu. **Delete page** in that menu offers **Undo**.
 
 Workspace pages belong to no project, have no folders or labels, and only an administrator can read or edit them.
 
@@ -192,7 +200,11 @@ Click an image to open it full screen. It opens fitted to the window; click it t
 
 Attachments open in place instead of downloading when Lific has a viewer for them: images, video, audio, text and source code, diffs and patches, CSV and TSV tables, JSON, zip archives and SQLite databases. Other files, including PDFs, appear as a download chip.
 
-The **Attachments** panel under an issue or page body lists the files linked to it. **Insert** on a file (shown on hover, always on touch screens) puts its Markdown into the body, using the image's alt text when it has one: at the caret when you have clicked into the body, otherwise at the end of the body. **Details** on a file shows its alt text, which the uploader, a maintainer or an administrator can edit there, and every issue, page and comment you can see that uses it, linked.
+Consecutive screenshots in a comment appear together beside the text that introduces them. For groups larger than three, **Show all** reveals the rest. Lific uses each image's title or alt text as its caption and keeps your original Markdown.
+
+Click the paperclip count in the top bar of an issue or page to browse its files, including those in older comments. Each file appears once. Files in the body come first, followed by files grouped under their most recent comment. **Go to comment** takes you to the discussion. A direct upload that appears nowhere in the text or comments is still available under **Other files** and from the **Also attached** line below the body.
+
+Open a file's **Details** to download it, see where it is used or edit image alt text if you have permission. **Insert into description** or **Insert into page** puts its Markdown at the caret, or at the end if you haven't clicked in the body.
 
 **Files** lists every attachment in the project. Filter by type (All, Images, Video, Audio, Text, PDF, Archives, Other) or by uploader, and sort by newest, largest or name. The header shows how many files the project holds and their total size. Expand a row to see which issues, pages and comments use the file and jump to them. The uploader, a maintainer or an administrator can delete a file; the confirmation says how many references it will break.
 
