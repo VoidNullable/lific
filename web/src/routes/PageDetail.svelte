@@ -33,7 +33,7 @@
   import { isSignedOut } from "../lib/signedOut"; // LIF-583
   import { CommentThread } from "../lib/detail/commentThread.svelte";
   import { readingMinutes, wordCount } from "../lib/detail/outline";
-  import { PenLine, CircleDot, CheckCircle2, Archive, Pin, ScrollText, Replace, EyeOff, Eye } from "lucide-svelte";
+  import { PenLine, CircleDot, CheckCircle2, Archive, Pin, ScrollText, Replace, EyeOff, Eye, FolderOpen } from "lucide-svelte";
   import ConventionsDialog, { type ConventionsDialogMode } from "../lib/pages/ConventionsDialog.svelte";
   import { conventionsRedirect, conventionsRoute } from "../lib/pages/conventions";
   import type { ConventionTemplate } from "../lib/api";
@@ -360,7 +360,7 @@
     if (conventionsTab) crumbs.push({ label: "Conventions", hideBelowSm: true });
     if (page?.folder_id != null) {
       const name = folders.find((f) => f.id === page!.folder_id)?.name;
-      if (name) crumbs.push({ label: name, href: `#/${projectIdentifier}/pages` });
+      if (name) crumbs.push({ label: name, href: `#/${projectIdentifier}/pages?folder=${page.folder_id}`, hideBelowSm: true });
     }
     // `copy` stays unset until the page loads.
     crumbs.push({ label: page?.identifier || "Page", mono: true, copy: page?.identifier });
@@ -468,10 +468,43 @@
   outline
 >
   {#snippet belowTitle()}
-    <!-- LIF-112 + LIF-105 + LIF-183: status, pin and labels, then how long
-         the page is and when it last changed. -->
     {#if page}
-      <div class="mb-7 flex flex-col gap-2.5">
+      <div class="mb-5">
+        <div class="page-meta" data-testid="page-meta">
+          {#if editable}
+            <Select options={statusOptions} value={page.status} onchange={(o) => setStatus(String(o.value))}
+              size="sm" plain ariaLabel="Page status" class="-mx-2">
+              {#snippet renderSelected(opt)}
+                {@const meta = statusMeta(String(opt.value))}
+                <span class="inline-flex items-center gap-1.5 text-body-sm font-medium text-[var(--text)]">
+                  <meta.icon size={14} class="shrink-0 text-[var(--text-muted)]" />
+                  {meta.label}
+                </span>
+              {/snippet}
+              {#snippet renderOption(opt, isSelected)}
+                {@const meta = statusMeta(String(opt.value))}
+                <span class="flex items-center gap-2 text-body-sm {isSelected ? 'font-medium' : ''}">
+                  <meta.icon size={13} class="shrink-0 {isSelected ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}" />
+                  {meta.label}
+                </span>
+              {/snippet}
+            </Select>
+          {:else}
+            {@const meta = statusMeta(page.status)}
+            <span class="inline-flex items-center gap-1.5 text-body-sm">
+              <meta.icon size={14} /> {meta.label}
+            </span>
+          {/if}
+          {#if page.pinned && !page.conventions}
+            <span class="inline-flex items-center gap-1 text-[var(--accent)]">
+              <Pin size={13} class="fill-current" /> Pinned
+            </span>
+          {/if}
+          <span>Updated <TimeAgo date={page.updated_at.replace(" ", "T")} /></span>
+          {#if words > 0}
+            <span>{readingMinutes(words)} min read</span>
+          {/if}
+        </div>
         {#if page.conventions}
           <!-- LIF-524: whether agents get the page. A statement, not a
                control: changing it is in the ⋯ menu, behind a confirmation. -->
@@ -491,74 +524,60 @@
             {/if}
           </p>
         {/if}
-        <div class="flex flex-wrap items-center gap-2">
-          {#if editable}
-            <Select options={statusOptions} value={page.status} onchange={(o) => setStatus(String(o.value))} size="sm" class="w-auto">
-              {#snippet renderSelected(opt)}
-                {@const meta = statusMeta(String(opt.value))}
-                <span class="flex items-center gap-1.5 text-body-sm text-[var(--text)]">
-                  <meta.icon size={13} class="shrink-0 text-[var(--text-muted)]" />
-                  {meta.label}
-                </span>
-              {/snippet}
-              {#snippet renderOption(opt, isSelected)}
-                {@const meta = statusMeta(String(opt.value))}
-                <span class="flex items-center gap-2 text-body-sm {isSelected ? 'font-medium' : ''}">
-                  <meta.icon size={13} class="shrink-0 {isSelected ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}" />
-                  <span class={isSelected ? "text-[var(--accent)]" : "text-[var(--text)]"}>{meta.label}</span>
-                </span>
-              {/snippet}
-            </Select>
-            <!-- Pinning places a page in the Pages list, which the
-                 conventions page is not part of. -->
-            {#if !page.conventions}
-            <button
-              class="size-8 grid place-items-center rounded-md border transition-colors
-                     {page.pinned
-                ? 'text-[var(--accent)] border-[var(--accent)] bg-[var(--accent-subtle)]'
-                : 'text-[var(--text-muted)] border-[var(--border)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text)]'}"
-              title={page.pinned ? "Pinned to the top of the page list. Click to unpin." : "Pin to the top of the page list"}
-              aria-label={page.pinned ? "Unpin page" : "Pin page"}
-              aria-pressed={page.pinned}
-              onclick={togglePin}
-              disabled={saving}
-            >
-              <Pin size={14} class={page.pinned ? "fill-current" : ""} />
-            </button>
+      </div>
+    {/if}
+  {/snippet}
+  {#snippet sidebar()}
+    {#if page}
+      {@const folder = folders.find((f) => f.id === page?.folder_id)}
+      <div class="page-fields">
+        {#if folder}
+          <div>
+            <span>Folder</span>
+            <a class="flex items-center gap-1.5 min-w-0 hover:underline" href={`#/${projectIdentifier}/pages?folder=${folder.id}`}>
+              <FolderOpen size={14} class="shrink-0" />
+              <span class="truncate" title={folder.name}>{folder.name}</span>
+            </a>
+          </div>
+        {/if}
+        {#if !page.conventions && (editable || page.pinned)}
+          <div>
+            <span>Pages list</span>
+            {#if editable}
+              <button
+                class="min-h-9 inline-flex items-center gap-1.5 rounded-md px-1 hover:bg-[var(--surface)]
+                       {page.pinned ? 'text-[var(--accent)]' : ''}"
+                title={page.pinned ? "Pinned to the top of the page list. Click to unpin." : "Pin to the top of the page list"}
+                aria-pressed={page.pinned}
+                onclick={togglePin}
+                disabled={saving}
+              >
+                <Pin size={14} class={page.pinned ? "fill-current" : ""} />
+                {page.pinned ? "Unpin page" : "Pin page"}
+              </button>
+            {:else}
+              <span>Pinned</span>
             {/if}
-          {:else}
-            {@const meta = statusMeta(page.status)}
-            <span class="flex items-center gap-1.5 text-body-sm text-[var(--text-muted)]">
-              <meta.icon size={13} class="shrink-0" />
-              {meta.label}
-            </span>
-            {#if page.pinned && !page.conventions}
-              <span class="flex items-center gap-1 text-caption text-[var(--accent)]"><Pin size={12} class="fill-current" /> Pinned</span>
-            {/if}
-          {/if}
-
-          {#if page.project_id !== null}
+          </div>
+        {/if}
+        {#if page.project_id !== null && (editable || page.labels.length)}
+          <div class="page-labels">
+            <span>Labels</span>
             <LabelEditor
               attached={page.labels}
               all={labels}
               {editable}
               onToggle={toggleLabel}
-              emptyText="No labels"
-              emptyItalic
               hideEmptyWhenEditable
+              showAddText
               popoverWidth="w-[200px]"
               emptyPickerText="No labels defined in this project."
             />
-          {/if}
-        </div>
-        <p class="page-meta m-0 flex flex-wrap items-center text-caption text-[var(--text-faint)]" data-testid="page-meta">
-          <span>Updated <TimeAgo date={page.updated_at.replace(" ", "T")} class="text-[var(--text-muted)]" /></span>
-          <span>Created <TimeAgo date={page.created_at.replace(" ", "T")} /></span>
-          {#if words > 0}
-            <span>{words.toLocaleString()} {words === 1 ? "word" : "words"}</span>
-            <span>{readingMinutes(words)} min read</span>
-          {/if}
-        </p>
+          </div>
+        {/if}
+        <div><span>Length</span>{words.toLocaleString()} {words === 1 ? "word" : "words"}</div>
+        <div><span>Created</span><TimeAgo date={page.created_at.replace(" ", "T")} /></div>
+        <div><span>Updated</span><TimeAgo date={page.updated_at.replace(" ", "T")} /></div>
       </div>
     {/if}
   {/snippet}
@@ -575,8 +594,25 @@
 {/if}
 
 <style>
-  .page-meta > span + span::before {
-    content: "·";
-    margin: 0 0.45em;
+  .page-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem 1rem;
+    flex-wrap: wrap;
+    font-size: var(--text-caption);
+    color: var(--text-muted);
   }
+  .page-meta + p { margin-top: 0.625rem; }
+  .page-fields > div {
+    min-height: 2.75rem;
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    align-items: center;
+    font-size: var(--text-body-sm);
+  }
+  .page-fields > div > span:first-child { color: var(--text-muted); flex-shrink: 0; }
+  .page-labels :global(> .relative) { min-width: 0; overflow-wrap: anywhere; }
+  .page-labels :global(> .relative > .flex) { justify-content: flex-end; }
+  .page-labels :global(> .relative > .absolute) { left: auto; right: 0; }
 </style>

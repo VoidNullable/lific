@@ -92,9 +92,11 @@
   let {
     navigate,
     projectIdentifier,
+    initialFolderId = null,
   }: {
     navigate: (path: string) => void;
     projectIdentifier: string;
+    initialFolderId?: number | null;
   } = $props();
 
   // LIF-234: pages are content; viewers browse read-only.
@@ -148,8 +150,10 @@
 
   $effect(() => {
     const id = projectIdentifier;
+    const folder = initialFolderId;
     untrack(() => {
       view.hydrate(id);
+      if (folder !== null) view.scope = folder;
       loadData(id);
     });
   });

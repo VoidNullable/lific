@@ -626,7 +626,7 @@
         defaultStatus: string | null;
       }
     | { type: "app"; page: "issue-detail"; project: string; identifier: string }
-    | { type: "app"; page: "pages"; project: string }
+    | { type: "app"; page: "pages"; project: string; folderId: number | null }
     | { type: "app"; page: "files"; project: string }
     | { type: "app"; page: "conventions"; project: string }
     | { type: "app"; page: "page-detail"; project: string; pageId: number }
@@ -764,7 +764,10 @@
     // Project-scoped: /{IDENTIFIER}/pages
     const pageListMatch = r.match(/^\/([A-Za-z][A-Za-z0-9_-]*)\/pages$/i);
     if (pageListMatch) {
-      return { type: "app", page: "pages", project: pageListMatch[1] };
+      const folder = query.get("folder");
+      const folderId = folder && /^[1-9]\d*$/.test(folder) && Number.isSafeInteger(Number(folder))
+        ? Number(folder) : null;
+      return { type: "app", page: "pages", project: pageListMatch[1], folderId };
     }
 
     // Project-scoped: /{IDENTIFIER}/files (the files manager, LIF-418)
@@ -1029,7 +1032,7 @@
         issueIdentifier={parsed.identifier}
       />
     {:else if parsed.page === "pages"}
-      <PageList {navigate} projectIdentifier={parsed.project} />
+      <PageList {navigate} projectIdentifier={parsed.project} initialFolderId={parsed.folderId} />
     {:else if parsed.page === "files"}
       <Files {navigate} projectIdentifier={parsed.project} />
     {:else if parsed.page === "conventions"}
