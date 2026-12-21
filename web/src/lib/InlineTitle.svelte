@@ -4,20 +4,20 @@
   // commits via `onSave` (which only fires when the trimmed value
   // actually changed). Enter / blur / Ctrl+S commit; Esc cancels.
   //
-  // `size` controls type scale + bottom margin to match each surface:
-  //   md → 1.5rem  (issue)
-  //   lg → 1.75rem (page / module)
+  // Pages keep the same type and spacing while the title is being edited.
 
   let {
     value,
     editable = true,
     size = "md",
     onSave,
+    onContinue,
   }: {
     value: string;
     editable?: boolean;
-    size?: "md" | "lg" | "document";
+    size?: "md" | "lg" | "document" | "page";
     onSave: (next: string) => Promise<void> | void;
+    onContinue?: () => void;
   } = $props();
 
   // Full class strings so Tailwind's scanner keeps them.
@@ -72,7 +72,8 @@
     if (e.isComposing) return;
     if (e.key === "Enter") {
       e.preventDefault();
-      commit();
+      void commit();
+      onContinue?.();
     } else if (e.key === "Escape") {
       e.preventDefault();
       editing = false;
@@ -90,6 +91,7 @@
     bind:value={draft}
     rows="1"
     aria-label="Title"
+    class:page-title={size === "page"}
     class="block w-full {sizeClass} font-display tracking-tight resize-none overflow-hidden
            bg-transparent border-0 border-b-2 border-solid
            border-b-[var(--accent)] outline-none
@@ -102,6 +104,7 @@
 {:else if editable}
   <button
     type="button"
+    class:page-title={size === "page"}
     class:balanced={size === "document"}
     class="{sizeClass} font-display tracking-tight text-[var(--text)]
            py-1 rounded transition-colors w-full text-left [overflow-wrap:anywhere]
@@ -118,6 +121,7 @@
   </button>
 {:else}
   <h1
+    class:page-title={size === "page"}
     class:balanced={size === "document"}
     class="{sizeClass} font-display tracking-tight text-[var(--text)] py-1 [overflow-wrap:anywhere]"
   >
@@ -126,6 +130,34 @@
 {/if}
 
 <style>
+  .page-title, button.page-title:hover {
+    display: block;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    color: var(--page-title, var(--text));
+    font-size: 2.4375rem;
+    line-height: 1.13;
+    font-weight: 650;
+    letter-spacing: -0.044em;
+    text-wrap: balance;
+    caret-color: var(--accent);
+  }
+  textarea.page-title {
+    text-wrap: wrap;
+    field-sizing: content;
+  }
+  @media (max-width: 767px) {
+    .page-title, button.page-title:hover {
+      font-size: 1.875rem !important;
+      line-height: 1.17;
+      letter-spacing: -0.039em;
+    }
+  }
+  @media (max-width: 370px) {
+    .page-title, button.page-title:hover { font-size: 1.6875rem !important; }
+  }
   .balanced { text-wrap: pretty; }
   @media (min-width: 768px) {
     .balanced { text-wrap: balance; }

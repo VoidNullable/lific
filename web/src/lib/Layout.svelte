@@ -298,9 +298,11 @@
   // avoids the sidebar/user/projects re-fetch flicker we'd get if each
   // route owned its own Layout instance.
   let topbarSnippet = $state<import("svelte").Snippet | undefined>(undefined);
+  let pageHeader = $state(false);
   setContext("lific:topbar", {
-    set: (s: import("svelte").Snippet | undefined) => {
+    set: (s: import("svelte").Snippet | undefined, page = false) => {
       topbarSnippet = s;
+      pageHeader = page;
     },
   });
 
@@ -1257,6 +1259,13 @@
     ) ?? null,
   );
 
+  // A document has one phone header. Keep the usual project destinations
+  // and palette accessible from its menu.
+  setContext("lific:page-navigation", {
+    get project() { return activeProjectRecord; },
+    search: () => palette?.openPalette(),
+  });
+
   let dockMenu = $state.raw<{
     section: DockSection;
     trigger: HTMLButtonElement;
@@ -1716,8 +1725,8 @@
     {/if}
     <p class="sr-only" role="status" aria-live="polite">{liveMessage}</p>
     <!-- Right column: chrome topbar (continuous with sidebar) + inset panel -->
-    <div class="flex-1 min-w-0 flex flex-col" data-dock-content>
-      <MobileHeader {...phone} />
+    <div class="flex-1 min-w-0 flex flex-col" data-dock-content class:document-view={pageHeader}>
+      {#if !pageHeader}<MobileHeader {...phone} />{/if}
 
       <!-- Chrome topbar slot. Routes pass a `topbar` snippet for breadcrumb,
            filters, search, etc. Background matches the sidebar so the L is
@@ -1751,25 +1760,23 @@
            hidden, then layer two pointer-events-none gradient overlays
            ABOVE main via z-index. The chrome's cast shadow now renders
            on top of every child, indelibly. -->
-      <div class="relative flex-1 min-h-0 min-w-0 overflow-hidden md:rounded-tl-xl">
+      <div class="relative flex-1 min-h-0 min-w-0 overflow-hidden {pageHeader ? '' : 'md:rounded-tl-xl'}">
         <!-- The scroller carries the radius too: Chromium sometimes leaves a
              composited scroller (and its sticky rows) out of an ancestor's
              rounded overflow clip, painting a square corner. -->
-        <main class="absolute inset-0 bg-[var(--bg)] overflow-y-auto md:rounded-tl-xl">
+        <main class="absolute inset-0 bg-[var(--bg)] overflow-y-auto {pageHeader ? '' : 'md:rounded-tl-xl'}">
           {@render children()}
         </main>
-        <!-- Top edge: TL → TR. -->
-        <div
-          class="pointer-events-none absolute top-0 left-0 right-0 h-6 z-10
-                 bg-gradient-to-b from-[var(--shadow-recess)] to-transparent"
-        ></div>
-        <!-- Left edge: TL → BL. Only meaningful at md+ where the sidebar (or
-             its LIF-537 rail) is docked to cast the shadow; on mobile there's
-             nothing to its left. -->
-        <div
-          class="hidden md:block pointer-events-none absolute top-0 left-0 bottom-0 w-6 z-10
-                 bg-gradient-to-r from-[var(--shadow-recess)] to-transparent"
-        ></div>
+        {#if !pageHeader}
+          <div
+            class="pointer-events-none absolute top-0 left-0 right-0 h-6 z-10
+                   bg-gradient-to-b from-[var(--shadow-recess)] to-transparent"
+          ></div>
+          <div
+            class="hidden md:block pointer-events-none absolute top-0 left-0 bottom-0 w-6 z-10
+                   bg-gradient-to-r from-[var(--shadow-recess)] to-transparent"
+          ></div>
+        {/if}
       </div>
       <MobileDock {...phone} />
     </div>
@@ -1848,6 +1855,15 @@
 {/if}
 
 <style>
+  .document-view {
+    --page-paper: var(--chrome);
+    --page-title: #15221c;
+  }
+  :global(.dark) .document-view {
+    --page-paper: #101513;
+    --page-title: #f0f4f2;
+  }
+  .document-view main { background: var(--page-paper); }
   @media (hover: hover) {
     aside a:hover { text-decoration: none; }
   }

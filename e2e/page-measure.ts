@@ -7,7 +7,7 @@
  * line, and checks, in the live editor (admin) and the rendered body (a
  * project viewer):
  *
- *   - at 1920x1080 a paragraph is at most about 75ch wide, and the title
+ *   - at 1920x1080 a paragraph is 41rem wide, and the title
  *     starts where the paragraphs start;
  *   - the wide table and the code block may grow past the paragraphs, but
  *     stay left of the "On this page" outline and inside the viewport;
@@ -131,19 +131,13 @@ function measure(page: Page, mode: "editor" | "viewer") {
         : [...body.querySelectorAll("p")].find((p) => p.textContent?.startsWith("Pages hold"));
     const code =
       mode === "editor" ? body.querySelector(".cm-md-codeblock-first") : body.querySelector("pre");
-    // 75ch of the paragraph's font, measured outside the editor's DOM.
     const font = getComputedStyle(paragraph!);
-    const probe = document.createElement("span");
-    probe.style.cssText = "display:inline-block;width:75ch;visibility:hidden;position:absolute;top:0;left:0";
-    probe.style.fontFamily = font.fontFamily;
-    probe.style.fontSize = font.fontSize;
-    document.body.appendChild(probe);
-    const ch75 = probe.getBoundingClientRect().width;
-    probe.remove();
     return {
       viewport: window.innerWidth,
       scrollWidth: document.documentElement.scrollWidth,
-      ch75,
+      rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
+      textSize: parseFloat(font.fontSize),
+      reader: box(document.querySelector(".page-scroll")),
       title: box([...document.querySelectorAll("h1, button")].find((e) => e.textContent?.trim() === "Reading measure on wide screens")),
       paragraph: box(paragraph),
       table: box(body.querySelector("table")),
@@ -179,8 +173,10 @@ async function check(page: Page, mode: "editor" | "viewer", url: string) {
   if (process.env.MEASURE_ONLY) return;
   const w = wide;
   assert.ok(w.paragraph && w.table && w.code && w.outline, `${mode}: everything renders`);
-  assert.ok(w.paragraph!.width <= w.ch75 + 2, `${mode}: a paragraph is at most 75ch (${w.paragraph!.width} > ${w.ch75})`);
-  assert.ok(w.paragraph!.width >= w.ch75 * 0.9, `${mode}: a paragraph uses the measure (${w.paragraph!.width})`);
+  assert.equal(w.textSize, w.rem * 17 / 16, `${mode}: desktop prose scales with the text setting`);
+  assert.ok(Math.abs(w.paragraph!.width - w.rem * 41) < 2, `${mode}: a paragraph uses the full reading measure`);
+  assert.ok(Math.abs(w.paragraph!.left + w.paragraph!.right - w.reader!.left - w.reader!.right) < 3,
+    `${mode}: the outline does not shift the writing column`);
   assert.ok(w.title && Math.abs(w.title.left - w.paragraph!.left) <= 2, `${mode}: the title lines up with the body`);
   assert.ok(w.table!.width > w.paragraph!.width + 50, `${mode}: the wide table grows past the paragraphs`);
   assert.ok(w.code!.width > w.paragraph!.width + 50, `${mode}: the code block grows past the paragraphs`);
@@ -194,6 +190,7 @@ async function check(page: Page, mode: "editor" | "viewer", url: string) {
     assert.ok(!laptop.outline || laptop.outline.width === 0 || b.right <= laptop.outline.left, `${mode}: 1366 blocks stay left of the outline`);
   }
   assert.equal(narrow.scrollWidth, narrow.viewport, `${mode}: no sideways scroll at 390`);
+  assert.equal(narrow.textSize, narrow.rem, `${mode}: phone prose uses 1rem`);
   assert.ok(narrow.paragraph!.right <= narrow.viewport, `${mode}: paragraphs fit a phone`);
 }
 
@@ -267,6 +264,19 @@ async function main(): Promise<number> {
     viewer.setDefaultTimeout(10_000);
     viewer.on("pageerror", (err) => errors.push(`viewer: ${err}`));
     await check(viewer, "viewer", url);
+    // A viewer can comment while the Markdown stays read-only. The
+    // author's next visit flags that reply until they open the thread.
+    await viewer.getByRole("button", { name: "Comments", exact: true }).click();
+    const thread = viewer.locator("#page-discussion");
+    await thread.locator("textarea").fill("The table fits the page.");
+    await thread.getByRole("button", { name: "Comment", exact: true }).click();
+    await thread.getByText("The table fits the page.").waitFor();
+    assert.equal(await viewer.locator(".cm-content").count(), 0);
+    await admin.reload();
+    await admin.getByRole("button", { name: /Comments, 1, new comments/ }).click();
+    await admin.locator("#page-discussion").getByText("The table fits the page.").waitFor();
+    await admin.getByRole("button", { name: "Close discussion" }).click();
+    await admin.getByRole("button", { name: "Comments, 1", exact: true }).waitFor();
 
     assert.deepEqual(errors, [], "no page errors");
     console.log("page-measure: all checks passed");

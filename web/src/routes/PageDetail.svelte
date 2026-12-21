@@ -22,6 +22,7 @@
   import DocumentDetail from "../lib/DocumentDetail.svelte";
   import type { BodySaveResult } from "../lib/editor/bodySync";
   import LabelEditor from "../lib/LabelEditor.svelte";
+  import CopyIdButton from "../lib/CopyIdButton.svelte";
   import Select from "../lib/Select.svelte";
   import TimeAgo from "../lib/TimeAgo.svelte";
   import { recordRecent } from "../lib/home/recents"; // LIF-237
@@ -89,7 +90,7 @@
   let activity = $state<Activity[]>([]);
   // LIF-105: project labels; empty for workspace pages.
   let labels = $state<Label[]>([]);
-  // LIF-286: folders, only to name this page's folder in the breadcrumb.
+  // Folder names for the breadcrumb and page properties.
   let folders = $state<Folder[]>([]);
   let loading = $state(true);
   let error = $state("");
@@ -351,19 +352,18 @@
     return true;
   }
 
-  // LIF-286: PROJ › Pages › (Folder ›) LIF-DOC-N.
+  // The breadcrumb gives the location. The identifier stays copyable
+  // from page details without repeating the title on the first screen.
   const breadcrumbSegments = $derived.by<import("../lib/Breadcrumbs.svelte").Crumb[]>(() => {
     const crumbs: import("../lib/Breadcrumbs.svelte").Crumb[] = [
-      { label: projectIdentifier, href: `#/${projectIdentifier}/overview`, mono: true, hideBelowSm: true, copy: projectIdentifier },
-      { label: "Pages", href: `#/${projectIdentifier}/pages`, hideBelowSm: !conventionsTab },
+      { label: projectIdentifier, href: `#/${projectIdentifier}/overview` },
+      { label: "Pages", href: `#/${projectIdentifier}/pages` },
     ];
-    if (conventionsTab) crumbs.push({ label: "Conventions", hideBelowSm: true });
+    if (conventionsTab) crumbs.push({ label: "Conventions" });
     if (page?.folder_id != null) {
       const name = folders.find((f) => f.id === page!.folder_id)?.name;
-      if (name) crumbs.push({ label: name, href: `#/${projectIdentifier}/pages?folder=${page.folder_id}`, hideBelowSm: true });
+      if (name) crumbs.push({ label: name, href: `#/${projectIdentifier}/pages?folder=${page.folder_id}` });
     }
-    // `copy` stays unset until the page loads.
-    crumbs.push({ label: page?.identifier || "Page", mono: true, copy: page?.identifier });
     return crumbs;
   });
 
@@ -431,15 +431,14 @@
   {canComment}
   {readOnlyNote}
   title={page?.title ?? ""}
-  titleSize="lg"
   onSaveTitle={(next) => saveField({ title: next })}
   body={page?.content ?? ""}
   bodySeq={page?.seq ?? null}
   bodyDocId={page?.id ?? null}
   bodyNoun="This page"
-  bodyPlaceholder="Start writing…  Type / for headings, lists, tables and more."
+  bodyPlaceholder="Start writing…"
   bodyEmptyReadText="Empty page"
-  bodyProseMinHeight="120px"
+  bodyProseMinHeight="var(--page-body-floor)"
   onSaveBody={saveBody}
   {saving}
   {savedAt}
@@ -464,73 +463,55 @@
   mentionProjectId={page?.project_id ?? null}
   {activity}
   {paletteActions}
-  layout="wide"
-  outline
+  layout="page"
 >
-  {#snippet belowTitle()}
-    {#if page}
-      <div class="mb-5">
-        <div class="page-meta" data-testid="page-meta">
-          {#if editable}
-            <Select options={statusOptions} value={page.status} onchange={(o) => setStatus(String(o.value))}
-              size="sm" plain ariaLabel="Page status" class="-mx-2">
-              {#snippet renderSelected(opt)}
-                {@const meta = statusMeta(String(opt.value))}
-                <span class="inline-flex items-center gap-1.5 text-body-sm font-medium text-[var(--text)]">
-                  <meta.icon size={14} class="shrink-0 text-[var(--text-muted)]" />
-                  {meta.label}
-                </span>
-              {/snippet}
-              {#snippet renderOption(opt, isSelected)}
-                {@const meta = statusMeta(String(opt.value))}
-                <span class="flex items-center gap-2 text-body-sm {isSelected ? 'font-medium' : ''}">
-                  <meta.icon size={13} class="shrink-0 {isSelected ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}" />
-                  {meta.label}
-                </span>
-              {/snippet}
-            </Select>
-          {:else}
-            {@const meta = statusMeta(page.status)}
-            <span class="inline-flex items-center gap-1.5 text-body-sm">
-              <meta.icon size={14} /> {meta.label}
-            </span>
-          {/if}
-          {#if page.pinned && !page.conventions}
-            <span class="inline-flex items-center gap-1 text-[var(--accent)]">
-              <Pin size={13} class="fill-current" /> Pinned
-            </span>
-          {/if}
-          <span>Updated <TimeAgo date={page.updated_at.replace(" ", "T")} /></span>
-          {#if words > 0}
-            <span>{readingMinutes(words)} min read</span>
-          {/if}
-        </div>
-        {#if page.conventions}
-          <!-- LIF-524: whether agents get the page. A statement, not a
-               control: changing it is in the ⋯ menu, behind a confirmation. -->
-          <p
-            class="m-0 flex items-start gap-2 text-body-sm text-[var(--text-muted)] leading-snug"
-            data-testid="conventions-status"
-            data-enabled={conventionsOn}
-          >
-            <ScrollText
-              size={15}
-              class="shrink-0 mt-0.5 {conventionsOn ? 'text-[var(--accent)]' : 'text-[var(--text-faint)]'}"
-            />
-            {#if conventionsOn}
-              <span><span class="font-medium text-[var(--text)]">In agents' briefings.</span> Agents read this page when a session starts.</span>
-            {:else}
-              <span><span class="font-medium text-[var(--text)]">Left out of agents' briefings.</span> The page stays here for people to read.</span>
-            {/if}
-          </p>
-        {/if}
-      </div>
+  {#snippet breadcrumbExtra()}
+    {#if page && (page.status === "draft" || page.status === "archived")}
+      <Select options={statusOptions} value={page.status} onchange={(o) => setStatus(String(o.value))}
+        size="sm" plain ariaLabel="Page status" class="text-caption">
+        {#snippet renderOption(opt)}
+          {@const meta = statusMeta(String(opt.value))}
+          <span class="flex items-center gap-2 text-body-sm"><meta.icon size={13} /> {meta.label}</span>
+        {/snippet}
+      </Select>
     {/if}
   {/snippet}
-  {#snippet sidebar()}
+  {#snippet pageNotice()}
+    {#if page?.conventions}
+      <p class="mt-4 flex items-start gap-2 text-body-sm text-[var(--text-muted)] leading-snug"
+        data-testid="conventions-status" data-enabled={conventionsOn}>
+        <ScrollText size={15} class="shrink-0 mt-0.5 {conventionsOn ? 'text-[var(--accent)]' : 'text-[var(--text-faint)]'}" />
+        {#if conventionsOn}
+          <span><span class="font-medium text-[var(--text)]">In agents' briefings.</span> Agents read this page when a session starts.</span>
+        {:else}
+          <span><span class="font-medium text-[var(--text)]">Left out of agents' briefings.</span> The page stays here for people to read.</span>
+        {/if}
+      </p>
+    {/if}
+  {/snippet}
+  {#snippet pageProperties()}
     {#if page}
       {@const folder = folders.find((f) => f.id === page?.folder_id)}
       <div class="page-fields">
+        <div>
+          <span>Page</span>
+          <CopyIdButton value={page.identifier} label={page.identifier}
+            class="flex items-center gap-2 text-caption font-mono hover:text-[var(--accent)]">
+            {page.identifier}
+          </CopyIdButton>
+        </div>
+        <div>
+          <span>Status</span>
+          {#if editable}
+            <select aria-label="Status" value={page.status} onchange={(e) => setStatus(e.currentTarget.value)}>
+              {#each statusOptions as status}
+                <option value={status.value}>{status.label}</option>
+              {/each}
+            </select>
+          {:else}
+            <span>{statusMeta(page.status).label}</span>
+          {/if}
+        </div>
         {#if folder}
           <div>
             <span>Folder</span>
@@ -575,7 +556,10 @@
             />
           </div>
         {/if}
-        <div><span>Length</span>{words.toLocaleString()} {words === 1 ? "word" : "words"}</div>
+        <div>
+          <span>Length</span>
+          <span>{words.toLocaleString()} {words === 1 ? "word" : "words"}{words > 0 ? ` · ${readingMinutes(words)} min read` : ""}</span>
+        </div>
         <div><span>Created</span><TimeAgo date={page.created_at.replace(" ", "T")} /></div>
         <div><span>Updated</span><TimeAgo date={page.updated_at.replace(" ", "T")} /></div>
       </div>
@@ -594,17 +578,10 @@
 {/if}
 
 <style>
-  .page-meta {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem 1rem;
-    flex-wrap: wrap;
-    font-size: var(--text-caption);
-    color: var(--text-muted);
-  }
-  .page-meta + p { margin-top: 0.625rem; }
+  .page-fields { padding-inline: 0.375rem; }
+  .page-fields select { font-size: var(--text-body-sm); background: var(--chrome); cursor: pointer; }
   .page-fields > div {
-    min-height: 2.75rem;
+    min-height: 2.125rem;
     display: flex;
     justify-content: space-between;
     gap: 0.75rem;

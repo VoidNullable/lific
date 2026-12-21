@@ -32,7 +32,7 @@
   import Breadcrumbs, { type Crumb } from "./Breadcrumbs.svelte";
   import SignInButton from "./SignInButton.svelte";
   import { isSignedOut } from "./signedOut";
-  import { Check, Download, Link2, ListTree, MessageSquare, PanelRight, Paperclip, X } from "lucide-svelte";
+  import { Check, Download, History, Link2, MessageSquare, PanelRight, Paperclip, X } from "lucide-svelte";
   import { getContext, type Snippet } from "svelte";
   import type { Activity, AuthUser, Comment } from "./api";
   import type { BodySaveResult } from "./editor/bodySync";
@@ -40,7 +40,8 @@
   import { peekState } from "./issues/peek.svelte"; // LIF-248
   import { contextMenuState } from "./contextMenuState.svelte"; // LIF-248
   import { copyToClipboard } from "./clipboard";
-  import { outlineOf, tableOfContents } from "./detail/outline";
+  import PageBar from "./pages/PageBar.svelte";
+  import PageCanvas from "./pages/PageCanvas.svelte";
   import type { PaletteAction, PaletteContext } from "./palette";
 
   let {
@@ -115,7 +116,8 @@
     // Pages keep their prose measure and outline. Issues and pages open
     // properties on demand, while plans and features dock them by default.
     layout = "two-column",
-    outline = false,
+    pageNotice,
+    pageProperties,
     sidebar,
     belowTitle,
     metaFooter,
@@ -184,9 +186,9 @@
     mentionProjectId?: number | null;
     activity?: Activity[];
     paletteActions?: PaletteAction[];
-    layout?: "two-column" | "issue" | "wide";
-    /** Show the body's outline (wide layout). */
-    outline?: boolean;
+    layout?: "two-column" | "issue" | "page";
+    pageNotice?: Snippet;
+    pageProperties?: Snippet;
     sidebar?: Snippet;
     /** Gets a function that opens the details drawer, and whether the
      *  details are docked (a strip that opens the drawer is then redundant). */
@@ -205,12 +207,13 @@
   let hostWidth = $state(0);
   const DOCK_AT = 720; // main column keeps at least ~480px beside the aside
   const WIDE_ASIDE_AT = 1100;
-  const OUTLINE_AT = 1000; // the reading column keeps its measure
+  let readerHeight = $state(0);
   const measured = $derived(
     hostWidth || (typeof window === "undefined" ? 1280 : window.innerWidth),
   );
   const reading = $derived(layout !== "two-column");
-  const docked = $derived(measured >= (reading ? 920 : DOCK_AT));
+  const pageMode = $derived(layout === "page");
+  const docked = $derived(measured >= (pageMode ? 960 : reading ? 920 : DOCK_AT));
   $effect(() => {
     // Widening past the fold puts the drawer's contents back in place; it
     // must not spring open again on the next narrowing.
@@ -239,11 +242,11 @@
   const commentCount = $derived(comments?.length ?? 0);
 
   const topbarCtx = getContext<{
-    set: (s: Snippet | undefined) => void;
+    set: (s: Snippet | undefined, page?: boolean) => void;
   } | undefined>("lific:topbar");
 
   $effect(() => {
-    topbarCtx?.set(topbar);
+    topbarCtx?.set(topbar, pageMode && !loading && !error);
     return () => topbarCtx?.set(undefined);
   });
 
@@ -255,6 +258,7 @@
   const allMenuItems = $derived<MenuItem[]>([
     { label: "Copy link", icon: Link2, run: copyLink },
     ...(onExport ? [{ label: "Export as Markdown", icon: Download, run: () => void onExport?.() }] : []),
+    ...(pageMode && history.length ? [{ label: "Activity", icon: History, run: () => commentsRef?.showActivity() }] : []),
     ...(editable ? menuItems : []),
   ]);
 
@@ -282,7 +286,7 @@
           },
           ...(bodyContent
             ? []
-            : [{ id: "edit-body", title: "Edit description", run: () => bodyRef?.focus() }]),
+            : [{ id: "edit-body", title: pageMode ? "Edit page" : "Edit description", run: () => bodyRef?.focus() }]),
         ]
       : [];
     const commentActions: PaletteAction[] =
@@ -306,7 +310,7 @@
   let contentEl = $state<HTMLElement | null>(null);
   let commentsRef = $state<Comments | null>(null);
 
-  // Plans and features always show the sidebar when there is room.
+  // The panel holds the discussion on pages and properties elsewhere.
   let propsOpen = $derived(detailsOpen && (reading || !docked));
   let sheetOpen = $derived(propsOpen && !docked);
   let drawerEl = $state<HTMLElement | null>(null);
@@ -326,7 +330,6 @@
     detailsOpen = false;
     filesOpen = false;
     fileCount = 0;
-    pendingHeading = null;
   });
 
   // Focus moves into the drawer when it opens and back to what opened it
@@ -382,46 +385,6 @@
     }
   });
 
-  // ── Outline ────────────────────────────────────────────────────────
-  const toc = $derived(outline && !bodyContent ? tableOfContents(outlineOf(body)) : []);
-  let activeHeading = $state<number | null>(null);
-  let pendingHeading = $state<number | null>(null);
-  let spyFrame = 0;
-
-  function spy() {
-    if (spyFrame || toc.length === 0) return;
-    spyFrame = requestAnimationFrame(() => {
-      spyFrame = 0;
-      const tops = bodyRef?.headingTops() ?? [];
-      const limit = (scrollEl?.getBoundingClientRect().top ?? 0) + 96;
-      let current: number | null = null;
-      for (const h of toc) {
-        const top = tops[h.index];
-        if (top !== undefined && top <= limit) current = h.index;
-      }
-      activeHeading = current ?? toc[0]?.index ?? null;
-    });
-  }
-
-  $effect(() => {
-    toc;
-    spy();
-  });
-
-  // The outline appears as soon as the text arrives. A click can beat
-  // the lazy editor import. headingTops reads its reactive handle, so the
-  // request runs once the editor can measure lines on this document.
-  $effect(() => {
-    const index = pendingHeading;
-    if (index === null) return;
-    const top = bodyRef?.headingTops()[index];
-    if (top === undefined || !scrollEl) return;
-    const offset = top - scrollEl.getBoundingClientRect().top - 24;
-    scrollEl.scrollBy({ top: offset, behavior: "smooth" });
-    activeHeading = index;
-    pendingHeading = null;
-  });
-
   function handleKeydown(e: KeyboardEvent) {
     // LIF-248: the peek panel and the context menu own the keyboard.
     if (peekState.open || contextMenuState.open || filesOpen || e.defaultPrevented) return;
@@ -447,7 +410,7 @@
 
     // Esc backs out to the list, unless a field or a panel has it.
     if (e.key === "Escape") {
-      if (inField || e.defaultPrevented) return;
+      if (inField && !(pageMode && drawerEl?.contains(document.activeElement))) return;
       if (propsOpen) {
         e.preventDefault();
         closeDetails();
@@ -471,11 +434,11 @@
     <div class="flex-1 overflow-y-auto">
       <div class="flex gap-0 min-h-full">
         <div
-          class="flex-1 min-w-0 {layout === 'wide'
-            ? 'doc-row px-4 py-6 sm:px-10 sm:py-8'
+          class="flex-1 min-w-0 {pageMode
+            ? 'page-scroll pt-8 md:pt-[7.5dvh]'
             : reading ? 'issue-measure' : 'px-4 py-5 sm:px-8 sm:py-6'}"
         >
-          <div class={layout === "wide" ? "doc-measure" : ""}>
+          <div class={pageMode ? "mx-auto max-w-[41rem]" : ""}>
             <Skeleton variant="bar" class="h-7 w-2/3 mb-6" />
             <div class="flex flex-col gap-2.5 max-w-[640px]">
               <Skeleton variant="bar" class="h-3.5 w-full" />
@@ -516,7 +479,8 @@
   </ErrorState>
 {:else}
   <div class="h-full flex" data-document={deleteNounLabel}>
-    <div class="flex-1 min-w-0 overflow-y-auto" bind:this={scrollEl} onscroll={spy} inert={reading && sheetOpen}>
+    <div class="flex-1 min-w-0 overflow-y-auto" class:page-scroll={pageMode}
+      bind:this={scrollEl} bind:clientHeight={readerHeight} inert={reading && sheetOpen}>
       {#if layout === "issue"}
         <div bind:this={contentEl} class="issue-measure">
           {@render mainColumn()}
@@ -568,52 +532,47 @@
           {/if}
         </div>
       {:else}
-        <div class="doc-row px-4 py-6 sm:px-10 sm:py-8 flex gap-12 justify-center">
-          <div class="doc-column flex-1 min-w-0">
-            <div bind:this={contentEl} class="doc-measure">
-              {@render mainColumn()}
-            </div>
-          </div>
-          {#if toc.length && measured >= OUTLINE_AT && !propsOpen}
-            <nav class="w-[220px] shrink-0" aria-label="On this page">
-              <div class="sticky top-2">
-                {@render outlineList()}
-              </div>
-            </nav>
-          {/if}
-        </div>
+        <PageCanvas {title} {editable} {onSaveTitle} {bodyRef} height={readerHeight}
+          bind:article={contentEl} notice={pageNotice}>
+          {@render documentBody()}
+        </PageCanvas>
       {/if}
     </div>
-    {#if reading && sidebar}
+    {#if reading && (sidebar || pageMode)}
       {#if sheetOpen}
-        <button type="button" aria-label="Dismiss details" tabindex="-1"
+        <button type="button" aria-label={pageMode ? "Dismiss discussion" : "Dismiss details"} tabindex="-1"
           class="fixed inset-0 z-[70] bg-black/45" onclick={closeDetails}></button>
       {/if}
-      <!-- Keep the fields mounted: the issue summary also uses the links
-           loaded here, and opening properties must leave the editor intact. -->
+      <!-- Keep the thread mounted for drafts and comment links. Issue
+           fields load planning links even when the panel is closed. -->
       <aside
         bind:this={drawerEl}
         class="reading-details"
         class:reading-sheet={!docked}
+        class:page-discussion={pageMode}
         hidden={!propsOpen}
         role={docked ? undefined : "dialog"}
         aria-modal={sheetOpen ? true : undefined}
-        aria-label="Details"
-        id="document-details"
+        aria-label={pageMode ? "Page discussion" : "Details"}
+        id={pageMode ? "page-discussion" : "document-details"}
         onkeydown={keepSheetFocus}
       >
-        <header>
-          <h2>Details</h2>
-          <button type="button" data-drawer-close aria-label="Close details" onclick={closeDetails}>
-            <X size={17} />
-          </button>
-        </header>
-        <div class="reading-fields">
-          {#if !editable && readOnlyNote}
-            <p class="mb-3 text-body-sm text-[var(--text-muted)]">{readOnlyNote}</p>
-          {/if}
-          {@render sidebar()}
-        </div>
+        {#if pageMode}
+          {@render discussion()}
+        {:else if sidebar}
+          <header>
+            <h2>Details</h2>
+            <button type="button" data-drawer-close aria-label="Close details" onclick={closeDetails}>
+              <X size={17} />
+            </button>
+          </header>
+          <div class="reading-fields">
+            {#if !editable && readOnlyNote}
+              <p class="mb-3 text-body-sm text-[var(--text-muted)]">{readOnlyNote}</p>
+            {/if}
+            {@render sidebar()}
+          </div>
+        {/if}
       </aside>
     {/if}
   </div>
@@ -625,28 +584,6 @@
   />
 {/if}
 </div>
-
-{#snippet outlineList()}
-  <p class="flex items-center gap-1.5 mb-2 text-micro font-semibold uppercase tracking-widest text-[var(--text-faint)]">
-    <ListTree size={12} /> On this page
-  </p>
-  {@const top = Math.min(...toc.map((h) => h.level))}
-  <ol class="m-0 p-0 list-none border-l border-[var(--border)]">
-    {#each toc as h (h.index)}
-      <li>
-        <button
-          type="button"
-          class="outline-item {activeHeading === h.index ? 'outline-item-on' : ''}"
-          style:padding-left="{0.75 + (h.level - top) * 0.75}rem"
-          aria-current={activeHeading === h.index ? "location" : undefined}
-          onclick={() => (pendingHeading = h.index)}
-        >
-          {h.text}
-        </button>
-      </li>
-    {/each}
-  </ol>
-{/snippet}
 
 {#snippet mainColumn()}
   {#if titleIcon}
@@ -661,33 +598,12 @@
   {/if}
 
   {#if belowTitle}{@render belowTitle(openDetails, docked)}{/if}
+  {@render documentBody()}
+  {@render discussion()}
+  {#if metaFooter}{@render metaFooter()}{/if}
+{/snippet}
 
-  {#if toc.length && (measured < OUTLINE_AT || propsOpen)}
-    <!-- A narrow view folds the outline into the top of the page. -->
-    <details class="mb-5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 group">
-      <summary class="cursor-pointer list-none flex items-center gap-2 text-caption font-medium text-[var(--text-muted)]">
-        <ListTree size={13} /> On this page
-        <span class="text-micro text-[var(--text-faint)] tabular-nums">{toc.length}</span>
-      </summary>
-      <div class="mt-2">
-        <ol class="m-0 p-0 list-none border-l border-[var(--border)]">
-          {#each toc as h (h.index)}
-            <li>
-              <button
-                type="button"
-                class="outline-item"
-                style:padding-left="{0.75 + (h.level - Math.min(...toc.map((x) => x.level))) * 0.75}rem"
-                onclick={() => (pendingHeading = h.index)}
-              >
-                {h.text}
-              </button>
-            </li>
-          {/each}
-        </ol>
-      </div>
-    </details>
-  {/if}
-
+{#snippet documentBody()}
   {#if bodyContent}
     {@render bodyContent()}
   {:else}
@@ -723,6 +639,9 @@
     />
   {/if}
 
+{/snippet}
+
+{#snippet discussion()}
   {#if onNewComment && comments}
     <div id="detail-comments" class="scroll-mt-4">
       <Comments
@@ -741,17 +660,46 @@
         loadingOlder={loadingOlderComments}
         onLoadOlder={onLoadOlderComments}
         parentKey={commentParentKey}
+        panel={pageMode ? { visible: propsOpen, open: openDetails, close: closeDetails } : undefined}
       />
     </div>
   {:else if history.length > 0}
     <ActivityTimeline items={history} />
   {/if}
 
-  {#if metaFooter}{@render metaFooter()}{/if}
+{/snippet}
+
+{#snippet filesButton()}
+  {#if attachEntity && fileCount !== 0}
+    <button type="button" class="doc-action" data-document-files
+      title={fileCount < 0 ? "Retry loading files" : "Files in this document and its comments"}
+      aria-label={fileCount < 0 ? "Retry loading files" : fileCountLabel(fileCount)}
+      aria-haspopup="dialog" aria-expanded={filesOpen} onclick={() => (filesOpen = true)}>
+      <Paperclip size={15} />
+      {#if fileCount > 0}
+        <span>{fileCount}{#if !pageMode}<span class="action-word">{fileCount === 1 ? " file" : " files"}</span>{/if}</span>
+      {:else}
+        Files
+      {/if}
+    </button>
+  {/if}
 {/snippet}
 
 {#snippet topbar()}
-  {#if !loading && !error}
+  {#if pageMode && !loading && !error}
+    {#key identifier}
+      <PageBar
+        {navigate} segments={breadcrumbSegments ?? []} {title} {body}
+        pageId={bodyDocId} userId={currentUser?.id} scroller={scrollEl} editor={bodyRef}
+        readOnlyNote={!editable ? readOnlyNote : null} {saving} {exportError}
+        comments={comments ?? []} hasOlder={hasOlderComments} filtered={decisionsOnly}
+        discussing={propsOpen} bind:trigger={detailsTrigger}
+        toggleDiscussion={() => propsOpen ? closeDetails() : commentsRef?.showThread()}
+        status={breadcrumbExtra} properties={pageProperties} files={filesButton}
+        actions={allMenuItems} onDelete={editable ? onDelete : undefined}
+      />
+    {/key}
+  {:else if !loading && !error}
     <div class="flex flex-wrap sm:flex-nowrap items-center gap-y-1 gap-x-2 sm:gap-3 px-3 sm:px-6 py-2 w-full"
       class:reading-toolbar={reading}
       class:compact-actions={reading && (measured < 370 || (isSignedOut() && measured < 620))}>
@@ -802,25 +750,7 @@
           </button>
         {/if}
 
-        {#if attachEntity && fileCount !== 0}
-          <button
-            type="button"
-            class="doc-action"
-            data-document-files
-            title={fileCount < 0 ? "Retry loading files" : "Files in this document and its comments"}
-            aria-label={fileCount < 0 ? "Retry loading files" : fileCountLabel(fileCount)}
-            aria-haspopup="dialog"
-            aria-expanded={filesOpen}
-            onclick={() => (filesOpen = true)}
-          >
-            <Paperclip size={15} />
-            {#if fileCount > 0}
-              <span>{fileCount}<span class="action-word">{fileCount === 1 ? " file" : " files"}</span></span>
-            {:else}
-              Files
-            {/if}
-          </button>
-        {/if}
+        {@render filesButton()}
         {#if reading && sidebar}
           <button
             type="button"
@@ -985,59 +915,23 @@
     }
   }
 
-  .outline-item {
-    display: block;
-    width: 100%;
-    text-align: left;
-    overflow-wrap: anywhere;
-    margin-left: -1px;
-    padding-top: 0.25rem;
-    padding-bottom: 0.25rem;
-    padding-right: 0.5rem;
-    border-left: 2px solid transparent;
-    font-size: var(--text-caption);
-    line-height: 1.35;
-    color: var(--text-muted);
-    transition: color 120ms, border-color 120ms;
+  .page-scroll { padding-inline: 3.25rem; background: var(--page-paper); }
+  .reading-details.page-discussion {
+    flex-basis: 21.5rem;
+    background: var(--page-paper);
+    scroll-padding: 0;
   }
-  @media (hover: hover) {
-    .outline-item:hover {
-      color: var(--text);
-    }
+  .page-discussion.reading-sheet {
+    bottom: max(0px, calc(100dvh - var(--visible-height, 100dvh)));
+    height: min(85dvh, calc(var(--visible-height, 100dvh) - 1.5rem));
+    max-height: none;
+    background: var(--chrome);
   }
-  .outline-item-on {
-    color: var(--accent);
-    border-left-color: var(--accent);
+  .page-discussion :global(#detail-comments) { height: 100%; }
+  @media (max-width: 767px) {
+    .page-scroll { padding-inline: 1.3125rem; }
   }
-  details[open] summary {
-    color: var(--text);
-  }
-
-  /* The wide (page) layout keeps prose at a reading measure of 75ch of the
-     body text, while tables, code blocks and diagrams may run wider, up to
-     the outline. The prose sits centered in the column; the wide blocks start
-     at its left edge and use the room to its right (GitHub #109).
-     Registered as a length so the `ch` value resolves where it is declared
-     and keeps that size in headings and code, whose fonts differ. */
-  @property --doc-measure {
-    syntax: "<length>";
-    inherits: true;
-    initial-value: 0px;
-  }
-  .doc-row {
-    /* 75ch of the 0.875rem body text, declared on a 1rem element. */
-    --doc-measure: calc(75ch * 0.875);
-  }
-  .doc-column {
-    max-width: calc(var(--doc-measure) * 2);
-  }
-  .doc-measure {
-    padding-left: max(0px, calc((100% - var(--doc-measure)) / 2));
-  }
-  .doc-measure > :global(:not(.em-live, .em-rendered)),
-  .doc-measure :global(.md-editor__footer),
-  .doc-measure :global(.em-live .cm-line:not(.cm-md-codeblock)),
-  .doc-measure :global(.prose > :not(table, pre, .code-block-wrapper, .mermaid-block)) {
-    max-width: var(--doc-measure);
+  @media (max-width: 370px) {
+    .page-scroll { padding-inline: 1.0625rem; }
   }
 </style>

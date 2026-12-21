@@ -68,6 +68,7 @@ export async function checkDecisionComments(context: BrowserContext, base: strin
     console.log("ok   browser composer saves a decision and filter toggles back to discussion");
 
     await page.goto(`${base}/DEMO/pages/${pageId}`);
+    await page.getByRole("button", { name: "Comments", exact: true }).click();
     await thread.getByLabel("Record as decision", { exact: true }).check();
     await thread.locator("textarea").fill("Page decision: document the protocol");
     await thread.getByRole("button", { name: "Comment", exact: true }).click();

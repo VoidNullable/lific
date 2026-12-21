@@ -602,8 +602,11 @@ async function signedOutScenario(browser: Browser, base: string, ident: string, 
   const items = page.getByRole("menu").getByRole("menuitem");
   await items.first().waitFor({ state: "visible" });
   const labels = (await items.allInnerTexts()).map((s) => s.trim());
-  assert.deepEqual(labels, ["Copy link"], `a reader's menu reads only (got ${JSON.stringify(labels)})`);
+  assert.deepEqual(labels, ["Copy link", "Activity"], `a reader's menu reads only (got ${JSON.stringify(labels)})`);
+  await items.getByText("Activity", { exact: true }).click();
+  await page.getByRole("region", { name: "Activity", exact: true }).waitFor();
   await page.keyboard.press("Escape");
+  await page.locator("#page-discussion").waitFor({ state: "hidden" });
   await assertNoOverflow(page, "signed out conventions");
   // Pages pins it for a reader too, even with no other pages to list.
   await (await conventionsEntry(page, vp, base, ident, "on")).click();
