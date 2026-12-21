@@ -185,6 +185,8 @@ async function main(): Promise<number> {
       // By title: the current project's hit leads, the other project's hit
       // follows under a divider and carries its project label.
       await page.goto(`${base}/ENG/issues/${engSource}`);
+      const details = page.getByRole("button", { name: "Show details" });
+      await details.click();
       await openAddRelation(page, "Blocks");
       await page.keyboard.type("Gamepad");
       const gameHit = page.locator("[data-idx]", { hasText: "Gamepad rumble support" });
@@ -212,6 +214,8 @@ async function main(): Promise<number> {
       // The chip opens the other project's issue under that project's route.
       await chip.click();
       await page.waitForURL(new RegExp(`/GAME/issues/${gameGamepad}$`));
+      await page.getByTestId("issue-hold-blocker").getByText(engSource).waitFor();
+      await details.click();
       await relationField(page, "Blocked by").getByRole("button", { name: engSource, exact: true }).waitFor();
 
       // The plan-step attach picker stays scoped to the plan's project.
@@ -223,6 +227,7 @@ async function main(): Promise<number> {
         steps: [{ title: "Wire up the gamepad" }],
       });
       await page.goto(`${base}/ENG/plans/${plan.id}`);
+      await page.locator(".step-row").filter({ hasText: "Wire up the gamepad" }).hover();
       await page.getByTitle("Link an issue", { exact: true }).first().click();
       await page.getByPlaceholder(/Search ENG issues/).waitFor();
       await page.keyboard.type("Gamepad");
@@ -253,6 +258,7 @@ async function main(): Promise<number> {
       await login(page, base, "viewer-on-game");
 
       await page.goto(`${base}/ENG/issues/${engGamepad}`);
+      await page.getByRole("button", { name: "Show details" }).click();
       await openAddRelation(page, "Blocks");
       await page.keyboard.type("Gamepad");
       const hit = page.locator("[data-idx]", { hasText: "Gamepad rumble support" });

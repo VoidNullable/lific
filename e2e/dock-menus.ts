@@ -56,7 +56,8 @@ async function issueViews(page: Page, base: string, phone: boolean) {
   const detail = await page.context().newPage();
   try {
     await detail.goto(`${base}/PAY/issues/PAY-1`);
-    await detail.locator("main").getByText("PAY-1", { exact: true }).first().waitFor();
+    await detail.getByRole("navigation", { name: "Breadcrumb" }).getByText("PAY-1", { exact: true }).waitFor();
+    await detail.getByTestId("issue-summary").waitFor();
     await detail.goBack({ timeout: 5000 });
     await detail.waitForURL("**/#/PAY/graph");
     await detail.locator('[data-issue-scope="open"]').waitFor();

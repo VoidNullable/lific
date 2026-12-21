@@ -24,10 +24,12 @@ export async function checkDuplicateRelations(context: BrowserContext, base: str
       return [source.identifier, target.identifier];
     });
     await page.goto(`${base}/DEMO/issues/${source}`);
+    await page.getByRole("button", { name: "Show details" }).click();
     const forward = page.locator(".issue-meta-field").filter({ hasText: "Duplicate of" });
     await forward.getByRole("button", { name: target, exact: true }).waitFor({ state: "visible" });
     await forward.getByRole("button", { name: target, exact: true }).click();
     await page.waitForURL(new RegExp(`${target}$`));
+    await page.getByRole("button", { name: "Show details" }).click();
     const reverse = page.locator(".issue-meta-field").filter({ hasText: "Duplicated by" });
     await reverse.getByRole("button", { name: source, exact: true }).waitFor({ state: "visible" });
     await page.setViewportSize({ width: 390, height: 844 });

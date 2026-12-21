@@ -104,6 +104,8 @@ export async function checkRelationEditing(context: BrowserContext, base: string
 
     // Add "Blocked by" from the issue view: the other issue becomes the source.
     await page.goto(`${base}/DEMO/issues/${blocked}`);
+    const details = page.getByRole("button", { name: "Show details" });
+    await details.click();
     await openAddRelation(page, "Blocked by");
     await page.keyboard.type(blocker);
     // The typed identifier resolves to the first hit; click it rather than
@@ -114,6 +116,7 @@ export async function checkRelationEditing(context: BrowserContext, base: string
       .waitFor({ state: "visible" });
 
     await page.goto(`${base}/DEMO/issues/${blocker}`);
+    await details.click();
     await relationField(page, "Blocks")
       .getByRole("button", { name: blocked, exact: true })
       .waitFor({ state: "visible" });
@@ -123,6 +126,7 @@ export async function checkRelationEditing(context: BrowserContext, base: string
     await relationField(page, "Blocks").waitFor({ state: "detached" });
 
     await page.goto(`${base}/DEMO/issues/${mirroredA}`);
+    await details.click();
     const related = relationField(page, "Related").getByRole("button", { name: mirroredB, exact: true });
     await related.waitFor({ state: "visible" });
     const count = await related.count();
@@ -131,8 +135,10 @@ export async function checkRelationEditing(context: BrowserContext, base: string
     // A picker selection that resolves after the reader navigated away must
     // not be linked to the issue now on screen.
     await page.goto(`${base}/DEMO/issues/${elsewhere}`);
+    await details.click();
     await relationField(page, "Related").getByRole("button", { name: origin, exact: true }).click();
     await page.waitForURL(new RegExp(`${origin}$`));
+    await details.click();
     await openAddRelation(page, "Blocks");
     await page.keyboard.type(picked);
     const hit = page.locator('[data-idx="0"]', { hasText: "Picker target" });
@@ -141,6 +147,7 @@ export async function checkRelationEditing(context: BrowserContext, base: string
     await hit.click();
     await page.goBack();
     await page.waitForURL(new RegExp(`${elsewhere}$`));
+    await details.click();
     await relationField(page, "Related").getByRole("button", { name: origin, exact: true }).waitFor();
     // A picker opened on the new issue must not adopt the late selection, nor
     // be closed by it.
@@ -160,6 +167,7 @@ export async function checkRelationEditing(context: BrowserContext, base: string
     // Two quick removals: the reload after the first lands last and must not
     // paint the relation the second removal already took away.
     await page.goto(`${base}/DEMO/issues/${many}`);
+    await details.click();
     await relationField(page, "Related").getByRole("button", { name: second, exact: true }).waitFor();
     const reload = await holdFirst(page, new RegExp(`/api/issues/resolve/${many}$`));
     const unlinked = page.waitForResponse((r) => r.url().endsWith("/api/issues/unlink"));

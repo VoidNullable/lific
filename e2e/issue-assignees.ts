@@ -248,6 +248,7 @@ async function main(): Promise<number> {
 
     // Issue view: any person, two people, back to agents.
     await page.goto(`${base}/ASGN/issues/${lead.identifier}`);
+    await page.getByRole("button", { name: "Show details" }).click();
     const field = page.getByTestId("issue-assignee");
     await field.filter({ hasText: "Any agent" }).waitFor();
     await openFieldPicker(page);
@@ -331,6 +332,7 @@ async function main(): Promise<number> {
 
     // Back to agents from the issue view, then the activity timeline.
     await page.goto(`${base}/ASGN/issues/${lead.identifier}`);
+    await page.getByTestId("issue-summary-owner").click();
     await field.filter({ hasText: "mia" }).waitFor();
     await openFieldPicker(page);
     await choose(page, "agents");
@@ -338,7 +340,8 @@ async function main(): Promise<number> {
     await field.filter({ hasText: "Any agent" }).waitFor();
     console.log("ok   issue view hands an issue back to agents");
 
-    const activity = page.locator("section", { has: page.getByRole("heading", { name: "Activity" }) });
+    await page.getByRole("region", { name: "Discussion" }).getByRole("button", { name: /^Activity/ }).click();
+    const activity = page.getByRole("region", { name: "Activity", exact: true });
     await activity.getByRole("button", { name: /^Show all/ }).click().catch(() => {});
     for (const line of ["marked for any person", "assigned @ada", "assigned @mia", "removed the any-person mark", "unassigned @mia"]) {
       await activity.getByText(line, { exact: false }).first().waitFor();
@@ -361,6 +364,7 @@ async function main(): Promise<number> {
     viewer.setDefaultTimeout(10_000);
     viewer.on("pageerror", (err) => errors.push(String(err)));
     await viewer.goto(`${base}/ASGN/issues/${lead.identifier}`);
+    await viewer.getByRole("button", { name: "Show details" }).click();
     const viewerField = viewer.getByTestId("issue-assignee");
     await viewerField.filter({ hasText: "ada" }).waitFor();
     assert.equal(await viewerField.getByRole("button").isDisabled(), true, "viewer field is read-only");

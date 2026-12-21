@@ -125,11 +125,6 @@
     breadcrumbExtra,
     // LIF-262: link uploads to this entity and list its attachments.
     attachEntity = null,
-    // Whether the properties sidebar sits beside the content (true) or is a
-    // drawer (false). Decided by the width this view actually gets, so an
-    // open app sidebar on a tablet folds it like a phone does. Read-only for
-    // the route: bind it to follow along.
-    detailsDocked = $bindable(true),
     // The drawer's open state, so a route's shortcut can open it.
     detailsOpen = $bindable(false),
   }: {
@@ -200,7 +195,6 @@
     breadcrumbExtra?: Snippet;
     bodyContent?: Snippet;
     attachEntity?: { entity_type: "issue" | "page"; entity_id: number } | null;
-    detailsDocked?: boolean;
     detailsOpen?: boolean;
   } = $props();
 
@@ -217,7 +211,6 @@
   );
   const reading = $derived(layout !== "two-column");
   const docked = $derived(measured >= (reading ? 920 : DOCK_AT));
-    detailsDocked = docked;
   $effect(() => {
     // Widening past the fold puts the drawer's contents back in place; it
     // must not spring open again on the next narrowing.

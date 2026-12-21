@@ -221,6 +221,9 @@ async function main(): Promise<number> {
 
     // Issue view: the Claimed by field.
     await page.goto(`${base}/CLM/issues/${held.identifier}`);
+    const summary = page.getByTestId("issue-summary-claim");
+    await summary.filter({ hasText: "ada" }).waitFor();
+    await page.getByRole("button", { name: "Show details" }).click();
     const field = page.getByTestId("issue-claim");
     await field.waitFor({ state: "visible", timeout: 15_000 });
     assert.equal(await field.getByTestId("issue-claim-holder").innerText(), "ada");
@@ -232,6 +235,7 @@ async function main(): Promise<number> {
     const released = await api(agent, "POST", `/issues/${held.id}/release`, undefined, "agent-one");
     assert.equal(released.claim, undefined);
     await field.waitFor({ state: "detached", timeout: 10_000 });
+    await summary.waitFor({ state: "detached" });
     console.log("ok   a release clears the issue view without a reload");
 
     // And Home, left open, drops the row.

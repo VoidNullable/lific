@@ -230,7 +230,10 @@ async function desktop(browser: Browser, base: string, errors: string[]): Promis
 
   // ── 1. An Issue is enough ────────────────────────────────────────────
   await page.goto(`${base}/#/SOLO/issues/${solo.identifier}`);
-  await page.locator(".issue-meta-field-label", { hasText: "Status" }).first().waitFor();
+  await page.getByTestId("issue-summary-status").waitFor();
+  assert.equal(await page.getByTestId("issue-summary-feature").count(), 0);
+  assert.equal(await page.getByTestId("issue-summary-milestone").count(), 0);
+  await page.getByRole("button", { name: "Show details" }).click();
   await api(page, "PUT", `/issues/${solo.id}`, { status: "done" });
   await waitFor(page, async () => (await api(page, "GET", `/issues/${solo.id}`)).status, (v) => v === "done", "the ordinary issue closes");
   await page.waitForTimeout(500);
@@ -331,6 +334,8 @@ async function desktop(browser: Browser, base: string, errors: string[]): Promis
   // ── 7. To a linked issue and back ────────────────────────────────────
   await workRow(page, retry.identifier).locator("a").click();
   await page.waitForURL(new RegExp(`#/PAY/issues/${retry.identifier}$`));
+  await page.getByTestId("issue-summary-feature").filter({ hasText: "Refunds" }).waitFor();
+  await page.getByRole("button", { name: "Show details" }).click();
   const field = page.locator('[data-planning-field="feature"]');
   await field.getByText("🔥", { exact: true }).waitFor();
   await field.getByText("Refunds").waitFor();
@@ -338,7 +343,7 @@ async function desktop(browser: Browser, base: string, errors: string[]): Promis
   await page.waitForURL(/#\/PAY\/features\/PAY-FEAT-1$/);
   await page.getByTestId("feature-plans").waitFor();
   await page.goForward();
-  await field.getByText("Refunds").click();
+  await page.getByTestId("issue-summary-feature").click();
   await page.waitForURL(/#\/PAY\/features\/PAY-FEAT-1$/);
   await page.getByTestId("feature-work").waitFor();
   console.log("ok   a linked issue names the feature; Back and its own link both return to it");
