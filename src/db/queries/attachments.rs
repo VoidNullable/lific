@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, params, types::Value};
 
 use crate::db::models::{
-    Attachment, AttachmentActor, AttachmentEntity, LinkedEntity, PendingOrphan, ProjectAttachment,
-    ProjectAttachmentPage, ProjectAttachmentQuery,
+    Attachment, AttachmentActor, AttachmentEntity, CommentKind, LinkedEntity, PendingOrphan,
+    ProjectAttachment, ProjectAttachmentPage, ProjectAttachmentQuery,
 };
 use crate::error::LificError;
 
@@ -224,6 +224,106 @@ pub fn list_for_entity(
     ))?;
     let rows = stmt.query_map(params![entity.as_str(), entity_id], row_to_attachment)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+/// One live comment on an issue or page that references an attachment, as
+/// listed by [`list_for_parent_with_comments`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AttachmentCommentRef {
+    pub id: i64,
+    pub kind: CommentKind,
+    pub created_at: String,
+}
+
+/// An attachment used by an issue or page, either linked directly
+/// (`on_document`) or in one or more of its live comments (`comments`, newest
+/// first), or both. Serializes as the ordinary attachment record with those
+/// two fields added.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ParentAttachment {
+    #[serde(flatten)]
+    pub attachment: Attachment,
+    pub on_document: bool,
+    pub comments: Vec<AttachmentCommentRef>,
+}
+
+/// Every attachment an issue or page uses: the directly linked files,
+/// followed by the ones only its comments link. One row per attachment id,
+/// however many comments reference it.
+///
+/// Rows linked by the document keep [`list_for_entity`]'s order. Rows linked
+/// only by comments follow, ordered by their newest referencing comment,
+/// newest first. Each row's `comments` lists the live comments of THIS parent
+/// that link it, newest first; a link from another issue's or page's comment
+/// is not reported. Deleted comments are left out, and a deleted parent
+/// lists nothing from its comments.
+///
+/// Two statements regardless of how many files or comments there are. The
+/// caller resolves the parent and applies the read gate on the same
+/// connection, inside the same read transaction.
+pub fn list_for_parent_with_comments(
+    conn: &Connection,
+    entity: AttachmentEntity,
+    parent_id: i64,
+) -> Result<Vec<ParentAttachment>, LificError> {
+    let (parent_column, parent_table) = match entity {
+        AttachmentEntity::Issue => ("issue_id", "issues"),
+        AttachmentEntity::Page => ("page_id", "pages"),
+        AttachmentEntity::Comment => {
+            return Err(LificError::BadRequest(
+                "include_comments applies to an issue or page, not a comment".into(),
+            ));
+        }
+    };
+
+    let mut rows: Vec<ParentAttachment> = list_for_entity(conn, entity, parent_id)?
+        .into_iter()
+        .map(|attachment| ParentAttachment {
+            attachment,
+            on_document: true,
+            comments: Vec::new(),
+        })
+        .collect();
+    let mut position: std::collections::HashMap<i64, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (row.attachment.id, index))
+        .collect();
+
+    let columns = prefixed_attachment_columns("a");
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {columns}, c.id, c.kind, c.created_at
+         FROM comments c
+         JOIN {parent_table} parent ON parent.id = c.{parent_column} AND parent.deleted_at IS NULL
+         JOIN attachment_links l ON l.entity_type = 'comment' AND l.entity_id = c.id
+         JOIN attachments a ON a.id = l.attachment_id
+         WHERE c.{parent_column} = ?1 AND c.deleted_at IS NULL
+         ORDER BY c.created_at DESC, c.id DESC, a.id"
+    ))?;
+    let linked = stmt.query_map(params![parent_id], |row| {
+        let attachment = row_to_attachment(row)?;
+        let comment = AttachmentCommentRef {
+            id: row.get(10)?,
+            kind: row.get(11)?,
+            created_at: row.get(12)?,
+        };
+        Ok((attachment, comment))
+    })?;
+    for item in linked {
+        let (attachment, comment) = item?;
+        match position.get(&attachment.id) {
+            Some(&index) => rows[index].comments.push(comment),
+            None => {
+                position.insert(attachment.id, rows.len());
+                rows.push(ParentAttachment {
+                    attachment,
+                    on_document: false,
+                    comments: vec![comment],
+                });
+            }
+        }
+    }
+    Ok(rows)
 }
 
 /// Every entity an attachment is linked to, in link order. Unknown
@@ -1420,6 +1520,73 @@ mod tests {
 
         assert!(delete_attachment(&conn, att.id).unwrap());
         assert!(get_attachment(&conn, att.id).is_err());
+    }
+
+    #[test]
+    fn parent_listing_merges_comment_links_once_per_file() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let user = seed_user(&conn, "writer");
+        let issue = seed_issue(&conn);
+        let comment = |at: &str| {
+            conn.execute(
+                "INSERT INTO comments (issue_id, user_id, content, created_at)
+                 VALUES (?1, ?2, 'c', ?3)",
+                params![issue, user, at],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let older = comment("2026-01-01 10:00:00");
+        let newer = comment("2026-01-01 11:00:00");
+        let gone = comment("2026-01-01 12:00:00");
+        let file = |label: &str| {
+            create_attachment(&conn, &test_sha(label), label, "text/plain", 1, None)
+                .unwrap()
+                .id
+        };
+        let direct = file("direct");
+        let both = file("both");
+        let comment_only = file("comment-only");
+        let removed = file("removed");
+        link_attachment(&conn, direct, AttachmentEntity::Issue, issue).unwrap();
+        link_attachment(&conn, both, AttachmentEntity::Issue, issue).unwrap();
+        for comment_id in [older, newer] {
+            link_attachment(&conn, both, AttachmentEntity::Comment, comment_id).unwrap();
+            link_attachment(&conn, comment_only, AttachmentEntity::Comment, comment_id).unwrap();
+        }
+        link_attachment(&conn, removed, AttachmentEntity::Comment, gone).unwrap();
+        queries::comments::delete_comment(&conn, gone).unwrap();
+
+        let rows = list_for_parent_with_comments(&conn, AttachmentEntity::Issue, issue).unwrap();
+        let summary: Vec<(i64, bool, Vec<i64>)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.attachment.id,
+                    row.on_document,
+                    row.comments.iter().map(|c| c.id).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (direct, true, vec![]),
+                (both, true, vec![newer, older]),
+                (comment_only, false, vec![newer, older]),
+            ]
+        );
+
+        // A deleted parent contributes no comment links even if asked directly.
+        queries::delete_issue(&conn, issue).unwrap();
+        let rows = list_for_parent_with_comments(&conn, AttachmentEntity::Issue, issue).unwrap();
+        assert!(rows.iter().all(|row| row.comments.is_empty()));
+
+        assert!(matches!(
+            list_for_parent_with_comments(&conn, AttachmentEntity::Comment, older),
+            Err(LificError::BadRequest(_))
+        ));
     }
 
     #[test]

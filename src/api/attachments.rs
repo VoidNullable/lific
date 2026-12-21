@@ -489,17 +489,42 @@ fn discard_failed_upload(
 pub(super) struct ListForEntityQuery {
     entity_type: String,
     entity_id: i64,
+    /// Issue or page only: also list the files its live comments link, once
+    /// per attachment, each row carrying `on_document` and `comments`.
+    #[serde(default)]
+    include_comments: bool,
 }
 
 /// `GET /api/attachments?entity_type=issue&entity_id=42` — the attachments
 /// linked to an entity. Gated at Viewer on the entity's project (same as
 /// reading the entity itself).
+///
+/// With `include_comments=true` (issue or page only) the answer also covers
+/// the files the item's live comments link, as [`q::ParentAttachment`] rows.
+/// Resolving the item, the read gate and both list statements share one read
+/// transaction, so a comment, item or membership change cannot land between
+/// the gate and the rows it admits.
 pub(super) async fn list_entity_attachments(
     State(db): State<DbPool>,
     Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
     Query(query): Query<ListForEntityQuery>,
-) -> Result<axum::Json<Vec<Attachment>>, LificError> {
+) -> Result<Response, LificError> {
     let entity: AttachmentEntity = query.entity_type.parse().map_err(LificError::BadRequest)?;
+
+    if query.include_comments {
+        if entity == AttachmentEntity::Comment {
+            return Err(LificError::BadRequest(
+                "include_comments applies to an issue or page, not a comment".into(),
+            ));
+        }
+        let rows = with_read(&db, |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let project_id = resolve_entity_project_conn(&tx, entity, query.entity_id)?;
+            authz::require_read_or_workspace_conn(&tx, &identity, project_id)?;
+            q::list_for_parent_with_comments(&tx, entity, query.entity_id)
+        })?;
+        return Ok(axum::Json(rows).into_response());
+    }
 
     // The entity's owning project gates the read (Viewer). Workspace-level
     // pages (no project) fall back to workspace-admin.
@@ -509,7 +534,7 @@ pub(super) async fn list_entity_attachments(
     let items = with_read(&db, |conn| {
         q::list_for_entity(conn, entity, query.entity_id)
     })?;
-    Ok(axum::Json(items))
+    Ok(axum::Json(items).into_response())
 }
 
 /// Resolve the project id owning an entity (for the list endpoint's gate).
@@ -2811,6 +2836,8 @@ mod api_tests {
 // ── LIF-418: media, thumbnails, alt text, links, previews ────
 #[cfg(test)]
 mod feature_tests;
+#[cfg(test)]
+mod parent_listing_tests;
 
 #[cfg(test)]
 mod media_tests {

@@ -91,7 +91,40 @@ curl -X PUT --data-binary @crash.png "$LIFIC/api/uploads/<token>"
 
 ## GET `/api/attachments`
 
-The files linked to one item. Query: `entity_type` (`issue`, `page` or `comment`) and `entity_id`, both required. **Viewer** on the item's project. Returns an attachment array.
+The files linked to one item. Query: `entity_type` (`issue`, `page` or `comment`) and `entity_id`, both required. **Viewer** on the item's project; a workspace page needs an administrator. Returns an attachment array.
+
+For an issue or page, add `include_comments=true` to include files from the entire discussion, even comments outside the latest page of results. Each attachment ID appears once, with two extra fields:
+
+- `on_document`: true for files linked directly to the issue or page, including uploads without an inline Markdown reference.
+- `comments`: the comments on **this** issue or page that link the file, newest first. Each has an `id`, `kind` (`comment`, `verification` or `decision`) and `created_at`. Empty if no comment links the file.
+
+Direct attachments come first, in the plain listing's order. Files linked only from comments follow, ordered by their newest comment. The listing excludes deleted comments and comments on other items. The same read permissions apply. Using `include_comments=true` with `entity_type=comment` returns `400`.
+
+```bash
+curl "$LIFIC/api/attachments?entity_type=issue&entity_id=42&include_comments=true" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+[
+  {
+    "id": 17,
+    "filename": "crash.png",
+    "mime": "image/png",
+    "size_bytes": 48213,
+    "uploader_id": 3,
+    "created_at": "2026-12-01 14:02:11",
+    "width": 1280,
+    "height": 720,
+    "alt_text": null,
+    "has_thumbnail": true,
+    "on_document": true,
+    "comments": [
+      { "id": 88, "kind": "verification", "created_at": "2026-12-03 09:15:40" }
+    ]
+  }
+]
+```
 
 ## GET `/api/attachments/{id}`
 
