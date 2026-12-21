@@ -18,7 +18,7 @@
   import SignInButton from "./SignInButton.svelte";
   import { isSignedOut } from "./signedOut";
   import { MENTION_RE } from "./mentions";
-  import { BookmarkCheck, Bot, ChevronDown, CornerDownLeft, MoreHorizontal, ShieldCheck } from "lucide-svelte";
+  import { ArrowDownWideNarrow, ArrowUp, ArrowUpWideNarrow, BookmarkCheck, Bot, ChevronDown, CornerDownLeft, MoreHorizontal, ShieldCheck, X } from "lucide-svelte";
   import { fly } from "svelte/transition";
   import { tick, onDestroy, onMount } from "svelte";
   import {
@@ -43,6 +43,7 @@
   let {
     comments,
     activity = [],
+    panel,
     editable = true,
     onSubmit,
     decisionsOnly = false,
@@ -73,6 +74,8 @@
   }: {
     comments: Comment[];
     activity?: Activity[];
+    /** Page discussion opens on demand. Issue discussions are always inline. */
+    panel?: { visible: boolean; open: () => void; close: () => void };
     editable?: boolean;
     onSubmit: (content: string, kind?: "comment" | "decision") => Promise<Comment | null>;
     decisionsOnly?: boolean;
@@ -94,6 +97,13 @@
   let section = $state<HTMLElement>();
   let historyOpen = $state(false);
   let latestFirst = $state(true);
+  // Keep the link listener available at first paint without rendering
+  // hidden Markdown, diagrams and viewers. Retain drafts after first open.
+  let visited = $state(false);
+  const showContent = $derived(!panel || visited || panel.visible);
+  $effect(() => {
+    if (panel?.visible) visited = true;
+  });
   // Paging and reconciliation always use the original chronological order.
   const displayed = $derived(latestFirst ? [...comments].reverse() : comments);
 
@@ -105,13 +115,21 @@
   }
 
   export async function showThread() {
+    panel?.open();
     historyOpen = false;
+    if (panel) return;
     await tick();
     section?.scrollIntoView({ block: "start" });
   }
 
+  export function showActivity() {
+    panel?.open();
+    historyOpen = true;
+  }
+
   function reveal(target: string | null) {
     if (target) {
+      panel?.open();
       historyOpen = false;
       if (decisionsOnly) onFilterDecisions?.(false);
     }
@@ -143,6 +161,7 @@
   let scrollingTarget: string | null = null;
 
   onMount(() => {
+    if (pendingCommentTarget) panel?.open();
     function onHashChange(event: HashChangeEvent) {
       reveal(commentTargetFromHash(new URL(event.newURL).hash));
     }
@@ -181,7 +200,7 @@
   });
 
   $effect(() => {
-    if (!pausedTarget || historyOpen) return;
+    if (!pausedTarget || historyOpen || panel?.visible === false) return;
     const button = section?.querySelector<HTMLButtonElement>(".cmt__older-button");
     button?.focus({ preventScroll: true });
     button?.scrollIntoView({ block: "center" });
@@ -189,7 +208,7 @@
 
   $effect(() => {
     const target = pendingCommentTarget;
-    if (!target || historyOpen || scrollingTarget === target || comments.length === 0) return;
+    if (!target || historyOpen || panel?.visible === false || scrollingTarget === target || comments.length === 0) return;
     scrollingTarget = target;
     void tick().then(() => {
       if (pendingCommentTarget !== target) {
@@ -229,6 +248,7 @@
   let candidates = $state<MentionCandidate[]>([]);
 
   $effect(() => {
+    if (!showContent) return;
     const pid = projectId;
     // LIF-583: the member list is not for signed-out readers.
     if (pid == null || isSignedOut()) {
@@ -544,6 +564,7 @@
   // LIF-159 — palette "Add comment" action: scroll the composer into
   // view and put the caret in it.
   export async function focusComposer() {
+    panel?.open();
     historyOpen = false;
     await tick();
     const el = textareaEl;
@@ -557,6 +578,7 @@
   // then focuses it, resizes, drops the caret at the end, and scrolls the
   // composer into view.
   export async function insertQuote(text: string) {
+    panel?.open();
     historyOpen = false;
     const quoted = text.split("\n").map((l) => "> " + l).join("\n") + "\n\n";
     if (editingId === null) draft = quoted + draft;
@@ -573,7 +595,8 @@
   }
 </script>
 
-<section class="cmt" bind:this={section} aria-label="Discussion">
+{#if showContent}
+<section class="cmt" class:cmt--panel={!!panel} bind:this={section} aria-label="Discussion">
   <header class="cmt__head">
     <button type="button" class="cmt__tab" aria-pressed={!historyOpen} onclick={() => (historyOpen = false)}>
       Comments
@@ -589,7 +612,8 @@
       </button>
     {/if}
     {#if !historyOpen && (comments.length || decisionsOnly)}
-      <label class="cmt__order">
+      <label class="cmt__order" class:filtered={decisionsOnly || !latestFirst}
+        title={decisionsOnly ? "Decisions only" : latestFirst ? "Latest first" : "Oldest first"}>
         <select
           aria-label="Show comments"
           value={decisionsOnly ? "decisions" : latestFirst ? "latest" : "oldest"}
@@ -599,20 +623,29 @@
           <option value="oldest">Oldest first</option>
           {#if onFilterDecisions}<option value="decisions">Decisions only</option>{/if}
         </select>
-        <ChevronDown size={14} />
+        {#if !panel}<ChevronDown size={14} />
+        {:else if decisionsOnly}<BookmarkCheck size={16} />
+        {:else if latestFirst}<ArrowDownWideNarrow size={16} />
+        {:else}<ArrowUpWideNarrow size={16} />{/if}
       </label>
+    {/if}
+    {#if panel}
+      <button type="button" class="cmt__close" data-drawer-close aria-label="Close discussion" onclick={panel.close}>
+        <X size={17} />
+      </button>
     {/if}
   </header>
 
   {#if historyOpen}
-    <ActivityTimeline items={activity} embedded />
+    <div class="cmt__history"><ActivityTimeline items={activity} embedded /></div>
   {/if}
-  <div hidden={historyOpen}>
+  <div class="cmt__conversation" hidden={historyOpen}>
     {@render conversation()}
   </div>
 </section>
+{/if}
 
-{#snippet conversation()}
+{#snippet messages()}
   {#snippet loadMore()}
     {#if pausedTarget}
       <p class="text-center text-body-sm text-[var(--text-muted)]" role="status">
@@ -713,11 +746,18 @@
         </li>
       {/each}
     </ol>
-  {:else if decisionsOnly || !editable}
+  {:else if decisionsOnly || !editable || panel}
     <p class="cmt__empty">{decisionsOnly ? "No decisions to show" : "No comments yet"}</p>
   {/if}
   {#if showOlderControl && latestFirst}{@render loadMore()}{/if}
+{/snippet}
 
+{#snippet conversation()}
+  {#if panel}
+    <div class="cmt__messages">{@render messages()}</div>
+  {:else}
+    {@render messages()}
+  {/if}
   {#if editable}
     <div class="cmt__composer">
       <AttachComposer composer={attach} footer={newFooter}>
@@ -796,8 +836,8 @@
         <kbd>{isMac ? "\u2318" : "Ctrl"}</kbd>
         <kbd><CornerDownLeft size={11} /></kbd>
       </span>
-      <button class="cmt__send" disabled={!canSend} onclick={submit}>
-        {submitting ? "Posting\u2026" : "Comment"}
+      <button class="cmt__send" aria-label={submitting ? "Posting…" : "Comment"} disabled={!canSend} onclick={submit}>
+        {#if panel && !submitting}<ArrowUp size={18} />{:else}{submitting ? "Posting\u2026" : "Comment"}{/if}
       </button>
     </div>
   </div>
@@ -1349,6 +1389,87 @@
     font-family: var(--font-mono);
   }
 
+  /* A page discussion keeps its composer in reach while the messages
+     scroll independently of the document. All editor state stays mounted. */
+  .cmt.cmt--panel {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    margin: 0;
+    padding: 0 1.125rem 1.125rem;
+  }
+  .cmt--panel .cmt__head {
+    flex: none;
+    gap: 0.5rem;
+    margin-bottom: 0;
+    padding-top: 0.375rem;
+  }
+  .cmt--panel .cmt__tab { font-size: var(--text-body-sm); gap: 0.25rem; }
+  .cmt--panel .cmt__tab + .cmt__tab { margin-left: 0.375rem; }
+  .cmt--panel .cmt__order,
+  .cmt__close {
+    display: grid;
+    place-items: center;
+    min-width: 2.125rem;
+    min-height: 2.5rem;
+    color: var(--text-muted);
+    border-radius: 0.375rem;
+  }
+  .cmt--panel .cmt__order.filtered { color: var(--accent); background: var(--accent-subtle); }
+  .cmt--panel .cmt__order:focus-within { outline: 2px solid var(--accent); }
+  .cmt--panel .cmt__order select { position: absolute; inset: 0; width: 100%; opacity: 0; }
+  .cmt--panel .cmt__order > :global(svg) { position: static; transform: none; }
+  .cmt__close { margin-left: auto; }
+  .cmt__order + .cmt__close { margin-left: 0; }
+  .cmt__close:hover, .cmt--panel .cmt__order:hover { background: var(--bg-subtle); color: var(--text); }
+  .cmt--panel .cmt__conversation:not([hidden]) {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .cmt--panel .cmt__history, .cmt__messages {
+    flex: 1;
+    min-height: 4rem;
+    margin-inline: -1rem;
+    padding: 1.25rem 1rem 0.25rem;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  .cmt--panel .cmt__thread { margin-bottom: 1.25rem; }
+  .cmt--panel .cmt__item { grid-template-columns: 1.625rem minmax(0,1fr); gap: 0.5rem; }
+  .cmt--panel .cmt__avatar { width: 1.625rem; height: 1.625rem; }
+  .cmt--panel .cmt__body { display: contents; }
+  .cmt--panel .cmt__meta { gap: 0.125rem 0.5rem; margin-bottom: 0; }
+  .cmt--panel .cmt__md, .cmt--panel .cmt__editor { grid-column: 1 / -1; }
+  .cmt--panel .cmt__md :global(.prose) { font-size: var(--text-body); line-height: 1.56; }
+  .cmt--panel .cmt__md :global(.comment-pictures) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cmt--panel .cmt__md :global(.comment-pictures figure.md-figure > img) { max-height: 7.5rem; }
+  .cmt--panel .cmt__composer {
+    background: var(--bg-subtle);
+    flex: none;
+    margin-top: 0.75rem;
+  }
+  .cmt--panel .cmt__input {
+    padding: 0.75rem 0.75rem 0.25rem;
+    min-height: 3.75rem;
+    max-height: min(13rem, 25dvh);
+  }
+  .cmt--panel .cmt__conversation > .cmt__composer .mention-pop {
+    top: auto;
+    bottom: 100%;
+    max-height: min(15rem, 32dvh);
+  }
+  .cmt--panel .cmt__toolbar { padding: 0.25rem 0.4375rem 0.4375rem; gap: 0.25rem; border: 0; }
+  .cmt--panel .cmt__toolbar-left { gap: 0.5rem; flex-wrap: wrap; }
+  .cmt--panel .cmt__toolbar-left :global(.at__button > span),
+  .cmt--panel .cmt__hint, .cmt--panel .cmt__kbd { display: none; }
+  .cmt--panel .cmt__send { padding: 0.4375rem; }
+  .cmt--panel .cmt__editor .cmt__send { padding-inline: 0.75rem; }
+  @container (max-width: 18rem) {
+    .cmt--panel .cmt__count { display: none; }
+  }
   @media (prefers-reduced-motion: reduce) {
     .cmt__composer,
     .cmt__older-button,

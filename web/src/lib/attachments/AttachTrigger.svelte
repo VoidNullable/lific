@@ -60,7 +60,11 @@
       if (rootEl && !rootEl.contains(e.target as Node)) menuOpen = false;
     };
     const onDocKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") menuOpen = false;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        menuOpen = false;
+        rootEl?.querySelector("button")?.focus({ preventScroll: true });
+      }
     };
     document.addEventListener("pointerdown", onDocPointer);
     document.addEventListener("keydown", onDocKey);
