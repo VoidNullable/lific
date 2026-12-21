@@ -89,7 +89,7 @@ export const SHORTCUTS: ShortcutEntry[] = [
   { keys: "J ↓", label: "Next page", scope: "pages" },
   { keys: "K ↑", label: "Previous page", scope: "pages" },
   { keys: "Enter", label: "Open the focused page", scope: "pages" },
-  { keys: "Space", label: "Peek the focused page (without the reading pane)", scope: "pages" },
+  { keys: "Space", label: "Preview the focused page", scope: "pages" },
   { keys: "P", label: "Pin or unpin", scope: "pages" },
   { keys: "X", label: "Select or deselect", scope: "pages" },
   { keys: "Ctrl/⌘ A", label: "Select every page shown", scope: "pages" },

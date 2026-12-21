@@ -1,16 +1,17 @@
 <script lang="ts">
-  // The Pages reading pane: the focused page, rendered, beside the list.
-  // J/K in the list moves it; Open (or Enter) goes to the full page.
-  import { untrack } from "svelte";
+  // Opened explicitly from the page list. The dialog keeps the list's
+  // dimensions and scroll position intact, including on a touch screen.
+  import { onMount, untrack } from "svelte";
   import { ArrowUpRight, Link as LinkIcon, Pin, X } from "lucide-svelte";
   import { getPage, type Folder, type Label, type Page, type PageMeta } from "../api";
   import Markdown from "../Markdown.svelte";
   import Skeleton from "../Skeleton.svelte";
   import TimeAgo from "../TimeAgo.svelte";
   import { copyToClipboard } from "../clipboard";
+  import { sheetDrag } from "../actions/sheetdrag";
   import { safeLabelColor } from "../labelColors";
   import EditorMark from "./EditorMark.svelte";
-  import { describeLength, describeLinks, folderPathLabel, personLabel, STATUS_LABEL, type ListPage } from "./list";
+  import { describeLength, describeLinks, draftAge, folderPathLabel, personLabel, STATUS_LABEL, type ListPage } from "./list";
 
   let {
     row,
@@ -22,6 +23,7 @@
     resolveRef,
     navigate,
     onOpen,
+    onMove,
     onClose,
     onTogglePin,
     onStatus,
@@ -36,7 +38,8 @@
     resolveRef: (identifier: string) => string | null;
     navigate: (path: string) => void;
     onOpen: () => void;
-    onClose: () => void;
+    onMove: (delta: number) => void;
+    onClose: (moved: boolean) => void;
     onTogglePin: () => void;
     onStatus: (status: string) => void;
   } = $props();
@@ -45,6 +48,31 @@
   let loading = $state(false);
   let error = $state("");
   let scroller = $state<HTMLDivElement | null>(null);
+  let dialog: HTMLDialogElement;
+  let openButton: HTMLButtonElement;
+  const firstId = untrack(() => row.id);
+
+  onMount(() => {
+    const el = dialog;
+    el.showModal();
+    openButton.focus({ preventScroll: true });
+    return () => el.close();
+  });
+
+  // Let the browser restore the opener's focus before Svelte removes
+  // the modal. Escape follows the same native close event.
+  function close() {
+    dialog?.close();
+  }
+
+  function handleKey(e: KeyboardEvent) {
+    e.stopPropagation();
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "j" || e.key === "k") {
+      e.preventDefault();
+      onMove(e.key === "j" ? 1 : -1);
+    }
+  }
 
   // Refetch when the row's revision moves, so an edit elsewhere shows here.
   $effect(() => {
@@ -81,13 +109,25 @@
   const STATUSES = ["draft", "active", "complete"] as const;
 </script>
 
-<article class="h-full flex flex-col min-h-0" aria-label="{row.identifier} preview" data-testid="page-pane">
-  <header class="shrink-0 px-5 pt-4 pb-3 border-b border-[var(--border)]">
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions a11y_click_events_have_key_events -->
+<dialog
+  bind:this={dialog}
+  aria-label="{row.title || row.identifier} preview"
+  data-testid="page-preview"
+  onclose={() => onClose(row.id !== firstId)}
+  onclick={(e) => { if (e.target === dialog) close(); }}
+  onkeydown={handleKey}
+>
+<article class="h-full flex flex-col min-h-0">
+  <header class="shrink-0 px-5 pt-4 pb-3 border-b border-[var(--border)]"
+    use:sheetDrag={{ sheet: () => dialog, onDismiss: close }}>
+    <div class="md:hidden w-9 h-1 rounded-full bg-[var(--border)] mx-auto mb-2"></div>
     <div class="flex items-center gap-2 text-caption text-[var(--text-faint)] min-w-0">
-      <span class="font-mono shrink-0">{row.identifier}</span>
+      <button class="font-mono truncate hover:text-[var(--text)]" title="Copy {row.identifier}"
+        onclick={() => copyToClipboard(row.identifier)}>{row.identifier}</button>
       {#if folder}
-        <span aria-hidden="true">·</span>
-        <span class="truncate">{folder}</span>
+        <span class="hidden sm:inline" aria-hidden="true">·</span>
+        <span class="hidden sm:inline truncate" title={folder}>{folder}</span>
       {/if}
       <span class="flex-1"></span>
       <button
@@ -109,12 +149,12 @@
           <Pin size={13} class={row.pinned ? "fill-current" : ""} />
         </button>
       {/if}
-      <button class="pane-icon" title="Close preview" aria-label="Close preview" onclick={onClose}>
+      <button class="pane-icon" title="Close preview" aria-label="Close preview" onclick={close}>
         <X size={14} />
       </button>
     </div>
 
-    <h2 class="mt-1.5 text-heading font-display tracking-tight leading-snug text-[var(--text)]">
+    <h2 class="mt-1.5 text-heading font-display tracking-tight leading-snug text-[var(--text)] line-clamp-3 [overflow-wrap:anywhere]">
       <a
         {href}
         class="text-[var(--text)] hover:underline decoration-[var(--text-faint)] underline-offset-2"
@@ -139,20 +179,11 @@
         <span>Updated <TimeAgo date={row.updated_at} /></span>
       {/if}
       {#if length}<span>{length}</span>{/if}
+      {#if row.status === "draft"}<span>{draftAge(row.created_at)}</span>{/if}
     </div>
 
-    {#if row.labels.length > 0}
-      <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-        {#each row.labels as name (name)}
-          <span class="flex items-center gap-1.5 text-caption text-[var(--text-muted)]">
-            <span class="size-2 rounded-full" style="background: {labelColor(name)}"></span>{name}
-          </span>
-        {/each}
-      </div>
-    {/if}
-
     <div class="mt-3 flex flex-wrap items-center gap-1.5">
-      <button type="button" class="pane-btn pane-btn-primary" onclick={onOpen}>
+      <button type="button" class="pane-btn pane-btn-primary" bind:this={openButton} onclick={onOpen}>
         Open <ArrowUpRight size={13} />
       </button>
       {#if canEdit && row.status !== "archived"}
@@ -182,6 +213,16 @@
   </header>
 
   <div class="flex-1 min-h-0 overflow-y-auto px-5 py-4" bind:this={scroller}>
+    {#if folder}<p class="sm:hidden mb-3 text-caption text-[var(--text-faint)] [overflow-wrap:anywhere]">{folder}</p>{/if}
+    {#if row.labels.length > 0}
+      <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+        {#each row.labels as name (name)}
+          <span class="flex items-center gap-1.5 text-caption text-[var(--text-muted)] [overflow-wrap:anywhere]">
+            <span class="size-2 shrink-0 rounded-full" style="background: {labelColor(name)}"></span>{name}
+          </span>
+        {/each}
+      </div>
+    {/if}
     {#if loading && !page}
       <div class="flex flex-col gap-2.5">
         <Skeleton variant="bar" class="h-3.5 w-full" />
@@ -231,8 +272,39 @@
     {/if}
   </div>
 </article>
+</dialog>
 
 <style>
+  dialog {
+    position: fixed;
+    inset: 0 0 0 auto;
+    margin: 0;
+    width: min(34rem, 92vw);
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    padding: 0;
+    border: 0;
+    color: var(--text);
+    background: var(--surface);
+    box-shadow: 0 0 2rem #0002;
+  }
+  dialog::backdrop { background: rgb(0 0 0 / 35%); }
+  @media (max-width: 767px) {
+    dialog {
+      inset: auto 0 0;
+      width: 100%;
+      height: 85dvh;
+      border-radius: 1rem 1rem 0 0;
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    header { padding: 0.625rem 1rem; }
+    header .pane-icon { width: 2.25rem; height: 2.25rem; }
+  }
+  @media (max-height: 520px) {
+    article { overflow-y: auto; }
+    article > div { flex: none; }
+  }
   .pane-label {
     font-size: var(--text-micro);
     text-transform: uppercase;
@@ -270,6 +342,7 @@
     }
   }
   .pane-icon {
+    flex: none;
     display: grid;
     place-items: center;
     width: 1.5rem;

@@ -190,6 +190,7 @@ async function exercise(browser: Browser, f: Fixture) {
   await pageDetails.getByTitle("Remove label").waitFor();
   await p.keyboard.press("Escape");
   await pageDetails.getByRole("link", { name: "Runbooks" }).click();
+  await p.getByRole("button", { name: "Folders: Runbooks" }).click();
   await p.locator(`[data-folder-id="${book.folder_id}"] [aria-current="true"]`).waitFor();
   assert.equal((await request(`/pages/${book.id}`)).content, content);
   console.log("ok   page outline, pin, labels and folder link preserve the body");
@@ -329,6 +330,22 @@ async function exercise(browser: Browser, f: Fixture) {
   await reader.getByRole("button", { name: /^Comments,/ }).tap();
   await reader.getByRole("link", { name: "Sign in to comment" }).waitFor();
   assert.equal(await reader.locator(".cm-content, .cmt__composer").count(), 0);
+  await reader.goto(`${f.base}/PAY/pages`);
+  const pageList = reader.getByTestId("pages-list");
+  await pageList.getByTestId("page-row").first().waitFor();
+  await reader.getByTestId("pages-scope").tap();
+  const folders = reader.getByTestId("folder-tree");
+  await folders.waitFor();
+  assert.equal(await folders.getByRole("button", { name: /actions|New folder/ }).count(), 0);
+  await folders.getByTestId("all-entry").tap();
+  assert.equal(await pageList.getByRole("checkbox").count(), 0);
+  await pageList.getByRole("button", { name: /^Actions for/ }).first().tap();
+  const actions = reader.locator("[data-context-menu]");
+  await actions.getByRole("menuitem", { name: "Preview" }).waitFor();
+  assert.equal(await actions.getByRole("menuitem", { name: /Pin|Select|Move|Archive|Mark/ }).count(), 0);
+  await actions.getByRole("menuitem", { name: "Preview" }).tap();
+  await reader.getByTestId("page-preview").waitFor();
+  assert.equal(await reader.getByTestId("page-preview").getByRole("button", { name: /Pin|Draft|Active|Restore/ }).count(), 0);
   assert.deepEqual(errors, []);
   console.log("ok   public readers can view the shared files without edit or delete controls");
 }

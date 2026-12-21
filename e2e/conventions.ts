@@ -5,15 +5,13 @@
  * Spawns the debug binary against a scratch config + DB, signs in, and at a
  * desktop viewport (1440x900) and a phone viewport (390x844) checks that:
  *
- *   - Pages reaches Conventions in one tap: the docked folder pane's entry
- *     (desktop) or the entry pinned above the list (phone), with no
- *     drawer to open first;
+ *   - Pages reaches Conventions in one tap above the list on desktop and phone;
  *   - a project without a conventions page shows the template choice on
  *     /<PROJECT>/conventions: four templates, Blank among them, each one's
  *     full text readable before choosing;
  *   - "Use <template>" creates the page and the tab becomes that page, with
  *     its state in briefings shown and no switch to flip;
- *   - the Pages list and its search leave the page out; the folder pane's
+ *   - the Pages list and its search leave the page out; the list's
  *     Conventions entry is a link to the tab with the page's state (not
  *     written, on, off), never a scope of the list, and a view saved with
  *     the old Conventions scope opens All pages;
@@ -178,9 +176,7 @@ function sampleLine(t: Template): string {
 }
 
 /** Pages' Conventions entry: a link to the tab, with the page's state,
- *  never the list's selected scope. The docked folder pane holds it from
- *  lg; below that it is pinned above the list, so a phone needs no drawer.
- *  Exactly one copy is in the page either way. */
+ *  never the list's selected scope. Both layouts keep one copy above the list. */
 async function conventionsEntry(page: Page, vp: Viewport, base: string, ident: string, state: string) {
   await page.goto(`${base}/#/${ident}/pages`);
   const entry = page.getByTestId("conventions-entry");
@@ -190,9 +186,9 @@ async function conventionsEntry(page: Page, vp: Viewport, base: string, ident: s
   assert.equal(await entry.getAttribute("href"), `#/${ident}/conventions`, "the entry links to the tab");
   assert.equal(await entry.getAttribute("aria-current"), null, "the entry is never the selected scope");
   assert.equal(
-    await entry.evaluate((el) => el.closest("[data-testid=folder-tree]") !== null),
-    !vp.mobile,
-    vp.mobile ? "a phone pins the entry above the list" : "the docked folder pane holds the entry",
+    await entry.evaluate((el) => el.closest("[data-testid=pages-list]") !== null),
+    true,
+    `${vp.name}: the conventions link is visible without opening the folders menu`,
   );
   return entry;
 }
@@ -341,8 +337,11 @@ async function scenario(
   assert.equal(copies, 0, "the conventions page is not listed in Pages");
   await assertNoOverflow(page, `${vp.name} pages`);
   // Nor does a search on Pages find it.
-  if (vp.mobile) await page.getByRole("button", { name: "Search pages" }).click();
-  await page.getByPlaceholder("Search pages...").fill(created.identifier);
+  if (vp.mobile) {
+    await page.getByRole("button", { name: "Filter", exact: true }).click();
+    await page.getByRole("button", { name: "Search pages" }).click();
+  }
+  await page.getByPlaceholder("Search pages").fill(created.identifier);
   await page.getByText("No pages match").waitFor({ state: "visible" });
   await page.getByTestId("pages-empty").getByRole("button", { name: "Clear search" }).click();
   // A view saved while Conventions was a scope of this list opens All pages.
@@ -356,7 +355,7 @@ async function scenario(
     "a saved Conventions scope falls back to All pages",
   );
   await page.getByText("Release checklist").filter({ visible: true }).first().waitFor({ state: "visible" });
-  await shot(page, vp, "04-pages-folder-pane");
+  await shot(page, vp, "04-pages-list");
   await pagesEntry.click();
   await page.waitForURL(new RegExp(`#/${ids.bare}/conventions$`), { timeout: 15_000 });
   await status.waitFor({ state: "visible" });

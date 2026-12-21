@@ -1,10 +1,10 @@
-// The Pages list's view state: which folder, which filters, how it sorts
-// and groups, and what the reading pane shows. Remembered per project so a
-// trip into a page and back lands on the same view.
+// The Pages list's view state: scope, filters, sort, grouping and excerpts.
+// Remembered per project so a trip into a page and back lands on the same view.
 
 import {
   NO_FILTERS,
   PAGE_GROUPS,
+  PAGE_SCOPES,
   PAGE_SORTS,
   type EditorFilter,
   type FolderScope,
@@ -19,7 +19,6 @@ export interface PageViewSnapshot {
   sort: PageSort;
   group: PageGroup;
   excerpts: boolean;
-  pane: boolean;
 }
 
 const KEY = (project: string) => `lific:pages-view:${project}`;
@@ -29,8 +28,7 @@ export const DEFAULT_VIEW: PageViewSnapshot = {
   filters: NO_FILTERS,
   sort: "updated",
   group: "folder",
-  excerpts: true,
-  pane: true,
+  excerpts: false,
 };
 
 /** Parse a stored snapshot, keeping only values this build understands. */
@@ -43,7 +41,7 @@ export function parseView(raw: string | null): PageViewSnapshot {
     const editor = typeof f.editor === "string" && /^(|people|agents|u:\d+)$/.test(f.editor) ? f.editor : "";
     return {
       scope:
-        v.scope === "all" || v.scope === "archived" || typeof v.scope === "number"
+        (typeof v.scope === "string" && Object.hasOwn(PAGE_SCOPES, v.scope)) || typeof v.scope === "number"
           ? v.scope
           : "all",
       filters: {
@@ -56,8 +54,7 @@ export function parseView(raw: string | null): PageViewSnapshot {
       },
       sort: PAGE_SORTS.includes(v.sort as PageSort) ? (v.sort as PageSort) : DEFAULT_VIEW.sort,
       group: PAGE_GROUPS.includes(v.group as PageGroup) ? (v.group as PageGroup) : DEFAULT_VIEW.group,
-      excerpts: typeof v.excerpts === "boolean" ? v.excerpts : true,
-      pane: typeof v.pane === "boolean" ? v.pane : true,
+      excerpts: typeof v.excerpts === "boolean" ? v.excerpts : DEFAULT_VIEW.excerpts,
     };
   } catch {
     return { ...DEFAULT_VIEW, filters: { ...NO_FILTERS } };
@@ -69,17 +66,16 @@ export class PageListView {
   filters = $state<PageFilters>({ ...NO_FILTERS });
   sort = $state<PageSort>("updated");
   group = $state<PageGroup>("folder");
-  excerpts = $state(true);
-  pane = $state(true);
+  excerpts = $state(DEFAULT_VIEW.excerpts);
 
   search = $state("");
   searchOpen = $state(false);
-  /** The keyboard cursor, and the page the reading pane shows. */
   focusedId = $state<number | null>(null);
   selected = $state<Set<number>>(new Set());
+  selectMode = $state(false);
+  selecting = $derived(this.selectMode || this.selected.size > 0);
 
-  filterOpen = $state(false);
-  displayOpen = $state(false);
+  popover = $state<"folders" | "filter" | "view" | null>(null);
 
   hydrated = false;
 
@@ -96,11 +92,11 @@ export class PageListView {
     this.sort = v.sort;
     this.group = v.group;
     this.excerpts = v.excerpts;
-    this.pane = v.pane;
     this.search = "";
     this.searchOpen = false;
     this.focusedId = null;
-    this.selected = new Set();
+    this.clearSelection();
+    this.popover = null;
     this.hydrated = true;
   }
 
@@ -111,7 +107,6 @@ export class PageListView {
       sort: this.sort,
       group: this.group,
       excerpts: this.excerpts,
-      pane: this.pane,
     };
   }
 
@@ -124,9 +119,9 @@ export class PageListView {
     }
   }
 
-  closePopovers() {
-    this.filterOpen = false;
-    this.displayOpen = false;
+  clearSelection() {
+    this.selected = new Set();
+    this.selectMode = false;
   }
 
   toggleStatus(status: string) {

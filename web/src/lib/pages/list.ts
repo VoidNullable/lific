@@ -1,5 +1,5 @@
 // The Pages list's pure logic: folder structure, filters, sorting, grouping
-// and the small derived facts a row or the pulse sidebar shows. Everything
+// and the small derived facts a row or preview shows. Everything
 // here is a plain function of its inputs so it can be tested without a DOM.
 
 import type { Folder, PageMeta, PageMetaPerson } from "../api";
@@ -19,14 +19,13 @@ export interface ListPage {
   conventions?: boolean;
 }
 
-export const PAGE_SORTS = ["updated", "created", "title", "status"] as const;
+export const PAGE_SORTS = ["updated", "created", "title", "status", "links"] as const;
 export type PageSort = (typeof PAGE_SORTS)[number];
 
 export const PAGE_GROUPS = ["folder", "edited", "label", "status", "none"] as const;
 export type PageGroup = (typeof PAGE_GROUPS)[number];
 
-/** Statuses a page can be filtered by. Archived pages live in their own
- *  place in the folder pane and never mix into the others. */
+/** Archived pages have their own scope. */
 export const LIVE_STATUSES = ["draft", "active", "complete"] as const;
 
 export const STATUS_LABEL: Record<string, string> = {
@@ -38,10 +37,18 @@ export const STATUS_LABEL: Record<string, string> = {
 
 const STATUS_ORDER: Record<string, number> = { draft: 0, active: 1, complete: 2, archived: 3 };
 
-/** What the list shows: every live page, one folder, or the archive. The
- *  conventions page is not among them; it has the project's Conventions
- *  tab. */
-export type FolderScope = "all" | "archived" | number;
+/** The Conventions document has its own route, outside these scopes. */
+export const PAGE_SCOPES = {
+  all: "All pages",
+  drafts: "Drafts",
+  archived: "Archived",
+  quiet: "Quiet pages",
+} as const;
+export type FolderScope = keyof typeof PAGE_SCOPES | number;
+
+export function hasFixedStatus(scope: FolderScope): boolean {
+  return scope === "archived" || scope === "drafts" || scope === "quiet";
+}
 
 /** Who last edited a page: anyone, people only, agents only, or one account. */
 export type EditorFilter = "" | "people" | "agents" | `u:${number}`;
@@ -160,15 +167,14 @@ export function isUnfiled(page: ListPage, folderIds: ReadonlySet<number>): boole
   return page.folder_id == null || !folderIds.has(page.folder_id);
 }
 
-/** Whether a page belongs in a folder scope; the other scopes don't narrow
- *  by folder. */
+/** Filter the live list to a folder and its descendants. */
 export function inScope(
   page: ListPage,
-  scope: FolderScope,
+  scope: "all" | number,
   folders: readonly Folder[],
   scopeIds: ReadonlySet<number> | null = null,
 ): boolean {
-  if (typeof scope !== "number") return true;
+  if (scope === "all") return true;
   const ids = scopeIds ?? descendantIds(folders, scope);
   return page.folder_id != null && ids.has(page.folder_id);
 }
@@ -228,7 +234,7 @@ const byCreated = (a: ListPage, b: ListPage) => b.created_at.localeCompare(a.cre
 const byTitle = (a: ListPage, b: ListPage) =>
   a.title.localeCompare(b.title, undefined, { sensitivity: "base", numeric: true }) || a.id - b.id;
 
-export function sortPages(pages: readonly ListPage[], sort: PageSort): ListPage[] {
+export function sortPages(pages: readonly ListPage[], sort: PageSort, meta?: ReadonlyMap<number, PageMeta>): ListPage[] {
   const out = pages.slice();
   switch (sort) {
     case "created":
@@ -237,6 +243,8 @@ export function sortPages(pages: readonly ListPage[], sort: PageSort): ListPage[
       return out.sort(byTitle);
     case "status":
       return out.sort((a, b) => (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9) || byUpdated(a, b));
+    case "links":
+      return out.sort((a, b) => linkTotal(meta?.get(b.id)) - linkTotal(meta?.get(a.id)) || byUpdated(a, b));
     case "updated":
     default:
       return out.sort(byUpdated);
