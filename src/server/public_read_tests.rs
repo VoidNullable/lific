@@ -504,6 +504,8 @@ async fn every_write_and_every_member_only_read_is_401_signed_out() {
         ("GET", format!("/api/projects/{p}/members")),
         ("GET", format!("/api/projects/{p}/mention-candidates")),
         ("GET", format!("/api/projects/{p}/views")),
+        ("GET", "/api/project-groups/layout".to_string()),
+        ("PUT", "/api/project-groups/dock-pins".to_string()),
         ("GET", "/api/export/projects/PUB".to_string()),
         ("GET", "/api/users".to_string()),
         ("GET", "/api/auth/me".to_string()),

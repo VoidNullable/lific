@@ -29,7 +29,7 @@ mod page_meta;
 mod pages;
 mod plans;
 mod project_archives;
-mod project_groups;
+pub(crate) mod project_groups;
 mod projects;
 mod repo_bindings;
 mod resources;
@@ -183,6 +183,10 @@ fn router_impl(
             put(project_groups::reorder_groups),
         )
         .route("/api/project-groups/layout", get(project_groups::layout))
+        .route(
+            "/api/project-groups/dock-pins",
+            put(project_groups::update_dock_pins),
+        )
         .route("/api/project-groups/move", put(project_groups::move_item))
         .route(
             "/api/project-groups/{id}",

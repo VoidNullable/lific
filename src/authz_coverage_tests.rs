@@ -47,12 +47,9 @@ enum Classification {
     /// `authz::readable_project_ids` (reads) or `authz::visible_project_ids`
     /// (the caller's own work) instead (LIF-DOC-7's "visibility primitive").
     Filtered,
-    /// One handler/tool multiplexes several sub-operations (REST: none;
-    /// MCP: `delete`, `list_resources`, `manage_resource` dispatch on an
-    /// enum-ish string argument) with *different* classifications per
-    /// branch. The `&str` documents each branch's own gate so a reviewer
-    /// doesn't have to re-derive it from source — the branches themselves
-    /// are exercised by `authz_gating_tests` in both transports.
+    /// A handler or tool has several operations with different gates.
+    /// Summarize the gate for each branch, such as editing a pin versus
+    /// importing a list of old shortcuts.
     Mixed(&'static str),
     /// Deliberately outside `authz.rs`'s project-role model — global
     /// account/instance surfaces, ownership-based checks, health/public
@@ -128,7 +125,7 @@ fn extract_rest_routes(src: &str) -> Vec<(String, String)> {
 /// (`src/api/mod.rs`). Hand-authored, checked for completeness (not
 /// correctness — see module docs) by `every_rest_route_is_classified`.
 fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
-    use Classification::{Exempt, Filtered, Gated};
+    use Classification::{Exempt, Filtered, Gated, Mixed};
     use Gate::*;
 
     const NOT_PROJECT_SCOPED: &str = "global account/instance surface, not project-scoped — gated (or intentionally open) independent of authz.rs";
@@ -340,6 +337,10 @@ fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
         (
             ("GET", "/api/project-groups/layout"),
             Exempt("per-user tree; projects filtered by fresh visibility in one transaction"),
+        ),
+        (
+            ("PUT", "/api/project-groups/dock-pins"),
+            Mixed("own dock only; set requires Read, initial import filters by fresh visibility"),
         ),
         (("PUT", "/api/project-groups/move"), Gated(Read)),
         (
@@ -657,8 +658,8 @@ fn every_rest_route_is_classified() {
         unclassified.is_empty(),
         "New REST route(s) registered in api/mod.rs are not classified in \
          `rest_manifest()` (src/authz_coverage_tests.rs). Every route must be \
-         Gated(<level>), Filtered, or Exempt(<reason>) before it ships — \
-         see LIF-DOC-7 decision #15. Unclassified:\n  {}",
+         Gated(<level>), Filtered, Mixed(<per-branch summary>), or Exempt(<reason>) before it ships. \
+         See LIF-DOC-7 decision #15. Unclassified:\n  {}",
         unclassified.join("\n  ")
     );
 }
@@ -738,13 +739,12 @@ fn the_anonymous_allowlist_holds_only_read_gated_routes() {
 }
 
 #[test]
-fn rest_manifest_exempt_reasons_are_non_empty() {
+fn rest_manifest_exempt_and_mixed_reasons_are_non_empty() {
     for ((method, path), classification) in rest_manifest() {
-        if let Classification::Exempt(reason) = classification {
+        if let Classification::Exempt(reason) | Classification::Mixed(reason) = classification {
             assert!(
                 !reason.trim().is_empty(),
-                "{method} {path} is Exempt() with no reason — every Exempt needs a reason \
-                 a reviewer can check, not a bare exemption"
+                "{method} {path} needs a reason for its {classification:?} classification"
             );
         }
     }

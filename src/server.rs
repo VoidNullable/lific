@@ -799,6 +799,7 @@ fn build_global_cors(cfg: &Config) -> CorsLayer {
             HeaderName::from_static("mcp-name"),
             // LIF-526: idempotent creates.
             HeaderName::from_static(crate::api::idempotency::KEY_HEADER),
+            HeaderName::from_static(crate::api::project_groups::EXPECTED_USER_HEADER),
         ])
         .expose_headers([
             header::WWW_AUTHENTICATE,
@@ -1253,7 +1254,7 @@ mod cors_tests {
             .header("access-control-request-method", "POST")
             .header(
                 "access-control-request-headers",
-                "authorization,content-type",
+                "authorization,content-type,x-lific-expected-user",
             )
             .body(Body::empty())
             .unwrap();
@@ -1267,6 +1268,7 @@ mod cors_tests {
             .to_ascii_lowercase();
         assert!(allowed.contains("authorization"));
         assert!(allowed.contains("content-type"));
+        assert!(allowed.contains(crate::api::project_groups::EXPECTED_USER_HEADER));
 
         let request = Request::builder()
             .method(Method::POST)

@@ -411,6 +411,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "feature icons",
         include_str!("../../migrations/084_feature_icons.sql"),
     ),
+    (
+        85,
+        "per-user dock pins",
+        include_str!("../../migrations/085_dock_pins.sql"),
+    ),
 ];
 
 /// The migration whose data step runs in Rust: it rewrites stored page
@@ -1200,6 +1205,35 @@ mod tests {
             !indexed_revoked,
             "indexed keys remain eligible for migration"
         );
+    }
+
+    #[test]
+    fn dock_upgrade_leaves_existing_accounts_unset_and_cascades_deletions() {
+        let conn = migrated_up_to(85);
+        conn.execute_batch(
+            "INSERT INTO users(id,username,email,password_hash) VALUES
+                (1,'alice','alice@test','hash'), (2,'bob','bob@test','hash');
+             INSERT INTO projects(id,name,identifier) VALUES (1,'One','ONE'), (2,'Two','TWO');
+             INSERT INTO user_project_order(user_id,project_id,sort_order) VALUES (1,2,0);",
+        )
+        .unwrap();
+        run(&conn).unwrap();
+        assert_eq!(count(&conn, "SELECT count(*) FROM user_docks"), 0);
+        assert_eq!(count(&conn, "SELECT count(*) FROM user_project_order"), 1);
+
+        conn.execute_batch(
+            "INSERT INTO user_docks(user_id) VALUES (1), (2);
+             INSERT INTO user_dock_pins(user_id,project_id,sort_order) VALUES
+                (1,1,0), (2,1,1), (2,2,0);
+             DELETE FROM projects WHERE id = 1;
+             DELETE FROM users WHERE id = 2;",
+        )
+        .unwrap();
+        run(&conn).unwrap();
+        assert_eq!(count(&conn, "SELECT count(*) FROM user_dock_pins"), 0);
+        assert_eq!(count(&conn, "SELECT count(*) FROM user_docks"), 1);
+        assert_eq!(count(&conn, "SELECT user_id FROM user_docks"), 1);
+        assert!(!has_fk_violations(&conn).unwrap());
     }
 
     #[test]

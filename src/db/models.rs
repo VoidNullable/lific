@@ -129,6 +129,18 @@ pub struct SidebarLayout {
     pub root: Vec<SidebarItem>,
     pub groups: Vec<ProjectGroup>,
     pub max_depth: usize,
+    /// Visible project ids in shortcut order. `None` uses the first four
+    /// projects in the tree; an empty list keeps the dock empty.
+    pub dock_pins: Option<Vec<i64>>,
+}
+
+/// Edit one shortcut at a time so different clients can edit the same dock.
+/// A browser with legacy pins can initialize an account once.
+#[derive(Debug, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum DockPinChange {
+    Set { project_id: i64, pinned: bool },
+    Import { import_ids: Vec<i64> },
 }
 
 #[derive(Debug, Deserialize)]

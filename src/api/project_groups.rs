@@ -1,11 +1,12 @@
-//! Per-user sidebar folders (stored as project groups).
+//! Per-user sidebar folders (stored as project groups) and dock pins.
 //!
 //! Authorization here is identity-only: any authenticated user manages their
-//! own folders, and every query is scoped by `user_id` in the query layer, so
-//! folder CRUD has no project role to check. Anything whose body names a
-//! project id (move, assign, create-around) also needs the caller to be able
-//! to read that project, published projects included. Without that, a user
-//! could file a project they can't see and learn the id exists.
+//! own folders and dock, and every query is scoped by `user_id` in the query
+//! layer, so folder CRUD has no project role to check. Anything whose body
+//! names a project id (move, assign, create-around, pin) also needs the caller
+//! to be able to read that project, published projects included. Without
+//! that, a user could file a project they can't see and learn the id exists.
+//! A dock import is the one exception; see [`update_dock_pins`].
 //!
 //! Every response is built inside one transaction with the caller's freshly
 //! resolved visibility, so membership that outlived access never shows.
@@ -17,6 +18,7 @@
 use axum::{
     Extension,
     extract::{Json, Path, State},
+    http::HeaderMap,
 };
 
 use crate::authz;
@@ -180,6 +182,47 @@ pub(super) async fn assign_project(
     })?;
     changed(&realtime, user.id);
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Two ports on one host share a cookie but have separate local storage
+/// and session broadcasts. This optional check keeps an old tab from
+/// importing its pins into a new login. Only the credential selects the user.
+pub(crate) const EXPECTED_USER_HEADER: &str = "x-lific-expected-user";
+
+fn require_expected_user(headers: &HeaderMap, user_id: i64) -> Result<(), LificError> {
+    let matches = headers
+        .get_all(EXPECTED_USER_HEADER)
+        .iter()
+        .all(|value| value.to_str().ok().and_then(|id| id.parse::<i64>().ok()) == Some(user_id));
+    if matches {
+        return Ok(());
+    }
+    Err(LificError::Conflict(
+        "You're signed in to a different account now. Reload this page to continue.".into(),
+    ))
+}
+
+/// PUT /api/project-groups/dock-pins. A single edit requires read access.
+/// For the initial import the query silently drops both missing and
+/// inaccessible projects so their ids cannot be distinguished.
+pub(super) async fn update_dock_pins(
+    State(db): State<DbPool>,
+    Extension(realtime): Extension<RealtimeHub>,
+    Extension(identity): Extension<Identity>,
+    headers: HeaderMap,
+    Json(change): Json<DockPinChange>,
+) -> Result<Json<serde_json::Value>, LificError> {
+    let user = require_user(&identity)?;
+    require_expected_user(&headers, user.id)?;
+    if let DockPinChange::Set { project_id, .. } = change {
+        authz::require_read(&db, &identity, project_id)?;
+    }
+    let dock_pins = db.transaction(|tx| {
+        let visible = super::projects::sidebar_visibility(tx, user.id)?;
+        project_groups::update_dock_pins(tx, user.id, &visible, &change)
+    })?;
+    changed(&realtime, user.id);
+    Ok(Json(serde_json::json!({ "dock_pins": dock_pins })))
 }
 
 #[cfg(test)]
@@ -829,5 +872,318 @@ mod tests {
             layout["root"],
             serde_json::json!([{ "kind": "folder", "id": work }, { "kind": "project", "id": project }])
         );
+    }
+
+    // ── dock pins over REST ─────────────────────────────────────
+    //
+    // The query tests own the pin rules. These cover what the handler adds:
+    // who may call it, the read check, fresh access inside the write, one
+    // transaction per change, the answer's shape and the refresh event.
+
+    mod dock_pins {
+        use crate::api::test_helpers::*;
+        use crate::db::DbPool;
+        use crate::realtime::{RealtimeEvent, RealtimeHub, RealtimeMessage};
+        use axum::http::StatusCode;
+        use serde_json::{Value, json};
+        use tokio::sync::broadcast::Receiver;
+        use tower::ServiceExt;
+
+        const DOCK: &str = "/api/project-groups/dock-pins";
+
+        fn publish(db: &DbPool, project_id: i64) {
+            let sql = "UPDATE projects SET is_public = 1 WHERE id = ?1";
+            db.write().unwrap().execute(sql, [project_id]).unwrap();
+        }
+
+        /// Change `is_active` or `is_admin` behind the router's back.
+        fn set_user(db: &DbPool, user_id: i64, column: &str, value: bool) {
+            let sql = format!("UPDATE users SET {column} = ?1 WHERE id = ?2");
+            let conn = db.write().unwrap();
+            conn.execute(&sql, rusqlite::params![value, user_id])
+                .unwrap();
+        }
+
+        fn set_viewer(db: &DbPool, project_id: i64, user_id: i64, member: bool) {
+            let conn = db.write().unwrap();
+            if member {
+                crate::db::queries::members::upsert_member(
+                    &conn,
+                    project_id,
+                    user_id,
+                    crate::db::models::Role::Viewer,
+                )
+                .unwrap();
+            } else {
+                crate::db::queries::members::remove_member(&conn, project_id, user_id).unwrap();
+            }
+        }
+
+        /// A project whose only member is `viewer`, or that has no members.
+        fn add_project(db: &DbPool, identifier: &str, viewer: Option<i64>) -> i64 {
+            let id = {
+                let conn = db.write().unwrap();
+                crate::db::queries::create_project(
+                    &conn,
+                    &crate::db::models::CreateProject {
+                        name: identifier.into(),
+                        identifier: identifier.into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .id
+            };
+            if let Some(user_id) = viewer {
+                set_viewer(db, id, user_id, true);
+            }
+            id
+        }
+
+        /// The router with no caller at all.
+        fn signed_out(db: &DbPool) -> axum::Router {
+            crate::api::router(db.clone(), &[])
+                .layer(axum::Extension(RealtimeHub::new()))
+                .layer(axum::Extension(
+                    None::<crate::resolve_caller::ResolvedIdentity>,
+                ))
+        }
+
+        fn pin(project_id: i64, pinned: bool) -> Value {
+            json!({ "project_id": project_id, "pinned": pinned })
+        }
+
+        fn import(ids: &[i64]) -> Value {
+            json!({ "import_ids": ids })
+        }
+
+        /// The dock as the layout reports it: null until the account saves one.
+        async fn dock(app: &axum::Router) -> Value {
+            let resp = json_get(app, "/api/project-groups/layout").await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let layout = parse_json(resp).await;
+            let pins = layout.get("dock_pins").cloned();
+            pins.unwrap_or_else(|| panic!("the layout has no dock_pins: {layout}"))
+        }
+
+        /// An accepted change, answered with the dock and nothing else.
+        async fn change(app: &axum::Router, body: Value) -> Value {
+            let resp = json_put(app, DOCK, body).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let answer = parse_json(resp).await;
+            assert_eq!(
+                answer.as_object().map(|fields| fields.len()),
+                Some(1),
+                "{answer}"
+            );
+            answer["dock_pins"].clone()
+        }
+
+        async fn put_status(app: &axum::Router, body: Value) -> StatusCode {
+            json_put(app, DOCK, body).await.status()
+        }
+
+        /// A change from a tab that says which account it was loaded for.
+        async fn put_expecting(
+            app: &axum::Router,
+            expected_user: &str,
+            body: Value,
+        ) -> axum::response::Response {
+            let request = axum::http::Request::builder()
+                .method("PUT")
+                .uri(DOCK)
+                .header("content-type", "application/json")
+                .header("x-lific-expected-user", expected_user)
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
+            app.clone().oneshot(request).await.unwrap()
+        }
+
+        fn announced(events: &mut Receiver<RealtimeMessage>) -> usize {
+            let mut seen = 0;
+            while let Ok(message) = events.try_recv() {
+                assert_eq!(message.event, RealtimeEvent::ProjectGroupsChanged);
+                seen += 1;
+            }
+            seen
+        }
+
+        /// Two sessions of one account stand in for two browsers, or two
+        /// origins of one server: they read and edit the same saved dock.
+        #[tokio::test]
+        async fn the_dock_follows_the_account_between_browsers_in_order() {
+            let (db, _admin, _lead, maintainer, viewer, _non_member, mem) = setup_membership_test();
+            let a = add_project(&db, "AAA", Some(viewer.id));
+            let b = add_project(&db, "BBB", Some(viewer.id));
+            let secret = add_project(&db, "SEC", None);
+            let hub = RealtimeHub::new();
+            let mut events = hub.subscribe();
+            let laptop = app_as_user_with_realtime(db.clone(), &viewer, hub.clone());
+            let phone = app_as_user_with_realtime(db.clone(), &viewer, hub);
+
+            // Null rather than empty: the dock still shows first-use shortcuts.
+            assert_eq!(dock(&phone).await, Value::Null);
+            // The first import keeps the browser's order and skips repeats,
+            // missing projects and projects this account can't read.
+            assert_eq!(
+                change(&laptop, import(&[b, secret, mem, b, 99_999])).await,
+                json!([b, mem])
+            );
+            assert_eq!(dock(&phone).await, json!([b, mem]));
+            // Any later import, such as another browser's older copy, is ignored.
+            assert_eq!(change(&phone, import(&[a])).await, json!([b, mem]));
+
+            // Another account keeps its own dock, starting from its own defaults.
+            let other = app_as_user(db.clone(), &maintainer);
+            assert_eq!(dock(&other).await, Value::Null);
+            assert_eq!(change(&other, pin(mem, false)).await, json!([]));
+            assert_eq!(dock(&phone).await, json!([b, mem]));
+
+            // A change applies to the saved dock, not the sender's copy: the
+            // laptop never saw `a` arrive, and removing `mem` there keeps it.
+            assert_eq!(change(&phone, pin(a, true)).await, json!([a, b, mem]));
+            assert_eq!(change(&laptop, pin(mem, false)).await, json!([a, b]));
+            assert_eq!(dock(&phone).await, json!([a, b]));
+            // Repeats leave the order alone, and a new pin goes in front.
+            assert_eq!(change(&laptop, pin(b, true)).await, json!([a, b]));
+            assert_eq!(change(&phone, pin(mem, false)).await, json!([a, b]));
+            assert_eq!(change(&laptop, pin(mem, true)).await, json!([mem, a, b]));
+
+            // Unpinning everything saves an empty dock, which no import refills.
+            for project in [mem, a, b] {
+                change(&phone, pin(project, false)).await;
+            }
+            assert_eq!(dock(&laptop).await, json!([]));
+            assert_eq!(change(&laptop, import(&[a, b])).await, json!([]));
+
+            assert_eq!(
+                announced(&mut events),
+                11,
+                "every accepted change tells the account's browsers to refresh"
+            );
+        }
+
+        #[tokio::test]
+        async fn refused_changes_leak_nothing_and_save_nothing() {
+            let (db, admin, _lead, _maintainer, _viewer, non_member, project) =
+                setup_membership_test();
+            add_project(&db, "SEC", None);
+            let hub = RealtimeHub::new();
+            let mut events = hub.subscribe();
+            let app = app_as_user_with_realtime(db.clone(), &non_member, hub.clone());
+
+            // A project the caller can't read and one that doesn't exist are
+            // refused alike, pinned or not, so a refusal can't probe ids.
+            let mut refusals = Vec::new();
+            for body in [pin(project, true), pin(project, false), pin(99_999, true)] {
+                let resp = json_put(&app, DOCK, body).await;
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+                refusals.push(parse_json(resp).await);
+            }
+            assert!(refusals.iter().all(|r| *r == refusals[0]), "{refusals:?}");
+
+            // A request is one change, in exactly one of the two shapes.
+            for body in [
+                json!({ "project_id": project, "pinned": true, "import_ids": [project] }),
+                json!({ "import_ids": [project], "replace": true }),
+                json!({ "project_id": project }),
+                json!({}),
+            ] {
+                let status = put_status(&app, body.clone()).await;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            }
+
+            // An admin can read any id, so only the write can refuse a missing
+            // project, and it takes the first edit's default pins with it.
+            let admin_app = app_as_user_with_realtime(db.clone(), &admin, hub);
+            assert_eq!(
+                put_status(&admin_app, pin(99_999, true)).await,
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(dock(&admin_app).await, Value::Null);
+            assert_eq!(dock(&app).await, Value::Null);
+            assert_eq!(announced(&mut events), 0, "refusals announce nothing");
+
+            // Anyone may pin a published project. The defaults the first edit
+            // saves still leave out the project this account can't read.
+            publish(&db, project);
+            assert_eq!(change(&app, pin(project, true)).await, json!([project]));
+
+            // No caller, or one disabled since signing in, changes nothing.
+            assert_eq!(
+                put_status(&signed_out(&db), import(&[project])).await,
+                StatusCode::FORBIDDEN
+            );
+            set_user(&db, non_member.id, "is_active", false);
+            assert_eq!(
+                put_status(&app, pin(project, false)).await,
+                StatusCode::FORBIDDEN
+            );
+            set_user(&db, non_member.id, "is_active", true);
+            assert_eq!(dock(&app).await, json!([project]));
+        }
+
+        #[tokio::test]
+        async fn a_pin_hides_while_access_is_lost_and_returns_with_it() {
+            let (db, admin, _lead, _maintainer, viewer, _non_member, mem) = setup_membership_test();
+            let a = add_project(&db, "AAA", Some(viewer.id));
+            let app = app_as_user(db.clone(), &viewer);
+            assert_eq!(change(&app, import(&[a, mem])).await, json!([a, mem]));
+
+            // The pin outlives the membership, but neither the layout nor the
+            // answer to another change shows it, and it can't be pinned again.
+            set_viewer(&db, a, viewer.id, false);
+            assert_eq!(dock(&app).await, json!([mem]));
+            assert_eq!(put_status(&app, pin(a, true)).await, StatusCode::FORBIDDEN);
+            assert_eq!(change(&app, pin(mem, false)).await, json!([]));
+            set_viewer(&db, a, viewer.id, true);
+            assert_eq!(dock(&app).await, json!([a]));
+
+            // The write rereads access instead of trusting the request's
+            // identity, which this router never refreshes: once demoted, the
+            // admin loses a project they could only reach as an admin. The
+            // stale identity passes the read check, so the write refuses the
+            // pin as not found.
+            let admin_app = app_as_user(db.clone(), &admin);
+            assert_eq!(change(&admin_app, import(&[mem])).await, json!([mem]));
+            set_user(&db, admin.id, "is_admin", false);
+            assert_eq!(change(&admin_app, import(&[mem])).await, json!([]));
+            assert_eq!(
+                put_status(&admin_app, pin(mem, true)).await,
+                StatusCode::NOT_FOUND
+            );
+            set_user(&db, admin.id, "is_admin", true);
+            assert_eq!(dock(&admin_app).await, json!([mem]));
+        }
+
+        /// Tabs on other ports of one host share the session cookie but not
+        /// local storage, so an old tab can outlive a sign-in made on another
+        /// port. Its pins must not land in the account signed in now.
+        #[tokio::test]
+        async fn a_tab_loaded_for_another_account_changes_nothing() {
+            let (db, _admin, _lead, maintainer, viewer, _non_member, mem) = setup_membership_test();
+            let hub = RealtimeHub::new();
+            let mut events = hub.subscribe();
+            // The session is now the viewer's. Old tabs still expect the
+            // maintainer, or send something that isn't an account id.
+            let app = app_as_user_with_realtime(db.clone(), &viewer, hub);
+            let stale = [maintainer.id.to_string(), "viewer".into(), String::new()];
+            for expected in &stale {
+                for body in [import(&[mem]), pin(mem, true)] {
+                    let resp = put_expecting(&app, expected, body).await;
+                    assert_eq!(resp.status(), StatusCode::CONFLICT, "{expected:?}");
+                    let error = parse_json(resp).await["error"].clone();
+                    assert!(error.as_str().unwrap().contains("Reload"), "{error}");
+                }
+            }
+            // The viewer's own first import is still to come.
+            assert_eq!(dock(&app).await, Value::Null);
+            assert_eq!(announced(&mut events), 0, "refusals announce nothing");
+
+            let resp = put_expecting(&app, &viewer.id.to_string(), import(&[mem])).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(parse_json(resp).await, json!({ "dock_pins": [mem] }));
+            assert_eq!(announced(&mut events), 1);
+        }
     }
 }

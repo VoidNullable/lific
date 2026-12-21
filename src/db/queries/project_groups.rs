@@ -16,6 +16,10 @@
 //! resolved by the caller inside the same transaction. Memberships can outlive
 //! access: a project the caller can no longer see is left out of the tree but
 //! keeps its folder, so it reappears there if access comes back.
+//!
+//! The dock's pinned projects (`dock`) are stored beside the tree, because an
+//! unedited dock follows the tree's order. [`layout`] carries the pins the
+//! caller can see.
 
 use std::collections::{HashMap, HashSet};
 
@@ -26,6 +30,10 @@ use crate::db::models::{
     UpdateProjectGroup,
 };
 use crate::error::LificError;
+
+mod dock;
+
+pub use dock::update_dock_pins;
 
 /// Deepest nesting allowed: a top-level folder is level 1.
 pub const MAX_DEPTH: usize = 4;
@@ -335,9 +343,9 @@ impl Tree {
         Ok(())
     }
 
-    fn layout(&self) -> SidebarLayout {
-        let groups = self
-            .walk()
+    /// Every folder, depth-first, with its ordered contents.
+    fn groups(&self) -> Vec<ProjectGroup> {
+        self.walk()
             .into_iter()
             .filter_map(|(item, container, depth)| {
                 let SidebarItem::Folder { id } = item else {
@@ -365,11 +373,15 @@ impl Tree {
                     updated_at: row.updated_at.clone(),
                 })
             })
-            .collect();
+            .collect()
+    }
+
+    fn layout(&self, dock_pins: Option<Vec<i64>>) -> SidebarLayout {
         SidebarLayout {
             root: self.children.get(&None).cloned().unwrap_or_default(),
-            groups,
+            groups: self.groups(),
             max_depth: MAX_DEPTH,
+            dock_pins,
         }
     }
 
@@ -459,13 +471,15 @@ impl Tree {
     }
 }
 
-/// The caller's whole sidebar tree.
+/// The caller's whole sidebar tree, with the dock pins they can see.
 pub fn layout(
     conn: &Connection,
     user_id: i64,
     visible: &Visible,
 ) -> Result<SidebarLayout, LificError> {
-    Ok(Tree::load(conn, user_id, visible)?.layout())
+    let tree = Tree::load(conn, user_id, visible)?;
+    let dock_pins = dock::visible_pins(conn, user_id, visible)?;
+    Ok(tree.layout(dock_pins))
 }
 
 /// The caller's folders, depth-first, each with its ordered contents.
@@ -474,12 +488,11 @@ pub fn list_groups(
     user_id: i64,
     visible: &Visible,
 ) -> Result<Vec<ProjectGroup>, LificError> {
-    Ok(layout(conn, user_id, visible)?.groups)
+    Ok(Tree::load(conn, user_id, visible)?.groups())
 }
 
-fn group_in(layout: SidebarLayout, id: i64) -> Result<ProjectGroup, LificError> {
-    layout
-        .groups
+fn group_in(groups: Vec<ProjectGroup>, id: i64) -> Result<ProjectGroup, LificError> {
+    groups
         .into_iter()
         .find(|g| g.id == id)
         .ok_or_else(|| not_found(id))
@@ -618,7 +631,7 @@ pub fn create_group(
             )?;
         }
         tree.persist(conn, user_id)?;
-        group_in(layout(conn, user_id, visible)?, id)
+        group_in(list_groups(conn, user_id, visible)?, id)
     })
 }
 
@@ -642,7 +655,7 @@ pub fn update_group(
         )
         .map_err(constraint_err(name))?;
     }
-    group_in(layout(conn, user_id, visible)?, id)
+    group_in(list_groups(conn, user_id, visible)?, id)
 }
 
 /// Delete a folder. Its contents (subfolders and projects, including projects
@@ -714,7 +727,7 @@ mod tests {
         db::open_memory().expect("test db")
     }
 
-    fn seed_user(conn: &Connection, username: &str) -> i64 {
+    pub(super) fn seed_user(conn: &Connection, username: &str) -> i64 {
         queries::users::create_user(
             conn,
             &CreateUser {
@@ -730,7 +743,7 @@ mod tests {
         .id
     }
 
-    fn seed_project(conn: &Connection, ident: &str) -> i64 {
+    pub(super) fn seed_project(conn: &Connection, ident: &str) -> i64 {
         queries::create_project(
             conn,
             &crate::db::models::CreateProject {
