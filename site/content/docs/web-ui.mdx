@@ -33,7 +33,7 @@ Lific remembers which issues, plans and modules you last chose to see in each pr
 | Plans | Active, Done, Archived, All |
 | Modules | Active, Backlog, Archive, All |
 
-Pages use a folder pane instead; see [Write pages](#write-pages).
+Use **All pages** to switch folders or see drafts and archived pages. See [Write pages](#write-pages).
 
 ## Work through your Inbox
 
@@ -148,17 +148,19 @@ A `+` beside the comment count means the thread has more history. Choose **Load 
 
 [Pages](/docs/concepts/pages) are Markdown documents. Each has a status (draft, active, complete or archived).
 
-The Pages tab has three panes: folders on the left, the page list in the middle, and on wide screens a reading pane that shows the selected page rendered. While no page is selected, the reading pane lists recent edits and who made them, drafts that are waiting, active pages nobody has touched in 60 days, the most linked pages, and how many pages nothing links to. **Display** turns the reading pane off; `Space` then peeks a page instead. Below 1024px the folders open from the top bar.
+Click a title to open the document. To read it without leaving the list, press `Space` on a focused page or choose **Preview** from its **⋯** menu. The preview includes the last editor, reading time and links back to issues and pages. Press `Esc` to return to the list.
 
-The folder pane starts with **All pages** and a link to the [Conventions](#conventions) tab, which says when the conventions are not written yet or switched off. Then come the folders, each with how many pages it holds. Pick one to see only its pages and its subfolders' pages. A folder's menu has **New page here**, **New subfolder**, **Rename** (in place) and **Delete folder**. Drag a page onto a folder to move it there; on a touch screen, use **Move to folder…** from the page's menu. A page and its folder must be in the same project. Once something is archived, **Archived** appears at the bottom of the pane; archived pages are kept there, out of the rest of the list, each with **Restore**.
+Open **All pages** in the toolbar to choose a folder, **Drafts** or **Archived**. **Quiet pages** appears when an active page has gone 60 days without an edit. The button takes the name of your choice. Open it again to switch back. Archived pages have a **Restore** button.
 
-Each row is one line: the title, the status (**Draft** or **Complete**; active pages show nothing), labels, how many issues, pages and comments link to it, who last edited it (an agent shows its tool's mark), the identifier and the date. The line under it is the page's first sentence. Pages edited since your last visit are marked, and an "N updated" chip steps through them; your own edits are not marked.
+Click a folder heading to see its pages and subfolders. The arrow beside the heading folds that group. Use a folder's **⋯** menu in **All pages** to create a page or subfolder, rename the folder or delete it. To move a page, drag it onto a folder heading or hold it over the toolbar's folder button to open the full tree. On a phone use **⋯ → Move to folder…** on the page.
 
-The top bar has a search field (`/`) and **New page** (`C`), then **Filter** (`F`) and **Display**. Filter by status, label, who last edited the page, or only pages nothing links to; active filters show as chips. Display groups the list by folder, day edited, label or status, sorts it by last edited, created, title or status, and turns the excerpts off. **New page** asks for a title and whether the page starts as a draft or active, and creates it in the folder you are looking at.
+**New page** (`C`, or **+** on a phone) creates a draft or an active page in the current folder. A dot marks pages edited by someone else since your last visit. Choose the update count to step through them.
 
-Pinned pages sit in one row above the list while it shows all pages without filters. Pinning also puts a page on Home and the project overview.
+Search (`/`, or **Filter → Search pages** on a phone) looks at titles, identifiers, labels and the opening text. **Filter** (`F`) narrows the list by status, label, last editor or pages with no incoming links. **View** (**⋯** on a phone) lets you show excerpts, group by folder, day edited, label or status and change the sort order. To compare incoming link counts across folders, choose **No grouping** and **Most linked**.
 
-`J`/`K` move through the list, `Enter` opens the page, `P` pins or unpins it, and `X` selects it (`Ctrl/Cmd+A` selects every page shown). Selected pages can be moved to a folder, given a status or a label, pinned, or exported as one Markdown file. Right-click a page, or press and hold it on a touch screen, to open or peek it, copy its link or identifier, pin it, move it, change its status or archive it.
+Pinned pages sit beside [Conventions](#conventions) above the unfiltered **All pages** list. When you search, filter or sort by **Most linked**, pinned pages appear among the results. Pinning also puts a page on Home and the project overview.
+
+`J`/`K` move through the list, `Enter` opens the page, `P` pins or unpins it, and `X` selects it (`Ctrl/Cmd+A` selects every page shown). **View → Select pages** also starts a selection. Move the selected pages to a folder, change their status, add a label, pin them or export them as one Markdown file. Right-click or press and hold a page for more actions, including copying its link or identifier.
 
 Click a title to rename the page. Press `Enter` to continue into the first line. Click below the last line to keep writing. The page uses the same [Markdown editor](#the-markdown-editor) as issues. Select a passage and choose **Quote** to start a comment with that text.
 
@@ -170,7 +172,7 @@ Workspace pages belong to no project, have no folders or labels, and only an adm
 
 ### Conventions
 
-Each project's [conventions page](/docs/concepts/pages#conventions-page) has its own tab, **Conventions**, listed after Pages in the sidebar, the collapsed rail, the mobile menu and the command palette (**Open conventions**). The Pages list leaves the conventions page out, and its old page link opens the tab.
+Each project's [conventions page](/docs/concepts/pages#conventions-page) has its own tab. Use **Conventions** above the **All pages** list or **Open conventions** in the command palette. The list leaves the conventions page out, and its old page link opens the tab.
 
 Until the page has text, the tab shows the four templates at full length. A maintainer picks one and uses it, or starts blank. Once it has text, the tab is the page itself, with the usual editor, history and comments. Its **⋯** menu has **Change template…** and **Leave out of briefings…** (or **Put back in briefings…**), each behind a confirmation.
 
