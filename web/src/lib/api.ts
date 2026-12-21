@@ -3368,6 +3368,37 @@ export async function getInsights(projectId: number, weeks: number) {
   return request<InsightsPayload>(`/projects/${projectId}/insights?weeks=${weeks}`);
 }
 
+/** Only the interactive report needs the rows behind the aggregates. */
+export interface InsightWeek {
+  week_start: string;
+  done: number;
+  cancelled: number;
+  issue_changes: number;
+  page_changes: number;
+  comment_changes: number;
+  planning_changes: number;
+  other_changes: number;
+}
+
+export interface IssueOutcome {
+  issue_id: number;
+  closed_at: string;
+  /** First recorded Active to final Done. Cancellations have no duration. */
+  elapsed_seconds: number | null;
+}
+
+export interface InsightsReport extends InsightsPayload {
+  details: Pick<OverviewIndex, "issues" | "pages" | "work" | "relations"> & {
+    through: string;
+    weeks: InsightWeek[];
+    outcomes: IssueOutcome[];
+  };
+}
+
+export async function getInsightsReport(projectId: number, weeks: number) {
+  return request<InsightsReport>(`/projects/${projectId}/insights?weeks=${weeks}&details=true`);
+}
+
 // ── Saved views (LIF-242) ─────────────────────────────────────
 //
 // Named filter/group/sort/display presets per project, personal to each

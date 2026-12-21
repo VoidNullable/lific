@@ -1,0 +1,128 @@
+import { describe, expect, test } from "bun:test";
+import type { InsightsReport } from "../src/lib/api";
+import type { IssueRow } from "../src/lib/sync/types";
+import {
+  currentWork, durations, flowHeadline, flowRecords, timedIssues, timeline, timeLabel,
+  validReport, weekEnd, workGroups,
+} from "../src/lib/insights/report";
+
+function issue(id: number, status: string, extra: Partial<IssueRow> = {}): IssueRow {
+  return {
+    id, identifier: `PAY-${id}`, title: `Order ${id}`, kind: "issue", seq: id, deleted: false, status,
+    priority: "none", module_id: null, sort_order: id, start_date: null, target_date: null,
+    created_at: "2026-12-06 23:59:59", updated_at: "2026-12-07 00:00:00", preview: "", labels: [], ...extra,
+  };
+}
+
+function report(): InsightsReport {
+  const starts = ["2026-11-30", "2026-12-07"];
+  const work = { score: 3, ready: false, blocked: true, waiting: false, claimed: false };
+  return {
+    weeks: 2,
+    created_per_week: starts.map((week_start, i) => ({ week_start, count: [3, 2][i] })),
+    closed_per_week: starts.map((week_start, i) => ({ week_start, count: [1, 2][i] })),
+    status_counts: { total: 5, todo: 2, active: 1, cancelled: 1, done: 1, backlog: 0 },
+    module_counts: [{ module_id: 1, name: "Tax", count: 2 }, { module_id: null, name: "No module", count: 3 }],
+    top_actors: [], priority_counts: { urgent: 0, high: 1, medium: 0, low: 0, none: 4, total: 5 },
+    details: {
+      through: "2026-12-08",
+      weeks: starts.map((week_start, i) => ({
+        week_start, done: 1, cancelled: i, issue_changes: 5, page_changes: 2, comment_changes: 3,
+        planning_changes: i, other_changes: 0,
+      })),
+      issues: [
+        issue(1, "cancelled", { module_id: 1 }),
+        issue(2, "todo", { labels: ["bug", "refund"], priority: "high", target_date: "2026-12-07" }),
+        issue(3, "active", { module_id: 1, needs_human: true, target_date: "2026-12-08" }),
+        issue(4, "todo", { created_at: "2026-12-07 00:00:00", labels: ["bug"] }),
+        issue(5, "done", { created_at: "2026-12-07 00:00:01" }),
+      ],
+      work: { 2: work, 3: { ...work, waiting: true }, 4: { ...work, ready: true, blocked: false } },
+      relations: [
+        { source_id: 1, source_identifier: "PAY-1", target_id: 2, target_identifier: "PAY-2", relation_type: "blocks" },
+        { source_id: 5, source_identifier: "PAY-5", target_id: 2, target_identifier: "PAY-2", relation_type: "blocks" },
+      ],
+      pages: [],
+      outcomes: [
+        { issue_id: 1, closed_at: "2026-12-07 00:00:00", elapsed_seconds: null },
+        { issue_id: 5, closed_at: "2026-12-08 12:00:00", elapsed_seconds: 120 },
+      ],
+    },
+  };
+}
+
+describe("project report", () => {
+  test("UTC Sundays and Mondays land in distinct drill-downs, and the current week ends today", () => {
+    const data = report();
+    const [a, b] = timeline(data);
+    expect(weekEnd(a.week_start, data.details.through)).toBe("2026-12-06");
+    expect(weekEnd(b.week_start, data.details.through)).toBe("2026-12-08");
+    expect(flowRecords(data, "opened", a).rows).toHaveLength(3);
+    expect(flowRecords(data, "opened", b).rows).toHaveLength(2);
+    expect(flowRecords(data, "done", b).rows.map(r => r.id)).toEqual(["PAY-5"]);
+    expect(flowRecords(data, "cancelled", b).rows.map(r => r.id)).toEqual(["PAY-1"]);
+    expect(flowRecords(data, "done", a).note).toContain("1 no longer available");
+    expect(a.changes).toBe(10);
+    expect(b.changes).toBe(11);
+    expect(flowHeadline(5, 2, 1)).toBe("2 more issues opened than closed");
+    expect(flowHeadline(0, 0, 0)).toBe("No issues opened or closed");
+  });
+
+  test("a partial report cannot silently count missing state as zero", () => {
+    const data = report();
+    expect(validReport(data, 2)).toBe(true);
+    expect(validReport(data, 4)).toBe(false);
+    data.details.weeks[1].cancelled = 0;
+    expect(validReport(data, 2)).toBe(false);
+    data.details.weeks[1].cancelled = 1;
+    delete data.details.work[3];
+    expect(validReport(data, 2)).toBe(false);
+  });
+
+  test("blockers, waits, readiness and deadlines retain the server's distinctions", () => {
+    const data = report();
+    const w = currentWork(data);
+    expect(w.open).toHaveLength(3);
+    expect(w.overdue.map(r => r.id)).toEqual([2]);
+    expect(w.waiting.map(r => r.id)).toEqual([3]);
+    expect(w.blocked.map(r => r.id)).toEqual([2, 3]);
+    expect(w.ready.map(r => r.id)).toEqual([4]);
+    expect(w.people.map(r => r.id)).toEqual([3]);
+    expect(w.note(w.people[0])).toContain("Any person");
+    expect(w.blockers.map(([source]) => source.id)).toEqual([1]);
+    expect(w.note(data.details.issues[1])).toContain("Blocked by PAY-1");
+    data.details.relations = [];
+    expect(currentWork(data).note(data.details.issues[1])).toBe("Blocked · Due Dec 7, 2026");
+  });
+
+  test("modules include unassigned issues, labels overlap and age uses UTC calendar days", () => {
+    const data = report();
+    expect(workGroups(data, "module").map(g => [g.title, g.all.length, g.open.length, g.blocked.length]))
+      .toEqual([["No module", 3, 2, 1], ["Tax", 2, 1, 1]]);
+    expect(workGroups(data, "label").find(g => g.title === "bug")?.open).toHaveLength(2);
+    expect(workGroups(data, "priority").map(g => g.title)).toEqual(["High", "No priority"]);
+    data.details.issues[0].created_at = "2026-11-08 03:00:00";
+    expect(workGroups(data, "age").map(g => g.title)).toEqual(["Under a week", "30 to 89 days"]);
+  });
+});
+
+describe("time to done", () => {
+  test("long outcomes stay in P90 but do not skew the adjusted average", () => {
+    const issues = Array.from({ length: 22 }, (_, i) => issue(i, i < 20 ? "done" : "active"));
+    const outcomes = issues.map(i => ({ issue_id: i.id, closed_at: "2026-12-07", elapsed_seconds: i.id < 17 ? 1800 : 32400 }));
+    const samples = timedIssues(issues, outcomes);
+    expect(durations(samples)).toEqual({ count: 20, median: 1800, average: 1800, p90: 32400, outliers: 3 });
+    expect(durations([])).toBeNull();
+    expect(timeLabel(1800)).toBe("30 min");
+    expect(timeLabel(32400)).toBe("9h");
+  });
+
+  test("preserve a real zero duration and skip cancellations and unknown starts", () => {
+    const data = report().details;
+    data.outcomes[0].elapsed_seconds = 2;
+    data.outcomes[1].elapsed_seconds = null;
+    expect(timedIssues(data.issues, data.outcomes)).toHaveLength(0);
+    data.outcomes[1].elapsed_seconds = 0;
+    expect(durations(timedIssues(data.issues, data.outcomes))?.median).toBe(0);
+  });
+});

@@ -278,7 +278,15 @@ Signed-out visitors to a published project see the same app, read-only, with a *
 
 **Activity** is the project's full change history. Each entry shows who made the change and whether it came from the web, API, MCP or CLI. Click a person or tool in the side panel to show only their changes, and expand an entry for exact local and UTC times and the old and new values.
 
-**Insights** charts issues created against issues closed per week, breaks the project's issues down by status, priority and module, and lists who made the most changes.
+### Insights
+
+Open **Insights** beside **Overview**. **Issue flow** compares issues opened with those marked Done or Cancelled over 4, 12, 26 or 52 weeks. Weeks start on Monday in UTC. Point at a week, tap it or use the arrow keys to read its counts. Select a count above or below the chart to search the matching issues.
+
+Reopening an issue takes its earlier close out of the chart. Closing it again counts only the latest close. A removed issue can still count as a historical close. **Issues now** shows the current open count, including the backlog, whatever period you choose. Select **Blocked** to see dependencies and waits, or group the table by module, priority, status, label or age.
+
+Expand **Time to done** to compare modules or labels. Elapsed time runs from the first recorded Active status through the final Done, including waits and reopens. The report shows how many completions had both timestamps. Long completions count toward the median and 90th percentile. Select a group with at least five samples to see its adjusted average and how many outliers it excludes.
+
+Switch to **Activity** for changes to pages, issues, comments and planning records, plus the people and agents who made them. A page edited five times can have five changes and still count as one edited page. Projects with pages and no issues open here.
 
 ### Send changes to another service
 

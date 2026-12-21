@@ -257,6 +257,7 @@ in
           exec = ''
             bun run smoke
             bun run document-reading
+            bun run insights
             bun run issue-scope
             bun run dock-menus
             bun run dock-pins

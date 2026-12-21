@@ -1,0 +1,86 @@
+/* One report with shared typography, controls and rules across sections. */
+.insights {
+  --opened: var(--color-indigo-600);
+  --finished: var(--success);
+  --ir-warn: color-mix(in oklab, var(--warn) 80%, var(--text));
+  height: 100%;
+  overflow: auto;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.dark .insights { --opened: var(--color-indigo-400); }
+.insights .ir-report {
+  container-type: inline-size;
+  margin-inline: auto;
+  max-width: 68rem;
+  padding: 1.7rem clamp(1.25rem, 4vw, 3.5rem) 3rem;
+}
+.insights h1, .insights h2 {
+  font-family: var(--font-display);
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  line-height: 1.22;
+}
+.insights h1 { font-size: clamp(1.4rem, 3.1cqi, 1.95rem); letter-spacing: -0.035em; text-wrap: balance; }
+.insights h2 { font-size: 1.18rem; letter-spacing: -0.02em; }
+.insights .ir-section { padding: 1.4rem 0 1.65rem; border-top: 1px solid var(--border); }
+.insights .ir-head, .insights .ir-error {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.8rem;
+}
+.insights .ir-error {
+  color: var(--text-muted);
+  font-size: var(--text-body-sm);
+  margin-bottom: 1rem;
+}
+.insights .ir-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  max-width: 100%;
+}
+.insights .ir-select svg { position: absolute; right: 0.35rem; pointer-events: none; }
+.insights .ir-select select {
+  max-width: 100%;
+  appearance: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: var(--text-body-sm);
+  font-weight: 500;
+  padding: 0.45rem 1.5rem 0.45rem 0.55rem;
+  border-radius: 0.4rem;
+  background: var(--bg-subtle);
+}
+.insights .ir-select option { background: var(--surface); color: var(--text); }
+.insights .ir-action, .insights .ir-more, .insights .ir-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  color: var(--text-muted);
+  border-radius: 0.36rem;
+  font-size: var(--text-body-sm);
+  font-weight: 500;
+}
+.insights .ir-action, .insights .ir-more { padding-block: 0.55rem; }
+.insights .ir-more { width: 100%; margin-top: 0.3rem; }
+.insights .ir-icon { width: 2rem; height: 2rem; flex: none; }
+.insights .ir-icon:disabled { opacity: 0.45; cursor: default; }
+.insights .ir-note { color: var(--text-faint); font-size: var(--text-caption); line-height: 1.5; margin-top: 0.55rem; }
+.insights :is(button, a, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (hover: hover) {
+  .insights .ir-action:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+  .insights :is(.ir-select select, .ir-more, .ir-icon:enabled):hover { color: var(--text); background: color-mix(in oklab, var(--text) 9%, var(--bg)); }
+}
+@media (pointer: coarse) {
+  .insights .ir-icon { height: 40px; width: 40px; }
+  .insights :is(.ir-action, .ir-more, .ir-select select) { min-height: 40px; }
+}
+@media (max-width: 48rem) {
+  .insights .ir-report { padding: 1rem 1rem 2rem; }
+}

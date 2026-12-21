@@ -1,277 +1,176 @@
 <script lang="ts">
-  // LIF-240 — hero chart: issues created vs closed per week. Hand-rolled
-  // SVG (no chart library) using a monotone cubic (see ./curve.ts), so a
-  // quiet run of weeks stays on the baseline. Drawn in pixel coordinates
-  // against the measured width: the plot keeps a fixed height and its text
-  // follows the app's type scale instead of shrinking with a narrow column.
-  // One overlay strip takes pointer, touch and arrow keys to pick a week;
-  // its card is clamped inside the chart.
+  // Side-by-side columns compare discrete weeks, including zeroes. The
+  // right column stacks cancellations above Done, keeping the total
+  // consistent with Overview. The readout never covers another week.
+  import { ChevronLeft, ChevronRight } from "lucide-svelte";
+  import { countTicks, labelLayout } from "../agents/activity";
+  import { count, flows, period, utcDay, weekEnd, type ChangeType, type Flow, type Week } from "./report";
 
-  import type { WeekPoint } from "../api";
-  import { countTicks } from "../agents/activity";
-  import { smoothPath, smoothAreaPath, type Point } from "./curve";
+  let { weeks, through, metric, onFlow }: {
+    weeks: Week[];
+    through: string;
+    metric: "flow" | "changes" | ChangeType;
+    onFlow: (kind: Flow, week: Week) => void;
+  } = $props();
 
-  let { created, closed }: { created: WeekPoint[]; closed: WeekPoint[] } = $props();
-
-  const TICK_GAP = 8;
-  const PAD_R = 6;
-  const PAD_T = 10;
-  const LABEL_GAP = 12;
-
-  // Text is sized in rem so the axis follows the app's font scale.
-  const rem = typeof document === "undefined"
-    ? 16
-    : parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-  const fontPx = rem * 0.75;
-  // Widest week label ("Sep 28") at the axis size, plus a little slack.
-  const labelW = fontPx * 3.6;
-
-  let width = $state(640);
-  let H = $derived(width < 440 ? 190 : 230);
-  let padB = $derived(Math.ceil(fontPx + 14));
-  let plotH = $derived(H - PAD_T - padB);
-
-  // Measure the right-aligned tick labels so the widest count always fits.
+  const uid = $props.id();
+  let width = $state(0);
+  let height = $state(0);
+  let rem = $state(16);
   let tickBounds = $state<DOMRectReadOnly>();
-  let padL = $derived(Math.max(20, Math.ceil(tickBounds?.width ?? 0) + TICK_GAP + 2));
-  let plotW = $derived(Math.max(0, width - padL - PAD_R));
+  const flow = $derived(metric === "flow");
+  const values = $derived(weeks.map(w => metric === "flow" ? w.opened : w[metric]));
+  const peak = $derived(Math.max(...values, ...(flow ? weeks.map(w => w.done + w.cancelled) : [])));
+  const ticks = $derived(countTicks(peak, width < 420 ? 3 : 4));
+  const ceiling = $derived(ticks.at(-1) ?? 1);
+  const left = $derived(Math.max(18, (tickBounds?.width ?? 0) + 12));
+  const plot = $derived(Math.max(0, width - left - 2));
+  const floor = $derived(height - rem * 1.6);
+  const slot = $derived(plot / weeks.length);
+  const scale = $derived(Math.max(0, floor - rem * 0.7) / ceiling);
+  const gap = $derived(Math.min(4, slot * 0.07));
+  const bar = $derived(Math.min(2.05 * rem, slot * (flow ? 0.33 : 0.66)));
+  const labels = $derived(labelLayout(weeks.length, left, slot, width, rem * 2.9, 9, width > 800 ? 12 : 7));
+  const last = $derived(weeks.length - 1);
+  let picked = $state<number | null>(null);
+  const index = $derived(Math.min(picked ?? last, last));
+  const week = $derived(weeks[index]);
+  const caption = $derived(period(week.week_start, weekEnd(week.week_start, through)) + (index === last ? " so far" : ""));
+  const valueText = $derived(flow
+    ? `${caption}: ${week.opened} opened, ${week.done} done, ${week.cancelled} cancelled`
+    : `${caption}: ${values[index]} changes`);
 
-  let n = $derived(created.length);
-  let step = $derived(n > 1 ? plotW / (n - 1) : 0);
-
-  let domainMax = $derived(
-    Math.max(0, ...created.map((p) => p.count), ...closed.map((p) => p.count)),
-  );
-  let ticks = $derived(countTicks(domainMax));
-  let axisMax = $derived(ticks[ticks.length - 1] || 1);
-
-  function xAt(i: number): number {
-    return n <= 1 ? padL + plotW / 2 : padL + step * i;
-  }
-  function yAt(v: number): number {
-    return PAD_T + plotH - (v / axisMax) * plotH;
-  }
-
-  let createdPts = $derived<Point[]>(created.map((p, i) => ({ x: xAt(i), y: yAt(p.count) })));
-  let closedPts = $derived<Point[]>(closed.map((p, i) => ({ x: xAt(i), y: yAt(p.count) })));
-
-  let createdLine = $derived(smoothPath(createdPts));
-  let closedLine = $derived(smoothPath(closedPts));
-  let createdArea = $derived(smoothAreaPath(createdPts, PAD_T + plotH));
-  let closedArea = $derived(smoothAreaPath(closedPts, PAD_T + plotH));
-
-  function weekLabel(iso: string): string {
-    if (!iso) return "";
-    const d = new Date(`${iso}T00:00:00Z`);
-    return d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+  function pick(event: PointerEvent) {
+    if (!plot || (event.type === "pointermove" && event.pointerType !== "mouse" && !event.buttons)) return;
+    const r = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    picked = Math.max(0, Math.min(last, Math.floor((event.clientX - r.left) / slot)));
   }
 
-  /** Label x for week i, kept wholly inside the chart. */
-  function labelX(i: number): number {
-    return Math.min(width - labelW / 2, Math.max(labelW / 2, xAt(i)));
+  function step(delta: number) {
+    picked = Math.max(0, Math.min(last, index + delta));
   }
 
-  // Count back from the newest week with the smallest stride that keeps a
-  // gap between labels (the newest one is clamped in from the right edge),
-  // showing at most six.
-  let xLabelIndices = $derived.by(() => {
-    if (n <= 1) return n === 1 ? [0] : [];
-    const room = labelW + LABEL_GAP;
-    const fits = (stride: number) =>
-      stride >= n || (labelX(n - 1) - labelX(n - 1 - stride) >= room && step * stride >= room);
-    let stride = Math.max(1, Math.ceil(n / 6));
-    while (stride < n && !fits(stride)) stride++;
-    const out: number[] = [];
-    for (let i = n - 1; i >= 0; i -= stride) out.unshift(i);
-    // The oldest label can collide with the left edge clamp; drop it then.
-    if (out.length > 1 && labelX(out[1]) - labelX(out[0]) < room) out.shift();
-    return out;
-  });
-
-  let hoverIndex = $state<number | null>(null);
-  let tipW = $state(120);
-
-  let hasAnyData = $derived(domainMax > 0);
-
-  let summary = $derived(
-    `Issues created and closed per week over ${n} weeks: ` +
-      `${created.reduce((sum, p) => sum + p.count, 0)} created, ` +
-      `${closed.reduce((sum, p) => sum + p.count, 0)} closed`,
-  );
-
-  // The strip reaches half a week past the first and last points, but never
-  // past the chart, so it cannot widen the page.
-  let stripL = $derived(Math.max(0, padL - step / 2));
-  let stripR = $derived(Math.min(width, padL + plotW + step / 2));
-
-  function pick(e: PointerEvent) {
-    if (n <= 1) {
-      hoverIndex = 0;
-      return;
+  function keydown(event: KeyboardEvent) {
+    switch (event.key) {
+      case "ArrowLeft":
+      case "ArrowDown": step(-1); break;
+      case "ArrowRight":
+      case "ArrowUp": step(1); break;
+      case "Home": picked = 0; break;
+      case "End":
+      case "Escape": picked = last; break;
+      default: return;
     }
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const i = Math.round((e.clientX - r.left + stripL - padL) / step);
-    hoverIndex = Math.min(n - 1, Math.max(0, i));
+    event.preventDefault();
   }
-
-  function leave(e: PointerEvent) {
-    // A touch lifts straight after the tap; keep its card until the next one.
-    if (e.pointerType === "mouse") hoverIndex = null;
-  }
-
-  function onKey(e: KeyboardEvent) {
-    if (n === 0) return;
-    const last = n - 1;
-    let next: number | null = null;
-    if (e.key === "ArrowRight") next = hoverIndex === null ? last : Math.min(last, hoverIndex + 1);
-    else if (e.key === "ArrowLeft") next = hoverIndex === null ? last : Math.max(0, hoverIndex - 1);
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = last;
-    else if (e.key === "Escape" && hoverIndex !== null) hoverIndex = null;
-    else return;
-    e.preventDefault();
-    if (next !== null) hoverIndex = next;
-  }
-
-  let tipLeft = $derived(
-    hoverIndex === null ? 0 : Math.max(0, Math.min(width - tipW, xAt(hoverIndex) - tipW / 2)),
-  );
 </script>
 
-<div class="relative select-none" bind:clientWidth={width} style="height: {H}px">
-  <svg {width} height={H} class="block" role="img" aria-label={summary}>
-    <!-- gridlines + y labels -->
-    {#each ticks as t (t)}
-      <line
-        x1={padL}
-        x2={width - PAD_R}
-        y1={yAt(t) + 0.5}
-        y2={yAt(t) + 0.5}
-        stroke="var(--border)"
-        stroke-width="1"
-        stroke-dasharray={t === 0 ? undefined : "2 3"}
-      />
-    {/each}
-    <g
-      bind:contentRect={tickBounds}
-      transform="translate({padL - TICK_GAP}, 0)"
-      text-anchor="end"
-      class="fill-[var(--text-faint)]"
-      style="font-size: {fontPx}px"
-    >
-      {#each ticks as t (t)}
-        <text y={yAt(t) + fontPx * 0.35}>{t}</text>
-      {/each}
-    </g>
-
-    <!-- x labels -->
-    {#each xLabelIndices as i (i)}
-      <text
-        x={labelX(i)}
-        y={H - 6}
-        text-anchor="middle"
-        class="fill-[var(--text-faint)]"
-        style="font-size: {fontPx}px"
-      >
-        {weekLabel(created[i]?.week_start ?? "")}
-      </text>
-    {/each}
-
-    {#if hasAnyData}
-      <!-- areas -->
-      <path d={createdArea} fill="var(--accent)" opacity="0.10" />
-      <path d={closedArea} fill="var(--success)" opacity="0.10" />
-
-      <!-- lines -->
-      <path d={createdLine} fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-      <path d={closedLine} fill="none" stroke="var(--success)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-
-      {#if hoverIndex !== null}
-        <line
-          x1={xAt(hoverIndex)}
-          x2={xAt(hoverIndex)}
-          y1={PAD_T}
-          y2={PAD_T + plotH}
-          stroke="var(--text-faint)"
-          stroke-width="1"
-          stroke-dasharray="2 3"
-        />
-      {/if}
-
-      <!-- dots -->
-      {#each createdPts as p, i (`c${i}`)}
-        <circle cx={p.x} cy={p.y} r={hoverIndex === i ? 3.5 : n > 26 ? 1.5 : 2} fill="var(--accent)" />
-      {/each}
-      {#each closedPts as p, i (`d${i}`)}
-        <circle cx={p.x} cy={p.y} r={hoverIndex === i ? 3.5 : n > 26 ? 1.5 : 2} fill="var(--success)" />
-      {/each}
+{#if peak > 0}
+  <div class="plot" bind:clientWidth={width} bind:clientHeight={height} data-testid="insights-trend">
+    <span class="ruler" bind:clientWidth={rem}></span>
+    {#if width && height}
+      <svg {width} {height} aria-hidden="true">
+        <defs>
+          <pattern id="{uid}-hatch" patternUnits="userSpaceOnUse" width="5" height="5">
+            <rect width="5" height="5" fill="var(--bg-subtle)" />
+            <path d="M-1,1 L1,-1 M0,5 L5,0 M4,6 L6,4" stroke="var(--text-muted)" stroke-width="1.6" />
+          </pattern>
+        </defs>
+        <g bind:contentRect={tickBounds} transform="translate({left - 10}, 0)" text-anchor="end">
+          {#each ticks as tick}
+            <text y={floor - tick * scale + rem * 0.27}>{tick.toLocaleString()}</text>
+          {/each}
+        </g>
+        {#each ticks as tick}
+          {@const y = Math.round(floor - tick * scale) + 0.5}
+          <path d="M{left},{y}H{width}" stroke="var(--border)" stroke-dasharray={tick ? "3 4" : undefined} />
+        {/each}
+        {#each weeks as w, i (w.week_start)}
+          {@const x = left + (i + 0.5) * slot}
+          {@const h = values[i] * scale}
+          {@const right = x + gap / 2}
+          {#if index === i}
+            <rect x={x - slot / 2} y="0" width={slot} height={floor} rx={Math.min(slot / 4, 5)}
+              fill="var(--text)" opacity="0.055" />
+          {/if}
+          <rect x={flow ? x - gap / 2 - bar : x - bar / 2} y={floor - h}
+            width={bar} height={h} rx={Math.min(2.5, bar / 5, h / 4)} fill="var(--opened)" />
+          {#if flow}
+            <rect x={right} y={floor - w.done * scale} width={bar} height={w.done * scale}
+              rx={w.cancelled ? 0 : Math.min(2.5, bar / 5, w.done * scale / 4)} fill="var(--finished)" />
+            {#if w.cancelled}
+              <rect x={right} y={floor - (w.done + w.cancelled) * scale}
+                width={bar} height={w.cancelled * scale} fill="url(#{uid}-hatch)" />
+            {/if}
+          {/if}
+        {/each}
+        {#each labels as label}
+          <text text-anchor="middle" x={Math.max(rem * 1.45, label.x)} y={height - 3}
+            class:chosen={index === label.index}>{utcDay(weeks[label.index].week_start)}</text>
+        {/each}
+      </svg>
+      <div class="scrub" role="slider" tabindex="0" aria-label="Week" aria-valuemin={1}
+        aria-valuemax={weeks.length} aria-valuenow={index + 1} aria-valuetext={valueText}
+        style="left: {left}px; width: {plot}px; height: {floor}px"
+        onpointerdown={pick} onpointermove={pick} onkeydown={keydown}></div>
     {/if}
-  </svg>
-
-  {#if hasAnyData}
-    <!-- One strip over the plot: pointer and touch pick the nearest week,
-         arrow keys step through weeks when it has focus. -->
-    <div
-      class="chart-strip absolute rounded-md"
-      style="left: {stripL}px; width: {stripR - stripL}px; top: 0; height: {PAD_T + plotH}px;"
-      role="slider"
-      tabindex="0"
-      aria-label="Week"
-      aria-valuemin={1}
-      aria-valuemax={n}
-      aria-valuenow={hoverIndex === null ? n : hoverIndex + 1}
-      aria-valuetext={hoverIndex === null
-        ? "Use the arrow keys to read each week"
-        : `Week of ${weekLabel(created[hoverIndex].week_start)}: ${created[hoverIndex].count} created, ${closed[hoverIndex]?.count ?? 0} closed`}
-      onpointermove={pick}
-      onpointerdown={pick}
-      onpointerleave={leave}
-      onkeydown={onKey}
-      onblur={() => (hoverIndex = null)}
-    ></div>
-
-    {#if hoverIndex !== null}
-      {@const pt = created[hoverIndex]}
-      {@const cpt = closed[hoverIndex]}
-      <div
-        bind:clientWidth={tipW}
-        class="absolute z-10 pointer-events-none px-2.5 py-1.5 rounded-md
-               bg-[var(--surface)] border border-[var(--border)]
-               shadow-[0_4px_12px_rgba(0,0,0,0.18)] whitespace-nowrap"
-        style="left: {tipLeft}px; top: 2px;"
-        aria-hidden="true"
-      >
-        <p class="text-caption font-medium text-[var(--text)] mb-0.5">Week of {weekLabel(pt.week_start)}</p>
-        <p class="text-micro text-[var(--accent)] m-0">
-          Created <span class="tabular-nums font-semibold">{pt.count}</span>
-        </p>
-        <p class="text-micro text-[var(--success)] m-0">
-          Closed <span class="tabular-nums font-semibold">{cpt?.count ?? 0}</span>
-        </p>
+  </div>
+  <div class="readout" data-testid="insight-week">
+    <div class="stepper">
+      <button class="ir-icon" aria-label="Previous week" disabled={index === 0} onclick={() => step(-1)}>
+        <ChevronLeft size={16} />
+      </button>
+      <span>{caption}</span>
+      <button class="ir-icon" aria-label="Next week" disabled={index === last} onclick={() => step(1)}>
+        <ChevronRight size={16} />
+      </button>
+    </div>
+    {#if flow}
+      <div class="week-values">
+        {#each flows as key}
+          <button disabled={!week[key]} onclick={() => onFlow(key, week)}
+            aria-label="Show {week[key]} {key} for {caption}">
+            <strong>{week[key].toLocaleString()}</strong> {key}
+          </button>
+        {/each}
       </div>
+    {:else}
+      <span>{count(values[index], "change")}</span>
     {/if}
-  {/if}
-</div>
-
-<!-- legend -->
-<div class="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 px-1">
-  <span class="flex items-center gap-1.5 text-caption text-[var(--text-muted)]">
-    <span class="size-2 rounded-full shrink-0" style="background: var(--accent)"></span>
-    Created
-  </span>
-  <span class="flex items-center gap-1.5 text-caption text-[var(--text-muted)]">
-    <span class="size-2 rounded-full shrink-0" style="background: var(--success)"></span>
-    Closed
-  </span>
-</div>
+  </div>
+{:else}
+  <p class="quiet">{flow ? "No recorded openings or closures in this period." : "No recorded changes in this period."}</p>
+{/if}
 
 <style>
-  .chart-strip {
-    cursor: crosshair;
-    touch-action: pan-y;
+  .plot { position: relative; height: clamp(9rem, 21cqi, 14rem); margin-block: 0.85rem 0.55rem; user-select: none; }
+  .ruler { position: absolute; width: 1rem; visibility: hidden; }
+  svg { display: block; max-width: 100%; overflow: visible; }
+  text { font-size: var(--text-caption); fill: var(--text-faint); font-variant-numeric: tabular-nums; }
+  text.chosen { font-weight: 600; fill: var(--text); }
+  .scrub { position: absolute; top: 0; cursor: crosshair; touch-action: pan-y; border-radius: 0.3rem; }
+  .scrub:focus-visible { outline: 2px solid var(--accent); }
+  .readout, .stepper, .week-values { display: flex; align-items: center; }
+  .readout {
+    justify-content: space-between;
+    gap: 0.25rem 1rem;
+    flex-wrap: wrap;
+    color: var(--text-muted);
+    font-size: var(--text-body-sm);
+    font-variant-numeric: tabular-nums;
   }
-  .chart-strip:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+  .stepper { margin-left: -0.4rem; color: var(--text); font-weight: 500; }
+  .stepper span { text-align: center; min-width: 10rem; }
+  .week-values { gap: 1.25rem; }
+  .week-values button { padding: 0.55rem 0; }
+  strong { font-weight: 600; color: var(--text); }
+  .week-values button:disabled { opacity: 0.74; cursor: default; }
+  .quiet { font-size: var(--text-body); color: var(--text-muted); margin-top: 1rem; }
+  @media (hover: hover) { .week-values button:enabled:hover { text-decoration: underline; text-underline-offset: 3px; } }
+  @container (width < 39rem) {
+    .plot { margin-block: 0.4rem 0.2rem; }
+    .readout { justify-content: center; gap: 0; }
+    .stepper { width: 100%; justify-content: space-between; margin: 0; }
+    .week-values { width: 100%; font-size: var(--text-caption); justify-content: space-between; gap: 0.25rem; }
   }
 </style>

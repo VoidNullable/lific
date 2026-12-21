@@ -22,6 +22,7 @@
     "image-layout": "bun image-layout.ts",
     "attachment-panel": "bun attachment-panel.ts",
     "document-reading": "bun document-reading.ts",
+    "insights": "bun insights.ts",
     "image-url-paste": "bun image-url-paste.ts",
     "lightbox": "bun lightbox.ts",
     "body-editor": "bun body-editor.ts",
