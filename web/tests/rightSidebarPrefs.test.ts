@@ -21,9 +21,9 @@ function storage(initial?: string) {
 }
 
 describe("right sidebar collapsed persistence", () => {
-  test("defaults to expanded without a stored preference", () => {
+  test("starts collapsed without writing a preference", () => {
     const values = storage();
-    expect(loadRightSidebarCollapsed()).toBe(false);
+    expect(loadRightSidebarCollapsed()).toBe(true);
     expect(values.size).toBe(0);
   });
   test("persists and reloads the collapsed state", () => {
@@ -35,15 +35,17 @@ describe("right sidebar collapsed persistence", () => {
     expect(loadRightSidebarCollapsed()).toBe(false);
     expect(values.get("lific:rightSidebar:collapsed")).toBe("0");
   });
-  test("anything but '1' reads as expanded", () => {
-    for (const value of ["0", "", "true", "yes"]) {
+  test("only an explicit expanded choice opens the panel", () => {
+    storage("0");
+    expect(loadRightSidebarCollapsed()).toBe(false);
+    for (const value of ["1", "", "true", "yes"]) {
       storage(value);
-      expect(loadRightSidebarCollapsed()).toBe(false);
+      expect(loadRightSidebarCollapsed()).toBe(true);
     }
   });
-  test("unavailable storage never throws and stays expanded", () => {
+  test("unavailable storage never throws and stays collapsed", () => {
     Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new Error("Unavailable"); } });
-    expect(loadRightSidebarCollapsed()).toBe(false);
+    expect(loadRightSidebarCollapsed()).toBe(true);
     expect(() => saveRightSidebarCollapsed(true)).not.toThrow();
   });
 });

@@ -181,8 +181,9 @@ async function scenario(browser: Browser, base: string, projectId: number, realt
   const row = page.getByRole("group", { name: listed.identifier, exact: true });
   await row.waitFor({ state: "visible", timeout: 15_000 });
   assert.equal(await rowGroup(page, listed.identifier), "todo", "row starts under todo");
+  await row.hover();
   await row.getByRole("button", { name: "Status: todo" }).click();
-  await row.getByRole("button", { name: "active", exact: true }).click();
+  await row.getByRole("menuitemradio", { name: /^active$/i }).click();
   await expectStoredStatus(page, listed.id, "active", "row picker stored the status");
   await expectPlacement(page, () => rowGroup(page, listed.identifier), "active", `${label}: list row`);
   console.log(`ok   ${label}: the list row picker moves a row and it stays`);
@@ -198,13 +199,14 @@ async function scenario(browser: Browser, base: string, projectId: number, realt
 
   // Done is out of scope on the Open board. The narrow rail is still a
   // drop target, and widening back to All reveals the moved card.
-  await page.getByRole("tab", { name: /^Open/ }).click();
+  await page.locator("[data-issue-scope]").click();
+  await page.getByRole("menuitemradio", { name: /^Open/ }).click();
   await page.locator('[data-scope-rail="done"]').waitFor();
   await dragCard(page, listed.identifier, "done");
   await expectStoredStatus(page, listed.id, "done", "drop on a rail stored the status");
   await page.locator("[data-board-cell] article", { hasText: listed.identifier }).waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Show all issues to open the done column" }).click();
-  await page.getByRole("tab", { name: /^All/, selected: true }).waitFor();
+  await page.locator('[data-issue-scope="all"]').waitFor();
   await expectPlacement(page, () => cardColumn(page, listed.identifier), "done", `${label}: scoped board card`);
   console.log(`ok   ${label}: dropping on the Done rail closes the issue and All reveals it`);
 

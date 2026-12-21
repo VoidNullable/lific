@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronDown, Check } from "lucide-svelte";
+  import { ChevronDown, ChevronRight, Check } from "lucide-svelte";
 
   type Option = { value: string | number | null; label: string; [key: string]: unknown };
 
@@ -13,6 +13,8 @@
     renderSelected,
     onchange,
     disabled = false,
+    plain = false,
+    ariaLabel,
   }: {
     options: Option[];
     value?: string | number | null;
@@ -26,6 +28,12 @@
      *  two-way binding can't carry which row changed. */
     onchange?: (opt: Option) => void;
     disabled?: boolean;
+    /** A borderless trigger with a trailing right chevron, for a value at
+     *  the end of a labelled property row. */
+    plain?: boolean;
+    /** Accessible name for the trigger, when a visible label sits outside
+     *  it. The selected value is appended. */
+    ariaLabel?: string;
   } = $props();
 
   let sm = $derived(size === "sm");
@@ -146,12 +154,14 @@
     bind:this={triggerEl}
     class="w-full flex items-center justify-between gap-1.5 rounded-md
            text-left border transition-colors outline-none
-           hover:border-[var(--text-faint)]
-           focus:border-[var(--accent)] focus:shadow-[0_0_0_3px_var(--accent-subtle)]
-           {sm
-             ? 'px-2 py-1 border-[var(--border)] bg-[var(--surface)]'
-             : 'px-3 py-2.5 border-[var(--border)] bg-[var(--bg-subtle)]'}
-           {open ? 'border-[var(--accent)] shadow-[0_0_0_3px_var(--accent-subtle)]' : ''}"
+           {plain
+             ? 'px-2 py-1.5 border-transparent bg-transparent hover:bg-[var(--bg-subtle)] focus-visible:shadow-[0_0_0_3px_var(--accent-subtle)]'
+             : `hover:border-[var(--text-faint)] focus:border-[var(--accent)] focus:shadow-[0_0_0_3px_var(--accent-subtle)]
+                ${sm ? 'px-2 py-1 border-[var(--border)] bg-[var(--surface)]' : 'px-3 py-2.5 border-[var(--border)] bg-[var(--bg-subtle)]'}`}
+           {open && !plain ? 'border-[var(--accent)] shadow-[0_0_0_3px_var(--accent-subtle)]' : ''}
+           {open && plain ? 'bg-[var(--bg-subtle)]' : ''}"
+    aria-label={ariaLabel ? `${ariaLabel}: ${selected?.label ?? placeholder}` : undefined}
+    aria-expanded={open}
     onclick={toggle}
     onkeydown={handleKeydown}
     type="button"
@@ -167,11 +177,15 @@
         {selected?.label ?? placeholder}
       </span>
     {/if}
-    <ChevronDown
-      size={sm ? 12 : 14}
-      class="shrink-0 text-[var(--text-faint)] transition-transform
-             {open ? 'rotate-180' : ''}"
-    />
+    {#if plain}
+      <ChevronRight size={14} class="shrink-0 text-[var(--text-faint)]" />
+    {:else}
+      <ChevronDown
+        size={sm ? 12 : 14}
+        class="shrink-0 text-[var(--text-faint)] transition-transform
+               {open ? 'rotate-180' : ''}"
+      />
+    {/if}
   </button>
 
   {#if open}

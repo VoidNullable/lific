@@ -294,9 +294,11 @@ async function main(): Promise<number> {
     console.log("ok   list filters by Me, Needs a person and Any agent");
 
     // Bulk: two issues to any person.
+    await page.getByRole("group", { name: bulkA.identifier, exact: true }).hover();
     await page.getByRole("checkbox", { name: `Select ${bulkA.identifier}`, exact: true }).click();
     await page.getByRole("checkbox", { name: `Select ${bulkB.identifier}`, exact: true }).click();
-    await page.getByRole("button", { name: "Assign", exact: true }).click();
+    await page.getByRole("button", { name: "More actions for 2 issues" }).click();
+    await page.getByRole("menuitem", { name: "Assign", exact: true }).click();
     await picker(page).waitFor({ state: "visible" });
     await choose(page, "human");
     await expectStored(page, bulkA.id, { needs_human: true, assignees: [] }, "bulk A for any person");

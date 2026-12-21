@@ -64,7 +64,8 @@
   import IssueRow from "../lib/issues/IssueRow.svelte";
   import { idColumnWidth } from "../lib/issues/idColumn";
   import Topbar from "../lib/issues/Topbar.svelte";
-  import { openPeek, registerPeekSync } from "../lib/issues/peek.svelte"; // LIF-244 / LIF-248
+  import { openPeek, registerPeekSync, registerPeekSelect } from "../lib/issues/peek.svelte"; // LIF-244 / LIF-248
+  import { MediaQuery } from "svelte/reactivity";
   import {
     IssueListState,
     updateIssueWithUndo,
@@ -597,8 +598,6 @@
   // Filters, sort, group/density, and the popover flags now live on `view`.
   // searchInputEl stays here — it's a DOM-element ref the component owns.
   let searchInputEl = $state<HTMLInputElement | null>(null);
-  // hintsOpen / displayOpen / sortOpen / newMenuOpen and hiddenStatuses now
-  // live on `view`. view.hydrate() also loads hiddenStatuses per project.
 
   // ── Board view: drag-and-drop state ──────────────────
   // svelte-dnd-action needs each zone to own a writable items array
@@ -756,10 +755,6 @@
     view.searchExpanded = true;
     requestAnimationFrame(() => searchInputEl?.focus());
   }
-  function maybeCollapseSearch() {
-    // Collapse back to icon if user blurred an empty input.
-    if (!view.searchQuery) view.searchExpanded = false;
-  }
 
   // ── Keyboard navigation ──────────────────────────────
   // focusedIndex, the selection set, and the inline status/priority dropdown
@@ -803,6 +798,28 @@
   });
   let bulkBusy = $state(false);
   let bulkError = $state("");
+
+  /** Touch has no modifier keys and no hover, so a selection there always
+   *  means selection mode: taps toggle rows until the person exits. */
+  const coarsePointer = new MediaQuery("(pointer: coarse)");
+  let selecting = $derived(
+    canEdit && layout === "list" && (view.selectMode || (coarsePointer.current && view.selectedIds.size > 0)),
+  );
+
+  // The preview's Select starts selection mode with that issue picked.
+  $effect(() => {
+    if (!canEdit || layout !== "list") return;
+    return registerPeekSelect((id) => {
+      const idx = flatIssues.findIndex((i) => i.id === id);
+      if (idx < 0) return;
+      return () => {
+        view.selectMode = true;
+        view.selectedIds = new Set([...view.selectedIds, id]);
+        view.lastSelectedIdx = idx;
+        view.focusedIndex = idx;
+      };
+    });
+  });
 
   function selectAll() {
     if (!canEdit || bulkBusy) return;
@@ -1173,16 +1190,30 @@
     flatIssues.reduce((n, issue) => n + (changedIds.has(issue.id) ? 1 : 0), 0),
   );
 
+  /** The list renders status, priority or module groups (not a search,
+   *  Recent or a flat list). Each group's heading then carries its own
+   *  "N updated" action, so the toolbar chip stands down. */
+  let listGrouped = $derived(
+    layout === "list" && !!groups && !view.searchQuery.trim() && view.issueSubTab !== "recent",
+  );
+
+  /** Status shows on rows only where no status heading already says it. */
+  let rowShowsStatus = $derived(!(listGrouped && view.groupBy === "status"));
+
   /** Chip click: move keyboard focus to the next changed row after the
    *  cursor (wrapping at the end) and mark it seen. Marking removes it from
    *  `changedIds`, so successive clicks walk forward through what's left and
    *  the count ticks down to zero as the user works through the list. */
-  function focusNextChanged() {
-    const n = flatIssues.length;
+  function focusNextChanged(range?: { from: number; count: number }) {
+    const from = range?.from ?? 0;
+    const n = range?.count ?? flatIssues.length;
     if (n === 0 || changedIds.size === 0) return;
-    const start = view.focusedIndex; // -1 before any focus, so step 1 lands on row 0
+    // -1 before any focus (or focus outside the range), so step 1 lands on
+    // the range's first row.
+    const at = view.focusedIndex - from;
+    const start = at >= 0 && at < n ? at : -1;
     for (let step = 1; step <= n; step++) {
-      const idx = (((start + step) % n) + n) % n;
+      const idx = from + (((start + step) % n) + n) % n;
       const candidate = flatIssues[idx];
       if (!changedIds.has(candidate.id)) continue;
       markKeyboardActive();
@@ -1202,6 +1233,11 @@
     // check further down — both folded into one predicate in
     // lib/shortcuts.ts so every handler in the app agrees on the rule.
     if (shortcutsSuppressed()) return;
+    // Enter, Space and arrows inside a toolbar menu belong to that menu.
+    // In particular, Enter must not open a previously hovered issue.
+    if (e.key !== "Escape" && (view.scopeOpen || view.overflowOpen || view.filterOpen || view.newMenuOpen || bulkMenu)) return;
+    if ((e.key === "Enter" || e.key === " ") && e.target instanceof Element &&
+      e.target.closest("[data-issue-toolbar] button, [data-bulk-bar] button")) return;
 
     // Row picker keyboard navigation: status / priority / module dropdown,
     // or the literal inline-create status picker. Only one can ever be
@@ -1489,20 +1525,8 @@
         }
         break;
       case "Escape":
-        if (view.newMenuOpen) {
-          view.newMenuOpen = false;
-        } else if (view.displayOpen) {
-          view.displayOpen = false;
-        } else if (view.lanesOpen) {
-          view.lanesOpen = false;
-        } else if (view.sortOpen) {
-          view.sortOpen = false;
-        } else if (view.filterOpen) {
-          view.filterOpen = false;
-        } else if (view.overflowOpen) {
-          // LIF-350: last of the topbar popovers, since the sub-`sm`
-          // overflow menu is the container the three above it open from.
-          view.overflowOpen = false;
+        if (view.newMenuOpen || view.filterOpen || view.overflowOpen || view.scopeOpen) {
+          view.closePopovers();
         } else if (bulkMenu !== null) {
           bulkMenu = null;
         } else if (view.moduleDropdownId !== null) {
@@ -1511,7 +1535,7 @@
           view.priorityDropdownId = null;
         } else if (view.statusDropdownId !== null) {
           view.statusDropdownId = null;
-        } else if (view.selectedIds.size > 0) {
+        } else if (view.selectedIds.size > 0 || view.selectMode) {
           clearSelection();
         } else if (inlineCreateActive) {
           inlineCreateActive = false;
@@ -1745,19 +1769,12 @@
     view.priorityDropdownId = null;
     view.moduleDropdownId = null;
     inlineCreateStatusOpen = false;
-    view.displayOpen = false;
-    view.sortOpen = false;
-    view.newMenuOpen = false;
-    view.filterOpen = false;
-    view.lanesOpen = false;
-    view.overflowOpen = false;
+    view.closePopovers();
     bulkMenu = null;
   }}
 />
 
-<!-- Register topbar with Layout (chrome area above the inset panel).
-     Layout: left zone (scope: breadcrumb + view switcher) — filter cluster —
-     right zone (display / search / keyboard help / primary action). -->
+<!-- Register the shared issue toolbar with Layout. -->
 {#snippet topbarContent()}
   <Topbar
     {view}
@@ -1768,15 +1785,14 @@
     {statusCounts}
     countsLoading={issueCounts === null}
     {countLabel}
-    {changedCount}
-    onCycleChanged={focusNextChanged}
+    changedCount={listGrouped ? 0 : changedCount}
+    onCycleChanged={() => focusNextChanged()}
     {labels}
     {modules}
     assignees={projectAssignees}
     {priorityCssColor}
     bind:searchInputEl
     onOpenSearch={openSearch}
-    onMaybeCollapseSearch={maybeCollapseSearch}
     onQuickCreate={startInlineCreateFromEmpty}
     selectableCount={loading || error ? 0 : flatIssues.length}
     selectedCount={view.selectedIds.size}
@@ -2025,7 +2041,7 @@
                   <PanelLeftClose size={12} />
                 </button>
               </Tooltip>
-              {#if canEdit}
+                {#if canEdit}
                 <Tooltip content="New {status} issue" placement="bottom">
                   <button
                     aria-label="New {status} issue"
@@ -2313,34 +2329,29 @@
             <!-- Group header — mirrors the real button at IssueList's
                  grouped view: sticky, px-6 py-2, border-b. -->
             <div
-              class="w-full sticky top-0 z-10 flex items-center gap-2 px-3 @lg:px-6 h-10
+              class="w-full sticky top-0 z-10 flex items-center gap-2 pl-3.5 @lg:pl-6 pr-3 h-11
                      group-head border-b border-[var(--border)]"
             >
               <Skeleton variant="bar" class="size-3.5 shrink-0" />
-              <Skeleton variant="circle" class="size-3.5 shrink-0" />
               <Skeleton variant="bar" class="h-2.5 w-16" />
               <Skeleton variant="bar" class="h-2.5 w-4 shrink-0" />
             </div>
             {#each Array(rowCount) as _, i (i)}
-              <!-- Row — container classes copied from IssueRow.svelte
-                   (compact: py-2.5) so height/padding match exactly. The
-                   transparent left border keeps the row's horizontal
-                   metrics identical to the loaded border-l-2 rows. -->
+              <!-- Row: IssueRow's compact metrics. Narrow lists stack the
+                   title over its metadata line; wide ones run identifier,
+                   title and the metadata columns across. -->
               <div
-                class="w-full flex items-center gap-2 @lg:gap-3 px-3 @lg:px-6 min-h-[2.875rem] py-1.5
-                       border-b border-[color-mix(in_srgb,var(--border)_65%,transparent)] last:border-b-0
-                       border-l-2 border-l-transparent"
+                class="w-full flex items-center gap-1 @lg:gap-3 pl-4 pr-0.5 @lg:px-6
+                       min-h-[3.625rem] py-[0.4375rem] @lg:min-h-[3.0625rem] @lg:py-2"
               >
-                <!-- Selection checkbox slot (size-4, always reserved). -->
-                <Skeleton variant="bar" class="size-4 shrink-0 rounded" />
-                <!-- Status icon. -->
-                <Skeleton variant="circle" class="size-4 shrink-0" />
-                <!-- Identifier. -->
-                <Skeleton variant="bar" class="hidden @2xl:block h-3 w-[8ch] shrink-0 font-mono text-caption" />
-                <!-- Title (flexes like the loaded title column). -->
-                <Skeleton variant="bar" class="h-3.5 flex-1 min-w-0 max-w-[420px]" />
-                <!-- Updated time — hidden below sm, w-[60px], like the row. -->
-                <Skeleton variant="bar" class="hidden @2xl:block h-3 w-[64px] shrink-0" />
+                <Skeleton variant="bar" class="hidden @lg:block h-3 w-[8ch] shrink-0" />
+                <div class="flex-1 min-w-0 flex flex-col gap-1.5">
+                  <Skeleton variant="bar" class="h-3.5 w-full max-w-[420px]" />
+                  <Skeleton variant="bar" class="@lg:hidden h-2.5 w-28" />
+                </div>
+                <Skeleton variant="bar" class="hidden @lg:block h-3 w-[5.5rem] @2xl:w-[7.75rem] shrink-0" />
+                <Skeleton variant="bar" class="hidden @2xl:block h-3 w-9 shrink-0" />
+                <span class="@lg:hidden size-11 shrink-0"></span>
               </div>
             {/each}
           </div>
@@ -2438,42 +2449,55 @@
         {@const collapsed = view.isGroupCollapsed(g.key)}
         {@const groupOffset = groups.slice(0, _gi).reduce((n, gg) => n + (view.isGroupCollapsed(gg.key) ? 0 : gg.issues.length), 0)}
         {@const mix = g.kind === "status" ? null : STATUSES.map((s) => [s, g.issues.filter((i) => i.status === s).length] as const).filter(([, n]) => n > 0)}
+        {@const groupName = g.kind === "priority" && g.key === "none" ? "No priority" : g.label}
+        {@const groupChanged = collapsed ? 0 : g.issues.reduce((n, i) => n + (changedIds.has(i.id) ? 1 : 0), 0)}
         <div class="border-b border-[var(--border)] last:border-b-0" data-group-key={g.key}>
-          <!-- Header: the toggle is its own button so the quick-add "+" can
-               sit beside it (buttons can't nest). -->
+          <!-- Header: the toggle is its own button so the "N updated" action
+               and the quick-add "+" can sit beside it (buttons can't nest). -->
           <div
-            class="group/gh sticky top-0 z-10 flex items-center pr-3 @lg:pr-5
+            class="group/gh sticky top-0 z-10 flex items-center pr-2 @lg:pr-5
                    group-head border-b border-[var(--border)]"
           >
             <button
-              class="flex-1 min-w-0 flex items-center gap-2.5 pl-3 @lg:pl-6 h-10 text-left"
+              class="flex-1 min-w-0 flex items-center gap-2 pl-3.5 @lg:pl-6 h-11 text-left"
               aria-expanded={!collapsed}
               onclick={() => view.toggleGroupCollapsed(projectIdentifier, g.key)}
             >
               <ChevronRight
-                size={14}
+                size={15}
                 class="shrink-0 text-[var(--text-faint)] group-hover/gh:text-[var(--text)]
                        motion-safe:transition-transform motion-safe:duration-200 {collapsed ? '' : 'rotate-90'}"
               />
-              {#if g.kind === "status"}
-                <StatusIcon status={g.key} size={15} />
-              {:else if g.kind === "priority"}
+              {#if g.kind === "priority"}
                 <span class="w-[15px] flex justify-center"><PriorityIcon priority={g.key} size={15} /></span>
-              {:else if g.kind === "module"}
-                {#if g.module?.emoji}
-                  <ProjectIcon value={g.module.emoji} size={15} class="text-[var(--text-muted)]" />
-                {:else}
-                  <Layers size={15} class="text-[var(--text-faint)]" />
-                {/if}
+              {:else if g.kind === "module" && g.module?.emoji}
+                <ProjectIcon value={g.module.emoji} size={15} class="text-[var(--text-muted)]" />
               {/if}
-              <span class="text-body-sm font-semibold text-[var(--text)] truncate {g.kind === 'module' ? '' : 'capitalize'}">
-                {g.kind === "priority" && g.key === "none" ? "No priority" : g.label}
-              </span>
               <span
-                class="min-w-[1.4rem] h-5 px-1.5 grid place-items-center rounded-full
-                       bg-[var(--bg-subtle)] text-micro font-medium tabular-nums text-[var(--text-muted)]"
-              >{g.issues.length}</span>
+                class="text-[0.84375rem] @lg:text-body font-semibold truncate {g.kind === 'module' ? '' : 'capitalize'}
+                       {collapsed ? 'text-[var(--text-muted)]' : 'text-[var(--text)]'}"
+              >
+                {groupName}
+              </span>
+              <span class="text-caption @lg:text-body-sm tabular-nums text-[var(--text-muted)]">{g.issues.length}</span>
             </button>
+            {#if groupChanged > 0}
+              <!-- LIF-153: one action for the group's changes. When every row
+                   changed it replaces their dots; otherwise the changed rows
+                   keep theirs. Steps through them like the toolbar chip. -->
+              <button
+                class="shrink-0 h-8 px-2 -mr-1 rounded-md text-caption font-medium tabular-nums
+                       text-[var(--accent)] hover:bg-[var(--accent-subtle)] transition-colors"
+                aria-label="{groupChanged} updated in {groupName} since you last looked. Focus the next one."
+                data-group-updated
+                onclick={(e) => {
+                  e.stopPropagation();
+                  focusNextChanged({ from: groupOffset, count: g.issues.length });
+                }}
+              >
+                {groupChanged} updated
+              </button>
+            {/if}
             {#if mix && mix.length > 0}
               <!-- Status mix of a priority or module group, at a glance. -->
               <span
@@ -2486,12 +2510,13 @@
               </span>
             {/if}
             {#if canEdit}
-              <Tooltip content="New issue in {g.kind === 'priority' && g.key === 'none' ? 'No priority' : g.label}" placement="left">
+              <!-- Pointer only: on touch, New and its menu cover this. -->
+              <Tooltip content="New issue in {groupName}" placement="left">
                 <button
                   class="size-7 grid place-items-center rounded-md text-[var(--text-faint)]
                          hover:text-[var(--accent)] hover:bg-[var(--bg-subtle)]
                          opacity-0 group-hover/gh:opacity-100 focus-visible:opacity-100
-                         pointer-coarse:opacity-100 transition-[opacity,color,background]"
+                         pointer-coarse:hidden transition-[opacity,color,background]"
                   aria-label="New issue in {g.label}"
                   onclick={(e) => { e.stopPropagation(); quickAddToGroup(g.kind, g.key); }}
                 >
@@ -2504,7 +2529,7 @@
             <div transition:slide={slideParams()}>
               {#each g.issues as issue, si (issue.id)}
                 <div animate:flip={{ duration: flipMs() }}>
-                  {@render issueRow(issue, groupOffset + si, si === g.issues.length - 1)}
+                  {@render issueRow(issue, groupOffset + si, si === g.issues.length - 1, groupChanged === g.issues.length)}
                 </div>
               {/each}
             </div>
@@ -2526,43 +2551,6 @@
     {/if}
   </div>
 
-  <!-- Keyboard hint bar: what the keys do right now, for whoever is on a
-       keyboard (hover-capable, md and up). Gives way to the bulk bar. -->
-  {#if !loading && !error && view.selectedIds.size === 0}
-    {@const focused = view.focusedIndex >= 0 && view.focusedIndex < flatIssues.length}
-    <div
-      class="hint-bar hidden md:[@media(hover:hover)]:flex shrink-0 items-center gap-4 px-6 h-8
-             overflow-hidden whitespace-nowrap
-             border-t border-[var(--border)] bg-[var(--bg)] text-micro text-[var(--text-faint)]"
-      aria-hidden="true"
-    >
-      {#if inlineCreateActive}
-        <span><kbd class="hint-kbd">Enter</kbd> create &amp; next</span>
-        <span><kbd class="hint-kbd">Ctrl Enter</kbd> create &amp; open</span>
-        <span><kbd class="hint-kbd">Esc</kbd> close the composer</span>
-      {:else if focused}
-        <span><kbd class="hint-kbd">Enter</kbd> open</span>
-        <span><kbd class="hint-kbd">Space</kbd> peek</span>
-        {#if canEdit}
-          <span><kbd class="hint-kbd">S</kbd> status</span>
-          <span><kbd class="hint-kbd">P</kbd> priority</span>
-          <span><kbd class="hint-kbd">M</kbd> module</span>
-          <span><kbd class="hint-kbd">X</kbd> select</span>
-        {/if}
-        <span><kbd class="hint-kbd">Esc</kbd> unfocus</span>
-      {:else}
-        <span><kbd class="hint-kbd">J</kbd><kbd class="hint-kbd">K</kbd> move</span>
-        {#if canEdit}<span><kbd class="hint-kbd">C</kbd> new issue</span>{/if}
-        <span><kbd class="hint-kbd">F</kbd> filter</span>
-        <span><kbd class="hint-kbd">/</kbd> search</span>
-        <span><kbd class="hint-kbd">?</kbd> all shortcuts</span>
-      {/if}
-      <span class="ml-auto pl-4 tabular-nums hidden lg:inline">
-        {flatIssues.length} shown
-        · {view.searchQuery.trim() ? "by relevance" : view.issueSubTab === "recent" ? "most recent first" : `by ${view.sortField === "number" ? "issue number" : view.sortField}`}
-      </span>
-    </div>
-  {/if}
 
   <!-- LIF-149: floating bulk-action bar (component in lib/issues). Appears
        while anything is selected. bulkMenu is bound so the parent's Escape
@@ -2583,7 +2571,6 @@
       onAddLabel={bulkAddLabel}
       onDelete={bulkDelete}
       onExport={bulkExport}
-      onClear={clearSelection}
     />
   {/if}
 </div>
@@ -2598,20 +2585,21 @@
  {/if}
 </div>
 
-{#snippet issueRow(issue: Issue, idx: number, isLast: boolean = false)}
+{#snippet issueRow(issue: Issue, idx: number, isLast: boolean = false, groupAllChanged: boolean = false)}
   <IssueRow
     {issue}
     {idx}
     {isLast}
     editable={canEdit}
     {idWidth}
-    {labels}
     {modules}
     density={view.density}
-    groupBy={view.groupBy}
+    showStatus={rowShowsStatus}
     isFocused={idx === view.focusedIndex}
     isSelected={view.selectedIds.has(issue.id)}
-    isChanged={changedIds.has(issue.id)}
+    isChanged={changedIds.has(issue.id) && !groupAllChanged}
+    {selecting}
+    selectionActive={view.selectedIds.size > 0}
     isFlashing={flashIds.has(issue.id)}
     hitSnippet={issueSearchScores.get(issue.id)?.snippet ?? null}
     statusOpen={view.statusDropdownId === issue.id}
@@ -2654,8 +2642,7 @@
     animation: composer-in 180ms var(--ease-out-expo);
   }
 
-  .composer-kbd,
-  .hint-kbd {
+  .composer-kbd {
     display: inline-grid;
     place-items: center;
     min-width: 1.15rem;
@@ -2669,11 +2656,5 @@
     font-family: var(--font-mono);
     font-size: 0.625rem;
     line-height: 1;
-  }
-  .hint-kbd + .hint-kbd {
-    margin-left: -0.15rem;
-  }
-  .hint-bar > span {
-    flex-shrink: 0;
   }
 </style>

@@ -64,6 +64,28 @@ export function notifyPeekSync(id: number, patch: Record<string, unknown>): void
   syncFn?.(id, patch);
 }
 
+// ── Select from the preview ──────────────────────────────────────────
+//
+// The issue list registers how to start a bulk selection with one issue,
+// so the preview can offer Select (the phone's way into selection mode).
+// Other routes register nothing and the preview hides the action. Same
+// single-slot, unregister-on-cleanup contract as the sync callback above.
+// A preview may link to another project, or a status edit may move the issue
+// out of the current filter. Only offer selection for a row still in the list.
+type PeekSelectFn = (id: number) => (() => void) | undefined;
+let peekSelect = $state<PeekSelectFn | null>(null);
+
+export function registerPeekSelect(fn: PeekSelectFn): () => void {
+  peekSelect = fn;
+  return () => {
+    if (peekSelect === fn) peekSelect = null;
+  };
+}
+
+export function peekSelection(id: number) {
+  return peekSelect?.(id);
+}
+
 /** Open the peek panel on `identifier`. If the panel is already open on a
  *  different issue, this just swaps the identifier — PeekPanel's own
  *  effect re-fetches and re-renders in place without a close/reopen

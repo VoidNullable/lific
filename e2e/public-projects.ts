@@ -454,7 +454,7 @@ async function main(): Promise<number> {
       if ((await w.page.locator("textarea").count()) > 0) {
         fail(name, "a text input was offered to a signed-out reader");
       }
-      if ((await w.page.getByLabel("More create options").count()) > 0) {
+      if ((await w.page.getByLabel(/^(New issue|More create options)$/).count()) > 0) {
         fail(name, "a create control was offered to a signed-out reader");
       }
       if ((await w.page.getByRole("button", { name: "Export" }).count()) > 0) {
@@ -948,7 +948,7 @@ async function main(): Promise<number> {
       });
       if (!(await waitForText(w.page, "Public issue one"))) fail(scenario, "the issue list did not render");
       const create = await w.page
-        .getByLabel("More create options")
+        .getByRole("button", { name: "New issue", exact: true })
         .first()
         .waitFor({ timeout: 15_000 })
         .then(() => true)
@@ -978,7 +978,7 @@ async function main(): Promise<number> {
         fail(scenario, "a published project did not render for a non-member");
       }
       await w.page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
-      if ((await w.page.getByLabel("More create options").count()) > 0) {
+      if ((await w.page.getByLabel(/^(New issue|More create options)$/).count()) > 0) {
         fail(scenario, "a non-member was offered a create control");
       }
       await w.page.evaluate(() => {

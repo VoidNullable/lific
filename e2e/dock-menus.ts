@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page, type Locator } from "playwright";
 import { startFixture } from "./dock-fixture";
+import { checkIssueList } from "./issue-list";
 
 const bin = process.env.LIFIC_BIN ?? join(import.meta.dir, "../target/debug/lific");
 const dir = mkdtempSync(join(tmpdir(), "lific-dock-menus-"));
@@ -34,7 +35,8 @@ function controls(page: Page, phone: boolean) {
 async function issueViews(page: Page, base: string, phone: boolean) {
   const { click, choose } = controls(page, phone);
   await page.goto(`${base}/#/PAY/issues`);
-  await click(page.getByRole("tab", { name: /^Open/ }));
+  await click(page.getByRole("button", { name: /All issues/i }));
+  await click(page.getByRole("menuitemradio", { name: /^Open/ }));
   const ids = async (selector: string) => page.locator(selector).evaluateAll((nodes) =>
     nodes.map((el) => el.getAttribute("aria-label") ?? el.textContent!.trim()).sort());
   const list = "main [data-issue-index]";
@@ -45,7 +47,7 @@ async function issueViews(page: Page, base: string, phone: boolean) {
   assert.deepEqual(await ids("[data-board-cell] span.font-mono"), expected);
   assert.equal(await page.locator("[data-scope-rail]").count(), 2);
   await choose("issues", "graph");
-  await page.getByRole("tab", { name: /^Open/, selected: true }).waitFor();
+  await page.locator('[data-issue-scope="open"]').waitFor();
   const total = async (label: string) => {
     const btn = page.getByRole("button", { name: new RegExp(`^${label} [1-9]`) });
     return Number((await btn.innerText()).trim().split(/\s+/).at(-1));
@@ -57,13 +59,14 @@ async function issueViews(page: Page, base: string, phone: boolean) {
     await detail.locator("main").getByText("PAY-1", { exact: true }).first().waitFor();
     await detail.goBack({ timeout: 5000 });
     await detail.waitForURL("**/#/PAY/graph");
-    await detail.getByRole("tab", { name: /^Open/, selected: true }).waitFor();
+    await detail.locator('[data-issue-scope="open"]').waitFor();
   } finally {
     await detail.close();
   }
-  await click(page.getByRole("tab", { name: /^Closed/ }));
+  await click(page.locator('[data-issue-scope="open"]'));
+  await click(page.getByRole("menuitemradio", { name: /^Closed/ }));
   await choose("issues", "issues");
-  await page.getByRole("tab", { name: /^Closed/, selected: true }).waitFor();
+  await page.getByRole("button", { name: /Closed issues/i }).waitFor();
   await page.locator(list).first().waitFor();
   assert.deepEqual(await ids(list), ["PAY-2", "PAY-9"]);
   await choose("library", "pages");
@@ -99,6 +102,8 @@ try {
     await issueViews(await mobile.newPage(), base, true);
     console.log("ok   the same issue set across List, Board and Graph, then Library to Conventions");
 
+    await checkIssueList(browser, scratch);
+
     // Visiting Graph first must not let a later List mount overwrite the
     // current search or redirect to a saved Board default.
     const projects = await api("/projects");
@@ -110,17 +115,26 @@ try {
     const graph = await context.newPage();
     const graphDock = controls(graph, false);
     await graph.goto(`${base}/#/PAY/graph`);
-    await graph.getByRole("tab", { name: /^Open/ }).click();
-    await graph.getByPlaceholder("Search issues...").fill("VAT ID on each invoice");
+    await graph.locator("[data-issue-scope]").click();
+    await graph.getByRole("menuitemradio", { name: /^Open/ }).click();
+    await graph.getByRole("textbox", { name: "Search issues" }).fill("VAT ID on each invoice");
     await graph.getByRole("button", { name: "Unlinked 1", exact: true }).waitFor();
     const loaded = graph.waitForResponse((r) => r.url().endsWith("/views"));
     await graphDock.choose("issues", "issues");
     await loaded;
     await graph.getByRole("group", { name: "PAY-8", exact: true }).waitFor();
-    assert.equal(await graph.getByPlaceholder("Search issues...").inputValue(), "VAT ID on each invoice");
+    assert.equal(await graph.getByRole("textbox", { name: "Search issues" }).inputValue(), "VAT ID on each invoice");
     assert.equal(await graph.locator("main [data-issue-index]").count(), 1);
     await graph.close();
     console.log("ok   a saved Board default leaves the Graph search intact on switching to List");
+
+    // A fresh tab must load the saved default even if View is never opened.
+    const fresh = await context.newPage();
+    await fresh.goto(`${base}/#/PAY/issues`);
+    await fresh.waitForURL("**/#/PAY/board");
+    await fresh.locator("[data-board-cell] article").first().waitFor();
+    assert.deepEqual(await fresh.locator("[data-board-cell] span.font-mono").allInnerTexts().then(ids => ids.sort()), ["PAY-12", "PAY-5"]);
+    await fresh.close();
 
     const p = await mobile.newPage();
     const { open, leaf, click } = controls(p, true);

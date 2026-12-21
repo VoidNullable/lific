@@ -5,7 +5,7 @@
   // the unfiltered set) and every row doubles as a filter toggle, so the
   // panel is both a summary and the fastest way to narrow the list.
   import type { Issue, Label, Module } from "../api";
-  import { Layers, PanelRightClose, PanelRightOpen, X } from "lucide-svelte";
+  import { Layers, PanelRightClose, X } from "lucide-svelte";
   import PriorityIcon from "../PriorityIcon.svelte";
   import ProjectIcon from "../ProjectIcon.svelte";
   import ProgressRing from "../ProgressRing.svelte";
@@ -15,10 +15,6 @@
   import { safeLabelColor } from "../labelColors";
   import { PRIORITIES, STATUSES } from "./grouping";
   import type { IssueListState } from "./state.svelte";
-  import {
-    loadRightSidebarCollapsed,
-    saveRightSidebarCollapsed,
-  } from "./rightSidebarPrefs";
 
   let {
     issues,
@@ -33,13 +29,6 @@
     view: IssueListState;
     onPeek: (issue: Issue) => void;
   } = $props();
-
-  let collapsed = $state(loadRightSidebarCollapsed());
-
-  function toggleCollapsed() {
-    collapsed = !collapsed;
-    saveRightSidebarCollapsed(collapsed);
-  }
 
   const OPEN = new Set(["backlog", "todo", "active"]);
 
@@ -113,22 +102,7 @@
   </div>
 {/snippet}
 
-{#if collapsed}
-  <button
-    class="hidden xl:flex flex-col items-center gap-2 w-8 shrink-0 py-4
-           border-l border-[var(--border)] bg-[var(--bg-subtle)]
-           text-[var(--text-faint)] hover:text-[var(--text)]
-           hover:bg-[var(--surface)] transition-colors"
-    onclick={toggleCollapsed}
-    title="Expand issues sidebar"
-    aria-label="Expand issues sidebar"
-  >
-    <PanelRightOpen size={15} />
-    <span class="text-micro font-semibold uppercase tracking-widest [writing-mode:vertical-rl]">
-      Pulse
-    </span>
-  </button>
-{:else}
+{#if view.statsOpen}
 <aside
   class="pulse hidden xl:flex flex-col gap-7 w-[296px] shrink-0 overflow-y-auto
          border-l border-[var(--border)] bg-[var(--bg-subtle)] px-4 pt-4 pb-8"
@@ -156,9 +130,9 @@
       class="-mr-1 size-7 shrink-0 grid place-items-center rounded-md
              text-[var(--text-faint)] hover:text-[var(--text)]
              hover:bg-[var(--surface)] transition-colors"
-      onclick={toggleCollapsed}
-      title="Collapse sidebar"
-      aria-label="Collapse sidebar"
+      onclick={() => view.toggleStats()}
+      title="Hide statistics (View menu shows them again)"
+      aria-label="Hide statistics"
     >
       <PanelRightClose size={15} />
     </button>

@@ -133,7 +133,7 @@
   // One menu at a time: a topbar popover (filter, new issue) and the
   // canvas's relation menu or hover card never show together.
   $effect(() => {
-    if (!(listView.filterOpen || listView.newMenuOpen || listView.overflowOpen)) return;
+    if (!(listView.filterOpen || listView.newMenuOpen || listView.scopeOpen)) return;
     untrack(() => {
       menu = null;
       menuOpener = null;
@@ -595,7 +595,7 @@
       e.stopPropagation();
       return;
     }
-    if (e.key === "Escape" && (listView.newMenuOpen || listView.filterOpen)) {
+    if (e.key === "Escape" && (listView.newMenuOpen || listView.filterOpen || listView.scopeOpen)) {
       listView.closePopovers();
       return;
     }
@@ -616,11 +616,7 @@
 
 <svelte:window
   onkeydown={onKeydown}
-  onclick={() => {
-    listView.newMenuOpen = false;
-    listView.filterOpen = false;
-    listView.overflowOpen = false;
-  }}
+  onclick={() => listView.closePopovers()}
 />
 
 {#snippet topbarContent()}
@@ -639,9 +635,6 @@
     {priorityCssColor}
     bind:searchInputEl
     onOpenSearch={openSearch}
-    onMaybeCollapseSearch={() => {
-      if (!listView.searchQuery) listView.searchExpanded = false;
-    }}
     onQuickCreate={() => navigate(`/${projectIdentifier}/issues/new`)}
   />
 {/snippet}

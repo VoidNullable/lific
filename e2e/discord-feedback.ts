@@ -14,8 +14,8 @@ export async function checkDiscordFeedback(context: BrowserContext, base: string
       const rows = page.locator("[data-issue-index]");
       await rows.nth(2).waitFor();
       const selected = page.locator('[data-issue-index] [role="checkbox"][aria-checked="true"]');
-      const all = page.getByRole("button", { name: /^(Select all|All selected)\s/ });
-      const clear = page.getByRole("button", { name: "Clear selection", exact: true });
+      const all = page.getByRole("button", { name: /^(Select all|Deselect all)$/ });
+      const clear = page.getByRole("button", { name: "Exit selection", exact: true });
       const selectionCount = page.getByText(/^\d+ selected$/, { exact: true });
       async function assertSelection(identifiers: string[], visibleCount: number) {
         await page.waitForFunction((count) =>
@@ -28,63 +28,59 @@ export async function checkDiscordFeedback(context: BrowserContext, base: string
           await selectionCount.waitFor();
           assert.equal(await selectionCount.innerText(), `${identifiers.length} selected`);
           assert(await clear.isVisible());
-          assert.equal(await clear.getAttribute("title"), "Clear selection  ·  Esc");
+          const complete = identifiers.length === visibleCount;
+          assert.equal((await all.innerText()).trim(), complete ? "Deselect all" : "Select all");
         } else {
           await selectionCount.waitFor({ state: "hidden" });
           await clear.waitFor({ state: "hidden" });
-        }
-        if (width >= 640) {
-          const complete = identifiers.length === visibleCount;
-          assert.equal(await all.getAttribute("aria-pressed"), String(complete));
-          const count = identifiers.length && !complete ? `${identifiers.length}/${visibleCount}` : visibleCount;
-          assert.equal((await all.innerText()).replace(/\s+/g, " ").trim(),
-            `${complete ? "All selected" : "Select all"} ${count}`);
-        } else {
-          assert.equal(await all.count(), 0, "desktop select-all must not be exposed on mobile");
+          assert.equal(await all.isVisible(), false, "select all belongs to selection mode");
         }
       }
       async function selectVisible() {
-        if (width >= 640) await all.click();
-        else {
-          // Leave search focus without changing the row selection.
-          await rows.first().getByRole("checkbox").focus();
-          await page.keyboard.press(`${modifier}+a`);
-        }
-      }
-      async function clearSelection() {
-        if (width >= 640) await all.click();
-        else await clear.click();
+        // Leave search focus without changing the row selection.
+        await rows.first().focus();
+        await page.keyboard.press(`${modifier}+a`);
       }
       const checkbox = page.getByRole("checkbox", { name: "Select DEMO-1", exact: true });
       await assertSelection([], 3);
-      assert.equal(await checkbox.evaluate((el) => getComputedStyle(el).opacity), "1");
       const initialUrl = page.url();
-      await rows.first().click({ position: { x: 2, y: 2 } });
-      assert.equal(page.url(), initialUrl, "row whitespace must not navigate");
+      // Use the row's top padding, clear of the project sidebar resize handle.
+      await rows.first().click({ position: { x: 32, y: 2 } });
+      assert.equal(page.url(), initialUrl, "clicking whitespace with a mouse must not navigate");
       await page.keyboard.press(`${modifier}+a`);
       await assertSelection(["DEMO-1", "DEMO-2", "DEMO-3"], 3);
-      await clearSelection();
+      await clear.click();
       await assertSelection([], 3);
+      if (width >= 768) {
+        await page.getByRole("group", { name: "DEMO-1", exact: true }).hover();
+      } else {
+        await page.getByRole("button", { name: "View options", exact: true }).click();
+        await page.getByRole("button", { name: "Select issues", exact: true }).click();
+      }
+      await checkbox.waitFor();
       await checkbox.click();
       await page.getByRole("checkbox", { name: "Select DEMO-2", exact: true }).click();
       await assertSelection(["DEMO-1", "DEMO-2"], 3);
-      await selectVisible();
+      await all.click();
       await assertSelection(["DEMO-1", "DEMO-2", "DEMO-3"], 3);
       await page.getByRole("checkbox", { name: "Select DEMO-3", exact: true }).click();
       await assertSelection(["DEMO-1", "DEMO-2"], 3);
 
+      const more = page.getByRole("button", { name: "More actions for 2 issues", exact: true });
+      const exportAction = page.getByRole("menuitem", { name: "Export", exact: true });
+      await more.click();
       const downloadEvent = page.waitForEvent("download");
-      await page.getByRole("button", { name: "Export", exact: true }).click();
+      await exportAction.click();
       const download = await downloadEvent;
       assert.equal(download.suggestedFilename(), "DEMO-selected-issues.md");
       const text = await Bun.file((await download.path())!).text();
       assert(text.includes("Smoke issue") && text.includes("Second smoke issue") && text.includes("First smoke comment"));
       assert(!text.includes("Excluded smoke issue"));
-      await page.getByRole("button", { name: "Export", exact: true }).waitFor({ state: "visible" });
+      await more.click();
       await page.route("**/api/export/issues/*", (route) => route.fulfill({ status: 503, body: "unavailable" }));
       let partialDownload = false;
       page.on("download", () => { partialDownload = true; });
-      await page.getByRole("button", { name: "Export", exact: true }).click();
+      await exportAction.click();
       await page.getByRole("alert").filter({ hasText: "Could not export" }).waitFor();
       assert.equal(partialDownload, false);
       await page.unroute("**/api/export/issues/*");
@@ -97,14 +93,14 @@ export async function checkDiscordFeedback(context: BrowserContext, base: string
       await rows.nth(2).waitFor({ state: "detached" });
       await selectVisible();
       await assertSelection(["DEMO-1", "DEMO-2"], 2);
-      await clearSelection();
+      await clear.click();
       await assertSelection([], 2);
       await backlog.click();
       await rows.nth(2).waitFor();
 
-      await rows.first().click({ position: { x: 2, y: 2 } });
+      await rows.first().focus();
       await page.keyboard.press("/");
-      const search = page.getByPlaceholder("Search issues...");
+      const search = page.getByRole("textbox", { name: "Search issues" });
       await search.fill("Second smoke");
       await page.waitForFunction(() => document.querySelectorAll("[data-issue-index]").length === 1);
       await search.press(`${modifier}+a`);
@@ -113,8 +109,9 @@ export async function checkDiscordFeedback(context: BrowserContext, base: string
       await assertSelection([], 1);
       await selectVisible();
       await assertSelection(["DEMO-2"], 1);
-      await clearSelection();
+      await clear.click();
       await assertSelection([], 1);
+      if (width < 768) await page.keyboard.press("/");
       await search.fill("");
       await search.press("Escape");
       await rows.nth(2).waitFor();

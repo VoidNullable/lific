@@ -272,11 +272,12 @@
 {#if authOk === true}
   <div class="relative" bind:this={rootEl}>
     <button
-      class="h-7 flex items-center gap-1.5 px-2 rounded-md
-             text-caption font-medium transition-colors
-             text-[var(--text-muted)] hover:text-[var(--text)]
+      class="w-full h-8 pointer-coarse:h-10 px-2.5 flex items-center gap-1.5 rounded-md text-body-sm transition-colors
+             text-[var(--text)]
              hover:bg-[var(--bg-subtle)]
              {open ? 'text-[var(--text)] bg-[var(--bg-subtle)]' : ''}"
+      aria-expanded={open}
+      data-saved-views-trigger
       onclick={(e) => {
         e.stopPropagation();
         open = !open;
@@ -284,14 +285,9 @@
       }}
     >
       <Bookmark size={12} class="shrink-0" />
-      <!-- LIF-350: the label and caret used to be `hidden sm:inline` /
-           `hidden sm:block`, because below sm this trigger sat in the
-           topbar row and had no room for them. It no longer sits there:
-           below sm the whole control lives inside the topbar's overflow
-           popover, where a bare bookmark glyph would be unreadable. Both
-           are flex children of the button, so dropping the classes leaves
-           the `sm` and up rendering exactly as it was. -->
-      <span class="max-w-[120px] truncate" title={activeView?.name}>
+      <span class="shrink-0 text-[var(--text-muted)]">Saved view</span>
+      <span class="flex-1"></span>
+      <span class="max-w-[140px] truncate" title={activeView?.name}>
         {activeView?.name ?? "Default view"}
       </span>
       {#if drifted}
@@ -306,9 +302,7 @@
     {#if open}
       <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
       <div
-        class="absolute right-0 top-full mt-1.5 z-30 w-[260px] max-w-[calc(100vw-1.5rem)]
-               bg-[var(--surface)] border border-[var(--border)]
-               rounded-lg shadow-lg py-1.5 text-body-sm"
+        class="mt-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] py-1.5 text-body-sm"
         onclick={(e) => e.stopPropagation()}
       >
         {#if mode === "menu"}

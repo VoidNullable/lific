@@ -37,7 +37,7 @@
   } from "../api";
   import { safeLabelColor } from "../labelColors";
   import { deriveCanEdit } from "../projectRole.svelte";
-  import { peekState, closePeek, notifyPeekSync } from "./peek.svelte";
+  import { peekState, closePeek, notifyPeekSync, peekSelection } from "./peek.svelte";
   import { sheetDrag } from "../actions/sheetdrag"; // swipe-down dismiss (mobile sheet)
   import { updateIssueWithUndo } from "./state.svelte";
   import { toast } from "../toast/toast.svelte";
@@ -59,7 +59,7 @@
   import { motionReduced } from "../theme";
   import { fly, fade } from "svelte/transition";
   import { tick } from "svelte";
-  import { X, ArrowUpRight, MessageSquare, Layers } from "lucide-svelte";
+  import { X, ArrowUpRight, MessageSquare, Layers, SquareCheckBig } from "lucide-svelte";
 
   let {
     navigate,
@@ -79,6 +79,7 @@
   let loading = $state(false);
   let error = $state("");
   let editable = $state(false);
+  let selectIssue = $derived(peekState.open && editable && issue ? peekSelection(issue.id) : undefined);
   let permissionsChecked = $state(false);
   let permissionsFailed = $state(false);
 
@@ -226,6 +227,29 @@
     ...modules.map((m) => ({ value: m.id as number | null, label: m.name })),
   ]);
 
+  // The description opens clamped, so the editable fields sit near the top
+  // (on a phone they are why the sheet was opened). Show more reveals the
+  // rest in place.
+  let descEl = $state<HTMLDivElement | null>(null);
+  let descExpanded = $state(false);
+  let descClamped = $state(false);
+  $effect(() => {
+    peekState.identifier;
+    descExpanded = false;
+  });
+  $effect(() => {
+    const el = descEl;
+    if (!el) return;
+    const measure = () => {
+      descClamped = !descExpanded && el.scrollHeight > el.clientHeight + 2;
+    };
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    measure();
+    return () => ro.disconnect();
+  });
+
   // ── Panel transition ─────────────────────────────────
   // Slides from the right on md+ (side panel), from the bottom on mobile
   // (bottom sheet) — see the mobile-vs-desktop layout classes below.
@@ -324,10 +348,10 @@
 
   <div
     class="fixed z-[95] flex flex-col bg-[var(--surface)] shadow-2xl outline-none
-           inset-x-0 bottom-0 h-[85dvh] rounded-t-xl border-t border-[var(--border)]
+           inset-x-0 bottom-0 max-h-[85dvh] rounded-t-[1.25rem] border-t border-[var(--border)]
            pb-[env(safe-area-inset-bottom)]
            md:inset-y-0 md:right-0 md:left-auto md:bottom-auto
-           md:h-full md:w-[480px] md:max-w-[92vw]
+           md:h-full md:max-h-none md:w-[480px] md:max-w-[92vw]
            md:rounded-none md:border-t-0 md:border-l"
     bind:this={sheetEl}
     in:fly={panelInParams()}
@@ -351,7 +375,7 @@
 
     <!-- Header: identifier + copy + close. Stays put while the body below
          scrolls. -->
-    <div class="flex items-center gap-2 px-4 pt-2 pb-2 md:pt-4 border-b border-[var(--border)]">
+    <div class="flex items-center gap-2 px-[1.125rem] md:px-5 pt-1 pb-1 md:pt-4">
       {#if issue}
         <!-- `label` echoes the visible identifier so the accessible name is
              "Copy LIF-42", keeping the pill's visible text inside its name
@@ -359,11 +383,9 @@
         <CopyIdButton
           value={issue.identifier}
           label={issue.identifier}
-          iconSize={11}
-          iconClass="opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity"
-          class="group inline-flex items-center gap-1 text-caption font-mono font-semibold
-                 px-1.5 py-0.5 rounded border border-[var(--border)] text-[var(--text-muted)]
-                 hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors"
+          iconSize={14}
+          class="group inline-flex items-center gap-2 h-8 -ml-1 px-1 rounded-md text-caption font-mono
+                 text-[var(--text-muted)] hover:text-[var(--accent)] hover:bg-[var(--bg-subtle)] transition-colors"
         >
           {issue.identifier}
         </CopyIdButton>
@@ -394,7 +416,7 @@
     </div>
 
     <!-- Body: its own scroll region, independent of the list behind it. -->
-    <div class="flex-1 overflow-y-auto px-4 py-4">
+    <div class="flex-1 min-h-0 overflow-y-auto px-[1.125rem] md:px-5 pt-1 pb-4">
       {#if loading && !issue}
         <!-- LIF-281: body skeleton mirroring the loaded layout below so the
              panel doesn't reflow when the issue lands — the header/footer
@@ -443,110 +465,152 @@
           </p>
         {/if}
 
-        <!-- Status / priority / module. Each Select is keyed by its
-             current server value so a failed mutation (updateIssueWithUndo
-             returns without calling onApplied) or an Undo re-mounts the
-             control from truth instead of leaving it stuck on an
-             optimistic value nothing ever confirmed — same fix
-             ProjectMembers.svelte uses for its role picker. -->
-        <div class="flex flex-wrap items-center gap-2 mb-4">
-          {#if editable}
-          {#key `${issue.status}:${resyncTick}`}
-            <Select
-              options={statusOptions}
-              value={issue.status}
-              onchange={(opt) => setStatus(String(opt.value))}
-              size="sm"
-              class="w-auto"
+        <!-- Description, clamped until asked for. Rendered read-only (hover
+             cards on auto-linked identifiers come free from Markdown). -->
+        {#if issue.description}
+          <div
+            bind:this={descEl}
+            class="min-w-0 break-words text-[var(--text-muted)] {descExpanded ? '' : 'max-h-[6.5rem] overflow-hidden'}
+                   {descClamped ? '[mask-image:linear-gradient(to_bottom,#000_60%,transparent)]' : ''}"
+            data-peek-description
+          >
+            <div><Markdown content={issue.description} /></div>
+          </div>
+          {#if descClamped || descExpanded}
+            <button
+              class="mt-1 text-body-sm font-medium text-[var(--accent)] hover:underline underline-offset-2"
+              aria-expanded={descExpanded}
+              onclick={() => (descExpanded = !descExpanded)}
             >
-              {#snippet renderSelected(opt)}
-                <span class="flex items-center gap-1.5 text-body-sm text-[var(--text)]">
-                  <StatusIcon status={String(opt.value)} size={13} />
-                  {opt.label}
-                </span>
-              {/snippet}
-              {#snippet renderOption(opt, isSelected)}
-                <span class="flex items-center gap-2 text-body-sm">
-                  <StatusIcon status={String(opt.value)} size={13} />
-                  <span class={isSelected ? "text-[var(--accent)] font-medium" : "text-[var(--text)]"}>{opt.label}</span>
-                </span>
-              {/snippet}
-            </Select>
-          {/key}
-
-          {#key `${issue.priority}:${resyncTick}`}
-            <Select
-              options={priorityOptions}
-              value={issue.priority}
-              onchange={(opt) => setPriority(String(opt.value))}
-              size="sm"
-              class="w-auto"
-            >
-              {#snippet renderSelected(opt)}
-                <span class="flex items-center gap-1.5 text-body-sm text-[var(--text)]">
-                  <PriorityIcon priority={String(opt.value)} size={13} />
-                  {opt.label}
-                </span>
-              {/snippet}
-              {#snippet renderOption(opt, isSelected)}
-                <span class="flex items-center gap-2 text-body-sm">
-                  <PriorityIcon priority={String(opt.value)} size={13} />
-                  <span class={isSelected ? "text-[var(--accent)] font-medium" : "text-[var(--text)]"}>{opt.label}</span>
-                </span>
-              {/snippet}
-            </Select>
-          {/key}
-
-          {#if modules.length > 0}
-            {#key `${issue.module_id}:${resyncTick}`}
-              <Select
-                options={moduleOptions}
-                value={issue.module_id}
-                onchange={(opt) => setModule(opt.value as number | null)}
-                size="sm"
-                class="w-auto"
-              >
-                {#snippet renderSelected(opt)}
-                  <span class="flex items-center gap-1.5 text-body-sm text-[var(--text)]">
-                    {#if moduleEmoji(opt.value as number | null)}
-                      <ProjectIcon value={moduleEmoji(opt.value as number | null)} size={13} class="shrink-0" />
-                    {:else}
-                      <Layers size={13} class="text-[var(--text-faint)] shrink-0" />
-                    {/if}
-                    {opt.label}
-                  </span>
-                {/snippet}
-                {#snippet renderOption(opt, isSelected)}
-                  <span class="flex items-center gap-2 text-body-sm {isSelected ? 'text-[var(--accent)] font-medium' : 'text-[var(--text)]'}">
-                    {#if moduleEmoji(opt.value as number | null)}
-                      <ProjectIcon value={moduleEmoji(opt.value as number | null)} size={13} class="shrink-0" />
-                    {:else}
-                      <Layers size={13} class="text-[var(--text-faint)] shrink-0" />
-                    {/if}
-                    {opt.label}
-                  </span>
-                {/snippet}
-              </Select>
-            {/key}
+              {descExpanded ? "Show less" : "Show more"}
+            </button>
           {/if}
-          {:else}
-            <span class="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] px-2 py-1 text-body-sm text-[var(--text)] cursor-default">
-              <StatusIcon status={issue.status} size={13} />
-              {statusOptions.find((option) => option.value === issue?.status)?.label ?? issue.status}
-            </span>
-            <span class="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] px-2 py-1 text-body-sm text-[var(--text)] cursor-default">
-              <PriorityIcon priority={issue.priority} size={13} />
-              {priorityOptions.find((option) => option.value === issue?.priority)?.label ?? issue.priority}
-            </span>
-            <span class="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] px-2 py-1 text-body-sm text-[var(--text)] cursor-default">
-              {#if moduleEmoji(issue.module_id)}
-                <ProjectIcon value={moduleEmoji(issue.module_id)} size={13} />
-              {:else}
-                <Layers size={13} class="text-[var(--text-faint)]" />
-              {/if}
-              {issue.module_id == null ? "No module" : modules.find((module) => module.id === issue?.module_id)?.name ?? `Module #${issue.module_id}`}
-            </span>
-          {/if}
+        {:else}
+          <p class="text-body-sm text-[var(--text-faint)] italic">
+            {editable ? "No description yet. Open the issue to write one." : "No description"}
+          </p>
+        {/if}
+
+        <!-- Status / priority / module, one labelled row each. Each Select
+             is keyed by its current server value so a failed mutation
+             (updateIssueWithUndo returns without calling onApplied) or an
+             Undo re-mounts the control from truth instead of leaving it
+             stuck on an optimistic value nothing ever confirmed. -->
+        {#snippet property(name: string, value: import("svelte").Snippet)}
+          <div class="min-h-[2.875rem] flex items-center gap-3 border-t border-[var(--border)]" data-peek-property={name}>
+            <span class="text-body-sm text-[var(--text-muted)]">{name}</span>
+            <span class="flex-1"></span>
+            {@render value()}
+          </div>
+        {/snippet}
+        {#snippet statusValue(opt: { value: string | number | null; label: string })}
+          <span class="flex items-center gap-2 text-body-sm font-medium text-[var(--text)]">
+            <StatusIcon status={String(opt.value)} size={15} />
+            {opt.label}
+          </span>
+        {/snippet}
+        {#snippet priorityValue(opt: { value: string | number | null; label: string })}
+          <span class="flex items-center gap-2 text-body-sm font-medium text-[var(--text)]">
+            <PriorityIcon priority={String(opt.value)} size={15} />
+            {opt.label}
+          </span>
+        {/snippet}
+        {#snippet moduleValue(opt: { value: string | number | null; label: string })}
+          <span class="flex items-center gap-2 min-w-0 text-body-sm font-medium text-[var(--text)]">
+            {#if moduleEmoji(opt.value as number | null)}
+              <ProjectIcon value={moduleEmoji(opt.value as number | null)} size={15} class="shrink-0" />
+            {:else}
+              <Layers size={15} class="text-[var(--text-faint)] shrink-0" />
+            {/if}
+            <span class="truncate">{opt.label}</span>
+          </span>
+        {/snippet}
+
+        <div class="mt-4 mb-4 border-b border-[var(--border)]">
+          {#snippet statusField()}
+            {#if editable}
+              {#key `${issue!.status}:${resyncTick}`}
+                <Select
+                  options={statusOptions}
+                  value={issue!.status}
+                  onchange={(opt) => setStatus(String(opt.value))}
+                  plain
+                  ariaLabel="Status"
+                  class="-mr-2"
+                >
+                  {#snippet renderSelected(opt)}{@render statusValue(opt)}{/snippet}
+                  {#snippet renderOption(opt, isSelected)}
+                    <span class="flex items-center gap-2 text-body-sm {isSelected ? 'text-[var(--accent)] font-medium' : 'text-[var(--text)]'}">
+                      <StatusIcon status={String(opt.value)} size={13} />
+                      {opt.label}
+                    </span>
+                  {/snippet}
+                </Select>
+              {/key}
+            {:else}
+              {@render statusValue(statusOptions.find((o) => o.value === issue?.status) ?? { value: issue!.status, label: issue!.status })}
+            {/if}
+          {/snippet}
+          {@render property("Status", statusField)}
+
+          {#snippet priorityField()}
+            {#if editable}
+              {#key `${issue!.priority}:${resyncTick}`}
+                <Select
+                  options={priorityOptions}
+                  value={issue!.priority}
+                  onchange={(opt) => setPriority(String(opt.value))}
+                  plain
+                  ariaLabel="Priority"
+                  class="-mr-2"
+                >
+                  {#snippet renderSelected(opt)}{@render priorityValue(opt)}{/snippet}
+                  {#snippet renderOption(opt, isSelected)}
+                    <span class="flex items-center gap-2 text-body-sm {isSelected ? 'text-[var(--accent)] font-medium' : 'text-[var(--text)]'}">
+                      <PriorityIcon priority={String(opt.value)} size={13} />
+                      {opt.label}
+                    </span>
+                  {/snippet}
+                </Select>
+              {/key}
+            {:else}
+              {@render priorityValue(priorityOptions.find((o) => o.value === issue?.priority) ?? { value: issue!.priority, label: issue!.priority })}
+            {/if}
+          {/snippet}
+          {@render property("Priority", priorityField)}
+
+          {#snippet moduleField()}
+            {#if editable && modules.length > 0}
+              {#key `${issue!.module_id}:${resyncTick}`}
+                <Select
+                  options={moduleOptions}
+                  value={issue!.module_id}
+                  onchange={(opt) => setModule(opt.value as number | null)}
+                  plain
+                  ariaLabel="Module"
+                  class="-mr-2 min-w-0 max-w-[65%]"
+                >
+                  {#snippet renderSelected(opt)}{@render moduleValue(opt)}{/snippet}
+                  {#snippet renderOption(opt, isSelected)}
+                    <span class="flex items-center gap-2 text-body-sm {isSelected ? 'text-[var(--accent)] font-medium' : 'text-[var(--text)]'}">
+                      {#if moduleEmoji(opt.value as number | null)}
+                        <ProjectIcon value={moduleEmoji(opt.value as number | null)} size={13} class="shrink-0" />
+                      {:else}
+                        <Layers size={13} class="text-[var(--text-faint)] shrink-0" />
+                      {/if}
+                      {opt.label}
+                    </span>
+                  {/snippet}
+                </Select>
+              {/key}
+            {:else}
+              {@render moduleValue({
+                value: issue!.module_id,
+                label: issue!.module_id == null ? "No module" : modules.find((m) => m.id === issue?.module_id)?.name ?? `Module #${issue!.module_id}`,
+              })}
+            {/if}
+          {/snippet}
+          {@render property("Module", moduleField)}
         </div>
 
         <!-- LIF-525: the worker holding it right now. -->
@@ -571,10 +635,8 @@
           </div>
         {/if}
 
-        <!-- Relations — free on the wire (resolveIssue already returns
-             these arrays), so shown whenever present. Compact chips, not
-             the full labeled sections IssueDetail's sidebar uses — this is
-             a preview, not the editor. -->
+        <!-- Relations: free on the wire (resolveIssue already returns
+             these arrays), so shown whenever present. -->
         {#if (issue.blocked_by && issue.blocked_by.length > 0) || (issue.blocks && issue.blocks.length > 0) || (issue.relates_to && issue.relates_to.length > 0)}
           <div class="flex flex-wrap items-center gap-1.5 mb-4 text-caption">
             {#each issue.blocked_by ?? [] as rel}
@@ -595,47 +657,38 @@
           </div>
         {/if}
 
-        <div class="border-t border-[var(--border)] -mx-4 mb-4"></div>
-
-        <!-- Description — rendered, read-only (hover cards on any
-             auto-linked identifiers come free from Markdown.svelte). -->
-        {#if issue.description}
-          <div class="min-w-0 break-words">
-            <Markdown content={issue.description} />
-          </div>
-        {:else}
-          <p class="text-body-sm text-[var(--text-faint)] italic">
-            {editable ? "No description yet. Open the full view to write one." : "No description"}
-          </p>
-        {/if}
-
-        <p class="text-caption text-[var(--text-faint)] mt-4">
+        <p class="text-caption text-[var(--text-faint)]">
           Updated {formatDate(issue.updated_at)}
         </p>
       {/if}
     </div>
 
-    <!-- Footer: hand off to the real editor for everything peek doesn't
-         cover. -->
+    <!-- Footer: start a selection here (the list's way in on a phone), or
+         hand off to the real editor for everything peek doesn't cover. -->
     {#if issue}
-      <div class="shrink-0 border-t border-[var(--border)] px-4 py-3 flex items-center justify-between gap-2">
-        <!-- flex-row-reverse keeps the icon ahead of the label here, where the
-             button reads as an action rather than as an identifier pill. -->
-        <CopyIdButton
-          value={issue.identifier}
-          iconSize={13}
-          class="inline-flex flex-row-reverse items-center gap-1 text-body-sm
-                 text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
-        >
-          Copy identifier
-        </CopyIdButton>
+      <div class="shrink-0 px-[1.125rem] md:px-5 pt-2 pb-3 flex items-center justify-between gap-2">
+        {#if selectIssue}
+          <button
+            class="h-10 -ml-2 px-2 inline-flex items-center gap-2 rounded-md text-body-sm font-medium
+                   text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
+            data-peek-select
+            onclick={() => { selectIssue?.(); closePeek(); }}
+          >
+            <SquareCheckBig size={16} />
+            Select
+          </button>
+        {:else}
+          <span></span>
+        {/if}
         <button
-          class="inline-flex items-center gap-1.5 text-body-sm font-medium
-                 text-[var(--accent)] hover:underline transition-colors"
+          class="h-10 px-3.5 inline-flex items-center gap-2 rounded-lg text-body-sm font-semibold
+                 text-[var(--btn-success-text)] bg-[var(--btn-success)] hover:bg-[var(--btn-success-hover)]
+                 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--btn-success)]
+                 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--surface)]"
           onclick={openFullView}
         >
-          Open full view
-          <ArrowUpRight size={14} />
+          <ArrowUpRight size={16} />
+          Open issue
         </button>
       </div>
     {/if}

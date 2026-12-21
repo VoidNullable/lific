@@ -14,6 +14,7 @@
 import type { SortField, SortDir } from "./sort";
 import { defaultSortDir } from "./sort";
 import type { GroupBy, Density, LaneBy } from "./grouping";
+import { loadRightSidebarCollapsed, saveRightSidebarCollapsed } from "./rightSidebarPrefs";
 import {
   loadListState,
   saveCollapsedGroups,
@@ -308,20 +309,21 @@ export class IssueListState {
   // ── Topbar popovers (only one open at a time, but tracked separately so
   //    the global click/Escape handlers can close whichever is open) ──
   searchExpanded = $state(false);
-  displayOpen = $state(false);
-  sortOpen = $state(false);
   newMenuOpen = $state(false);
   /** Unified filter popover (LIF-222). Replaces the previous row of four
    *  inline `<Select>` filter triggers. */
   filterOpen = $state(false);
-  /** Swimlane-picker popover (LIF-241). Board mode only. */
-  lanesOpen = $state(false);
-  /** Sub-`sm` overflow menu (LIF-350). Below the `sm` breakpoint the
-   *  saved-views, sort and display/swimlane triggers fold behind a single
-   *  button so the topbar fits one row on a 360px phone; this tracks that
-   *  button's popover. At `sm` and up the three controls sit in the row
-   *  and nothing ever sets this. */
+  /** View options: saved views, grouping, sort, density and swimlanes. */
   overflowOpen = $state(false);
+  /** The scope picker (All / Recent / Open / Closed issues) at the start
+   *  of the toolbar. */
+  scopeOpen = $state(false);
+  statsOpen = $state(!loadRightSidebarCollapsed());
+
+  toggleStats(): void {
+    this.statsOpen = !this.statsOpen;
+    saveRightSidebarCollapsed(!this.statsOpen);
+  }
 
   // ── Row interaction: keyboard focus, multi-select, inline dropdowns ──
   // Shared between the keyboard handler, the bulk handlers, and IssueRow.
@@ -330,6 +332,11 @@ export class IssueListState {
   focusedIndex = $state(-1);
   selectedIds = $state<Set<number>>(new Set());
   lastSelectedIdx = $state(-1);
+  /** Selection mode, entered from Select in the options menu or the
+   *  preview. A tap on a row then toggles it instead of opening it, and the
+   *  toolbar shows the count with Select all. Selecting by keyboard or with
+   *  a modifier click works without it. */
+  selectMode = $state(false);
   /** Issue id whose inline status picker is open (or null). */
   statusDropdownId = $state<number | null>(null);
   /** Issue id whose inline priority picker is open (or null). */
@@ -355,6 +362,7 @@ export class IssueListState {
   clearSelection(): void {
     this.selectedIds = new Set();
     this.lastSelectedIdx = -1;
+    this.selectMode = false;
   }
 
   // ── Filter helpers ──
@@ -479,12 +487,10 @@ export class IssueListState {
   // ── Popover helpers ──
   /** Close every topbar popover. Used by the global click + Escape paths. */
   closePopovers(): void {
-    this.displayOpen = false;
-    this.sortOpen = false;
     this.newMenuOpen = false;
     this.filterOpen = false;
-    this.lanesOpen = false;
     this.overflowOpen = false;
+    this.scopeOpen = false;
   }
 
   /** Count of active filters, for the topbar Filter button badge. */
@@ -551,6 +557,7 @@ export class IssueListState {
    *  localStorage. Sets `hydrated` so the persist effect can start. */
   hydrate(projectId: string): void {
     const s = loadListState(projectId);
+    this.clearSelection();
     this.filterStatus = toFilterList(s.filterStatus);
     this.filterPriority = toFilterList(s.filterPriority);
     this.filterLabel = toFilterList(s.filterLabel);

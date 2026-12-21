@@ -91,11 +91,13 @@ try {
     // Role resolution is deliberately held. An unrelated maintainer role must
     // not leak editing affordances into a viewer preview during that interval.
     assert.equal(await panel.getByRole("button", { name: issue.title, exact: true }).count(), 0, `${policy.name}: title editable before issue-project permissions resolve`);
-    for (const name of ["Todo", "High", "Tracking"]) assert.equal(await panel.getByRole("button", { name, exact: true }).count(), 0);
+    const fields = ["Status: Todo", "Priority: High", "Module: Tracking"];
+    assert.equal(await panel.locator("[data-peek-property] button").count(), 0);
+    assert.equal(await panel.locator("[data-peek-select]").count(), 0);
     release();
     if (policy.editable) {
       await panel.getByRole("button", { name: issue.title, exact: true }).waitFor();
-      for (const name of ["Todo", "High", "Tracking"]) await panel.getByRole("button", { name, exact: true }).waitFor();
+      for (const name of fields) await panel.getByRole("button", { name, exact: true }).waitFor();
       await panel.getByRole("button", { name: issue.title, exact: true }).click();
       await panel.getByRole("textbox").fill("Changed by an editor");
       await panel.getByRole("textbox").press("Tab");
@@ -130,7 +132,8 @@ try {
     } else {
       await panel.getByText(policy.name === "unavailable" ? "Editing permissions could not be checked." : "Read-only access", { exact: true }).waitFor();
       await panel.getByRole("heading", { name: issue.title, exact: true }).waitFor();
-      for (const name of ["Todo", "High", "Tracking"]) assert.equal(await panel.getByRole("button", { name, exact: true }).count(), 0);
+      assert.equal(await panel.locator("[data-peek-property] button").count(), 0);
+      assert.equal(await panel.locator("[data-peek-select]").count(), 0);
       assert.equal(await panel.getByRole("textbox").count(), 0);
       for (const text of ["Todo", "High", "Tracking"]) await panel.getByText(text, { exact: true }).waitFor();
       assert.deepEqual(writes, []);
