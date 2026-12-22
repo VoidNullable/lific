@@ -10,12 +10,12 @@ categories = ["command-line-utilities", "development-tools"]
 rust-version = "1.88"
 include = [
     "src/**/*",
-    "build.rs",
+    "/build.rs",
     "migrations/**/*",
     "web/dist/**/*",
-    "Cargo.toml",
-    "LICENSE",
-    "README.md",
+    "/Cargo.toml",
+    "/LICENSE",
+    "/README.md",
 ]
 
 [lints.clippy]
