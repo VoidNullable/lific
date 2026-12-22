@@ -4,9 +4,10 @@ import { GuideFrame, GuideLinks, guideMetadata } from "../shared";
 import { running } from "./running";
 import { switching } from "./switching";
 import { agents } from "./agents";
+import { workflows } from "./workflows";
 import type { Article } from "./article";
 
-const articles: Record<GuideSlug, Article> = { ...running, ...switching, ...agents };
+const articles: Record<GuideSlug, Article> = { ...running, ...switching, ...agents, ...workflows };
 
 export const dynamicParams = false;
 export function generateStaticParams() {

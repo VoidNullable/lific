@@ -77,8 +77,12 @@ export function ForAgents() {
           ))}
         </ul>
         <Body className="mt-8">
-          The full catalog of 34 tools takes 7,673 tokens as compact JSON.{" "}
-          <Cmd>lific connect</Cmd> sets them up in 11 AI clients.
+          The full catalog of 34 tools took{" "}
+          <a className="text-text underline decoration-accent underline-offset-4 hover:text-success" href="/benchmarks#tools">
+            7,673 tokens
+          </a>{" "}
+          as compact JSON. <Cmd>lific connect</Cmd> supports 11 clients over HTTP.
+          Claude Code, Codex and OpenCode can also connect locally over stdio.
         </Body>
       </Reveal>
     </section>

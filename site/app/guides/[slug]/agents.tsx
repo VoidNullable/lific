@@ -37,7 +37,7 @@ function ReplySizes() {
 export const agents = {
   "track-multiple-ai-coding-projects": {
     lead:
-      "Yesterday you had an agent fixing uploads and another working on the website. Today you need to know which one is stuck. Give each repository a Lific project and check one Inbox for decisions across both.",
+      "Bind each Git repository to a project on the same Lific instance. A coding agent can then find its project from the checkout, and you can answer questions from all your projects in one Inbox.",
     action: { label: "Bind your first repository", href: "/docs/repository-bindings" },
     example: (
       <figure>
@@ -57,18 +57,19 @@ export const agents = {
       <>
         <Section title="Give each checkout a default project">
           <p>
-            Start with <a href="/docs/quickstart">one Lific instance</a>.
-            In the app’s Git checkout, run the commands below. Repeat in the
+            On the machine with the <a href="/docs/quickstart">Lific database</a>,
+            run these commands in the app’s Git checkout. Repeat in the
             website checkout with <code>WEB</code> in place of <code>APP</code>.
             Leave off <code>--create</code> for a project that already exists.
           </p>
           <Snippet label="repository binding">{`lific bind APP --create
 lific bind`}</Snippet>
           <p>
-            The second command prints the project this checkout resolves to.
-            Restart the editor’s MCP connection after binding. When the editor
-            starts <code>lific mcp</code> inside this directory, the agent
-            gets APP as its default project.
+            Check that the second command names APP before starting work.
+            The <a href="/docs/repository-bindings">binding follows the repository</a>,
+            so another worktree of the same repo also resolves to APP.
+            Restart the <a href="/docs/agent-setup">agent’s MCP connection</a>{" "}
+            in the checkout to pick up the binding.
           </p>
           <p>
             A direct HTTP connection can’t see your working directory. For
@@ -78,11 +79,15 @@ lific bind`}</Snippet>
         </Section>
         <Section title="Link changes across repositories">
           <p>
-            For a change that spans both repos, link the two issues. Say{" "}
+            With maintainer access to both projects, use{" "}
+            <a href="/docs/mcp/tools#link_issues"><code>link_issues</code></a>.
+            Say{" "}
             <code>APP-12</code> adds resumable uploads and <code>WEB-8</code>{" "}
-            announces them. Set APP-12 to block WEB-8. The website agent can
-            pick up another task until APP-12 closes.
+            announces them. This keeps WEB-8 out of queries with{" "}
+            <code>workable=true</code> until APP-12 reaches Done. Cancelling
+            the blocker won’t unblock the announcement.
           </p>
+          <Snippet label="MCP call">{`link_issues(source="APP-12", target="WEB-8", relation_type="blocks")`}</Snippet>
           <Snippet label="session prompt">{`Read the Lific briefing for this project since your last session. Check the active issue and its latest comments. If it’s blocked, tell me what would unblock it. Otherwise name the next check you’ll run.`}</Snippet>
           <p>
             Lific keeps a <a href="/docs/mcp/tools#get_briefing">briefing position</a>{" "}
@@ -106,21 +111,21 @@ lific bind`}</Snippet>
         </Section>
       </>
     ),
-    related: ["mobile-issue-tracker", "claude-code-codex-handoff"],
+    related: ["mobile-issue-tracker", "coding-agent-project-memory"],
   },
 
   "mcp-issue-tracker": {
     lead:
-      "An agent checking for a reply rarely needs the previous 99 comments. On a sample Lific issue, the whole thread took 4,131 tokens. The default read returned the issue and its latest three comments in 163.",
-    action: { label: "Connect an MCP client", href: "/docs/connect" },
+      "Lific’s MCP server returns the latest three comments by default. On a Lific 3.1.1 sample issue with 100 comments, that reply took 163 tokens. Reading the full thread took 4,131.",
+    action: { label: "Connect an MCP client", href: "/docs/agent-setup" },
     example: <ReplySizes />,
     body: (
       <>
         <Section title="Read just enough to act">
           <p>
-            Lific includes a Model Context Protocol (MCP) server. Your agent
-            can ask it for the open issue while you read the same thread in
-            the browser. These are tool calls, written with named arguments.
+            Give your Model Context Protocol (MCP) client read access to the
+            project. Replace APP-1 with an issue you can open. These examples
+            use the <a href="/docs/mcp/tools#get_issue">Lific 4 tool arguments</a>.
           </p>
           <Snippet label="MCP calls">{`get_issue(identifier="APP-1")
 list_comments(identifier="APP-1", kind="decision", limit=2)
@@ -132,7 +137,8 @@ get_issue(identifier="APP-1", include_comments="none")`}</Snippet>
             of recorded decisions still comes through in every mode.
           </p>
           <p>
-            If you’re investigating why a fix failed, read the older comments.
+            Even <code>include_comments="all"</code> stops at the newest 500
+            comments and can return fewer if the reply hits its size limit.
             Follow the offset from <a href="/docs/mcp/tools#list_comments"><code>list_comments</code></a>{" "}
             to page back without loading everything at once.
           </p>
@@ -141,15 +147,17 @@ get_issue(identifier="APP-1", include_comments="none")`}</Snippet>
           <p>
             A client may send the model the definition of every tool before
             the first call. Others load tools on demand. That cost is separate
-            from the reply sizes above. Our{" "}
-            <a href="/compare#context-bill">MCP comparison</a> measures the
-            catalogs of several trackers.
+            from the reply sizes above. See the{" "}
+            <a href="/benchmarks#tools">Lific 4 tool measurements</a> or{" "}
+            <a href="/compare#context-bill">compare tracker catalogs</a>.
           </p>
           <p>
-            Watch what your own client puts into context. If it already has a
-            shell and you only need a list of titles, a filtered{" "}
-            <a href="/docs/cli#issue">CLI query</a> might be enough.
+            A shell agent with access to a local Lific 4 database can call
+            the same tool without loading a catalog into the model. The{" "}
+            <a href="/docs/cli#tool">CLI</a> prints the reply text. Without
+            a local <code>LIFIC_TOKEN</code>, it runs as the operator.
           </p>
+          <Snippet label="Lific 4 shell command">{`lific tool call get_issue identifier=APP-1 include_comments=none`}</Snippet>
         </Section>
         <Section id="method" title="How we counted">
           <p>
@@ -177,7 +185,7 @@ get_issue(identifier="APP-1", include_comments="none")`}</Snippet>
   "claude-code-codex-handoff": {
     lead:
       "Ask Claude Code to leave the commit and its test results on a Lific issue. Give Codex the issue ID and access to the same code. You can close the first chat before you start the review.",
-    action: { label: "Connect both tools", href: "/docs/connect" },
+    action: { label: "Connect both tools", href: "/docs/agent-setup" },
     example: (
       <figure className="rounded-xl border border-border bg-bg-subtle">
         <figcaption className="rounded-t-xl border-b border-border bg-chrome px-5 py-3 text-body font-medium">
@@ -204,11 +212,19 @@ get_issue(identifier="APP-1", include_comments="none")`}</Snippet>
       <>
         <Section title="Give each tool its own name">
           <p>
-            On the machine holding your <a href="/docs/quickstart">local Lific instance</a>,
-            run this once and restart both clients. Lific creates separate
-            credentials so you can see who left each comment.
+            Run this on the machine with the Lific 4 database and both clients.
+            Replace <code>ada</code> with an active human username in Lific.
+            Each client gets its own bot and inherits that person’s project
+            access. Choose someone who can edit the issue.
           </p>
-          <Snippet label="connection command">{`lific connect --stdio --client claude-code --client codex --yes`}</Snippet>
+          <Snippet label="connection command">{`lific connect --stdio --client claude-code --client codex --user ada --skip-agents --yes`}</Snippet>
+          <p>
+            Restart both clients. <code>--skip-agents</code> leaves{" "}
+            <code>AGENTS.md</code> alone. Both clients pass their own{" "}
+            <code>LIFIC_TOKEN</code> to the local process. Reconnecting rotates
+            the keys. For clients that can’t pass a token over stdio, use{" "}
+            <a href="/docs/connect">HTTP instead</a>.
+          </p>
           <p>
             Both tools need a checkout containing the commit. Lific stores
             the review thread. It doesn’t transfer code between machines or
@@ -239,12 +255,12 @@ get_issue(identifier="APP-1", include_comments="none")`}</Snippet>
         </Section>
       </>
     ),
-    related: ["kanban-for-ai-agents", "mcp-issue-tracker"],
+    related: ["resume-after-context-compaction", "audit-ai-coding-agents"],
   },
 
   "kanban-for-ai-agents": {
     lead:
-      "Let an agent propose a week’s worth of refactors. Drag the two you want into Todo. Lific gives you a board in the browser and gives the agent a query for the cards it can start.",
+      "Keep proposals in Backlog and move approved cards to Todo. Tell agents to claim only unassigned, workable Todo cards. Lific filters the queue, but anyone with edit access can move a card.",
     action: { label: "Set up your first board", href: "/docs/quickstart" },
     example: (
       <figure>
@@ -264,8 +280,9 @@ get_issue(identifier="APP-1", include_comments="none")`}</Snippet>
       <>
         <Section title="Keep suggestions in Backlog">
           <p>
-            <a href="/docs/connect">Connect your coding agent</a> and give
-            it a narrow review target. This example uses the upload code in
+            <a href="/docs/agent-setup">Connect your coding agent</a> with
+            maintainer access and give it a narrow review target.
+            This example uses the upload code in
             a project called APP.
           </p>
           <Snippet label="planning prompt">{`Inspect the upload code for duplicated retry logic. Look for existing issues before filing anything. Put each new proposal in APP’s backlog with a file path and a test that would show the change worked. Stop there. Don’t edit the code.`}</Snippet>
@@ -282,11 +299,13 @@ get_issue(identifier="APP-1", include_comments="none")`}</Snippet>
             can return an idea you haven’t approved. Give workers this rule
             in your <a href="/docs/concepts/pages#conventions-page">project conventions</a>:
           </p>
-          <Snippet label="worker instructions">{`Only take work from list_issues(project="APP", status="todo", assignee="none", workable=true). Pick one result and claim it with update_issue before editing files. If the claim fails, pick another issue. Stop if the list is empty.`}</Snippet>
+          <Snippet label="worker instructions">{`Only take work from list_issues(project="APP", status="todo", assignee="none", workable=true). Stop if the list is empty. Pick one result. Call update_issue with its identifier and claim=true before editing files. If another worker holds the claim, refresh the queue.`}</Snippet>
           <p>
-            This is a team convention. An agent with write access can still
-            change a card’s status. For a review-only pass, use a viewer
-            account and have the agent comment on an existing issue.
+            A <a href="/docs/concepts/issues#claims">claim</a> doesn’t repeat
+            the queue checks. Claiming a Backlog card directly moves it to
+            Active, even without a trip through Todo. For a review-only pass,
+            give the agent a <a href="/docs/concepts/projects#members-and-roles">viewer account</a>{" "}
+            and have it comment on an existing issue.
           </p>
         </Section>
         <Section title="Keep the board accurate">
@@ -304,6 +323,6 @@ get_issue(identifier="APP-1", include_comments="none")`}</Snippet>
         </Section>
       </>
     ),
-    related: ["claude-code-codex-handoff", "track-multiple-ai-coding-projects"],
+    related: ["human-approval-for-ai-agents", "prevent-duplicate-agent-work"],
   },
 } satisfies Record<string, Article>;

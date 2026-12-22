@@ -10,7 +10,7 @@ const topics = [...new Set(guideSlugs.map((slug) => guides[slug].topic))];
 export default function Guides() {
   return (
     <GuideFrame
-      index
+      page="guides"
       schema={{
         "@context": "https://schema.org",
         "@type": "CollectionPage",
@@ -34,8 +34,11 @@ export default function Guides() {
             Issue tracking <span className="text-success">guides</span>
           </h1>
           <p className="mt-5 max-w-[51ch] text-lead leading-relaxed text-text-muted md:text-heading">
-            Try Lific with a project you already have. Each guide walks through
-            a task you can check on your own machine.
+            Try Lific on a project you already have, or{" "}
+            <a className="text-text underline decoration-accent underline-offset-4 hover:text-success" href="/benchmarks">
+              repeat our benchmarks
+            </a>{" "}
+            for token costs and concurrent claims.
           </p>
         </div>
         <img className="hidden w-24 opacity-85 sm:block sm:mr-12" src="/LizzyReading.png" width={487} height={714} alt="" />

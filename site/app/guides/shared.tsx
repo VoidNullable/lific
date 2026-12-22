@@ -7,7 +7,7 @@ export function guideMetadata(path: string, title: string, description: string):
   return {
     title: `${title} · Lific`,
     description,
-    alternates: { canonical: path },
+    alternates: { canonical: path, types: { "text/markdown": `${path}.md` } },
     openGraph: {
       title,
       description,
@@ -21,11 +21,11 @@ export function guideMetadata(path: string, title: string, description: string):
 }
 
 export function GuideFrame({
-  index = false,
+  page = "guide",
   schema,
   children,
 }: {
-  index?: boolean;
+  page?: "guide" | "guides" | "benchmarks";
   schema: object;
   children: React.ReactNode;
 }) {
@@ -35,7 +35,7 @@ export function GuideFrame({
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(schema).replace(/</g, "\\u003c") }}
       />
-      <SiteHeader page={index ? "guides" : "guide"} />
+      <SiteHeader page={page} />
       <main className="mx-auto w-full max-w-5xl px-6">{children}</main>
       <footer className="mx-auto flex max-w-5xl flex-wrap gap-x-6 gap-y-1 px-6 py-8 text-body text-text-muted">
         <a className="py-2 hover:text-text" href="/">Lific home</a>

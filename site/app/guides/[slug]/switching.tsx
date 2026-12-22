@@ -3,7 +3,7 @@ import { Mapping, Section, Snippet, type Article } from "./article";
 export const switching = {
   "plane-alternative": {
     lead:
-      "If the only service you wanted to run was an issue tracker, Lific fits in one process. The same Rust binary serves the board in your browser and the MCP endpoint for your editor. SQLite comes built in.",
+      "Lific serves a web board and an MCP endpoint for coding agents from one executable with SQLite. You can try it without running Plane’s Docker Compose stack. There’s no built-in Plane importer.",
     action: { label: "Get the standalone binary", href: "/docs/installation#download-a-release-binary" },
     example: (
       <Mapping
@@ -28,12 +28,21 @@ export const switching = {
           <Snippet label="local trial">{`lific init --no-service
 lific start`}</Snippet>
           <p>
-            Open <code>http://127.0.0.1:3456</code>. Create a project and pick
-            one change you need to ship. Try writing it as a plan:
+            Open <code>http://127.0.0.1:3456</code> if you kept the default port.
+            Create a project with identifier APP. Try writing one change as a{" "}
+            <a href="/docs/concepts/plans">plan</a>:
             “Release offline sync” might have an issue for retries and another
             for conflict resolution. Close either issue and the linked plan
             step ticks itself off.
           </p>
+          <p>
+            In a second terminal on the same machine, use the{" "}
+            <a href="/docs/cli#tool">Lific 4 CLI</a> to check the project before
+            configuring an editor. Look for APP in the result. This local
+            command reads the database directly, so it doesn’t test the
+            editor’s connection or permissions.
+          </p>
+          <Snippet label="local project check">{`lific tool call list_resources resource_type=project`}</Snippet>
           <p>
             Stop the process with Ctrl+C. Your work stays on disk. If you want
             it to start at login, follow the{" "}
@@ -63,9 +72,9 @@ lific start`}</Snippet>
             which issues still stand between you and a release?
           </p>
           <p>
-            There’s no built-in Plane importer. Run one new piece of work in
-            Lific alongside the old project before committing to a move.
-            If you use coding agents, <a href="/compare#context-bill">compare the MCP tool catalogs</a> too.
+            Before moving the backlog, <a href="/docs/agent-setup">connect an agent</a>{" "}
+            and have it read the plan with <code>get_plan</code>. Compare its
+            list of unfinished steps with the one in your browser.
           </p>
         </Section>
       </>
@@ -75,7 +84,7 @@ lific start`}</Snippet>
 
   "github-issues-alternative": {
     lead:
-      "Keep the pull request on GitHub. Put the customer’s reproduction steps and the discussion about a fix on a private Lific issue. You can give a teammate access to the investigation without adding them to the repository.",
+      "Keep pull requests on GitHub and give your coding agent access to a private Lific project for investigations. Lific can copy GitHub issues and comments once. It skips pull requests and doesn’t sync later edits.",
     action: { label: "Create a private project", href: "/docs/quickstart#create-a-project-and-an-issue" },
     example: (
       <Mapping
@@ -104,7 +113,9 @@ lific start`}</Snippet>
             Projects start private. A <a href="/docs/concepts/projects#members-and-roles">viewer</a>{" "}
             can read and comment on the whole project, so use a separate project
             for each audience. Instance administrators can see them all.
-            If you connect an AI client, check what it sends to its model provider.
+            Before <a href="/docs/agent-setup">connecting an AI client</a>,
+            check what it sends to its model provider. Project roles won’t
+            restrict a shell agent that can read the database file directly.
           </p>
         </Section>
         <Section title="Preview your open issues">
@@ -117,15 +128,19 @@ lific start`}</Snippet>
           </p>
           <Snippet label="GitHub import preview">{`lific import github --repo owner/repo --project APP --state open --dry-run`}</Snippet>
           <p>
-            Check the counts, then remove <code>--dry-run</code> to import.
-            Lific records each issue’s origin and skips existing imports on
-            subsequent runs. Later edits stay where you make them. Importing
-            a public issue also leaves the original public.
+            Check the issue and comment counts under <strong>Would create</strong>.
+            For a script, use <code>lific --json import github</code> with
+            the same options and check <code>issues_created</code> and{" "}
+            <code>issues_skipped_existing</code>. Remove <code>--dry-run</code>{" "}
+            only when ready to copy. If Lific can’t pick an owner for the
+            import bot, add <code>--user ada</code> with your Lific username.
           </p>
           <p>
+            The <a href="/docs/cli#import">importer</a> skips issues it already
+            copied and leaves the originals public if they were public.
             A run stops above 10,000 issues or 1,000 comments on one issue.
-            See the <a href="/docs/cli#import">import options</a> for status
-            mapping and credentials.
+            Open issues land in Backlog by default. Review them before moving
+            them into an agent’s Todo queue.
           </p>
         </Section>
         <Section title="Choose where the fix closes">
@@ -140,12 +155,12 @@ lific start`}</Snippet>
         </Section>
       </>
     ),
-    related: ["free-issue-tracker", "claude-code-codex-handoff"],
+    related: ["kanban-for-ai-agents", "claude-code-codex-handoff"],
   },
 
   "linear-alternative": {
     lead:
-      "Linear and Lific both let an agent work on issues over MCP. Run Lific on your laptop and you can open the board and query those same issues on a flight without Wi-Fi. Try it with one team’s backlog.",
+      "Linear hosts its MCP server. Lific lets coding agents query a local SQLite database offline. You can import a Linear team’s issues, but custom workflow states that share a type will share a Lific status.",
     action: { label: "Set up a local tracker", href: "/docs/quickstart" },
     example: (
       <Mapping
@@ -170,22 +185,28 @@ lific start`}</Snippet>
             endpoint for tools that should never edit your issues.
           </p>
           <p>
-            For a local Lific instance, run <code>lific connect --stdio</code>.
-            Your editor starts a Lific process that opens the database directly.
-            The issue tracker can work offline; a cloud model still needs
-            a connection and can receive data the agent reads.
+            On the machine with the Lific 4 database,{" "}
+            <a href="/docs/agent-setup">configure local stdio</a> for Claude Code,
+            Codex or OpenCode. These clients can pass <code>LIFIC_TOKEN</code>{" "}
+            to identify the agent. Starting <code>lific mcp</code> without a
+            token gives it operator access. Use <a href="/docs/connect">HTTP</a>{" "}
+            for other clients. A cloud model still needs a connection and can
+            receive issue data.
           </p>
         </Section>
         <Section title="Try a team import">
           <p>
-            Use a fresh test instance and create a project called <code>LAB</code>.
+            On a separate test instance, create a project with identifier <code>LAB</code>.
             Set <code>LINEAR_API_KEY</code> in your environment and replace{" "}
             <code>ENG</code> with the team key from an issue like <code>ENG-42</code>.
           </p>
           <Snippet label="Linear import preview">{`lific import linear --team ENG --project LAB --dry-run`}</Snippet>
           <p>
-            The preview reports counts. Remove <code>--dry-run</code> to
-            copy the issues. Open one you know well and check the description,
+            Check the issue, comment and label counts under{" "}
+            <strong>Would create</strong> in the terminal. Remove <code>--dry-run</code>{" "}
+            to copy the issues. If the import bot needs an owner, add{" "}
+            <code>--user ada</code> with your Lific username.
+            Open one issue you know well and check the description,
             labels and comments. Assign it to a Lific member yourself: the
             importer doesn’t match Linear accounts to local users.
           </p>

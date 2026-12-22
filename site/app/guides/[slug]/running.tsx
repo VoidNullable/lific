@@ -3,7 +3,7 @@ import { Section, Snippet, type Article } from "./article";
 export const running = {
   "free-issue-tracker": {
     lead:
-      "Give your weekend project its own board. Leave it alone for six months without paying to keep the history. Lific is open source and runs on your machine, with no per-seat fees or project quotas.",
+      "Lific is a free, self-hosted issue tracker. The Apache 2.0 license covers commercial use, and you can connect coding agents without buying seats. You supply the machine and pay for any model you use.",
     action: { label: "Install Lific for free", href: "/docs/installation" },
     example: (
       <figure>
@@ -37,7 +37,7 @@ export const running = {
         <Section title="Make two projects on the same machine">
           <p>
             After <a href="/docs/quickstart">initial setup</a>, run these commands
-            once. The first issue in each project gets its own prefix, so a link
+            on a fresh local instance. Each project gets its own prefix, so a link
             to <code>APP-1</code> can’t be mistaken for <code>WEB-1</code>.
           </p>
           <Snippet label="project setup">{`lific project create --name App --identifier APP
@@ -45,9 +45,11 @@ lific project create --name Website --identifier WEB
 lific issue create --project APP --title "Resume interrupted uploads"
 lific issue create --project WEB --title "Fix the pricing link"`}</Snippet>
           <p>
-            Open Home to see both projects. If a friend helps with the website,
-            use password sign-in and add them as a maintainer on WEB. An ordinary
-            member of WEB gets no access to your private APP board.
+            To check what a <a href="/docs/agent-setup">connected agent</a>{" "}
+            can see, ask it to call <code>list_resources(resource_type="project")</code>.
+            On a password-protected instance, a non-admin account with membership
+            only in WEB should see WEB but not your private APP project. A local
+            operator with database access can see both.
           </p>
         </Section>
         <Section title="How much history fits">
@@ -66,15 +68,15 @@ lific issue create --project WEB --title "Fix the pricing link"`}</Snippet>
         </Section>
       </>
     ),
-    related: ["github-issues-alternative", "track-multiple-ai-coding-projects"],
+    related: ["beads-alternative", "track-multiple-ai-coding-projects"],
   },
 
   "cli-issue-tracker": {
     lead:
-      "Your test just failed and the terminal is already open. File the bug there. Lific writes it straight to SQLite, even with the web server stopped. The same issue will be on the board when you open it.",
+      "Use lific issue to file bugs from a terminal. In Lific 4, a shell agent can also call MCP tools directly with lific tool call. Both commands work against local SQLite with the web server stopped.",
     action: { label: "Set up the CLI", href: "/docs/quickstart" },
     example: (
-      <Snippet label="terminal example">{`lific project create --name App --identifier APP
+      <Snippet label="fresh local instance after lific init">{`lific project create --name App --identifier APP
 
 lific issue create --project APP --status todo --title "Resume interrupted uploads"
 
@@ -84,10 +86,9 @@ lific issue get APP-1`}</Snippet>
       <>
         <Section title="Give a shell agent a short queue">
           <p>
-            Once you’ve <a href="/docs/installation">installed Lific</a> and
-            run <code>lific init</code>, try the example above on a fresh
-            instance. Then give your coding agent this command. All it needs
-            is shell access.
+            After the example above, this <a href="/docs/cli#issue">issue list</a>{" "}
+            should include APP-1. Run it on the machine with the Lific database.
+            Only give a trusted agent direct access to that file.
           </p>
           <Snippet label="queue command">{`lific issue list --project APP --status todo --assignee none --workable --limit 5`}</Snippet>
           <p>
@@ -97,9 +98,25 @@ lific issue get APP-1`}</Snippet>
             other workers’ claims. Listing an issue doesn’t reserve it.
           </p>
         </Section>
+        <Section title="Call MCP tools from a shell">
+          <p>
+            With Lific 4, use <a href="/docs/cli#tool"><code>lific tool</code></a>{" "}
+            to check the arguments and run the same queue query without
+            configuring an MCP client.
+          </p>
+          <Snippet label="tool commands">{`lific tool describe list_issues
+lific tool call list_issues project=APP status=todo assignee=none workable=true limit=5`}</Snippet>
+          <p>
+            Look for <code>APP-1 | todo | none | Resume interrupted uploads</code>.
+            Tool calls print text even in a pipe. Use <code>lific --json tool call</code>{" "}
+            for the full MCP result. Local calls run as the operator unless
+            you supply an account-bound key in <code>LIFIC_TOKEN</code>.
+          </p>
+        </Section>
         <Section title="Keep the output small">
           <p>
-            The CLI prints JSON when you pipe a result. If a script only needs
+            By contrast, <code>lific issue list</code> prints JSON in a pipe.
+            If a script only needs
             issue IDs and titles, pick those fields before sending the output
             to a model. This example uses <code>jq</code>.
           </p>
@@ -107,8 +124,9 @@ lific issue get APP-1`}</Snippet>
           <p>
             For a single bug, <code>lific comment list APP-1 --limit 2</code>{" "}
             reads the two newest replies. If several agents will take work
-            from that queue, use <a href="/docs/parallel-agents">MCP claims</a>{" "}
-            to catch two workers picking the same issue.
+            from that queue, check their <a href="/docs/parallel-agents#check-that-workers-are-separate">worker identities</a>{" "}
+            before relying on claims. Separate CLI processes under the
+            same account can renew each other’s claims.
           </p>
         </Section>
         <Section title="Leave the database on the server">
@@ -128,7 +146,7 @@ lific --backend http --url https://tracker.example.com issue list --project APP`
 
   "mobile-issue-tracker": {
     lead:
-      "A coding agent needs a launch date before it can finish the release notes. Open Lific’s Inbox on your phone, record the date on the issue and clear the wait. The next session can see your answer.",
+      "Open Lific’s Inbox in your phone browser to answer a coding agent’s question. Record the decision on the issue, then clear the wait. Your phone needs a connection to your Lific server.",
     action: { label: "Set up access over HTTPS", href: "/docs/self-hosting#reach-it-over-https" },
     example: (
       <img
@@ -164,10 +182,17 @@ lific --backend http --url https://tracker.example.com issue list --project APP`
         </Section>
         <Section title="Answer the question that stopped work">
           <p>
-            Ask your agent to put a <a href="/docs/concepts/issues#waiting-on-a-person-or-a-date">wait on you</a>{" "}
-            when it needs a decision. A comment by itself can get buried.
-            The wait puts the issue in <strong>Inbox → Waiting</strong> across
-            your projects and keeps it out of the agent’s ready queue.
+            A coding agent with maintainer access can use{" "}
+            <a href="/docs/mcp/tools#link_issues"><code>link_issues</code></a>{" "}
+            to ask for a release date. Replace APP-51 and <code>ada</code>{" "}
+            with the issue and your Lific username.
+          </p>
+          <Snippet label="MCP call">{`link_issues(target="APP-51", relation_type="blocks", user="ada", note="Choose the release date")`}</Snippet>
+          <p>
+            The reply should say <code>Waiting on @ada</code>. This{" "}
+            <a href="/docs/concepts/issues#waiting-on-a-person-or-a-date">wait</a>{" "}
+            puts the issue in <strong>Inbox → Waiting</strong> and keeps it out
+            of queries with <code>workable=true</code>.
           </p>
           <p>
             Open the issue. Write “Use December 15. The store needs a week
@@ -187,6 +212,6 @@ lific --backend http --url https://tracker.example.com issue list --project APP`
         </Section>
       </>
     ),
-    related: ["track-multiple-ai-coding-projects", "kanban-for-ai-agents"],
+    related: ["track-multiple-ai-coding-projects", "human-approval-for-ai-agents"],
   },
 } satisfies Record<string, Article>;

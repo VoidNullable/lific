@@ -36,6 +36,12 @@ export const guides = {
     description:
       "Try one Linear team in Lific. Check how custom statuses map to the board and compare Linear’s hosted MCP server with a local SQLite setup.",
   },
+  "beads-alternative": {
+    topic: "Switching trackers",
+    title: "Lific as a Beads alternative for coding agents",
+    description:
+      "Compare how Beads and Lific handle ready work and claims. Try the same blocked task in each before choosing Dolt sync or a shared Lific server.",
+  },
   "track-multiple-ai-coding-projects": {
     topic: "Working with agents",
     title: "How to keep track of multiple AI coding projects",
@@ -59,6 +65,42 @@ export const guides = {
     title: "A Kanban board for AI coding agents",
     description:
       "Have an agent file refactoring ideas in Backlog. Move the ones you approve to Todo and use a claim to keep two workers off the same issue.",
+  },
+  "prevent-duplicate-agent-work": {
+    topic: "Working with agents",
+    title: "How to stop two coding agents taking the same issue",
+    description:
+      "Race two Lific workers for a spare issue. Check who holds the claim and diagnose a second session that renews it instead of getting a conflict.",
+  },
+  "coding-agent-project-memory": {
+    topic: "Working with agents",
+    title: "Project memory for coding agents",
+    description:
+      "Put standing rules in Lific conventions and keep the reasons on a project page. Check what a fresh session can recover about a decision.",
+  },
+  "resume-after-context-compaction": {
+    topic: "Working with agents",
+    title: "Resume coding after context compaction",
+    description:
+      "Recover your issue and the latest decisions with a bounded MCP briefing. Compare the handoff with the working tree before editing again.",
+  },
+  "parallel-agents-git-worktrees": {
+    topic: "Working with agents",
+    title: "How to split work across Git worktrees for parallel agents",
+    description:
+      "Give each coding agent a branch and a set of files. Catch overlapping changes before you merge, including edits to shared lockfiles.",
+  },
+  "audit-ai-coding-agents": {
+    topic: "Working with agents",
+    title: "How to audit a coding agent’s work",
+    description:
+      "Trace a closed issue to the agent account that changed it. Check the owner and compare the agent’s test report with CI for the same commit.",
+  },
+  "human-approval-for-ai-agents": {
+    topic: "Working with agents",
+    title: "Human approval for AI coding agents",
+    description:
+      "Keep a release out of the agent queue until a reviewer answers. Record the decision in Lific and enforce deployment permissions separately.",
   },
 };
 

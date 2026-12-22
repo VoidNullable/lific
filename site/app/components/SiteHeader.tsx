@@ -6,7 +6,7 @@ const GITHUB = "https://github.com/VoidNullable/lific";
 const CRATE = "https://crates.io/crates/lific";
 const DISCORD = "https://discord.gg/uWvaFC4f7D";
 
-export function SiteHeader({ page }: { page: "home" | "compare" | "guides" | "guide" }) {
+export function SiteHeader({ page }: { page: "home" | "compare" | "guides" | "guide" | "benchmarks" }) {
   const home = page === "home";
 
   return (

@@ -18,6 +18,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: "monthly",
     },
     { url: "https://lific.dev/guides" },
+    { url: "https://lific.dev/benchmarks" },
     ...guideSlugs.map((slug) => ({ url: `https://lific.dev${guidePath(slug)}` })),
     ...source.getPages().map((page) => ({
       url: `https://lific.dev${page.url}`,

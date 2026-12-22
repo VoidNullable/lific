@@ -79,8 +79,8 @@ export default function Home() {
             <span className="brand-gradient-text">for prolific agents.</span>
           </h1>
           <p className="animate-reveal delay-200 mx-auto mt-7 max-w-[56ch] text-body-lg leading-relaxed text-text-muted md:text-heading md:font-normal">
-            Built for coding agents. Plans and issues live on your server
-            instead of the context window, so work outlives the session.
+            Give coding agents a shared backlog. Each worker can claim
+            an issue, and the next session can see what changed with one MCP call.
           </p>
 
           {/* The install commands, front and center */}
@@ -106,6 +106,15 @@ export default function Home() {
                 the releases page
               </a>{" "}
               (Linux and macOS, x86_64 and arm64, and Windows x86_64)
+            </p>
+            <p className="mt-4 text-body text-text-muted">
+              <a className="text-text underline decoration-accent underline-offset-4 hover:text-success" href="/docs/agent-setup">
+                Set up a coding agent
+              </a>
+              <span className="mx-3" aria-hidden>·</span>
+              <a className="underline decoration-border underline-offset-4 hover:text-success" href="/llms.txt">
+                Markdown index
+              </a>
             </p>
           </div>
         </section>

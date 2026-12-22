@@ -18,7 +18,7 @@ export const metadata: Metadata = {
   title: "Issue trackers with MCP support, compared · Lific",
   description:
     "Lific, beads, Vikunja, Gitea, Plane and Linear side by side: MCP tools, token cost, hosting and license.",
-  alternates: { canonical: "/compare" },
+  alternates: { canonical: "/compare", types: { "text/markdown": "/compare.md" } },
   openGraph: {
     title: "Issue trackers with MCP support, compared",
     description:
@@ -52,7 +52,7 @@ export const metadata: Metadata = {
 const FAQS: { q: string; a: string }[] = [
   {
     q: "How is Lific different from beads?",
-    a: "beads stores a dependency-aware issue graph inside your repository and needs no server: the tracker branches, merges, and travels with the checkout. Lific is one server outside any single repository, tracking every project you have, with a web UI for humans and MCP, REST, and CLI for agents. If the tracker should live in the repo, use beads. If humans and agents should share one tracker across all projects, use Lific.",
+    a: "Beads uses Dolt to version and sync task data. Lific keeps multiple projects in one SQLite database. Its local CLI and stdio MCP server can use that file directly. A running Lific web server lets remote agents and people work on the same issues.",
   },
   {
     q: "Which issue trackers have first-party MCP servers?",
@@ -239,7 +239,7 @@ const GLANCE_ROWS: [string, ...GlanceCell[]][] = [
 
 const GLANCE_NOTES = [
   "Community-maintained MCP servers for Vikunja exist; none are first-party.",
-  "beads goes further: it has no server at all, just a CLI with an embedded database.",
+  "Beads supports embedded Dolt for a single writer and server mode for concurrent writers.",
 ];
 
 function GlanceTable() {
@@ -428,14 +428,15 @@ export default function Compare() {
             If you want your coding agent to work against an issue tracker
             over the Model Context Protocol, these are the options worth
             knowing about: <Ext href={GITHUB}>Lific</Ext>,{" "}
-            <Ext href="https://github.com/steveyegge/beads">beads</Ext>,{" "}
+            <Ext href="https://github.com/gastownhall/beads">Beads</Ext>,{" "}
             <Ext href="https://vikunja.io">Vikunja</Ext>,{" "}
             <Ext href="https://about.gitea.com">Gitea</Ext>,{" "}
             <Ext href="https://plane.so">Plane</Ext>, and{" "}
             <Ext href="https://linear.app">Linear</Ext>.
           </Body>
           <Body>
-            The tables cover tool definitions. For the cost of a reply, see{" "}
+            The token table covers tool definitions. To measure a reply,{" "}
+            <Ext href="/benchmarks#cli">compare CLI and MCP output</Ext> or see{" "}
             <Ext href={guidePath("mcp-issue-tracker")}>
               how many tokens it takes to read a 100-comment issue
             </Ext>.
@@ -756,8 +757,8 @@ export default function Compare() {
                 name: "beads",
                 cells: [
                   <>
-                    A CLI with an embedded Dolt database inside your repo
-                    (<Cmd>.beads/</Cmd>). No server process.
+                    CLI with embedded or server-backed Dolt.{" "}
+                    <Ext href={guidePath("beads-alternative")}>Compare the workflows</Ext>.
                   </>,
                   <>Dolt (versioned SQL)</>,
                   <>None; local by design</>,
@@ -827,14 +828,13 @@ export default function Compare() {
                 ),
               },
               {
-                head: "Verbs shaped for agent loops.",
+                head: "Two workers can compete for the same task.",
                 body: (
                   <>
-                    <Cmd>workable</Cmd> returns issues with no unresolved
-                    blockers in one call. <Cmd>update_issue</Cmd> can change
-                    one sentence and close the issue in the same call.
-                    Plans are nestable step trees that mirror
-                    issues and survive across sessions and context compaction.
+                    <Cmd>workable=true</Cmd> skips work claimed by another worker.
+                    If both agents read the queue at once, each must wait for a
+                    successful claim before editing.{" "}
+                    <Ext href="/benchmarks#claims">See all 33 rounds of the four-worker test</Ext>.
                   </>
                 ),
               },
@@ -858,23 +858,23 @@ export default function Compare() {
                 ),
               },
               {
-                head: "An audit trail that names the door.",
+                head: "Issue history identifies the caller.",
                 body: (
                   <>
-                    Every change records who made it and whether it came
-                    through the web UI, MCP, the REST API, or the CLI. When an
-                    agent goes off script, you can see exactly what it did.
+                    A status change shows who made it and whether it came
+                    through the web UI, MCP, the REST API or the CLI.{" "}
+                    <Ext href={guidePath("audit-ai-coding-agents")}>Check a closed issue against its commit</Ext>.
                   </>
                 ),
               },
               {
-                head: "Setup is one minute, not one afternoon.",
+                head: "Client setup includes a preview.",
                 body: (
                   <>
-                    <Cmd>lific init</Cmd> writes config, creates the database,
-                    registers a background service. <Cmd>lific connect</Cmd>{" "}
-                    detects your AI clients and writes their MCP config.{" "}
-                    <Cmd>lific doctor</Cmd> tells you what&apos;s broken.
+                    For an initialized local instance, preview the configuration
+                    with <Cmd>lific connect --dry-run</Cmd>.{" "}
+                    <Ext href="/docs/agent-setup">Check the account</Ext> before giving
+                    the agent permission to write.
                   </>
                 ),
               },
@@ -894,33 +894,27 @@ export default function Compare() {
         {/* The flaws, stated plainly, after the case is made. These facts
             get surfaced whether or not we state them; stating them ourselves
             means the framing is ours. */}
-        <section className="mt-[clamp(4.5rem,10vh,7rem)]">
+        <section id="where-lific-loses" className="mt-[clamp(4.5rem,10vh,7rem)] scroll-mt-24">
           <H2 id="losses">Where Lific loses</H2>
-          <Body>
-            Everything above is true, and so is this. If one of these is a
-            dealbreaker for you, the next section points you somewhere good.
-          </Body>
           <FactList
             items={[
               {
                 head: "No repo-local mode.",
                 body: (
                   <>
-                    Issues live in a server database, not in your repository.
-                    If you want the tracker versioned with the code (branching
-                    with it, merging with it, readable offline in the
-                    checkout), <a href="#beads" className="text-text underline decoration-border underline-offset-4 hover:text-accent hover:decoration-accent">beads does exactly that</a>{" "}
-                    and Lific does not.
+                    Lific stores issues in its SQLite database. Switching Git
+                    branches leaves those issues alone. For versioned task data,
+                    see <Ext href="#beads">Beads</Ext>.
                   </>
                 ),
               },
               {
-                head: "A server is required.",
+                head: "Remote access needs a running server.",
                 body: (
                   <>
-                    Lific is an always-on service. If the process is down, so
-                    is the tracker. beads needs no server at all; Linear runs
-                    someone else&apos;s.
+                    The web UI and remote clients need the HTTP process to stay
+                    up. The local CLI and stdio MCP clients can still open
+                    SQLite directly while it’s stopped.
                   </>
                 ),
               },
@@ -969,19 +963,14 @@ export default function Compare() {
             id="beads"
             title={
               <>
-                Use <Ext href="https://github.com/steveyegge/beads">beads</Ext>{" "}
-                if issues should live in the repo
+                Use <Ext href="https://github.com/gastownhall/beads">Beads</Ext>{" "}
+                for versioned task data
               </>
             }
           >
-            beads keeps a dependency-aware issue graph in a Dolt database
-            inside your repository: it branches when you branch, merges
-            without collisions, works offline, and needs no server process at
-            all. If &quot;the tracker travels with the checkout&quot; is your
-            requirement, beads is the purpose-built answer and Lific
-            isn&apos;t. Lific&apos;s bet is the opposite one: a single tracker
-            on your own server, spanning every project you have, shared by
-            humans and agents through one URL.
+            Beads can branch and sync task data with Dolt. Lific keeps a
+            shared queue across checkouts. Both support claims and finding
+            unblocked tasks. <Ext href={guidePath("beads-alternative")}>Try the same dependency in each tracker</Ext>.
           </AltSection>
 
           <AltSection
