@@ -73,6 +73,8 @@
   let pos = $state({ top: 0, left: 0, maxHeight: 0 });
   let anchorX = $state(0);
   let fromX = $state(0);
+  let fromY = $state(0);
+  let towardTrigger = $state("none");
 
   // First-create form state. One form at a time; drafts survive Cancel for
   // as long as this flyout is open.
@@ -175,6 +177,7 @@
     const w = panel.offsetWidth;
     const natural = panel.scrollHeight + panel.offsetHeight - panel.clientHeight;
     const h = Math.min(natural, room);
+    const fitsRight = t.right + GAP + w <= maxX;
 
     let nextSide: typeof side;
     let left: number;
@@ -183,14 +186,14 @@
       nextSide = dock || side === "below" ? "above" : side;
       left = nextSide === "above" ? t.left + t.width / 2 - w / 2 : pos.left;
       top = maxY - h;
-    } else if (t.right + GAP + w <= maxX) {
-      nextSide = "right";
-      left = t.right + GAP;
-      top = t.top - 5;
-    } else if (t.left - GAP - w >= minX) {
-      nextSide = "left";
-      left = t.left - GAP - w;
-      top = t.top - 5;
+    } else if (fitsRight || t.left - GAP - w >= minX) {
+      nextSide = fitsRight ? "right" : "left";
+      left = nextSide === "right" ? t.right + GAP : t.left - GAP - w;
+      // Align the first choice or form heading with the trigger. Measure
+      // the panel's own inset, independent of the form's entrance transform.
+      const first = panel.firstElementChild as HTMLElement;
+      const heading = first.querySelector<HTMLElement>(".form-head") ?? first;
+      top = t.top + (t.height - heading.offsetHeight) / 2 - first.offsetTop - panel.clientTop;
     } else {
       left = t.left + t.width / 2 - w / 2;
       const above = t.top - GAP - minY;
@@ -203,15 +206,27 @@
         top = t.bottom + GAP;
       }
     }
-    left = Math.max(minX, Math.min(left, maxX - w));
-    top = Math.max(minY, Math.min(top, maxY - h));
+    const clampX = (x: number) => Math.max(minX, Math.min(x, maxX - w));
+    const clampY = (y: number) => Math.max(minY, Math.min(y, maxY - h));
+    left = clampX(left);
+    top = clampY(top);
 
     if (dock && !placed) {
       // Grow from the button even when the screen edge shifts the menu.
       anchorX = t.left + t.width / 2 - left;
       if (previous) {
         const direction = Math.sign(previous.getBoundingClientRect().left - t.left);
-        fromX = Math.max(minX - left, Math.min(direction * 14, maxX - left - w));
+        fromX = clampX(left + direction * 14) - left;
+      }
+    } else if (!dock) {
+      // Open across the gap and retreat along the same path. A switch
+      // instead travels down or up from the previous row. Clamp both ends.
+      const dx = nextSide === "right" ? -GAP : nextSide === "left" ? GAP : 0;
+      const dy = nextSide === "above" ? GAP : nextSide === "below" ? -GAP : 0;
+      towardTrigger = `translate(${clampX(left + dx) - left}px, ${clampY(top + dy) - top}px)`;
+      if (!placed && previous) {
+        const direction = Math.sign(previous.getBoundingClientRect().top - t.top);
+        fromY = clampY(top + direction * 10) - top;
       }
     }
     if (nextSide !== side) side = nextSide;
@@ -247,15 +262,15 @@
   $effect(() => {
     if (!closing || !panel) return;
     closed = true;
-    if (!trigger.isConnected || motionReduced() ||
-        matchMedia("(min-width: 48rem), (prefers-reduced-motion: reduce)").matches) {
+    if (!trigger.isConnected || motionReduced() || matchMedia("(prefers-reduced-motion: reduce)").matches) {
       onClosed();
       return;
     }
     const { opacity, transform } = getComputedStyle(panel);
+    const exit = phoneDock ? `translateY(${GAP}px) scale(0.97)` : towardTrigger;
     const slide = panel.animate(
-      [{ opacity, transform }, { opacity: 0, transform: `translateY(${GAP}px) scale(0.97)` }],
-      { duration: 115, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" },
+      [{ opacity, transform }, { opacity: 0, transform: exit }],
+      { duration: phoneDock ? 115 : 95, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" },
     );
     slide.onfinish = onClosed;
     return () => slide.cancel();
@@ -402,6 +417,8 @@
     navigate(`/${project.identifier}/${slug}`);
   }
 
+  // A menu sliding under a stationary pointer fires pointerenter. Only
+  // actual pointer movement should take focus away from keyboard navigation.
   function hover(e: PointerEvent) {
     if (e.pointerType === "touch" || form) return;
     const el = e.currentTarget as HTMLElement;
@@ -476,12 +493,9 @@
     document.addEventListener("focusin", onFocusIn);
     window.addEventListener("resize", onMove);
     window.addEventListener("scroll", onMove, true);
-    // Only the desktop rail moves its triggers during transitions. Phone
-    // presses move the artwork inside a stationary button.
-    if (!phoneDock) {
-      document.addEventListener("transitionrun", onMove, true);
-      document.addEventListener("transitionend", onMove, true);
-    }
+    // An expanding sidebar can still be sliding when its first menu opens.
+    // Icon and hover transitions never move the anchor.
+    if (trigger.closest(".dock-column")?.getAnimations().length) follow(180);
     vv?.addEventListener("resize", onMove);
     vv?.addEventListener("scroll", onMove);
     return () => {
@@ -494,8 +508,6 @@
       document.removeEventListener("focusin", onFocusIn);
       window.removeEventListener("resize", onMove);
       window.removeEventListener("scroll", onMove, true);
-      document.removeEventListener("transitionrun", onMove, true);
-      document.removeEventListener("transitionend", onMove, true);
       vv?.removeEventListener("resize", onMove);
       vv?.removeEventListener("scroll", onMove);
     };
@@ -508,7 +520,7 @@
 <div
   bind:this={panel}
   inert={closing}
-  onpointerdown={phoneDock ? dockPress : undefined}
+  onpointerdown={dockPress}
   data-dock-menu={closing ? undefined : section}
   data-side={side}
   role={form ? "presentation" : "menu"}
@@ -522,6 +534,8 @@
   class:is-form={!!form}
   style:--anchor-x="{anchorX}px"
   style:--from-x="{fromX}px"
+  style:--from-y="{fromY}px"
+  style:--toward-trigger={towardTrigger}
   style="top: {pos.top}px; left: {pos.left}px; max-height: {pos.maxHeight || 0}px;"
 >
   {#if form}
@@ -579,7 +593,7 @@
           aria-haspopup="dialog"
           aria-current={current ? "page" : undefined}
           aria-label="{item.label}: none yet. Create the first {NOUN[slug]}"
-          onpointerenter={hover}
+          onpointermove={hover}
           onclick={() => openForm(slug)}
         >
           {#key flash[slug]}<span class="leaf-bg" class:row-flash={!!flash[slug]}></span>{/key}
@@ -599,7 +613,7 @@
           data-dock-leaf={item.slug}
           data-label={item.label}
           aria-current={current ? "page" : undefined}
-          onpointerenter={hover}
+          onpointermove={hover}
           onclick={(e) => onLinkClick(e, item.slug)}
         >
           {#if isPlanningSlug(item.slug)}
@@ -628,7 +642,7 @@
         data-dock-retry
         data-label="Retry"
         aria-label="Counts didn't load. Retry"
-        onpointerenter={hover}
+        onpointermove={hover}
         onclick={() => planning?.retry()}
       >
         <RotateCw size={15} class="leaf-icon" aria-hidden="true" />
@@ -659,38 +673,42 @@
     -webkit-tap-highlight-color: transparent;
   }
   .dock-flyout.is-form { width: 17.5rem; padding: 12px; }
-  .dock-flyout.is-placed {
-    visibility: visible;
-    animation: dock-flyout-in 150ms var(--ease-out-expo);
-  }
-  .dock-flyout[data-side="right"] { transform-origin: left top; }
-  .dock-flyout[data-side="left"] { transform-origin: right top; }
-  .dock-flyout[data-side="above"] { transform-origin: center bottom; }
-  .dock-flyout[data-side="below"] { transform-origin: center top; }
-  @keyframes dock-flyout-in {
-    from { opacity: 0; transform: scale(0.97); }
-  }
-
+  .dock-flyout.is-placed { visibility: visible; }
   .dock-flyout.on-phone {
     border-radius: 15px;
     transform-origin: var(--anchor-x, 50%) bottom;
-    animation: none;
   }
   @media (prefers-reduced-motion: no-preference) {
+    :global(html:not([data-motion="reduced"])) .dock-flyout.is-placed {
+      animation: dock-enter 155ms cubic-bezier(0.22, 0.8, 0.24, 1);
+    }
+    :global(html:not([data-motion="reduced"])) .dock-flyout.switching.is-placed {
+      animation: dock-step 130ms var(--ease-out-expo);
+    }
     :global(html:not([data-motion="reduced"])) .on-phone.is-placed {
       animation: dock-rise 195ms cubic-bezier(0.22, 0.8, 0.24, 1);
     }
     :global(html:not([data-motion="reduced"])) .on-phone.switching.is-placed {
       animation: dock-switch 165ms var(--ease-out-expo);
     }
-    :global(html:not([data-motion="reduced"])) .on-phone [data-dock-create] {
-      animation: dock-create 155ms var(--ease-out-expo);
+    :global(html:not([data-motion="reduced"])) .dock-flyout [data-dock-create] {
+      animation: dock-create 130ms var(--ease-out-expo);
     }
-    :global(html:not([data-motion="reduced"])) .on-phone .dock-leaf:global([data-dock-pressed]) :global(.leaf-icon),
+    :global(html:not([data-motion="reduced"])) .on-phone [data-dock-create] {
+      animation-duration: 155ms;
+    }
+    :global(html:not([data-motion="reduced"])) .dock-leaf:global([data-dock-pressed]) :global(.leaf-icon),
     :global(html:not([data-motion="reduced"])) .on-phone .form-btn:global([data-dock-pressed]) {
       transform: scale(0.93);
       transition-duration: 75ms;
     }
+  }
+  @keyframes dock-enter {
+    from { opacity: 0.2; transform: var(--toward-trigger); }
+    45% { opacity: 1; }
+  }
+  @keyframes dock-step {
+    from { transform: translateY(var(--from-y)); }
   }
   @keyframes dock-rise {
     from { opacity: 0.12; transform: translateY(6px) scale(0.94); }
@@ -719,13 +737,22 @@
     outline: none;
     transition: background-color 130ms ease;
   }
-  .dock-leaf:focus,
-  .dock-leaf:hover {
+  .dock-leaf:focus-visible,
+  .dock-leaf:hover:focus {
     background: color-mix(in oklab, var(--text) 7%, var(--surface));
   }
   .dock-leaf:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
+  }
+  .dock-flyout .dock-leaf[aria-current="page"] {
+    background: color-mix(in oklab, var(--accent) 10%, var(--surface));
+  }
+  .dock-flyout .dock-leaf[aria-current="page"] :global(.leaf-icon) { color: var(--accent); }
+  .dock-flyout .dock-leaf:global([data-dock-pressed]):focus,
+  .dock-flyout .dock-leaf:global([data-dock-pressed]) {
+    background: color-mix(in oklab, var(--text) 10%, var(--surface));
+    transition-duration: 65ms;
   }
   .leaf-bg {
     position: absolute;
@@ -734,7 +761,11 @@
     border-radius: inherit;
     pointer-events: none;
   }
-  .dock-leaf :global(.leaf-icon) { flex-shrink: 0; color: currentColor; }
+  .dock-leaf :global(.leaf-icon) {
+    flex-shrink: 0;
+    color: currentColor;
+    transition: transform 150ms var(--ease-out-expo);
+  }
   .leaf-label {
     flex: 1;
     min-width: 0;
@@ -823,7 +854,7 @@
     color: var(--text-muted);
     font-size: var(--text-body-sm);
     outline: none;
-    transition: background-color 130ms ease, color 130ms ease;
+    transition: background-color 130ms ease, color 130ms ease, box-shadow 100ms ease-out;
   }
   .form-btn:hover { background: var(--bg-subtle); color: var(--text); }
   .form-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -833,6 +864,9 @@
     font-weight: 500;
   }
   .form-btn.is-primary:hover { background: var(--btn-success-hover); color: var(--btn-success-text); }
+  .dock-flyout:not(.on-phone) .form-btn:global([data-dock-pressed]) {
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent);
+  }
   .form-btn[aria-disabled="true"] { opacity: 0.7; cursor: progress; }
 
   .on-phone .dock-leaf {
@@ -842,20 +876,10 @@
     touch-action: manipulation;
   }
   /* Initial focus on a touch-opened menu isn't a selection. */
-  .on-phone .dock-leaf:focus:not(:focus-visible) { background: transparent; }
-  .on-phone .dock-leaf[aria-current="page"] {
-    background: color-mix(in oklab, var(--accent) 10%, var(--surface));
-  }
-  .on-phone .dock-leaf[aria-current="page"] :global(.leaf-icon) { color: var(--accent); }
+  .on-phone .dock-leaf:focus:not(:focus-visible):not(:global([data-dock-pressed])) { background: transparent; }
   .on-phone .dock-leaf :global(.leaf-icon) {
     width: 18px;
     height: 18px;
-    transition: transform 150ms var(--ease-out-expo);
-  }
-  .on-phone .dock-leaf:global([data-dock-pressed]):focus,
-  .on-phone .dock-leaf:global([data-dock-pressed]) {
-    background: color-mix(in oklab, var(--text) 10%, var(--surface));
-    transition-duration: 65ms;
   }
   .on-phone .form-btn {
     min-height: 44px;

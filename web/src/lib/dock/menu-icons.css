@@ -1,0 +1,27 @@
+/* Only move strokes inside the three Lucide marks. The adjacent chevron
+   stays in its own slot on both the desktop rail and the phone dock. */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="reduced"]) {
+    [data-dock-menu-trigger] .dock-mark path {
+      transform-box: fill-box;
+      transform-origin: left center;
+      transition: transform var(--dock-mark-duration, 220ms) var(--ease-out-expo);
+    }
+    [data-dock-menu-trigger="issues"][data-open] .dock-mark path:last-of-type {
+      transform: scaleX(0.65);
+    }
+    /* The third Gantt path is the fixed axis. */
+    [data-dock-menu-trigger="planning"][data-open] .dock-mark path:first-of-type {
+      transform: translateX(-3px);
+    }
+    [data-dock-menu-trigger="planning"][data-open] .dock-mark path:is(:nth-of-type(2), :last-of-type) {
+      transform: translateX(2px);
+    }
+    [data-dock-menu-trigger="library"] .dock-mark path:first-of-type {
+      transform-origin: right bottom;
+    }
+    [data-dock-menu-trigger="library"][data-open] .dock-mark path:first-of-type {
+      transform: translateX(-2px) rotate(16deg);
+    }
+  }
+}

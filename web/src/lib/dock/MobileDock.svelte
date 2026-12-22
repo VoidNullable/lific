@@ -333,29 +333,6 @@
         transform: scale(0.88);
         transition-duration: 75ms;
       }
-
-      /* Shorten the last list line, step the Gantt bars and stand the
-         leaning book upright. The third Gantt path is the fixed axis. */
-      .dock-tab[data-dock-menu-trigger] :global(.dock-mark path) {
-        transform-box: fill-box;
-        transform-origin: left center;
-        transition: transform 220ms var(--ease-out-expo);
-      }
-      .dock-tab[data-open][data-dock-tab="issues"] :global(.dock-mark path:last-of-type) {
-        transform: scaleX(0.65);
-      }
-      .dock-tab[data-open][data-dock-tab="planning"] :global(.dock-mark path:first-of-type) {
-        transform: translateX(-3px);
-      }
-      .dock-tab[data-open][data-dock-tab="planning"] :global(.dock-mark path:is(:nth-of-type(2), :last-of-type)) {
-        transform: translateX(2px);
-      }
-      .dock-tab[data-dock-tab="library"] :global(.dock-mark path:first-of-type) {
-        transform-origin: right bottom;
-      }
-      .dock-tab[data-open][data-dock-tab="library"] :global(.dock-mark path:first-of-type) {
-        transform: translateX(-2px) rotate(16deg);
-      }
     }
   }
 

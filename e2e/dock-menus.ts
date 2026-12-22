@@ -32,6 +32,67 @@ function controls(page: Page, phone: boolean) {
   return { open, choose, click, leaf };
 }
 
+async function desktopMenus(page: Page, base: string) {
+  const { open, leaf } = controls(page, false);
+  await page.goto(`${base}/#/PAY/issues`);
+  const dock = page.locator("[data-dock]");
+  const planning = dock.locator('[data-dock-menu-trigger="planning"]');
+  const menu = page.locator("[data-dock-menu]");
+  const settle = (node: Locator) => node.evaluate(async el => {
+    const finite = el.getAnimations({ subtree: true }).filter(a => Number.isFinite(a.effect?.getComputedTiming().endTime));
+    await Promise.allSettled(finite.map(a => a.finished));
+  });
+  const artwork = () => planning.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const paths = [...el.querySelectorAll(".dock-mark path")].map(path => path.getBoundingClientRect());
+    const left = Math.min(...paths.map(p => p.left));
+    const arrow = el.querySelector("svg:last-of-type path")!.getBoundingClientRect();
+    return {
+      arrow: [arrow.x, arrow.y, arrow.width, arrow.height],
+      offset: (left + arrow.right - box.left - box.right) / 2,
+      bars: paths.map(p => p.x),
+    };
+  });
+
+  for (const collapsed of [false, true]) {
+    if (collapsed) await dock.locator("[data-dock-toggle]").click();
+    const before = await artwork();
+    assert.ok(Math.abs(before.offset) < 0.5, "Visible icon and arrow share the center of the trigger");
+    await planning.hover();
+    await page.mouse.down();
+    await settle(planning);
+    assert.deepEqual((await artwork()).arrow, before.arrow, "The arrow stays still during a press");
+    await page.mouse.up();
+    await page.locator('[data-dock-menu="planning"]:not([aria-busy=true])').waitFor();
+    await settle(planning);
+    const opened = await artwork();
+    assert.deepEqual(opened.arrow, before.arrow, "The arrow stays still while open");
+    assert.notDeepEqual(opened.bars, before.bars, "The bars inside the Planning icon move");
+    assert.ok(Math.abs(opened.offset) < 0.5);
+
+    // Leave the mouse over Features. Dismissal can expose a list row there,
+    // and reopening moves the flyout under the same stationary pointer.
+    await leaf("features").hover();
+    assert.ok(await leaf("features").evaluate(el => el === document.activeElement));
+    for (const key of ["Enter", "Space"]) {
+      await page.keyboard.press("Escape");
+      await page.locator(".dock-flyout").waitFor({ state: "detached" });
+      assert.ok(await planning.evaluate(el => el === document.activeElement));
+      await page.keyboard.press(key);
+      await menu.waitFor();
+      await settle(menu);
+      assert.ok(await leaf("plans").evaluate(el => el === document.activeElement), `${key} returns to the first choice`);
+      assert.equal(new URL(page.url()).hash, "#/PAY/issues");
+    }
+    await page.keyboard.press("Escape");
+    await open("issues");
+    await open("library");
+    assert.equal(await page.locator(".dock-flyout").count(), 1, "A new menu replaces any departing one");
+    await page.keyboard.press("Escape");
+    await page.locator(".dock-flyout").waitFor({ state: "detached" });
+  }
+}
+
 async function issueViews(page: Page, base: string, phone: boolean) {
   const { click, choose } = controls(page, phone);
   await page.goto(`${base}/#/PAY/issues`);
@@ -97,6 +158,11 @@ try {
     const project = await api("/projects", { name: "Operations", identifier: "OPS" });
     const context = await browser.newContext({ reducedMotion: "reduce" });
     await context.addCookies([{ name: "lific_token", url: base, value: token, httpOnly: true }]);
+    const desktop = await browser.newPage({ reducedMotion: "no-preference" });
+    await desktop.context().addCookies(await context.cookies());
+    await desktopMenus(desktop, base);
+    await desktop.close();
+    console.log("ok   sidebar and rail arrows, interrupted menus and keyboard reopening with the pointer still");
     await issueViews(await context.newPage(), base, false);
     const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     await mobile.addCookies(await context.cookies());

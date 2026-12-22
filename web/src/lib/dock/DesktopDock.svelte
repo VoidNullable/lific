@@ -18,6 +18,7 @@
   import { loginRouteFor } from "../loginRedirect";
   import { themePreference, resolvedTheme } from "../theme";
   import { toggleShortcutHelp } from "../shortcutHelpState.svelte";
+  import { dockPress } from "./press";
   import { dockItems, dockSection, type DockSection, type OpenDockMenu } from "./views";
 
   let {
@@ -90,6 +91,12 @@
     onMenu(s, e.currentTarget);
   }
 
+  function dockKeydown(e: KeyboardEvent) {
+    // Keep native link and button activation. Page shortcuts would otherwise
+    // open or preview the last issue under the pointer when a menu closes.
+    if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+  }
+
   let themePref = $derived($themePreference);
   let themeResolved = $derived($resolvedTheme);
   let userName = $derived(user ? user.display_name || user.username : "");
@@ -118,7 +125,7 @@
       const r = node.getBoundingClientRect();
       tipState = { text: label, top: r.top + r.height / 2, left: r.right + 8, node };
     };
-    const hide = () => { if (tipState !== null) tipState = null; };
+    const hide = () => { if (tipState?.node === node) tipState = null; };
     // Blur and destroy can run inside Svelte's teardown, where writing state
     // is forbidden, so they hide on the next microtask.
     const later = () => queueMicrotask(hide);
@@ -197,11 +204,10 @@
       data-open={expanded || undefined}
       use:tip={tile ? item.label : ""}
       onclick={(e) => openSection(e, s)}>
+      <item.icon size={tile ? 18 : 16} class="dock-mark shrink-0" aria-hidden="true" />
       {#if tile}
-        <item.icon size={18} />
         <ChevronRight size={10} strokeWidth={2.5} class="dock-tile-caret" aria-hidden="true" />
       {:else}
-        <item.icon size={16} class="shrink-0" />
         <span class="min-w-0 flex-1 truncate">{item.label}</span>
         <ChevronRight size={14} class="dock-row-caret shrink-0" aria-hidden="true" />
       {/if}
@@ -223,7 +229,8 @@
   {/if}
 {/snippet}
 
-<div class="dock sidebar-theme" data-dock data-collapsed={collapsed || undefined}>
+<div class="dock sidebar-theme" role="presentation"
+  data-dock data-collapsed={collapsed || undefined} onpointerdown={dockPress} onkeydown={dockKeydown}>
   <!-- ── Strip ─────────────────────────────────────────────── -->
   <div class="dock-strip">
     <div class="dock-stack shrink-0 pt-3">
@@ -435,6 +442,34 @@
     min-width: 0;
     display: flex;
     --dock-strip: 3.5rem;
+    --dock-mark-duration: 180ms;
+  }
+
+  /* The surface changes tone on contact. Only the leading artwork gives
+     under the pointer, so labels, counts, carets and hit areas stay put. */
+  .dock :is(.dock-tile, .dock-row, .dock-switch, .dock-icon-button),
+  .dock :global(:is(.sidebar-recents-heading, .recent-link)) {
+    transition: background-color 120ms ease-out, color 120ms ease-out, box-shadow 135ms var(--ease-out-expo);
+  }
+  .dock :global(:is(button, a)[data-dock-pressed]) {
+    background-color: color-mix(in oklab, var(--text) 9%, var(--chrome));
+    transition-duration: 60ms;
+  }
+  .dock :is(.dock-tile, .dock-row)[aria-current]:global([data-dock-pressed]) {
+    background-color: color-mix(in oklab, var(--accent) 21%, var(--chrome));
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    :global(html:not([data-motion="reduced"])) {
+      :is(.dock-tile, .dock-row, .dock-icon-button) > :global(:first-child),
+      .dock-switch-mark {
+        transition: transform 150ms var(--ease-out-expo), color 120ms ease-out;
+      }
+      :is(.dock-tile, .dock-row, .dock-icon-button):global([data-dock-pressed]) > :global(:first-child),
+      .dock-switch:global([data-dock-pressed]) .dock-switch-mark {
+        transform: scale(0.95);
+        transition-duration: 65ms;
+      }
+    }
   }
 
   /* ── Strip ── */
@@ -481,9 +516,7 @@
     place-items: center;
     border-radius: 0.5625rem;
     color: var(--text-muted);
-    transition: transform 120ms var(--ease-out-expo), background-color 120ms, color 120ms;
   }
-  .dock-tile:active { transform: scale(0.94); }
   .dock-plain { color: var(--text-faint); }
   @media (hover: hover) {
     .dock-plain:hover { color: var(--text); background: var(--sidebar-hover); }
@@ -577,7 +610,6 @@
     font-size: var(--text-body-sm);
     letter-spacing: -0.01em;
     line-height: 1.25;
-    transition: background-color 120ms;
   }
   @media (hover: hover) {
     .dock-switch:hover { background: var(--sidebar-hover); }
@@ -598,7 +630,7 @@
     overflow-wrap: break-word;
   }
   .dock-switch-empty { color: var(--text-muted); font-weight: 500; }
-  .dock-switch :global(.dock-switch-chevron) { color: var(--text-faint); }
+  .dock-switch :global(.dock-switch-chevron) { color: var(--text-faint); transition: color 120ms ease-out; }
   /* Large text in a narrow column: the name needs the chevron's room more
      than the button needs the hint. It still reads as a menu on hover. */
   @container dock-column (max-width: 11rem) {
@@ -612,9 +644,7 @@
     place-items: center;
     border-radius: 0.375rem;
     color: var(--text-faint);
-    transition: transform 120ms var(--ease-out-expo), background-color 120ms, color 120ms;
   }
-  .dock-icon-button:active { transform: scale(0.94); }
   @media (hover: hover) {
     .dock-icon-button:hover { color: var(--text); background: var(--sidebar-hover); }
   }
@@ -644,34 +674,34 @@
   .dock .dock-row[aria-current="page"] { color: var(--sidebar-accent); font-weight: 600; }
   .dock .dock-row[aria-current="page"] > :global(svg) { color: var(--sidebar-accent); }
   .dock-views { padding-top: 0.125rem; }
-  .dock-row > :global(.dock-row-caret) {
-    margin-right: -0.25rem;
+  /* Trim the chevron's SVG padding so the visible strokes stay centered
+     together. Both SVGs keep their pixel sizes at every text scale. */
+  .dock-menu-tile { display: flex; align-items: center; justify-content: center; }
+  .dock-menu-tile > :global(.dock-tile-caret) { margin-inline: -1px; }
+  .dock-menu-row > :global(.dock-row-caret) { margin-inline-end: -3px; }
+  .dock [data-dock-menu-trigger] > :global(:is(.dock-row-caret, .dock-tile-caret)) {
     color: var(--text-faint);
-    transition: transform 150ms var(--ease-out-expo), color 120ms;
+    transition: color 120ms ease-out;
   }
   @media (hover: hover) {
-    .dock-menu-row:hover > :global(.dock-row-caret) { color: var(--text-muted); }
+    .dock :is(.dock-row, .dock-tile):hover > :global(svg) { color: currentColor; }
+    .dock :is(.dock-row, .dock-tile)[aria-current]:hover:not(:global([data-dock-pressed])) {
+      background-color: color-mix(in oklab, var(--accent) 15%, var(--chrome));
+    }
   }
-  /* Open is not current: the open row holds a quiet fill and its caret turns
-     toward the flyout, while the accent stays on the route's destination. */
-  .dock .dock-menu-row[data-open] { background: var(--sidebar-hover); color: var(--text); }
-  .dock .dock-menu-row[data-open][aria-current="page"] { color: var(--sidebar-accent); }
-  .dock .dock-menu-row[data-open] > :global(.dock-row-caret) { color: var(--text-muted); transform: translateX(2px); }
-  .dock .dock-menu-row[aria-current="page"] > :global(.dock-row-caret) { color: var(--sidebar-accent); }
-  .dock-menu-tile > :global(.dock-tile-caret) {
-    position: absolute;
-    right: 0.0625rem;
-    top: 50%;
-    translate: 0 -50%;
-    color: var(--text-faint);
-    opacity: 0.8;
-    transition: transform 150ms var(--ease-out-expo);
+  /* The accent fill stays on the current route. A separate inset ring
+     follows the open menu, including when both states share one row. */
+  .dock [data-dock-menu-trigger][data-open] {
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 22%, transparent);
   }
-  .dock .dock-menu-tile[aria-current] > :global(.dock-tile-caret) { color: var(--sidebar-accent); }
-  .dock .dock-menu-tile[data-open]:not([aria-current]) { color: var(--text); background: var(--sidebar-hover); }
-  .dock .dock-menu-tile[data-open] > :global(.dock-tile-caret) { transform: translateX(1px); opacity: 1; }
-  .dock .dock-menu-tile[data-open][aria-current] { box-shadow: inset 0 0 0 1px var(--sidebar-accent); }
-  .dock .dock-menu-row[data-open][aria-current="page"] { box-shadow: inset 0 0 0 1px var(--sidebar-guide); }
+  .dock [data-dock-menu-trigger][data-open]:not([aria-current]) { color: var(--text); }
+  .dock [data-dock-menu-trigger][data-open]:not([aria-current]):not(:global([data-dock-pressed])) {
+    background-color: var(--sidebar-hover);
+  }
+  .dock [data-dock-menu-trigger][data-open][aria-current] {
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--sidebar-accent) 55%, transparent);
+  }
+  .dock [data-dock-menu-trigger]:is([data-open], [aria-current]) > :global(svg) { color: currentColor; }
   .dock-row-mark { flex: none; display: grid; place-items: center; width: 1rem; min-height: 1rem; }
   .dock-row-mark .dock-initials { width: 1.125rem; height: 1.125rem; font-size: 0.5625rem; }
   .dock-label {
@@ -701,8 +731,9 @@
      larger font. The project switcher and Settings share this space. */
   @container dock-column (max-width: 8rem) {
     .dock-row { padding-inline: 0.45rem; gap: 0.43rem; }
-    .dock-switch { padding-inline: 0.35rem 0.1rem; gap: 0.4rem; }
-    .dock-switch-mark { width: 0.96rem; min-height: 1rem; }
+    .dock-switch { padding-inline: 0.45rem 0.1rem; }
+    .dock-switch-mark { display: none; }
+    .dock-scroll :global(.sidebar-recents-heading) { padding-inline: 0.25rem; }
     .dock-foot .dock-row { padding-inline: 0.4rem 0.15rem; gap: 0.43rem; }
   }
 
@@ -728,12 +759,6 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .dock-tile, .dock-icon-button, .dock-row > :global(.dock-row-caret), .dock-menu-tile > :global(.dock-tile-caret) { transition: none; }
-    .dock-tile:active, .dock-icon-button:active { transform: none; }
     .dock-column[data-enter], .dock-tip { animation: none; }
   }
-  :global(html[data-motion="reduced"]) .dock-tile:active,
-  :global(html[data-motion="reduced"]) .dock-icon-button:active,
-  :global(html[data-motion="reduced"]) .dock-row > :global(.dock-row-caret),
-  :global(html[data-motion="reduced"]) .dock-menu-tile > :global(.dock-tile-caret) { transform: none; transition: none; }
 </style>

@@ -48,6 +48,7 @@
   import { onPhoneMenuBack } from "./dock/phoneBack";
   import { loadPins, pinnedProjects, replayPins, returnPath } from "./dock/projects";
   import { DockPins, type PinView } from "./dock/pins";
+  import "./dock/menu-icons.css";
   import DesktopDock from "./dock/DesktopDock.svelte";
   import DockFlyout from "./dock/DockFlyout.svelte";
   import MobileHeader from "./dock/MobileHeader.svelte";
@@ -196,7 +197,7 @@
   // The rail remains present when the contextual column folds away.
   let sidebarCollapsed = $state(loadSidebarCollapsed());
   function toggleSidebar() {
-    dismissMenu(false);
+    clearMenu();
     sidebarCollapsed = !sidebarCollapsed;
     saveSidebarCollapsed(sidebarCollapsed);
   }
@@ -1282,17 +1283,22 @@
     projectId: number;
   };
   let dockMenu = $state.raw<DockMenu | null>(null);
-  // A phone menu can finish sliding away without holding focus, Back or
-  // shortcuts. A new tap replaces it immediately, even during that slide.
+  // A menu can finish sliding away without holding focus, Back or shortcuts.
+  // A new selection replaces it immediately, even during that slide.
   let departingMenu = $state.raw<DockMenu | null>(null);
   const flyout = $derived(dockMenu ?? departingMenu);
   const openMenu = $derived(dockMenu?.section ?? null);
+
+  function clearMenu() {
+    dockMenu = null;
+    departingMenu = null;
+  }
 
   function dismissMenu(restoreFocus: boolean) {
     if (!dockMenu) return;
     const { trigger } = dockMenu;
     if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
-    if (trigger.hasAttribute("data-dock-tab")) departingMenu = dockMenu;
+    departingMenu = dockMenu;
     dockMenu = null;
   }
 
@@ -1314,20 +1320,18 @@
     if (activeProjectRecord?.id !== flyout.projectId || navOpen || switchOpen ||
         commandPaletteState.open || shortcutHelpState.open || contextMenuState.open || peekState.open) {
       // A replacement surface owns the screen immediately.
-      dockMenu = null;
-      departingMenu = null;
+      clearMenu();
     }
   });
 
   $effect(() => {
-    if (!openMenu) return;
+    if (!flyout) return;
     const desktop = matchMedia("(min-width: 48rem)");
-    const dismiss = () => dismissMenu(false);
-    desktop.addEventListener("change", dismiss);
-    const stop = !desktop.matches ? onPhoneMenuBack(() => dismissMenu(true)) : null;
+    desktop.addEventListener("change", clearMenu);
+    const stop = openMenu && !desktop.matches ? onPhoneMenuBack(() => dismissMenu(true)) : null;
     return () => {
       stop?.();
-      desktop.removeEventListener("change", dismiss);
+      desktop.removeEventListener("change", clearMenu);
     };
   });
 
@@ -1386,7 +1390,7 @@
 
 {#snippet recents()}
   {#if activeRecentSection && recentLinks.length}
-    <button class="sidebar-recents-heading flex items-center gap-1 px-2 py-2 w-full text-caption text-[var(--text-muted)] rounded-md hover:bg-[var(--sidebar-hover)]"
+    <button class="sidebar-recents-heading flex items-center gap-1 px-2 py-2 w-full text-left text-caption text-[var(--text-muted)] rounded-md hover:bg-[var(--sidebar-hover)]"
       aria-expanded={recentOpen} aria-controls="dock-recents" onclick={() => recentOpen = !recentOpen}>
       <ChevronRight size={14} class={recentOpen ? "rotate-90" : ""} /> Recent {activeRecentSection}
     </button>
