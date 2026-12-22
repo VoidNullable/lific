@@ -1,26 +1,22 @@
 import { source } from "@/lib/source";
 
-// Served as /llms-full.txt: the entire documentation as one plain-text file
-// for LLM consumption. The body is assembled by walking source.getPages() and
-// reading each page's raw MDX, so it is derived from the content tree rather
-// than maintained by hand. Under `output: "export"` this handler runs during
-// the build and the result ships as a static asset.
+// scripts/export-markdown.mjs splits this static corpus at the title/URL headers.
 export const revalidate = false;
-
-function stripFrontmatter(text: string): string {
-  return text.replace(/^---\n[\s\S]*?\n---\n/, "");
-}
 
 export async function GET() {
   const sections = await Promise.all(
     source.getPages().map(async (page) => {
-      const raw = await page.data.getText("raw");
+      const url = `https://lific.dev${page.url}`;
+      const markdown = await page.data.getText("processed");
       return [
         `# ${page.data.title}`,
-        `URL: https://lific.dev${page.url}`,
+        `URL: ${url}`,
+        "",
         page.data.description ?? "",
         "",
-        stripFrontmatter(raw).trim(),
+        markdown.trim().replace(/lific-relative:([^\s)]+)/g, (_, path) =>
+          new URL(decodeURIComponent(path), url).href,
+        ),
       ].join("\n");
     }),
   );

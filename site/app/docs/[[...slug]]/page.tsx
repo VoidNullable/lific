@@ -92,7 +92,10 @@ export async function generateMetadata(props: {
   return {
     title,
     description,
-    alternates: { canonical: page.url },
+    alternates: {
+      canonical: page.url,
+      types: { "text/markdown": `${page.url}.md` },
+    },
     openGraph: {
       title,
       description,
