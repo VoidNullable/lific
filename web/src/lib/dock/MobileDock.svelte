@@ -13,7 +13,7 @@
    * reader has no inbox, assignments or agents, so only Home remains.
    *
    * Two states stay apart: the filled pill marks where you are (the route),
-   * an outlined pill and a flipped caret mark the menu or panel that is open.
+   * an outlined pill marks the menu or panel that is open.
    *
    * Height comes from --dock-bottom (4.125rem plus the bottom safe area, or 0
    * when the keyboard is up or on wider screens). At 0 the dock collapses
@@ -230,7 +230,6 @@
   }
 
   .dock-tab {
-    --mark-x: 0px;
     position: relative;
     flex: 1 1 0;
     min-width: 0;
@@ -252,12 +251,13 @@
     text-decoration: none;
   }
 
-  /* The route fill and the open ring can change independently, including
-     when the user opens the menu of the page they are already on. */
+  /* Center the icon and caret as one unit in every state. Badges stay
+     out of flow so a count never pushes a workspace icon off center. */
   .dock-pill {
     position: relative;
-    display: grid;
-    place-items: center;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     width: 100%;
     max-width: 3.25rem;
     height: 1.875rem;
@@ -313,38 +313,24 @@
     box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--sidebar-accent) 55%, transparent);
   }
 
-  /* Center the mark and caret together inside the ring. Keep the label,
-     counters and hit target still while the mark responds to the thumb. */
-  .dock-tab[data-dock-menu-trigger][data-open] { --mark-x: -4px; }
   .dock-pill :global(.dock-mark) {
-    transform: translateX(var(--mark-x));
     transition: transform 190ms var(--ease-out-expo);
   }
   .dock-pill :global(.dock-caret) {
-    position: absolute;
-    top: 50%;
-    left: calc(50% + 12px);
-    margin-top: -6px;
     color: var(--text-faint);
-    transition:
-      transform 190ms var(--ease-out-expo),
-      color 160ms var(--ease-out-expo);
+    transition: color 160ms var(--ease-out-expo);
   }
   .dock-tab[data-selected] .dock-pill :global(.dock-caret),
   .dock-tab[data-open] .dock-pill :global(.dock-caret) {
     color: currentColor;
   }
-  .dock-tab[data-open] .dock-pill :global(.dock-caret) {
-    transform: translateX(var(--mark-x)) rotate(180deg);
-  }
-
   @media (prefers-reduced-motion: no-preference) {
     :global(html:not([data-motion="reduced"])) {
-      .dock-tab[data-open] .dock-pill :global(.dock-mark) {
-        transform: translate(var(--mark-x), -1px) scale(1.07);
+      .dock-tab[data-dock-tab="projects"][data-open] .dock-pill :global(.dock-mark) {
+        transform: translateY(-1px) scale(1.07);
       }
       .dock-tab:global([data-dock-pressed]) .dock-pill :global(.dock-mark) {
-        transform: translate(var(--mark-x), 1px) scale(0.88);
+        transform: scale(0.88);
         transition-duration: 75ms;
       }
 
