@@ -198,14 +198,28 @@ pub enum Command {
     /// Call any MCP tool from the command line (the same tools an agent gets
     /// over MCP)
     ///
-    /// Each call runs through the MCP server in-process (against the local
-    /// database, or with `--backend http` against a server's /mcp endpoint)
-    /// and prints the tool's own text answer. Pass `--json` for the full MCP
-    /// result. A tool error is printed to stderr (with `--json`, the result
-    /// to stdout) and exits with status 1.
+    /// Works on any initialized database, with no MCP client to configure, no
+    /// running server and no sign-in. For example:
     ///
-    /// With LIFIC_TOKEN set, a local call runs as that key's account, as
-    /// `lific mcp` does. Claims are tied to the account, not to one process.
+    /// `lific tool call list_resources resource_type=project`
+    ///
+    /// By default a call opens the local database and runs the MCP server
+    /// inside this process, as the trusted operator with access to every
+    /// project. Anyone who can open the database file has that access.
+    ///
+    /// To run local calls as an account, set LIFIC_TOKEN to an API key bound
+    /// to it. That account's project permissions then apply. A valid key with
+    /// no user still runs as the operator. An invalid, expired or revoked key
+    /// is refused and never falls back to the operator.
+    ///
+    /// `--backend http` calls a running server's /mcp endpoint instead, with
+    /// the usual HTTP credentials: `--api-key`, LIFIC_API_KEY, LIFIC_TOKEN
+    /// when LIFIC_URL names that server, or `lific login`.
+    ///
+    /// Prints the tool's own text answer, or the full MCP result with
+    /// `--json`. A tool error is printed to stderr (with `--json`, the result
+    /// to stdout) and exits with status 1. Claims are tied to the account, not
+    /// to one process.
     Tool {
         #[command(subcommand)]
         action: ToolAction,

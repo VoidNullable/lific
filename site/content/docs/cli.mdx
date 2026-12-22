@@ -186,6 +186,14 @@ With `--remote`, a create the server lists with an `op_key` parameter gets a key
 
 Calls any [MCP tool](/docs/mcp/tools) from the command line, so a script or an agent working in a shell can do everything an MCP client can, including what the other commands don't cover, such as plans, attachments, activity and boards.
 
+It works on any database `lific init` has created, with no MCP client to configure, no running server and no sign-in:
+
+```shell
+lific tool call list_resources resource_type=project
+```
+
+That lists your projects. The full syntax is:
+
 ```shell
 lific tool list
 lific tool describe <NAME>
@@ -206,7 +214,21 @@ Arguments are `key=value` pairs, typed by the tool's parameters: numbers and `tr
 
 However they are given, the arguments are checked against the tool's parameters before the call: a value of the wrong type is refused, at any depth of a JSON value. `null` for an optional parameter is the parameter left out. A name the tool does not have is left to the server, which answers with the names it does have. A call that cannot be sent is refused as well: a message larger than 16 MiB, or arguments nested more than 125 levels deep.
 
-Each call runs through the MCP server, not a second implementation of it: locally the same server `lific mcp` runs, and with `--backend http` the same forwarding `lific mcp --remote` does. Permissions, the [repository binding](/docs/repository-bindings) and argument checks are therefore the same as over MCP. Locally, a `LIFIC_TOKEN` makes the call run as that key's account, as it does for `lific mcp`; without one the call runs as the operator. Over HTTP the call uses the [HTTP backend's credentials](#local-and-http-backends).
+Each call runs through the MCP server, not a second implementation of it, so permissions, the [repository binding](/docs/repository-bindings) and argument checks are the same as over MCP. Locally, that server runs inside the `lific tool` process. With `--backend http`, the call goes to a running server's `/mcp` endpoint, as `lific mcp --remote` does.
+
+Who a call runs as depends on the backend and the key:
+
+| Call | Runs as |
+| --- | --- |
+| Local, no `LIFIC_TOKEN` | The trusted operator, with access to every project. Anyone who can open the database file has this access. |
+| Local, `LIFIC_TOKEN` bound to a user | That account, limited to its project permissions. |
+| Local, valid `LIFIC_TOKEN` with no user | The operator, as if no key were set. |
+| Local, invalid, expired or revoked `LIFIC_TOKEN` | Nobody. The command exits with an error and does not fall back to the operator. |
+| `--backend http` | The account behind the [HTTP backend's credentials](#local-and-http-backends), or the operator for a key with no user. |
+
+Changes made as the operator are recorded under the first administrator's name. Local calls ignore `--api-key` and `LIFIC_API_KEY`; only `LIFIC_TOKEN` changes who they run as.
+
+`LIFIC_TOKEN` does not lock down a process that can open the database file, because it can unset the variable. To enforce an agent's permissions, keep the database out of its reach and give it a [key bound to its account](#key) for `--backend http`.
 
 Every `lific tool` run is a separate process, so a claim it takes belongs to the account rather than to one session, like a claim taken over HTTP without an `X-Lific-Worker` header: the account's next run holds it too. To renew or release a claim an agent's `lific mcp` session holds, pass that session's `worker`, as a restarted session would.
 
