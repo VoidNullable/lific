@@ -1,3 +1,4 @@
+import { SiGithub } from "@icons-pack/react-simple-icons";
 import { StarCount } from "./StarCount";
 import { VersionChip } from "./VersionChip";
 
@@ -5,19 +6,19 @@ const GITHUB = "https://github.com/VoidNullable/lific";
 const CRATE = "https://crates.io/crates/lific";
 const DISCORD = "https://discord.gg/uWvaFC4f7D";
 
-export function SiteHeader({ page }: { page: "home" | "compare" }) {
-  const isCompare = page === "compare";
+export function SiteHeader({ page }: { page: "home" | "compare" | "guides" | "guide" }) {
+  const home = page === "home";
 
   return (
     /* Sticky chrome bar, borrowed from the product's brand header
         (Layout.svelte): logo + font-display wordmark + mono version
         chip on --chrome. */
     <header className="sticky top-3 z-30 mx-auto w-full max-w-5xl px-2.5 sm:px-6">
-      <div className="flex items-center gap-2 rounded-xl border border-border bg-chrome px-2.5 py-2 shadow-lg sm:gap-2.5 sm:px-3">
+      <div className="flex items-center justify-between gap-1 rounded-xl border border-border bg-chrome px-1.5 py-2 shadow-lg sm:gap-2.5 sm:px-3">
         <a
-          href={isCompare ? "/" : GITHUB}
-          className="group flex min-w-0 items-center gap-1.5 rounded-lg px-1 py-1 transition-colors hover:bg-bg-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:gap-2.5"
-          title={isCompare ? "Lific home" : "View Lific on GitHub"}
+          href={home ? GITHUB : "/"}
+          className="group flex shrink-0 items-center gap-1.5 rounded-lg px-1 py-1 transition-colors hover:bg-bg-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:gap-2.5"
+          title={home ? "View Lific on GitHub" : "Lific home"}
         >
           <img
             src="/logo.webp"
@@ -26,33 +27,31 @@ export function SiteHeader({ page }: { page: "home" | "compare" }) {
             height={26}
             className="shrink-0 rounded-md"
           />
-          <span className="font-display text-heading leading-none tracking-tight text-text">
+          <span className="font-display text-heading leading-none tracking-tight text-text max-[23rem]:sr-only">
             Lific
           </span>
           <VersionChip />
         </a>
-        <div className="flex-1" />
-        <nav aria-label="Primary" className="flex items-center gap-1">
-          <a
-            className="flex h-7 items-center rounded-md px-1.5 text-caption font-medium text-text-muted transition-colors hover:bg-bg-subtle hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:px-2"
-            href="/docs"
-          >
-            Docs
-          </a>
-          <a
-            className={
-              isCompare
-                ? "flex h-7 items-center rounded-md bg-bg-subtle px-1.5 text-caption font-medium text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:px-2"
-                : "flex h-7 items-center rounded-md px-1.5 text-caption font-medium text-text-muted transition-colors hover:bg-bg-subtle hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:px-2"
-            }
-            href="/compare"
-            aria-current={isCompare ? "page" : undefined}
-          >
-            Compare
-          </a>
-          {page === "home" && (
+        <nav aria-label="Primary" className="flex items-center gap-0.5 sm:gap-1">
+          {["Docs", "Guides", "Compare"].map((title) => {
+            const section = title.toLowerCase();
+            const current = page === section || (page === "guide" && section === "guides");
+            return (
+              <a
+                key={section}
+                className={`flex h-7 items-center rounded-md px-1 text-caption font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:px-2 ${
+                  current ? "bg-bg-subtle text-text" : "text-text-muted hover:bg-bg-subtle hover:text-text"
+                }`}
+                href={`/${section}`}
+                aria-current={current ? (page === "guide" ? "location" : "page") : undefined}
+              >
+                {title}
+              </a>
+            );
+          })}
+          {home && (
             <a
-              className="hidden h-7 items-center rounded-md px-2 text-caption font-medium text-text-muted transition-colors hover:bg-bg-subtle hover:text-text sm:flex focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              className="hidden h-7 items-center rounded-md px-2 text-caption font-medium text-text-muted transition-colors hover:bg-bg-subtle hover:text-text md:flex focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               href={CRATE}
             >
               crates.io
@@ -68,8 +67,9 @@ export function SiteHeader({ page }: { page: "home" | "compare" }) {
             className="flex h-7 items-center rounded-md px-1.5 text-caption font-medium text-text-muted transition-colors hover:bg-bg-subtle hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:px-2"
             href={GITHUB}
           >
-            GitHub
-            <span className="hidden sm:flex">
+            <SiGithub size={16} className="min-[25rem]:hidden" aria-hidden />
+            <span className="max-[25rem]:sr-only">GitHub</span>
+            <span className="hidden md:flex">
               <StarCount />
             </span>
           </a>
@@ -77,7 +77,7 @@ export function SiteHeader({ page }: { page: "home" | "compare" }) {
               action color (LIF-DOC-14 §3). */}
           <a
             className="ml-1 rounded-md bg-btn-success px-2.5 py-1.5 text-body-sm font-medium text-btn-success-text transition-colors hover:bg-btn-success-hover motion-safe:active:scale-[0.97] motion-safe:transition-transform focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:px-3"
-            href={isCompare ? "/#install" : "#install"}
+            href={home ? "#install" : "/#install"}
           >
             Install
           </a>

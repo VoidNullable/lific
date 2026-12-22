@@ -1,5 +1,6 @@
 /* eslint-disable @next/next/no-img-element */
 import type { Metadata } from "next";
+import { guidePath } from "@/lib/guides";
 import { SiteHeader } from "../components/SiteHeader";
 
 const GITHUB = "https://github.com/VoidNullable/lific";
@@ -434,10 +435,10 @@ export default function Compare() {
             <Ext href="https://linear.app">Linear</Ext>.
           </Body>
           <Body>
-            Every cell below is checkable against the linked primary sources,
-            the products we compare against are good at what they do, and
-            Lific&apos;s flaws get a section of their own. No cell pretends
-            they don&apos;t exist.
+            The tables cover tool definitions. For the cost of a reply, see{" "}
+            <Ext href={guidePath("mcp-issue-tracker")}>
+              how many tokens it takes to read a 100-comment issue
+            </Ext>.
           </Body>
         </section>
 
@@ -1028,9 +1029,9 @@ export default function Compare() {
           >
             Plane is an open-source Jira alternative: cycles, modules, docs,
             time tracking, triage, and a first-party MCP server you can use
-            hosted or self-hosted. If you have a real team and need real PM
-            machinery, Plane does far more than Lific, at the cost of a
-            multi-service deployment instead of one binary.
+            hosted or self-hosted. If cycles and time tracking are part of
+            your weekly planning, keep them in Plane. For a smaller install,{" "}
+            <Ext href={guidePath("plane-alternative")}>compare the two server setups</Ext>.
           </AltSection>
 
           <AltSection
@@ -1042,11 +1043,10 @@ export default function Compare() {
               </>
             }
           >
-            Linear is the best-run commercial tracker in the business, and its
-            hosted MCP server is zero-setup: add a URL, OAuth in
-            your browser, done. If you don&apos;t need self-hosting or your
-            data on your own disk, it&apos;s the lowest-friction option on
-            this page.
+            Add Linear’s MCP URL to your client and sign in through the browser.
+            Linear runs the server for you. If you want a local copy of your
+            backlog, you can{" "}
+            <Ext href={guidePath("linear-alternative")}>preview a Linear import into Lific</Ext>.
           </AltSection>
         </section>
 

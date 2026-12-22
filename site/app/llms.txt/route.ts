@@ -1,3 +1,4 @@
+import { guidePath, guideSlugs, guides } from "@/lib/guides";
 import { source } from "@/lib/source";
 import { llms } from "fumadocs-core/source/llms";
 
@@ -14,6 +15,10 @@ export function GET() {
     "",
     "Full documentation content: https://lific.dev/llms-full.txt",
     "Comparison with other MCP issue trackers (beads, Vikunja, Gitea, Plane, Linear): https://lific.dev/compare",
+    "",
+    "## [Guides](https://lific.dev/guides)",
+    "",
+    ...guideSlugs.map((slug) => `- [${guides[slug].title}](https://lific.dev${guidePath(slug)})`),
     "",
     index,
   ].join("\n");
