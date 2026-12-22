@@ -1,0 +1,1254 @@
+{
+  "meta": {
+    "date": "2026-12-22",
+    "sha256": "c2bf51459d1296c3983b2381cf074adbad09c89beaf14229232e1db27998417a",
+    "revision": "c04b3c29c9204a4c2b195a81d94d867dbd06cdc9",
+    "binary_bytes": 38309192,
+    "version": "lific 3.1.1",
+    "surface": {
+      "fingerprint": "sha256:1c157e706f0a9986cea3190af09a52525f65269a306087e4c9766a77bd741f14",
+      "version": 6
+    },
+    "protocol": "2025-06-18",
+    "os": "CachyOS",
+    "kernel": "7.3.5-2-cachyos",
+    "machine": "x86_64",
+    "python": "3.14.10",
+    "tiktoken": "0.13.0",
+    "encoding": "o200k_base",
+    "runner_sha256": "c24c8541d5073ed0f18003944fc92f43f1ed381a535c1d47b923da40442c1e57"
+  },
+  "summary": {
+    "tools": 34,
+    "catalog": {
+      "tokens": 7673,
+      "bytes": 33799
+    },
+    "setup": {
+      "commands": [
+        "lific init --here --no-service --name owner --auth-mode login-free",
+        "lific project create -i LAB -n Checkout"
+      ],
+      "initialized_bytes": 1141405,
+      "seeded_bytes": 2929485
+    },
+    "claims": {
+      "workers": 4,
+      "rounds": 33,
+      "attempts": 132,
+      "held": 33,
+      "refused": 99
+    },
+    "resume_tokens": 345,
+    "full_tokens": 967,
+    "missing_tokens": 11,
+    "rss_kib": {
+      "initialized": 37724,
+      "after_reads": 39952
+    },
+    "pairs": {
+      "todo": {
+        "cli": 2052,
+        "cli_compact": 1503,
+        "mcp": 148
+      },
+      "issue": {
+        "cli": 184,
+        "cli_compact": 137,
+        "mcp": 71
+      },
+      "page": {
+        "cli": 156,
+        "cli_compact": 112,
+        "mcp": 66
+      }
+    }
+  },
+  "runs": [
+    {
+      "version": "lific 3.1.1",
+      "surface": {
+        "fingerprint": "sha256:1c157e706f0a9986cea3190af09a52525f65269a306087e4c9766a77bd741f14",
+        "version": 6
+      },
+      "tools": {
+        "add_comment": {
+          "tokens": 189,
+          "bytes": 824
+        },
+        "bulk_update": {
+          "tokens": 216,
+          "bytes": 931
+        },
+        "create_issue": {
+          "tokens": 369,
+          "bytes": 1563
+        },
+        "create_page": {
+          "tokens": 200,
+          "bytes": 900
+        },
+        "create_plan": {
+          "tokens": 275,
+          "bytes": 1194
+        },
+        "delete": {
+          "tokens": 149,
+          "bytes": 693
+        },
+        "delete_comment": {
+          "tokens": 72,
+          "bytes": 316
+        },
+        "edit_comment": {
+          "tokens": 168,
+          "bytes": 766
+        },
+        "edit_plan_step": {
+          "tokens": 188,
+          "bytes": 786
+        },
+        "export": {
+          "tokens": 121,
+          "bytes": 531
+        },
+        "get_activity": {
+          "tokens": 131,
+          "bytes": 567
+        },
+        "get_attachment": {
+          "tokens": 140,
+          "bytes": 604
+        },
+        "get_board": {
+          "tokens": 106,
+          "bytes": 495
+        },
+        "get_briefing": {
+          "tokens": 263,
+          "bytes": 1154
+        },
+        "get_feature": {
+          "tokens": 75,
+          "bytes": 344
+        },
+        "get_issue": {
+          "tokens": 129,
+          "bytes": 551
+        },
+        "get_milestone": {
+          "tokens": 103,
+          "bytes": 455
+        },
+        "get_page": {
+          "tokens": 168,
+          "bytes": 764
+        },
+        "get_plan": {
+          "tokens": 79,
+          "bytes": 343
+        },
+        "link_issues": {
+          "tokens": 205,
+          "bytes": 912
+        },
+        "list_attachments": {
+          "tokens": 77,
+          "bytes": 358
+        },
+        "list_comments": {
+          "tokens": 202,
+          "bytes": 851
+        },
+        "list_issues": {
+          "tokens": 559,
+          "bytes": 2467
+        },
+        "list_resources": {
+          "tokens": 520,
+          "bytes": 2258
+        },
+        "manage_feature": {
+          "tokens": 288,
+          "bytes": 1290
+        },
+        "manage_milestone": {
+          "tokens": 498,
+          "bytes": 2248
+        },
+        "manage_resource": {
+          "tokens": 348,
+          "bytes": 1586
+        },
+        "move_issue": {
+          "tokens": 140,
+          "bytes": 648
+        },
+        "search": {
+          "tokens": 243,
+          "bytes": 1061
+        },
+        "unlink_issues": {
+          "tokens": 137,
+          "bytes": 614
+        },
+        "update_issue": {
+          "tokens": 442,
+          "bytes": 1922
+        },
+        "update_page": {
+          "tokens": 266,
+          "bytes": 1187
+        },
+        "update_plan_step": {
+          "tokens": 385,
+          "bytes": 1677
+        },
+        "upload_attachment": {
+          "tokens": 220,
+          "bytes": 904
+        }
+      },
+      "catalog": {
+        "tokens": 7673,
+        "bytes": 33799
+      },
+      "full": {
+        "LAB-1": {
+          "tokens": 104,
+          "bytes": 390
+        },
+        "LAB-2": {
+          "tokens": 59,
+          "bytes": 260
+        },
+        "LAB-3": {
+          "tokens": 59,
+          "bytes": 266
+        },
+        "LAB-4": {
+          "tokens": 59,
+          "bytes": 264
+        },
+        "LAB-5": {
+          "tokens": 59,
+          "bytes": 262
+        },
+        "LAB-6": {
+          "tokens": 59,
+          "bytes": 252
+        },
+        "LAB-7": {
+          "tokens": 59,
+          "bytes": 264
+        },
+        "LAB-8": {
+          "tokens": 59,
+          "bytes": 254
+        },
+        "LAB-9": {
+          "tokens": 59,
+          "bytes": 267
+        },
+        "LAB-10": {
+          "tokens": 61,
+          "bytes": 266
+        },
+        "LAB-11": {
+          "tokens": 61,
+          "bytes": 260
+        },
+        "LAB-12": {
+          "tokens": 59,
+          "bytes": 258
+        },
+        "LAB-DOC-1": {
+          "tokens": 80,
+          "bytes": 248
+        },
+        "LAB-DOC-2": {
+          "tokens": 66,
+          "bytes": 188
+        },
+        "LAB-DOC-3": {
+          "tokens": 64,
+          "bytes": 180
+        }
+      },
+      "initial": {
+        "tokens": 278,
+        "bytes": 937
+      },
+      "resumed": {
+        "tokens": 345,
+        "bytes": 1209
+      },
+      "missing": {
+        "tokens": 11,
+        "bytes": 41
+      },
+      "pairs": {
+        "todo": {
+          "cli": {
+            "tokens": 2052,
+            "bytes": 6644
+          },
+          "cli_compact": {
+            "tokens": 1503,
+            "bytes": 5454
+          },
+          "mcp": {
+            "tokens": 148,
+            "bytes": 523
+          }
+        },
+        "issue": {
+          "cli": {
+            "tokens": 184,
+            "bytes": 563
+          },
+          "cli_compact": {
+            "tokens": 137,
+            "bytes": 493
+          },
+          "mcp": {
+            "tokens": 71,
+            "bytes": 313
+          }
+        },
+        "page": {
+          "cli": {
+            "tokens": 156,
+            "bytes": 427
+          },
+          "cli_compact": {
+            "tokens": 112,
+            "bytes": 361
+          },
+          "mcp": {
+            "tokens": 66,
+            "bytes": 188
+          }
+        }
+      },
+      "rss_kib": {
+        "initialized": 37608,
+        "after_reads": 39828
+      },
+      "initialized_bytes": {
+        "lific.toml": 349,
+        "lific.db": 4096,
+        "lific.db-wal": 1104192,
+        "lific.db-shm": 32768
+      },
+      "seeded_bytes": {
+        "lific.toml": 349,
+        "lific.db": 4096,
+        "lific.db-wal": 2892272,
+        "lific.db-shm": 32768
+      },
+      "rounds": [
+        {
+          "issue": "LAB-2",
+          "winner": "agent1",
+          "refused": [
+            "agent2",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent1"
+        },
+        {
+          "issue": "LAB-3",
+          "winner": "agent1",
+          "refused": [
+            "agent2",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent1"
+        },
+        {
+          "issue": "LAB-4",
+          "winner": "agent4",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent3"
+          ],
+          "stored": "agent4"
+        },
+        {
+          "issue": "LAB-5",
+          "winner": "agent2",
+          "refused": [
+            "agent1",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent2"
+        },
+        {
+          "issue": "LAB-6",
+          "winner": "agent1",
+          "refused": [
+            "agent2",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent1"
+        },
+        {
+          "issue": "LAB-7",
+          "winner": "agent4",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent3"
+          ],
+          "stored": "agent4"
+        },
+        {
+          "issue": "LAB-8",
+          "winner": "agent4",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent3"
+          ],
+          "stored": "agent4"
+        },
+        {
+          "issue": "LAB-9",
+          "winner": "agent2",
+          "refused": [
+            "agent1",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent2"
+        },
+        {
+          "issue": "LAB-10",
+          "winner": "agent3",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent4"
+          ],
+          "stored": "agent3"
+        },
+        {
+          "issue": "LAB-11",
+          "winner": "agent4",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent3"
+          ],
+          "stored": "agent4"
+        },
+        {
+          "issue": "LAB-12",
+          "winner": "agent2",
+          "refused": [
+            "agent1",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent2"
+        }
+      ]
+    },
+    {
+      "version": "lific 3.1.1",
+      "surface": {
+        "fingerprint": "sha256:1c157e706f0a9986cea3190af09a52525f65269a306087e4c9766a77bd741f14",
+        "version": 6
+      },
+      "tools": {
+        "add_comment": {
+          "tokens": 189,
+          "bytes": 824
+        },
+        "bulk_update": {
+          "tokens": 216,
+          "bytes": 931
+        },
+        "create_issue": {
+          "tokens": 369,
+          "bytes": 1563
+        },
+        "create_page": {
+          "tokens": 200,
+          "bytes": 900
+        },
+        "create_plan": {
+          "tokens": 275,
+          "bytes": 1194
+        },
+        "delete": {
+          "tokens": 149,
+          "bytes": 693
+        },
+        "delete_comment": {
+          "tokens": 72,
+          "bytes": 316
+        },
+        "edit_comment": {
+          "tokens": 168,
+          "bytes": 766
+        },
+        "edit_plan_step": {
+          "tokens": 188,
+          "bytes": 786
+        },
+        "export": {
+          "tokens": 121,
+          "bytes": 531
+        },
+        "get_activity": {
+          "tokens": 131,
+          "bytes": 567
+        },
+        "get_attachment": {
+          "tokens": 140,
+          "bytes": 604
+        },
+        "get_board": {
+          "tokens": 106,
+          "bytes": 495
+        },
+        "get_briefing": {
+          "tokens": 263,
+          "bytes": 1154
+        },
+        "get_feature": {
+          "tokens": 75,
+          "bytes": 344
+        },
+        "get_issue": {
+          "tokens": 129,
+          "bytes": 551
+        },
+        "get_milestone": {
+          "tokens": 103,
+          "bytes": 455
+        },
+        "get_page": {
+          "tokens": 168,
+          "bytes": 764
+        },
+        "get_plan": {
+          "tokens": 79,
+          "bytes": 343
+        },
+        "link_issues": {
+          "tokens": 205,
+          "bytes": 912
+        },
+        "list_attachments": {
+          "tokens": 77,
+          "bytes": 358
+        },
+        "list_comments": {
+          "tokens": 202,
+          "bytes": 851
+        },
+        "list_issues": {
+          "tokens": 559,
+          "bytes": 2467
+        },
+        "list_resources": {
+          "tokens": 520,
+          "bytes": 2258
+        },
+        "manage_feature": {
+          "tokens": 288,
+          "bytes": 1290
+        },
+        "manage_milestone": {
+          "tokens": 498,
+          "bytes": 2248
+        },
+        "manage_resource": {
+          "tokens": 348,
+          "bytes": 1586
+        },
+        "move_issue": {
+          "tokens": 140,
+          "bytes": 648
+        },
+        "search": {
+          "tokens": 243,
+          "bytes": 1061
+        },
+        "unlink_issues": {
+          "tokens": 137,
+          "bytes": 614
+        },
+        "update_issue": {
+          "tokens": 442,
+          "bytes": 1922
+        },
+        "update_page": {
+          "tokens": 266,
+          "bytes": 1187
+        },
+        "update_plan_step": {
+          "tokens": 385,
+          "bytes": 1677
+        },
+        "upload_attachment": {
+          "tokens": 220,
+          "bytes": 904
+        }
+      },
+      "catalog": {
+        "tokens": 7673,
+        "bytes": 33799
+      },
+      "full": {
+        "LAB-1": {
+          "tokens": 104,
+          "bytes": 390
+        },
+        "LAB-2": {
+          "tokens": 59,
+          "bytes": 260
+        },
+        "LAB-3": {
+          "tokens": 59,
+          "bytes": 266
+        },
+        "LAB-4": {
+          "tokens": 59,
+          "bytes": 264
+        },
+        "LAB-5": {
+          "tokens": 59,
+          "bytes": 262
+        },
+        "LAB-6": {
+          "tokens": 59,
+          "bytes": 252
+        },
+        "LAB-7": {
+          "tokens": 59,
+          "bytes": 264
+        },
+        "LAB-8": {
+          "tokens": 59,
+          "bytes": 254
+        },
+        "LAB-9": {
+          "tokens": 59,
+          "bytes": 267
+        },
+        "LAB-10": {
+          "tokens": 61,
+          "bytes": 266
+        },
+        "LAB-11": {
+          "tokens": 61,
+          "bytes": 260
+        },
+        "LAB-12": {
+          "tokens": 59,
+          "bytes": 258
+        },
+        "LAB-DOC-1": {
+          "tokens": 80,
+          "bytes": 248
+        },
+        "LAB-DOC-2": {
+          "tokens": 66,
+          "bytes": 188
+        },
+        "LAB-DOC-3": {
+          "tokens": 64,
+          "bytes": 180
+        }
+      },
+      "initial": {
+        "tokens": 278,
+        "bytes": 937
+      },
+      "resumed": {
+        "tokens": 345,
+        "bytes": 1209
+      },
+      "missing": {
+        "tokens": 11,
+        "bytes": 41
+      },
+      "pairs": {
+        "todo": {
+          "cli": {
+            "tokens": 2052,
+            "bytes": 6644
+          },
+          "cli_compact": {
+            "tokens": 1503,
+            "bytes": 5454
+          },
+          "mcp": {
+            "tokens": 148,
+            "bytes": 523
+          }
+        },
+        "issue": {
+          "cli": {
+            "tokens": 184,
+            "bytes": 563
+          },
+          "cli_compact": {
+            "tokens": 137,
+            "bytes": 493
+          },
+          "mcp": {
+            "tokens": 71,
+            "bytes": 313
+          }
+        },
+        "page": {
+          "cli": {
+            "tokens": 156,
+            "bytes": 427
+          },
+          "cli_compact": {
+            "tokens": 112,
+            "bytes": 361
+          },
+          "mcp": {
+            "tokens": 66,
+            "bytes": 188
+          }
+        }
+      },
+      "rss_kib": {
+        "initialized": 38040,
+        "after_reads": 40668
+      },
+      "initialized_bytes": {
+        "lific.toml": 349,
+        "lific.db": 4096,
+        "lific.db-wal": 1104192,
+        "lific.db-shm": 32768
+      },
+      "seeded_bytes": {
+        "lific.toml": 349,
+        "lific.db": 4096,
+        "lific.db-wal": 2892272,
+        "lific.db-shm": 32768
+      },
+      "rounds": [
+        {
+          "issue": "LAB-2",
+          "winner": "agent1",
+          "refused": [
+            "agent2",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent1"
+        },
+        {
+          "issue": "LAB-3",
+          "winner": "agent1",
+          "refused": [
+            "agent2",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent1"
+        },
+        {
+          "issue": "LAB-4",
+          "winner": "agent4",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent3"
+          ],
+          "stored": "agent4"
+        },
+        {
+          "issue": "LAB-5",
+          "winner": "agent2",
+          "refused": [
+            "agent1",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent2"
+        },
+        {
+          "issue": "LAB-6",
+          "winner": "agent1",
+          "refused": [
+            "agent2",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent1"
+        },
+        {
+          "issue": "LAB-7",
+          "winner": "agent4",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent3"
+          ],
+          "stored": "agent4"
+        },
+        {
+          "issue": "LAB-8",
+          "winner": "agent4",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent3"
+          ],
+          "stored": "agent4"
+        },
+        {
+          "issue": "LAB-9",
+          "winner": "agent4",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent3"
+          ],
+          "stored": "agent4"
+        },
+        {
+          "issue": "LAB-10",
+          "winner": "agent3",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent4"
+          ],
+          "stored": "agent3"
+        },
+        {
+          "issue": "LAB-11",
+          "winner": "agent4",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent3"
+          ],
+          "stored": "agent4"
+        },
+        {
+          "issue": "LAB-12",
+          "winner": "agent4",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent3"
+          ],
+          "stored": "agent4"
+        }
+      ]
+    },
+    {
+      "version": "lific 3.1.1",
+      "surface": {
+        "fingerprint": "sha256:1c157e706f0a9986cea3190af09a52525f65269a306087e4c9766a77bd741f14",
+        "version": 6
+      },
+      "tools": {
+        "add_comment": {
+          "tokens": 189,
+          "bytes": 824
+        },
+        "bulk_update": {
+          "tokens": 216,
+          "bytes": 931
+        },
+        "create_issue": {
+          "tokens": 369,
+          "bytes": 1563
+        },
+        "create_page": {
+          "tokens": 200,
+          "bytes": 900
+        },
+        "create_plan": {
+          "tokens": 275,
+          "bytes": 1194
+        },
+        "delete": {
+          "tokens": 149,
+          "bytes": 693
+        },
+        "delete_comment": {
+          "tokens": 72,
+          "bytes": 316
+        },
+        "edit_comment": {
+          "tokens": 168,
+          "bytes": 766
+        },
+        "edit_plan_step": {
+          "tokens": 188,
+          "bytes": 786
+        },
+        "export": {
+          "tokens": 121,
+          "bytes": 531
+        },
+        "get_activity": {
+          "tokens": 131,
+          "bytes": 567
+        },
+        "get_attachment": {
+          "tokens": 140,
+          "bytes": 604
+        },
+        "get_board": {
+          "tokens": 106,
+          "bytes": 495
+        },
+        "get_briefing": {
+          "tokens": 263,
+          "bytes": 1154
+        },
+        "get_feature": {
+          "tokens": 75,
+          "bytes": 344
+        },
+        "get_issue": {
+          "tokens": 129,
+          "bytes": 551
+        },
+        "get_milestone": {
+          "tokens": 103,
+          "bytes": 455
+        },
+        "get_page": {
+          "tokens": 168,
+          "bytes": 764
+        },
+        "get_plan": {
+          "tokens": 79,
+          "bytes": 343
+        },
+        "link_issues": {
+          "tokens": 205,
+          "bytes": 912
+        },
+        "list_attachments": {
+          "tokens": 77,
+          "bytes": 358
+        },
+        "list_comments": {
+          "tokens": 202,
+          "bytes": 851
+        },
+        "list_issues": {
+          "tokens": 559,
+          "bytes": 2467
+        },
+        "list_resources": {
+          "tokens": 520,
+          "bytes": 2258
+        },
+        "manage_feature": {
+          "tokens": 288,
+          "bytes": 1290
+        },
+        "manage_milestone": {
+          "tokens": 498,
+          "bytes": 2248
+        },
+        "manage_resource": {
+          "tokens": 348,
+          "bytes": 1586
+        },
+        "move_issue": {
+          "tokens": 140,
+          "bytes": 648
+        },
+        "search": {
+          "tokens": 243,
+          "bytes": 1061
+        },
+        "unlink_issues": {
+          "tokens": 137,
+          "bytes": 614
+        },
+        "update_issue": {
+          "tokens": 442,
+          "bytes": 1922
+        },
+        "update_page": {
+          "tokens": 266,
+          "bytes": 1187
+        },
+        "update_plan_step": {
+          "tokens": 385,
+          "bytes": 1677
+        },
+        "upload_attachment": {
+          "tokens": 220,
+          "bytes": 904
+        }
+      },
+      "catalog": {
+        "tokens": 7673,
+        "bytes": 33799
+      },
+      "full": {
+        "LAB-1": {
+          "tokens": 104,
+          "bytes": 390
+        },
+        "LAB-2": {
+          "tokens": 59,
+          "bytes": 260
+        },
+        "LAB-3": {
+          "tokens": 59,
+          "bytes": 266
+        },
+        "LAB-4": {
+          "tokens": 59,
+          "bytes": 264
+        },
+        "LAB-5": {
+          "tokens": 59,
+          "bytes": 262
+        },
+        "LAB-6": {
+          "tokens": 59,
+          "bytes": 252
+        },
+        "LAB-7": {
+          "tokens": 59,
+          "bytes": 264
+        },
+        "LAB-8": {
+          "tokens": 59,
+          "bytes": 254
+        },
+        "LAB-9": {
+          "tokens": 59,
+          "bytes": 267
+        },
+        "LAB-10": {
+          "tokens": 61,
+          "bytes": 266
+        },
+        "LAB-11": {
+          "tokens": 61,
+          "bytes": 260
+        },
+        "LAB-12": {
+          "tokens": 59,
+          "bytes": 258
+        },
+        "LAB-DOC-1": {
+          "tokens": 80,
+          "bytes": 248
+        },
+        "LAB-DOC-2": {
+          "tokens": 66,
+          "bytes": 188
+        },
+        "LAB-DOC-3": {
+          "tokens": 64,
+          "bytes": 180
+        }
+      },
+      "initial": {
+        "tokens": 278,
+        "bytes": 937
+      },
+      "resumed": {
+        "tokens": 345,
+        "bytes": 1209
+      },
+      "missing": {
+        "tokens": 11,
+        "bytes": 41
+      },
+      "pairs": {
+        "todo": {
+          "cli": {
+            "tokens": 2052,
+            "bytes": 6644
+          },
+          "cli_compact": {
+            "tokens": 1503,
+            "bytes": 5454
+          },
+          "mcp": {
+            "tokens": 148,
+            "bytes": 523
+          }
+        },
+        "issue": {
+          "cli": {
+            "tokens": 184,
+            "bytes": 563
+          },
+          "cli_compact": {
+            "tokens": 137,
+            "bytes": 493
+          },
+          "mcp": {
+            "tokens": 71,
+            "bytes": 313
+          }
+        },
+        "page": {
+          "cli": {
+            "tokens": 156,
+            "bytes": 427
+          },
+          "cli_compact": {
+            "tokens": 112,
+            "bytes": 361
+          },
+          "mcp": {
+            "tokens": 66,
+            "bytes": 188
+          }
+        }
+      },
+      "rss_kib": {
+        "initialized": 37724,
+        "after_reads": 39952
+      },
+      "initialized_bytes": {
+        "lific.toml": 349,
+        "lific.db": 4096,
+        "lific.db-wal": 1104192,
+        "lific.db-shm": 32768
+      },
+      "seeded_bytes": {
+        "lific.toml": 349,
+        "lific.db": 4096,
+        "lific.db-wal": 2892272,
+        "lific.db-shm": 32768
+      },
+      "rounds": [
+        {
+          "issue": "LAB-2",
+          "winner": "agent1",
+          "refused": [
+            "agent2",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent1"
+        },
+        {
+          "issue": "LAB-3",
+          "winner": "agent1",
+          "refused": [
+            "agent2",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent1"
+        },
+        {
+          "issue": "LAB-4",
+          "winner": "agent3",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent4"
+          ],
+          "stored": "agent3"
+        },
+        {
+          "issue": "LAB-5",
+          "winner": "agent1",
+          "refused": [
+            "agent2",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent1"
+        },
+        {
+          "issue": "LAB-6",
+          "winner": "agent4",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent3"
+          ],
+          "stored": "agent4"
+        },
+        {
+          "issue": "LAB-7",
+          "winner": "agent3",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent4"
+          ],
+          "stored": "agent3"
+        },
+        {
+          "issue": "LAB-8",
+          "winner": "agent2",
+          "refused": [
+            "agent1",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent2"
+        },
+        {
+          "issue": "LAB-9",
+          "winner": "agent3",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent4"
+          ],
+          "stored": "agent3"
+        },
+        {
+          "issue": "LAB-10",
+          "winner": "agent4",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent3"
+          ],
+          "stored": "agent4"
+        },
+        {
+          "issue": "LAB-11",
+          "winner": "agent2",
+          "refused": [
+            "agent1",
+            "agent3",
+            "agent4"
+          ],
+          "stored": "agent2"
+        },
+        {
+          "issue": "LAB-12",
+          "winner": "agent3",
+          "refused": [
+            "agent1",
+            "agent2",
+            "agent4"
+          ],
+          "stored": "agent3"
+        }
+      ]
+    }
+  ]
+}
