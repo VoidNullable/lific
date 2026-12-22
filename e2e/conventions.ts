@@ -9,6 +9,11 @@
  *   - a project without a conventions page shows the template choice on
  *     /<PROJECT>/conventions: four templates, Blank among them, each one's
  *     full text readable before choosing;
+ *   - Esc and the top bar's Pages link go back to the Pages list, from the
+ *     templates and from the page, keeping the list's view; Esc in the
+ *     text, a menu, a dialog or the palette stays on the tab;
+ *   - opened by its address in a new tab, browser Back leads to Pages, and
+ *     a tab with real history keeps it;
  *   - "Use <template>" creates the page and the tab becomes that page, with
  *     its state in briefings shown and no switch to flip;
  *   - the Pages list and its search leave the page out; the list's
@@ -34,7 +39,7 @@
  * Screenshots: $SHOTS, else /tmp/opencode/conventions-tab-shots.
  */
 import { strict as assert } from "node:assert";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { createServer } from "node:net";
@@ -193,6 +198,66 @@ async function conventionsEntry(page: Page, vp: Viewport, base: string, ident: s
   return entry;
 }
 
+/** The Pages list is on screen at its own address. */
+async function onPagesList(page: Page, ident: string) {
+  await page.waitForURL(new RegExp(`#/${ident}/pages$`), { timeout: 10_000 });
+  await page.getByTestId("pages-scope").waitFor({ state: "visible" });
+}
+
+/** From the open tab (`shown` is what it shows), Esc and the top bar's
+ *  Pages link both lead to the Pages list, and browser Back returns. */
+async function goesBackToPages(page: Page, ident: string, shown: Locator) {
+  await shown.waitFor({ state: "visible", timeout: 15_000 });
+  await page.keyboard.press("Escape");
+  await onPagesList(page, ident);
+  await page.goBack();
+  await page.waitForURL(new RegExp(`#/${ident}/conventions$`));
+  await shown.waitFor({ state: "visible", timeout: 15_000 });
+  const link = page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Pages", exact: true });
+  const box = await link.boundingBox();
+  assert.ok(box, "the top bar links to Pages");
+  if ((page.viewportSize()?.width ?? 0) < 768) assert.ok(box.height >= 44, `the phone's way back is a full touch target (${box.height}px)`);
+  await link.click();
+  await onPagesList(page, ident);
+  await page.goBack();
+  await page.waitForURL(new RegExp(`#/${ident}/conventions$`));
+  await shown.waitFor({ state: "visible", timeout: 15_000 });
+}
+
+/** The tab opened by its address in a new browser tab: with nothing behind
+ *  it, browser Back leads to Pages; with real history, Back follows that. */
+async function coldEntry(context: BrowserContext, base: string, ident: string, testId: string) {
+  const tab = `${base}/#/${ident}/conventions`;
+  const conventionsUrl = new RegExp(`#/${ident}/conventions$`);
+  const cold = await context.newPage();
+  try {
+    await cold.goto(tab);
+    await cold.getByTestId(testId).waitFor({ state: "visible", timeout: 15_000 });
+    assert.match(cold.url(), conventionsUrl, "a cold link opens the tab, not its parent");
+    await cold.goBack({ timeout: 5_000 });
+    await onPagesList(cold, ident);
+    await cold.goForward({ timeout: 5_000 });
+    await cold.waitForURL(conventionsUrl);
+    await cold.getByTestId(testId).waitFor({ state: "visible", timeout: 15_000 });
+  } finally {
+    await cold.close();
+  }
+  const warm = await context.newPage();
+  try {
+    await warm.goto(`${base}/#/${ident}/overview`);
+    await warm.locator("[data-dock-shell]").waitFor({ state: "visible", timeout: 15_000 });
+    await warm.goto(tab);
+    await warm.getByTestId(testId).waitFor({ state: "visible", timeout: 15_000 });
+    // Boot again on the tab, now with a real entry behind it.
+    await warm.reload();
+    await warm.getByTestId(testId).waitFor({ state: "visible", timeout: 15_000 });
+    await warm.goBack({ timeout: 5_000 });
+    await warm.waitForURL(new RegExp(`#/${ident}/overview$`), { timeout: 5_000 });
+  } finally {
+    await warm.close();
+  }
+}
+
 /** Undo a stored page diff (unified, no file header) on the text it
  *  produced, giving back the text before the edit. */
 function undoDiff(after: string, diff: string): string {
@@ -262,6 +327,19 @@ async function scenario(
   const chooser = page.getByTestId("conventions-chooser");
   await chooser.waitFor({ state: "visible", timeout: 15_000 });
   assert.equal(await chooser.getAttribute("data-state"), "none", "no page: the template choice shows");
+  await goesBackToPages(page, ids.bare, chooser);
+  await page.reload();
+  await goesBackToPages(page, ids.bare, chooser);
+  await coldEntry(context, base, ids.bare, "conventions-chooser");
+  if (!vp.mobile) {
+    await page.keyboard.press("Control+k");
+    const search = page.getByPlaceholder("Search or jump to…");
+    await search.waitFor({ state: "visible" });
+    await page.keyboard.press("Escape");
+    await search.waitFor({ state: "hidden" });
+    assert.ok(page.url().endsWith(`#/${ids.bare}/conventions`), "Esc closed the palette, not the tab");
+  }
+  console.log(`ok   ${vp.name}: the templates lead back to Pages by Esc and by the top bar`);
   const radios = chooser.getByRole("radiogroup", { name: "Conventions template" });
   for (const t of templates) {
     const text = await radios.locator(`[role=radio][data-template="${t.key}"]`).innerText();
@@ -326,6 +404,41 @@ async function scenario(
   await assertNoOverflow(page, `${vp.name} conventions page`);
   await shot(page, vp, "03-tab-with-page");
   console.log(`ok   ${vp.name}: a template creates the page and the tab shows it`);
+
+  // ── Back to the list, as it was left ────────────────────────────────
+  await goesBackToPages(page, ids.bare, status);
+  await page.reload();
+  await goesBackToPages(page, ids.bare, status);
+  await coldEntry(context, base, ids.bare, "conventions-status");
+  console.log(`ok   ${vp.name}: a new tab on Conventions goes back to Pages, and real history is kept`);
+  // Esc in the text only leaves the text, and in the menu only closes it.
+  const editor = page.locator(".cm-content").first();
+  await editor.waitFor({ state: "visible", timeout: 15_000 });
+  await editor.focus();
+  await page.keyboard.press("Escape");
+  await waitFor(page, () => editor.evaluate((el) => el.contains(document.activeElement)), (v) => !v, "Esc leaves the text");
+  assert.ok(page.url().endsWith(`#/${ids.bare}/conventions`), "Esc in the text stays on the tab");
+  await page.getByRole("button", { name: "More actions" }).first().click();
+  const details = page.getByRole("dialog", { name: "Page details" });
+  await details.waitFor({ state: "visible" });
+  await page.keyboard.press("Escape");
+  await details.waitFor({ state: "hidden" });
+  assert.ok(page.url().endsWith(`#/${ids.bare}/conventions`), "Esc in the menu stays on the tab");
+  // The list keeps its folder and grouping across the visit.
+  const folder = await api(page, "POST", "/folders", { project_id: bare.id, name: "Runbooks" });
+  await page.evaluate(
+    ([ident, scope]) =>
+      localStorage.setItem(`lific:pages-view:${ident}`, JSON.stringify({ scope, group: "status", sort: "title" })),
+    [ids.bare, folder.id] as const,
+  );
+  await page.keyboard.press("Escape");
+  await onPagesList(page, ids.bare);
+  await waitFor(page, () => page.getByTestId("pages-scope").innerText(), (v) => v.includes("Runbooks"), "the folder is still chosen");
+  const saved = await page.evaluate((ident) => JSON.parse(localStorage.getItem(`lific:pages-view:${ident}`)!), ids.bare);
+  assert.deepEqual([saved.scope, saved.group, saved.sort], [folder.id, "status", "title"], "the list's view is kept");
+  await page.evaluate((ident) => localStorage.removeItem(`lific:pages-view:${ident}`), ids.bare);
+  await page.reload();
+  console.log(`ok   ${vp.name}: the page leads back to Pages, and Esc in the text or a menu stays put`);
 
   // ── Pages leaves it out; old links lead to the tab ──────────────────
   await page.goto(`${base}/#/${ids.bare}/pages`);
@@ -561,6 +674,7 @@ async function viewerScenario(browser: Browser, base: string, ident: string, err
   assert.equal(await chooser.locator("[data-template]").count(), 0, "a viewer gets no templates");
   assert.ok((await chooser.innerText()).includes("no conventions yet"), "a viewer is told there are none");
   await shot(page, vp, "08-viewer-no-conventions");
+  await goesBackToPages(page, ident, chooser);
   // Pages links a viewer to the same tab.
   await (await conventionsEntry(page, vp, base, ident, "missing")).click();
   await chooser.waitFor({ state: "visible", timeout: 15_000 });
@@ -607,6 +721,7 @@ async function signedOutScenario(browser: Browser, base: string, ident: string, 
   await page.keyboard.press("Escape");
   await page.locator("#page-discussion").waitFor({ state: "hidden" });
   await assertNoOverflow(page, "signed out conventions");
+  await goesBackToPages(page, ident, status);
   // Pages pins it for a reader too, even with no other pages to list.
   await (await conventionsEntry(page, vp, base, ident, "on")).click();
   await page.waitForURL(new RegExp(`#/${ident}/conventions$`), { timeout: 15_000 });
@@ -624,7 +739,7 @@ async function indexFailureScenario(browser: Browser, base: string, ident: strin
   page.on("pageerror", (err) => errors.push(`index failure: ${err}`));
   const project = await projectByIdent(page, ident);
   let failing = true;
-  await page.route(`**/api/projects/${project.id}/index*`, (route) =>
+  await context.route(`**/api/projects/${project.id}/index*`, (route) =>
     failing
       ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "index unavailable" }) })
       : route.continue(),
@@ -632,6 +747,14 @@ async function indexFailureScenario(browser: Browser, base: string, ident: strin
   await page.goto(`${base}/#/${ident}/conventions`);
   await page.getByText("Couldn't load conventions").waitFor({ state: "visible", timeout: 20_000 });
   await shot(page, vp, "09-index-failure");
+  // The error leads back to Pages too. Checked in its own tab: coming back
+  // to this one would retry the load by itself, racing the button below.
+  const leaving = await context.newPage();
+  await leaving.goto(`${base}/#/${ident}/conventions`);
+  await leaving.getByText("Couldn't load conventions").waitFor({ state: "visible", timeout: 20_000 });
+  await leaving.getByRole("button", { name: "Back to pages" }).click();
+  await leaving.waitForURL(new RegExp(`#/${ident}/pages$`));
+  await leaving.close();
   failing = false;
   await page.getByRole("button", { name: "Try again" }).click();
   await page.getByTestId("conventions-status").waitFor({ state: "visible", timeout: 15_000 });

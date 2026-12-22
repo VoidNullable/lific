@@ -36,7 +36,7 @@
   import { readingMinutes, wordCount } from "../lib/detail/outline";
   import { PenLine, CircleDot, CheckCircle2, Archive, Pin, ScrollText, Replace, EyeOff, Eye, FolderOpen } from "lucide-svelte";
   import ConventionsDialog, { type ConventionsDialogMode } from "../lib/pages/ConventionsDialog.svelte";
-  import { conventionsRedirect, conventionsRoute } from "../lib/pages/conventions";
+  import { conventionsRedirect, conventionsRoute, pagesRoute } from "../lib/pages/conventions";
   import type { ConventionTemplate } from "../lib/api";
   import type { MenuItem } from "../lib/DeleteMenu.svelte";
 
@@ -359,8 +359,10 @@
       { label: projectIdentifier, href: `#/${projectIdentifier}/overview` },
       { label: "Pages", href: `#/${projectIdentifier}/pages` },
     ];
-    if (conventionsTab) crumbs.push({ label: "Conventions" });
-    if (page?.folder_id != null) {
+    if (conventionsTab) {
+      // Its place is the tab, so the current crumb closes the trail.
+      crumbs.push({ label: "Conventions" });
+    } else if (page?.folder_id != null) {
       const name = folders.find((f) => f.id === page!.folder_id)?.name;
       if (name) crumbs.push({ label: name, href: `#/${projectIdentifier}/pages?folder=${page.folder_id}` });
     }
@@ -424,8 +426,8 @@
   onRetry={() => loadPage(pageId)}
   identifier={page?.identifier ?? ""}
   attachEntity={page ? { entity_type: "page", entity_id: page.id } : null}
-  backRoute={conventionsTab ? `/${projectIdentifier}/overview` : `/${projectIdentifier}/pages`}
-  backLabel={conventionsTab ? "Overview" : "Pages"}
+  backRoute={pagesRoute(projectIdentifier)}
+  backLabel="Pages"
   {breadcrumbSegments}
   {editable}
   {canComment}

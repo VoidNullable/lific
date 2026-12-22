@@ -3,6 +3,7 @@ import {
   FALLBACK_TEMPLATES,
   conventionsRedirect,
   conventionsRoute,
+  pagesRoute,
   conventionsState,
   defaultTemplateKey,
   pageRoute,
@@ -38,6 +39,7 @@ describe("conventionsState", () => {
 describe("routes", () => {
   it("opens the conventions page on its tab and any other page in Pages", () => {
     expect(conventionsRoute("LIF")).toBe("/LIF/conventions");
+    expect(pagesRoute("LIF")).toBe("/LIF/pages");
     expect(pageRoute("LIF", { id: 7, conventions: true })).toBe("/LIF/conventions");
     expect(pageRoute("LIF", { id: 7, conventions: false })).toBe("/LIF/pages/7");
     expect(pageRoute("LIF", { id: 7 })).toBe("/LIF/pages/7");

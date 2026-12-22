@@ -16,7 +16,8 @@
   import ErrorState from "../lib/ErrorState.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
   import ConventionsChooser from "../lib/pages/ConventionsChooser.svelte";
-  import { conventionsState } from "../lib/pages/conventions";
+  import { conventionsState, pagesRoute } from "../lib/pages/conventions";
+  import { shortcutsSuppressed } from "../lib/shortcuts";
   import PageDetail from "./PageDetail.svelte";
 
   let {
@@ -108,7 +109,17 @@
     if (error || !model) void load(projectIdentifier);
     else void model.bootstrap();
   }
+
+  // Esc goes back to Pages from the templates, a load or an error, as it
+  // does from the page itself (DocumentDetail handles that one).
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key !== "Escape" || editingId !== null || e.defaultPrevented || shortcutsSuppressed()) return;
+    e.preventDefault();
+    navigate(pagesRoute(projectIdentifier));
+  }
 </script>
+
+<svelte:window onkeydown={onKeydown} />
 
 {#if shownError}
   <ErrorState title="Couldn't load conventions" message={shownError}>
@@ -117,6 +128,12 @@
       onclick={retry}
     >
       Try again
+    </button>
+    <button
+      class="text-body-sm text-[var(--text-muted)] border border-[var(--border)] px-3 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
+      onclick={() => navigate(pagesRoute(projectIdentifier))}
+    >
+      Back to pages
     </button>
   </ErrorState>
 {:else if editingId !== null}

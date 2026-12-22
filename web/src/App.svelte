@@ -185,6 +185,7 @@
       case "issue-detail":
         return issueParent(p.project).path;
       case "page-detail":
+      case "conventions":
         return `/${p.project}/pages`;
       case "module-detail":
         return `/${p.project}/modules`;

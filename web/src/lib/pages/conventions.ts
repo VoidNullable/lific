@@ -38,6 +38,12 @@ export function conventionsRoute(projectIdentifier: string): string {
   return `/${projectIdentifier}/conventions`;
 }
 
+/** The Pages list, which the Conventions tab opens from and goes back to.
+ *  No folder in the address: the list restores its own last view. */
+export function pagesRoute(projectIdentifier: string): string {
+  return `/${projectIdentifier}/pages`;
+}
+
 /** Where a page opens: the conventions page on its tab, any other page in
  *  Pages. */
 export function pageRoute(projectIdentifier: string, page: { id: number; conventions?: boolean }): string {

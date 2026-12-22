@@ -18,7 +18,8 @@
   import SignInButton from "../SignInButton.svelte";
   import { isSignedOut } from "../signedOut";
   import ConventionsTemplatePicker from "./ConventionsTemplatePicker.svelte";
-  import { CONVENTIONS_TITLE, defaultTemplateKey, templateName, type ConventionsState } from "./conventions";
+  import { ChevronLeft } from "lucide-svelte";
+  import { CONVENTIONS_TITLE, defaultTemplateKey, pagesRoute, templateName, type ConventionsState } from "./conventions";
 
   let {
     state: conv,
@@ -107,14 +108,27 @@
 </script>
 
 {#snippet topbar()}
-  <div class="flex items-center gap-2 px-3 sm:px-6 py-2 w-full min-w-0">
-    <Breadcrumbs
-      segments={[
-        { label: projectIdentifier, href: `#/${projectIdentifier}/overview`, mono: true, hideBelowSm: true, copy: projectIdentifier },
-        { label: "Pages", href: `#/${projectIdentifier}/pages` },
-        { label: "Conventions" },
-      ]}
-    />
+  <div class="flex items-center gap-2 px-3 sm:px-6 md:py-2 w-full min-w-0">
+    <!-- A phone gets the same single way back as an open page (PageBar).
+         A set height: app.css gives links here a 24px min-height on touch
+         screens, which wins over a min-h utility. -->
+    <nav aria-label="Breadcrumb" class="md:hidden">
+      <a
+        href="#{pagesRoute(projectIdentifier)}"
+        class="flex items-center gap-1.5 h-11 pr-3 text-body text-[var(--text-muted)] hover:text-[var(--text)]"
+      >
+        <ChevronLeft size={18} class="shrink-0" />Pages
+      </a>
+    </nav>
+    <div class="hidden md:block min-w-0">
+      <Breadcrumbs
+        segments={[
+          { label: projectIdentifier, href: `#/${projectIdentifier}/overview`, mono: true, copy: projectIdentifier },
+          { label: "Pages", href: `#${pagesRoute(projectIdentifier)}` },
+          { label: "Conventions" },
+        ]}
+      />
+    </div>
     {#if isSignedOut()}
       <div class="ml-auto"><SignInButton /></div>
     {/if}
