@@ -65,7 +65,8 @@
   import { loadActiveAgentCount } from "./agents/activeCount"; // LIF-544
   import { loginRouteFor } from "./loginRedirect";
   import { isSignedOut } from "./signedOut"; // LIF-583
-  import { buildEntries } from "./inbox/inbox";
+  import { badgeCounts } from "./inbox/inbox";
+  import { loadHideBlocked, onHideBlocked } from "./inbox/store";
   import { ensureServerClock, serverDay } from "./serverClock.svelte";
   import {
     clampSidebarWidth,
@@ -210,12 +211,20 @@
   let activeAgents = $state<number | null>(null);
   let countsAt = 0;
   let countsRequest = 0;
+  // The Inbox badge follows the Inbox's own "Hide blocked" setting.
+  let inboxHidesBlocked = loadHideBlocked();
+  $effect(() =>
+    onHideBlocked((on) => {
+      inboxHidesBlocked = on;
+      void refreshCounts(true);
+    }),
+  );
   async function refreshCounts(force = false) {
     if (signedOut) return;
     if (!force && Date.now() - countsAt < 15_000) return;
     countsAt = Date.now();
     const request = ++countsRequest;
-    const [res, agents] = await Promise.all([getAttention(), loadActiveAgentCount()]);
+    const [res, agents] = await Promise.all([getAttention(inboxHidesBlocked), loadActiveAgentCount()]);
     if (request !== countsRequest) return;
     activeAgents = agents;
     if (!res.ok) return;
@@ -225,8 +234,9 @@
       ensureServerClock();
     }
     // Issues put off until a later day are not counted until they come back.
-    inboxCount = buildEntries(res.data, serverDay(Date.now())).filter((e) => !e.later).length;
-    assignedCount = assigned.length;
+    const counts = badgeCounts(res.data, serverDay(Date.now()));
+    inboxCount = counts.inbox;
+    assignedCount = counts.assigned;
   }
 
   // "?" summons the Shortcut Help overlay from anywhere in the app

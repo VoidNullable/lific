@@ -314,61 +314,106 @@ pub struct Attention {
     pub human: Vec<crate::db::models::Issue>,
     /// Issues with a user wait on this person.
     pub waiting: Vec<crate::db::models::Issue>,
+    /// What hiding blocked issues left out. Absent when nothing was asked
+    /// to be hidden.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<HiddenBlocked>,
+}
+
+/// Blocked issues left out of an [`Attention`], by the group they belong to.
+/// Uncapped, so a count of them is exact. Says nothing about the blockers.
+#[derive(Debug, Default, serde::Serialize)]
+pub struct HiddenBlocked {
+    pub assigned: Vec<HiddenIssue>,
+    pub human: Vec<HiddenIssue>,
+}
+
+/// Enough for a client to keep its read state for an issue it cannot show.
+#[derive(Debug, serde::Serialize)]
+pub struct HiddenIssue {
+    pub id: i64,
+    pub updated_at: String,
 }
 
 /// LIF-506: see [`Attention`]. `visible` is the caller's project filter
 /// (`None` = every project).
+///
+/// `hide_blocked` leaves out assigned and human issues held by another issue,
+/// under the same rule as `workable` ([`super::issues::HAS_BLOCKER`]): every
+/// project's blockers count, and a cancelled one still blocks. Date waits and
+/// claims are not blockers here, and an issue with a wait on this person
+/// always stays, because answering it is something they can do. Blocked rows
+/// are dropped before [`ATTENTION_LIMIT`], so they never crowd out others.
 pub fn attention(
     conn: &Connection,
     user_id: i64,
     visible: Option<&std::collections::HashSet<i64>>,
+    hide_blocked: bool,
 ) -> Result<Attention, LificError> {
     let open = "i.deleted_at IS NULL AND i.status NOT IN ('done', 'cancelled')";
+    let asked = "EXISTS (SELECT 1 FROM issue_waits w
+                          WHERE w.issue_id = i.id AND w.kind = 'user' AND w.user_id = ?1)";
+    let left_out = if hide_blocked {
+        format!("({} AND NOT {asked})", super::issues::HAS_BLOCKER)
+    } else {
+        "0".to_string()
+    };
     let groups = [
         format!(
-            "SELECT i.id, i.project_id FROM issues i
+            "SELECT i.id, i.project_id, i.updated_at, {left_out} FROM issues i
               WHERE {open} AND EXISTS (SELECT 1 FROM issue_assignees a
                                         WHERE a.issue_id = i.id AND a.user_id = ?1)
               ORDER BY i.updated_at DESC, i.id DESC"
         ),
         format!(
-            "SELECT i.id, i.project_id FROM issues i
+            "SELECT i.id, i.project_id, i.updated_at, {left_out} FROM issues i
               WHERE {open} AND ?1 IS NOT NULL
                 AND EXISTS (SELECT 1 FROM issue_assignees a
                              WHERE a.issue_id = i.id AND a.user_id IS NULL)
               ORDER BY i.updated_at DESC, i.id DESC"
         ),
         format!(
-            "SELECT i.id, i.project_id FROM issues i
-              WHERE {open} AND EXISTS (SELECT 1 FROM issue_waits w
-                                        WHERE w.issue_id = i.id AND w.kind = 'user'
-                                          AND w.user_id = ?1)
+            "SELECT i.id, i.project_id, i.updated_at, 0 FROM issues i
+              WHERE {open} AND {asked}
               ORDER BY i.updated_at DESC, i.id DESC"
         ),
     ];
     let mut out: [Vec<crate::db::models::Issue>; 3] = Default::default();
-    for (sql, slot) in groups.iter().zip(out.iter_mut()) {
+    let mut hidden: [Vec<HiddenIssue>; 3] = Default::default();
+    for ((sql, slot), hidden) in groups.iter().zip(out.iter_mut()).zip(hidden.iter_mut()) {
         let mut stmt = conn.prepare(sql)?;
-        let ids = stmt
+        let rows = stmt
             .query_map(params![user_id], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                let issue = HiddenIssue {
+                    id: row.get(0)?,
+                    updated_at: row.get(2)?,
+                };
+                Ok((issue, row.get::<_, i64>(1)?, row.get::<_, bool>(3)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        for (id, project_id) in ids {
+        for (issue, project_id, left_out) in rows {
             if visible.is_some_and(|visible| !visible.contains(&project_id)) {
                 continue;
             }
-            slot.push(super::get_issue(conn, id)?);
-            if slot.len() as i64 >= ATTENTION_LIMIT {
+            if left_out {
+                hidden.push(issue);
+            } else if (slot.len() as i64) < ATTENTION_LIMIT {
+                slot.push(super::get_issue(conn, issue.id)?);
+            } else if !hide_blocked {
                 break;
             }
         }
     }
     let [assigned, human, waiting] = out;
+    let [hidden_assigned, hidden_human, _] = hidden;
     Ok(Attention {
         assigned,
         human,
         waiting,
+        hidden: hide_blocked.then_some(HiddenBlocked {
+            assigned: hidden_assigned,
+            human: hidden_human,
+        }),
     })
 }
 

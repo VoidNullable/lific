@@ -3,10 +3,12 @@ import type { Attention, Issue, IssueWait } from "../src/lib/api";
 import {
   addDays,
   applyBaseFilter,
+  badgeCounts,
   buildEntries,
   chipWaits,
   emptyReadState,
   hasOverdueWait,
+  hiddenCount,
   LATER_NOTE,
   groupEntries,
   inTab,
@@ -75,6 +77,37 @@ describe("buildEntries", () => {
     expect(hasOverdueWait(entry.issue, "2026-11-22")).toBe(true);
     const onlyLater = issue(2, { waits: [later] });
     expect(hasOverdueWait(onlyLater, "2026-11-22")).toBe(false);
+  });
+});
+
+describe("hidden blocked issues", () => {
+  const att: Attention = {
+    assigned: [issue(1), issue(2, { waits: [dateWait("2026-11-25")] })],
+    human: [],
+    waiting: [issue(1)],
+    hidden: { assigned: [issue(3)], human: [issue(4), issue(5)] },
+  };
+
+  test("each tab counts only what it is known to be missing", () => {
+    expect(hiddenCount(att, "unread")).toBe(0);
+    expect(hiddenCount(att, "later")).toBe(0);
+    expect(hiddenCount(att, "all")).toBe(3);
+    expect(hiddenCount(att, "assigned")).toBe(1);
+    expect(hiddenCount(att, "human")).toBe(2);
+    expect(hiddenCount(att, "waiting")).toBe(0);
+    expect(hiddenCount({ ...att, hidden: undefined }, "all")).toBe(0);
+  });
+
+  test("the Inbox badge leaves them out and the Assigned badge does not", () => {
+    expect(badgeCounts(att, "2026-11-22")).toEqual({ inbox: 1, assigned: 3 });
+    expect(badgeCounts({ ...att, hidden: undefined }, "2026-11-22")).toEqual({ inbox: 1, assigned: 2 });
+  });
+
+  test("they keep their read state for when they come back", () => {
+    const before = markUnread(reconcileRead(emptyReadState(), [issue(1), issue(3), issue(4)]), [issue(4)]);
+    const after = reconcileRead(before, [issue(1), ...att.hidden!.assigned, ...att.hidden!.human]);
+    expect(isUnread(after, issue(3))).toBe(false);
+    expect(isUnread(after, issue(4))).toBe(true);
   });
 });
 

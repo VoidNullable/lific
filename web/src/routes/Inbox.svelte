@@ -4,10 +4,11 @@
   // every reason it is here. It can be read and unread (per device), put
   // off until a day (a real date wait, so it comes back on its own),
   // started or closed, and read in a pane without leaving the page.
-  import { getContext } from "svelte";
+  import { getContext, untrack } from "svelte";
   import {
     Inbox as InboxIcon,
     Search,
+    Ban,
     CheckCheck,
     Flame,
     CircleAlert,
@@ -58,6 +59,7 @@
     buildEntries,
     groupEntries,
     hasOverdueWait,
+    hiddenCount,
     inTab,
     isPressing,
     isUnread,
@@ -71,7 +73,16 @@
     type ReadState,
     type SortBy,
   } from "../lib/inbox/inbox";
-  import { loadReadState, loadView, saveReadState, saveView, type InboxView } from "../lib/inbox/store";
+  import {
+    loadHideBlocked,
+    loadReadState,
+    loadView,
+    onHideBlocked,
+    saveHideBlocked,
+    saveReadState,
+    saveView,
+    type InboxView,
+  } from "../lib/inbox/store";
 
   let { navigate }: { navigate: (path: string) => void } = $props();
 
@@ -150,14 +161,34 @@
   const today = $derived(serverDay(now()));
   $effect(() => ensureServerClock(now()));
 
+  // Saved for this account on this device. The server does the filtering, so
+  // blocked issues never use up its per-group limit.
+  // `hideBlocked` is what the rows on screen were read with; `wanted` is what
+  // the next read asks for. A change shows and is saved once its read works.
+  let hideBlocked = $state(loadHideBlocked());
+  let wanted = untrack(() => hideBlocked);
+  function setHideBlocked(on: boolean) {
+    wanted = on;
+    void load(false);
+  }
+  // Another tab changed it.
+  $effect(() =>
+    onHideBlocked((on) => {
+      if (on !== wanted) setHideBlocked(on);
+    }),
+  );
+
   $effect(() => {
-    load();
+    untrack(() => void load());
   });
 
   $effect(() =>
     startAutoRefresh({
       refresh: () => load(false),
       isBusy: () => loading,
+      // A blocker in a project this person cannot see sends them no event
+      // when it is done, so look again now and then.
+      intervalMs: hideBlocked ? 60_000 : 0,
       realtimeDebounceMs: 750,
       realtimeMaxWaitMs: 5_000,
       shouldRefresh: (event) =>
@@ -167,20 +198,36 @@
     }),
   );
 
+  let loadId = 0;
+  /** An answer overtaken by a newer request is dropped: it may be for the
+   *  other "Hide blocked" setting. */
   async function load(initial = true) {
     if (initial) {
       loading = true;
       error = "";
     }
-    const [attentionRes, projectsRes] = await Promise.all([getAttention(), listProjects()]);
+    const request = ++loadId;
+    const hide = wanted;
+    const [attentionRes, projectsRes] = await Promise.all([getAttention(hide), listProjects()]);
+    if (request !== loadId) return;
     if (projectsRes.ok) projects = projectsRes.data;
     if (attentionRes.ok) {
       attention = attentionRes.data;
       error = "";
-    } else if (initial || !attention) {
-      error = attentionRes.error;
+      if (hide !== hideBlocked) {
+        hideBlocked = hide;
+        saveHideBlocked(hide);
+      }
+    } else {
+      if (initial || !attention) error = attentionRes.error;
+      if (hide !== hideBlocked) {
+        // Keep the rows and the setting they were read with. A change saved
+        // by another tab stays wanted, so the next refresh tries it again.
+        if (hide !== loadHideBlocked()) wanted = hideBlocked;
+        toast("Couldn't change Hide blocked. Try again.", { kind: "error" });
+      }
     }
-    if (initial) loading = false;
+    loading = false;
   }
 
   const entries = $derived(attention ? buildEntries(attention, today) : []);
@@ -189,8 +236,8 @@
   // for issues that left the inbox are dropped.
   $effect(() => {
     if (!attention) return;
-    const issues = entries.map((e) => e.issue);
-    setRead(reconcileRead(readState, issues));
+    const { assigned = [], human = [] } = attention.hidden ?? {};
+    setRead(reconcileRead(readState, [...entries.map((e) => e.issue), ...assigned, ...human]));
   });
 
   const projectNames = $derived(new Map(projects.map((p) => [p.id, p.name])));
@@ -237,6 +284,11 @@
     back: current.filter((e) => e.returned).length,
   });
 
+  /** Blocked issues left out of the whole inbox, and of the open tab where
+   *  the server's answer says so. */
+  const hiddenTotal = $derived(attention ? hiddenCount(attention, "all") : 0);
+  const hiddenHere = $derived(attention ? hiddenCount(attention, view.tab) : 0);
+
   const capped = $derived(attention ? anyCapped(attention, ATTENTION_LIMIT) : false);
   const filtered = $derived(query.trim() !== "" || projectFilter !== null || pressingOnly || overdueOnly);
 
@@ -277,7 +329,7 @@
         const next = fn(i);
         return next ? [next] : [];
       });
-    attention = { assigned: map(attention.assigned), human: map(attention.human), waiting: map(attention.waiting) };
+    attention = { ...attention, assigned: map(attention.assigned), human: map(attention.human), waiting: map(attention.waiting) };
   }
 
   /** The row after `id` in screen order, then the one before. */
@@ -630,6 +682,17 @@
                 <b class="tabular-nums">{stats.later}</b> put off
               </button>
             {/if}
+            <button
+              type="button"
+              class="stat {hideBlocked ? 'stat-on' : ''}"
+              aria-pressed={hideBlocked}
+              title="Hide issues that another issue blocks. Issues waiting on you stay."
+              onclick={() => setHideBlocked(!hideBlocked)}
+            >
+              <Ban size={12} class="text-[var(--text-faint)]" />
+              Hide blocked
+              {#if hiddenTotal > 0}<b class="tabular-nums">{hiddenTotal}<span class="sr-only"> hidden</span></b>{/if}
+            </button>
             {#if stats.back > 0}
               <span class="text-[var(--text-muted)] px-1">{stats.back} back from later</span>
             {/if}
@@ -752,13 +815,20 @@
               <Mascot src="/LizzyReading.png" nativeW={527} nativeH={674} scale={0.12} />
               <p class="text-body font-medium text-[var(--text)]">Nothing matches</p>
               <button type="button" class="tool-btn" onclick={clearFilters}>Clear filters</button>
+            {:else if hiddenHere > 0}
+              <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.16} />
+              <p class="text-body font-medium text-[var(--text)]">Nothing to show here</p>
+              <p class="text-body-sm text-[var(--text-muted)] max-w-[360px]">
+                {hiddenHere === 1 ? "1 blocked issue is hidden." : `${hiddenHere} blocked issues are hidden.`}
+              </p>
+              <button type="button" class="tool-btn" onclick={() => setHideBlocked(false)}>Show blocked issues</button>
             {:else}
               <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.16} />
               <p class="text-body font-medium text-[var(--text)]">{EMPTY[view.tab].title}</p>
               <p class="text-body-sm text-[var(--text-muted)] max-w-[360px]">{EMPTY[view.tab].body}</p>
-              {#if view.tab !== "all" && tabCounts.all > 0}
-                <button type="button" class="tool-btn" onclick={() => setTab("all")}>Show all {tabCounts.all}</button>
-              {/if}
+            {/if}
+            {#if !filtered && view.tab !== "all" && tabCounts.all > 0}
+              <button type="button" class="tool-btn" onclick={() => setTab("all")}>Show all {tabCounts.all}</button>
             {/if}
           </div>
         {:else}

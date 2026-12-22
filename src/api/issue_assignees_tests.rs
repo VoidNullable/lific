@@ -210,3 +210,128 @@ async fn attention_lists_what_waits_on_the_caller_in_visible_projects() {
     assert_eq!(admin_human, ["Anyone", "Secret"]);
     let _ = lead;
 }
+
+const ATTENTION: &str = "/api/issues/attention";
+
+async fn read(app: &axum::Router, uri: &str) -> serde_json::Value {
+    let resp = json_get(app, uri).await;
+    assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+    parse_json(resp).await
+}
+
+/// The titles in one group, sorted: rows made in the same second tie.
+fn sorted_titles(attention: &serde_json::Value, group: &str) -> Vec<String> {
+    let mut titles: Vec<String> = attention[group]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["title"].as_str().unwrap().to_string())
+        .collect();
+    titles.sort();
+    titles
+}
+
+#[tokio::test]
+async fn hiding_blocked_issues_follows_blockers_the_caller_cannot_see() {
+    let (db, admin, _lead, _maintainer, viewer, _outsider, project_id) = setup_membership_test();
+    let app = app_as_user(db.clone(), &admin);
+    let me = app_as_user(db.clone(), &viewer);
+    let secret = parse_json(
+        json_post(
+            &app,
+            "/api/projects",
+            serde_json::json!({"name": "Hidden", "identifier": "HID"}),
+        )
+        .await,
+    )
+    .await["id"]
+        .as_i64()
+        .unwrap();
+    let blocker = issue(&app, secret, "Blocker", serde_json::json!(null)).await;
+    let post = |uri: String, body: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let resp = json_post(&app, &uri, body).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        }
+    };
+
+    issue(&app, project_id, "Free", serde_json::json!(["viewer"])).await;
+    let dated = issue(&app, project_id, "Dated", serde_json::json!(["viewer"])).await;
+    post(
+        format!("/api/issues/{}/waits", dated["id"]),
+        serde_json::json!({"from": "2999-01-01"}),
+    )
+    .await;
+    post(
+        format!("/api/issues/{}/claim", dated["id"]),
+        serde_json::json!({}),
+    )
+    .await;
+    let mine = issue(&app, project_id, "Mine", serde_json::json!(["viewer"])).await;
+    let anyone = issue(&app, project_id, "Anyone", serde_json::json!(["human"])).await;
+    let asked = issue(&app, project_id, "Asked", serde_json::json!(["viewer"])).await;
+    post(
+        format!("/api/issues/{}/waits", asked["id"]),
+        serde_json::json!({"user": "viewer"}),
+    )
+    .await;
+    for blocked in [&mine, &anyone, &asked] {
+        post(
+            "/api/issues/link".into(),
+            serde_json::json!({
+                "source": blocker["identifier"], "target": blocked["identifier"],
+                "relation_type": "blocks"
+            }),
+        )
+        .await;
+    }
+
+    let all = ["Asked", "Dated", "Free", "Mine"];
+    let default = read(&me, ATTENTION).await;
+    assert_eq!(sorted_titles(&default, "assigned"), all);
+    assert!(default.get("hidden").is_none());
+
+    // A cancelled blocker still blocks. Date waits and claims never hide an
+    // issue, and neither does a blocker when someone is waiting on the caller.
+    let hide = format!("{ATTENTION}?hide_blocked=true");
+    let status = format!("/api/issues/{}", blocker["id"]);
+    for state in ["todo", "cancelled"] {
+        json_put(&app, &status, serde_json::json!({"status": state})).await;
+        let read = read(&me, &hide).await;
+        assert_eq!(
+            sorted_titles(&read, "assigned"),
+            ["Asked", "Dated", "Free"],
+            "{state}"
+        );
+        assert!(sorted_titles(&read, "human").is_empty());
+        assert_eq!(sorted_titles(&read, "waiting"), ["Asked"]);
+        assert_eq!(
+            read["hidden"],
+            serde_json::json!({
+                "assigned": [{"id": mine["id"], "updated_at": hidden_stamp(&default, "assigned", &mine)}],
+                "human": [{"id": anyone["id"], "updated_at": hidden_stamp(&default, "human", &anyone)}],
+            })
+        );
+        assert!(!read.to_string().contains("HID-"), "{read}");
+    }
+
+    json_put(&app, &status, serde_json::json!({"status": "done"})).await;
+    let back = read(&me, &hide).await;
+    assert_eq!(sorted_titles(&back, "assigned"), all);
+    assert_eq!(sorted_titles(&back, "human"), ["Anyone"]);
+    assert_eq!(
+        back["hidden"],
+        serde_json::json!({"assigned": [], "human": []})
+    );
+}
+
+/// `updated_at` as the unfiltered listing shows it.
+fn hidden_stamp(
+    listing: &serde_json::Value,
+    group: &str,
+    issue: &serde_json::Value,
+) -> serde_json::Value {
+    let rows = listing[group].as_array().unwrap();
+    rows.iter().find(|row| row["id"] == issue["id"]).unwrap()["updated_at"].clone()
+}

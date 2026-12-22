@@ -2,6 +2,7 @@
 // cut (tab, sort, grouping, the reading pane). Read state is per device on
 // purpose: it is a personal triage aid, not something the server tracks.
 
+import { readModelScope } from "../sync/account";
 import { emptyReadState, type GroupBy, type InboxTab, type ReadState, type SortBy } from "./inbox";
 
 const READ_KEY = "lific_inbox_read";
@@ -64,4 +65,34 @@ export function loadView(): InboxView {
 
 export function saveView(view: InboxView): void {
   write(VIEW_KEY, view);
+}
+
+// "Hide blocked" changes which issues the server sends and what the Inbox
+// badge counts, so it is kept apart for each account on a shared browser and
+// announced to every reader of it, in this tab and in others.
+const hideBlockedKey = () => `lific_inbox_hide_blocked:${readModelScope()}`;
+const HIDE_BLOCKED_EVENT = "lific:inbox-hide-blocked";
+
+export function loadHideBlocked(): boolean {
+  return read(hideBlockedKey()) === true;
+}
+
+export function saveHideBlocked(on: boolean): void {
+  write(hideBlockedKey(), on);
+  window.dispatchEvent(new CustomEvent<boolean>(HIDE_BLOCKED_EVENT, { detail: on }));
+}
+
+/** Call `fn` when this account's setting changes. Returns the cleanup. */
+export function onHideBlocked(fn: (on: boolean) => void): () => void {
+  const here = (e: Event) => fn((e as CustomEvent<boolean>).detail);
+  const elsewhere = (e: StorageEvent) => {
+    // A null key means the whole storage was cleared.
+    if (e.key === null || e.key === hideBlockedKey()) fn(loadHideBlocked());
+  };
+  window.addEventListener(HIDE_BLOCKED_EVENT, here);
+  window.addEventListener("storage", elsewhere);
+  return () => {
+    window.removeEventListener(HIDE_BLOCKED_EVENT, here);
+    window.removeEventListener("storage", elsewhere);
+  };
 }

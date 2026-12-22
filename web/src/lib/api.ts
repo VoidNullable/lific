@@ -1071,10 +1071,17 @@ export interface Attention {
   human: Issue[];
   /** Issues with a user wait on the caller. */
   waiting: Issue[];
+  /** With `hideBlocked`: every issue left out of `assigned` and `human`
+   *  because another issue blocks it. Not capped. */
+  hidden?: { assigned: HiddenIssue[]; human: HiddenIssue[] };
 }
 
-export async function getAttention() {
-  return request<Attention>("/issues/attention");
+export type HiddenIssue = Pick<Issue, "id" | "updated_at">;
+
+/** `hideBlocked` leaves out issues held by another issue, before the cap.
+ *  Issues with a wait on the caller always stay. */
+export async function getAttention(hideBlocked = false) {
+  return request<Attention>(`/issues/attention${hideBlocked ? "?hide_blocked=true" : ""}`);
 }
 
 // ── Waits: user and date blockers (LIF-484) ────────────────

@@ -17,6 +17,7 @@
     "task-checkboxes": "bun task-checkboxes.ts",
     "cross-project-relations": "bun cross-project-relations.ts",
     "issue-assignees": "bun issue-assignees.ts",
+    "inbox-blocked": "bun inbox-blocked.ts",
     "issue-claims": "bun issue-claims.ts",
     "issue-scope": "bun issue-scope.ts",
     "image-layout": "bun image-layout.ts",

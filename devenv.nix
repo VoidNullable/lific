@@ -259,6 +259,7 @@ in
             bun run document-reading
             bun run insights
             bun run issue-scope
+            bun run inbox-blocked
             bun run dock-menus
             bun run dock-pins
             bun run cookie-session

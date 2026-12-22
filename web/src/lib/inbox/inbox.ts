@@ -2,7 +2,7 @@
 // "later" (a holding date wait), grouping, sorting and filtering. Kept free
 // of Svelte so it can be tested directly.
 
-import type { Attention, Issue, IssueWait } from "../api";
+import type { Attention, HiddenIssue, Issue, IssueWait } from "../api";
 import { PRIORITY_RANK } from "../issues/sort";
 import { waitState } from "../issues/waits";
 import { serverTime } from "../workspace/issues";
@@ -87,6 +87,26 @@ export function buildEntries(attention: Attention, today: string | null): InboxE
   );
 }
 
+/** Blocked issues the server left out of `tab`. Issues waiting on the person
+ *  are never left out. The server does not say which hidden issues are unread
+ *  or put off, so those tabs report none rather than guess. */
+export function hiddenCount(attention: Attention, tab: InboxTab): number {
+  const { assigned = [], human = [] } = attention.hidden ?? {};
+  if (tab === "waiting" || tab === "unread" || tab === "later") return 0;
+  if (tab === "assigned") return assigned.length;
+  if (tab === "human") return human.length;
+  return assigned.length + human.length;
+}
+
+/** The navigation badges. Inbox counts what the Inbox lists, without issues
+ *  put off until later. Assigned to me never hides blocked issues. */
+export function badgeCounts(attention: Attention, today: string | null): { inbox: number; assigned: number } {
+  return {
+    inbox: buildEntries(attention, today).filter((e) => !e.later).length,
+    assigned: attention.assigned.length + hiddenCount(attention, "assigned"),
+  };
+}
+
 /** True when any attention group came back at the server's per-group cap. */
 export function anyCapped(attention: Attention, limit: number): boolean {
   return REASONS.some((r) => attention[r].length >= limit);
@@ -111,8 +131,9 @@ export function isUnread(state: ReadState, issue: Issue): boolean {
   return state.items[issue.id] !== issue.updated_at;
 }
 
-/** Seed on first sight; afterwards drop records for issues that left. */
-export function reconcileRead(state: ReadState, issues: Issue[]): ReadState {
+/** Seed on first sight; afterwards drop records for issues that left. Pass
+ *  hidden issues too, so they come back as read or unread as they went. */
+export function reconcileRead(state: ReadState, issues: HiddenIssue[]): ReadState {
   if (!state.seeded) {
     return { seeded: true, items: Object.fromEntries(issues.map((i) => [i.id, i.updated_at])) };
   }

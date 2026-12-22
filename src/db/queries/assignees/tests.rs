@@ -357,3 +357,30 @@ fn describe_renders_each_state() {
         Some("@alice, @bob")
     );
 }
+
+#[test]
+fn blocked_issues_are_hidden_before_the_attention_cap() {
+    let f = fixture();
+    let conn = f.db.write().unwrap();
+    let workable = new_issue(&conn, f.project, "Workable", Some(&["alice"]));
+    conn.execute(
+        "UPDATE issues SET updated_at = '2020-01-01 00:00:00' WHERE id = ?1",
+        params![workable],
+    )
+    .unwrap();
+    // More blocked issues than the cap, all updated after the workable one.
+    let blocked = ATTENTION_LIMIT as usize + 2;
+    for n in 0..blocked {
+        let id = new_issue(&conn, f.project, &format!("Blocked {n}"), Some(&["alice"]));
+        queries::link_issues(&conn, f.issue, id, "blocks").unwrap();
+    }
+    let everything = attention(&conn, f.alice, None, false).unwrap();
+    assert_eq!(everything.assigned.len() as i64, ATTENTION_LIMIT);
+    assert!(everything.assigned.iter().all(|i| i.id != workable));
+    assert!(everything.hidden.is_none());
+
+    let filtered = attention(&conn, f.alice, None, true).unwrap();
+    let ids: Vec<i64> = filtered.assigned.iter().map(|i| i.id).collect();
+    assert_eq!(ids, [workable]);
+    assert_eq!(filtered.hidden.unwrap().assigned.len(), blocked);
+}

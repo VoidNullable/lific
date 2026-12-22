@@ -68,19 +68,33 @@ fn resolve_me(
     crate::db::queries::assignees::resolve_me(names, caller.as_deref())
 }
 
+#[derive(Debug, serde::Deserialize)]
+pub(super) struct AttentionQuery {
+    /// Leave out issues held by another issue, except those with a wait on
+    /// the caller.
+    #[serde(default)]
+    hide_blocked: bool,
+}
+
 /// LIF-147/LIF-506: what is waiting on the caller across every project they
 /// can see. Open issues only (not done or cancelled), newest activity first,
 /// at most [`ATTENTION_LIMIT`] per group.
 pub(super) async fn my_attention(
     State(db): State<DbPool>,
     Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
+    Query(query): Query<AttentionQuery>,
 ) -> Result<Json<crate::db::queries::assignees::Attention>, LificError> {
     super::require_user(&identity)?;
     let user_id = caller_id(&db, &identity)?
         .ok_or_else(|| LificError::Forbidden("authentication required".into()))?;
     let visible = authz::visible_project_ids(&db, &identity)?;
     let mut attention = with_read(&db, |conn| {
-        crate::db::queries::assignees::attention(conn, user_id, visible.as_ref())
+        crate::db::queries::assignees::attention(
+            conn,
+            user_id,
+            visible.as_ref(),
+            query.hide_blocked,
+        )
     })?;
     for group in [
         &mut attention.assigned,
