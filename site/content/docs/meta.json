@@ -11,6 +11,7 @@
     "self-hosting",
     "repository-bindings",
     "git-hooks",
+    "parallel-agents",
     "public-projects",
     "project-archives",
     "archiving-projects",
