@@ -1275,24 +1275,32 @@
     search: () => palette?.openPalette(),
   });
 
-  let dockMenu = $state.raw<{
+  type DockMenu = {
     section: DockSection;
     trigger: HTMLButtonElement;
+    previous?: HTMLButtonElement;
     projectId: number;
-  } | null>(null);
+  };
+  let dockMenu = $state.raw<DockMenu | null>(null);
+  // A phone menu can finish sliding away without holding focus, Back or
+  // shortcuts. A new tap replaces it immediately, even during that slide.
+  let departingMenu = $state.raw<DockMenu | null>(null);
+  const flyout = $derived(dockMenu ?? departingMenu);
   const openMenu = $derived(dockMenu?.section ?? null);
 
   function dismissMenu(restoreFocus: boolean) {
     if (!dockMenu) return;
     const { trigger } = dockMenu;
     if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
+    if (trigger.hasAttribute("data-dock-tab")) departingMenu = dockMenu;
     dockMenu = null;
   }
 
   function onMenu(section: DockSection, trigger: HTMLButtonElement) {
     if (!activeProjectRecord) return;
     if (dockMenu?.trigger === trigger) return dismissMenu(true);
-    dockMenu = { section, trigger, projectId: activeProjectRecord.id };
+    departingMenu = null;
+    dockMenu = { section, trigger, previous: dockMenu?.trigger, projectId: activeProjectRecord.id };
   }
 
   function menuDestination(path: string) {
@@ -1302,10 +1310,12 @@
   }
 
   $effect(() => {
-    if (!dockMenu) return;
-    if (activeProjectRecord?.id !== dockMenu.projectId || navOpen || switchOpen ||
+    if (!flyout) return;
+    if (activeProjectRecord?.id !== flyout.projectId || navOpen || switchOpen ||
         commandPaletteState.open || shortcutHelpState.open || contextMenuState.open || peekState.open) {
-      dismissMenu(false);
+      // A replacement surface owns the screen immediately.
+      dockMenu = null;
+      departingMenu = null;
     }
   });
 
@@ -1793,9 +1803,11 @@
 
   <!-- Keep a closing instance's trigger stable through focus restoration,
        even if the user has already switched to a different button. -->
-  {#each dockMenu ? [dockMenu] : [] as menu (menu)}
+  {#each flyout ? [flyout] : [] as menu (menu)}
     {#if activeProjectRecord && activeProjectRecord.id === menu.projectId}
       <DockFlyout section={menu.section} trigger={menu.trigger}
+        previous={menu.previous} closing={menu === departingMenu}
+        onClosed={() => { if (departingMenu === menu) departingMenu = null; }}
         project={activeProjectRecord} {route} {signedOut}
         navigate={menuDestination} dismiss={dismissMenu} />
     {/if}

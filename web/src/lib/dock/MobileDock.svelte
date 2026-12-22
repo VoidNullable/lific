@@ -22,6 +22,7 @@
   import { Bot, ChevronUp, FolderKanban, Home, Inbox, UserCheck } from "lucide-svelte";
   import { navLink } from "../navLink";
   import type { Project } from "../api";
+  import { dockPress } from "./press";
   import { dockItems, dockSection, type DockSection, type OpenDockMenu } from "./views";
 
   let {
@@ -115,6 +116,7 @@
   aria-hidden={collapsed || undefined}
   inert={collapsed}
   bind:clientHeight={height}
+  onpointerdown={dockPress}
 >
   <div class="dock-row">
     <button
@@ -126,7 +128,7 @@
       aria-expanded={open}
       onclick={onProjects}
     >
-      <span class="dock-pill"><FolderKanban size={20} aria-hidden="true" /></span>
+      <span class="dock-pill"><FolderKanban size={20} class="dock-mark" aria-hidden="true" /></span>
       <span class="dock-label">Projects</span>
     </button>
 
@@ -145,7 +147,7 @@
             aria-current={selected ? "page" : undefined}
             use:navLink={navigate}
           >
-            <span class="dock-pill"><item.icon size={20} aria-hidden="true" /></span>
+            <span class="dock-pill"><item.icon size={20} class="dock-mark" aria-hidden="true" /></span>
             <span class="dock-label">{item.label}</span>
           </a>
         {:else}
@@ -164,7 +166,7 @@
             onclick={(e) => onMenu(menu, e.currentTarget)}
           >
             <span class="dock-pill">
-              <item.icon size={20} aria-hidden="true" />
+              <item.icon size={20} class="dock-mark" aria-hidden="true" />
               <ChevronUp size={12} strokeWidth={2.5} class="dock-caret" aria-hidden="true" />
             </span>
             <span class="dock-label">{item.label}</span>
@@ -182,7 +184,7 @@
           use:navLink={navigate}
         >
           <span class="dock-pill">
-            <tab.icon size={20} aria-hidden="true" />
+            <tab.icon size={20} class="dock-mark" aria-hidden="true" />
             {#if tab.count}
               <span class="dock-badge" data-tone={tab.tone} aria-hidden="true">{countText(tab.count)}</span>
             {/if}
@@ -228,6 +230,7 @@
   }
 
   .dock-tab {
+    --mark-x: 0px;
     position: relative;
     flex: 1 1 0;
     min-width: 0;
@@ -243,13 +246,14 @@
     color: var(--text-muted);
     text-decoration: none;
     touch-action: manipulation;
+    transition: color 140ms var(--ease-out-expo);
   }
   .dock-tab:hover {
     text-decoration: none;
   }
 
-  /* The icon sits on a pill that fills in when the tab is selected. The fill
-     is a pseudo-element so selection animates on transform and opacity only. */
+  /* The route fill and the open ring can change independently, including
+     when the user opens the menu of the page they are already on. */
   .dock-pill {
     position: relative;
     display: grid;
@@ -261,69 +265,69 @@
     isolation: isolate;
     transition: color 160ms var(--ease-out-expo);
   }
-  .dock-pill::before {
+  .dock-pill::before,
+  .dock-pill::after {
     content: "";
     position: absolute;
     inset: 0;
     z-index: -1;
     border-radius: inherit;
-    background: var(--sidebar-selected);
     opacity: 0;
-    transform: scaleX(0.5);
+    transform: scale(0.78, 0.9);
     transition:
-      opacity 160ms var(--ease-out-expo),
-      transform 200ms var(--ease-out-expo);
+      opacity 125ms ease-out,
+      transform 185ms var(--ease-out-expo);
   }
-  .dock-tab:active .dock-pill::before {
+  .dock-pill::before { background: var(--sidebar-selected); }
+  .dock-pill::after {
     background: var(--sidebar-hover);
-    opacity: 1;
-    transform: scaleX(0.9);
+    box-shadow: inset 0 0 0 1.5px color-mix(in oklab, currentColor 24%, transparent);
   }
   @media (hover: hover) {
     .dock-tab:hover {
       color: var(--text);
     }
   }
-  .dock-tab[data-selected] {
+  .dock-tab[data-selected],
+  .dock-tab[data-open] {
     color: var(--text);
   }
   .dock-tab[data-selected] .dock-pill {
     color: var(--sidebar-accent);
   }
-  .dock-tab[data-selected] .dock-pill::before,
-  .dock-tab[data-selected]:active .dock-pill::before {
-    background: var(--sidebar-selected);
+  .dock-tab[data-selected] .dock-pill::before {
     opacity: 1;
     transform: none;
   }
-
-  /* Open (its menu or the Projects panel is up): an outlined pill, so it never
-     reads as the page you are on. When it is also the current tab the fill
-     stays and the ring sits on top of it. */
-  .dock-tab[data-open] {
-    color: var(--text);
+  .dock-tab:global([data-dock-pressed]) .dock-pill::after {
+    opacity: 0.6;
+    transition-duration: 70ms;
+    transform: scale(0.9);
   }
-  .dock-tab[data-open] .dock-pill::before {
-    background: var(--sidebar-hover);
-    box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--text) 24%, transparent);
+  .dock-tab[data-open] .dock-pill::after {
     opacity: 1;
     transform: none;
   }
-  .dock-tab[data-open][data-selected] .dock-pill::before {
-    background: var(--sidebar-selected);
+  .dock-tab[data-open][data-selected] .dock-pill::after {
+    background: transparent;
     box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--sidebar-accent) 55%, transparent);
   }
 
-  /* The menu tabs' up caret rides beside the mark without moving it off
-     centre, so every icon in the row lines up. It flips while open. */
+  /* Center the mark and caret together inside the ring. Keep the label,
+     counters and hit target still while the mark responds to the thumb. */
+  .dock-tab[data-dock-menu-trigger][data-open] { --mark-x: -4px; }
+  .dock-pill :global(.dock-mark) {
+    transform: translateX(var(--mark-x));
+    transition: transform 190ms var(--ease-out-expo);
+  }
   .dock-pill :global(.dock-caret) {
     position: absolute;
     top: 50%;
-    left: calc(50% + 0.75rem);
+    left: calc(50% + 12px);
     margin-top: -6px;
     color: var(--text-faint);
     transition:
-      transform 160ms var(--ease-out-expo),
+      transform 190ms var(--ease-out-expo),
       color 160ms var(--ease-out-expo);
   }
   .dock-tab[data-selected] .dock-pill :global(.dock-caret),
@@ -331,7 +335,42 @@
     color: currentColor;
   }
   .dock-tab[data-open] .dock-pill :global(.dock-caret) {
-    transform: rotate(180deg);
+    transform: translateX(var(--mark-x)) rotate(180deg);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    :global(html:not([data-motion="reduced"])) {
+      .dock-tab[data-open] .dock-pill :global(.dock-mark) {
+        transform: translate(var(--mark-x), -1px) scale(1.07);
+      }
+      .dock-tab:global([data-dock-pressed]) .dock-pill :global(.dock-mark) {
+        transform: translate(var(--mark-x), 1px) scale(0.88);
+        transition-duration: 75ms;
+      }
+
+      /* Shorten the last list line, step the Gantt bars and stand the
+         leaning book upright. The third Gantt path is the fixed axis. */
+      .dock-tab[data-dock-menu-trigger] :global(.dock-mark path) {
+        transform-box: fill-box;
+        transform-origin: left center;
+        transition: transform 220ms var(--ease-out-expo);
+      }
+      .dock-tab[data-open][data-dock-tab="issues"] :global(.dock-mark path:last-of-type) {
+        transform: scaleX(0.65);
+      }
+      .dock-tab[data-open][data-dock-tab="planning"] :global(.dock-mark path:first-of-type) {
+        transform: translateX(-3px);
+      }
+      .dock-tab[data-open][data-dock-tab="planning"] :global(.dock-mark path:is(:nth-of-type(2), :last-of-type)) {
+        transform: translateX(2px);
+      }
+      .dock-tab[data-dock-tab="library"] :global(.dock-mark path:first-of-type) {
+        transform-origin: right bottom;
+      }
+      .dock-tab[data-open][data-dock-tab="library"] :global(.dock-mark path:first-of-type) {
+        transform: translateX(-2px) rotate(16deg);
+      }
+    }
   }
 
   .dock-label {
@@ -390,8 +429,11 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .dock-tab,
     .dock-pill,
     .dock-pill::before,
+    .dock-pill::after,
+    .dock-pill :global(.dock-mark),
     .dock-pill :global(.dock-caret) {
       transition: none;
     }

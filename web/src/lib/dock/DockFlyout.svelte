@@ -9,12 +9,17 @@
   import { Check, Plus, RotateCw } from "lucide-svelte";
   import type { Project } from "../api";
   import { contextMenuState } from "../contextMenuState.svelte";
+  import { motionReduced } from "../theme";
   import { DockPlanning } from "./planning.svelte";
+  import { dockPress } from "./press";
   import { currentLeaf, isPlanningSlug, menuItems, type DockSection, type PlanningSlug } from "./views";
 
   let {
     section,
     trigger,
+    previous,
+    closing,
+    onClosed,
     project,
     route,
     signedOut,
@@ -23,6 +28,9 @@
   }: {
     section: DockSection;
     trigger: HTMLButtonElement;
+    previous?: HTMLButtonElement;
+    closing: boolean;
+    onClosed: () => void;
     project: Project;
     route: string;
     signedOut: boolean;
@@ -52,6 +60,7 @@
   };
 
   // The instance is keyed per section and project, so these never change.
+  const phoneDock = untrack(() => trigger.closest<HTMLElement>("[data-mobile-dock]"));
   const planning = untrack(() => (section === "planning" ? new DockPlanning(project, signedOut) : null));
   const uid = $props.id();
 
@@ -62,6 +71,8 @@
   let placed = $state(false);
   let side = $state<"right" | "left" | "above" | "below">("right");
   let pos = $state({ top: 0, left: 0, maxHeight: 0 });
+  let anchorX = $state(0);
+  let fromX = $state(0);
 
   // First-create form state. One form at a time; drafts survive Cancel for
   // as long as this flyout is open.
@@ -139,7 +150,7 @@
     // The phone dock hides while the software keyboard is up, so the
     // trigger can measure as nothing while the form is being typed in.
     // Keep the last horizontal anchor and pin to the visible foot instead.
-    const dock = trigger.closest("[data-mobile-dock]");
+    const dock = phoneDock;
     const hidden = !rect.width || !rect.height || dock?.hasAttribute("inert");
     if (!hidden) lastRect = rect;
     const t = lastRect ?? rect;
@@ -195,6 +206,14 @@
     left = Math.max(minX, Math.min(left, maxX - w));
     top = Math.max(minY, Math.min(top, maxY - h));
 
+    if (dock && !placed) {
+      // Grow from the button even when the screen edge shifts the menu.
+      anchorX = t.left + t.width / 2 - left;
+      if (previous) {
+        const direction = Math.sign(previous.getBoundingClientRect().left - t.left);
+        fromX = Math.max(minX - left, Math.min(direction * 14, maxX - left - w));
+      }
+    }
     if (nextSide !== side) side = nextSide;
     if (pos.top !== top || pos.left !== left || pos.maxHeight !== room) pos = { top, left, maxHeight: room };
     placed = true;
@@ -221,6 +240,26 @@
     closed = true;
     dismiss(restoreFocus);
   }
+
+  // An interrupted entrance should ease back from its current position.
+  // Keep the outgoing menu out of the tab order and release the keyboard
+  // immediately. Switching sections unmounts it and cancels this animation.
+  $effect(() => {
+    if (!closing || !panel) return;
+    closed = true;
+    if (!trigger.isConnected || motionReduced() ||
+        matchMedia("(min-width: 48rem), (prefers-reduced-motion: reduce)").matches) {
+      onClosed();
+      return;
+    }
+    const { opacity, transform } = getComputedStyle(panel);
+    const slide = panel.animate(
+      [{ opacity, transform }, { opacity: 0, transform: `translateY(${GAP}px) scale(0.97)` }],
+      { duration: 115, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" },
+    );
+    slide.onfinish = onClosed;
+    return () => slide.cancel();
+  });
 
   // ── Focus and keyboard ─────────────────────────────────────────────────
   function menuElements(): HTMLElement[] {
@@ -437,8 +476,12 @@
     document.addEventListener("focusin", onFocusIn);
     window.addEventListener("resize", onMove);
     window.addEventListener("scroll", onMove, true);
-    document.addEventListener("transitionrun", onMove, true);
-    document.addEventListener("transitionend", onMove, true);
+    // Only the desktop rail moves its triggers during transitions. Phone
+    // presses move the artwork inside a stationary button.
+    if (!phoneDock) {
+      document.addEventListener("transitionrun", onMove, true);
+      document.addEventListener("transitionend", onMove, true);
+    }
     vv?.addEventListener("resize", onMove);
     vv?.addEventListener("scroll", onMove);
     return () => {
@@ -464,15 +507,21 @@
 <!-- svelte-ignore a11y_interactive_supports_focus -->
 <div
   bind:this={panel}
-  data-dock-menu={section}
+  inert={closing}
+  onpointerdown={phoneDock ? dockPress : undefined}
+  data-dock-menu={closing ? undefined : section}
   data-side={side}
   role={form ? "presentation" : "menu"}
   aria-label={form ? undefined : SECTION_LABEL[section]}
   aria-busy={countsLoading || undefined}
   tabindex="-1"
   class="dock-flyout"
+  class:on-phone={!!phoneDock}
+  class:switching={!!previous}
   class:is-placed={placed}
   class:is-form={!!form}
+  style:--anchor-x="{anchorX}px"
+  style:--from-x="{fromX}px"
   style="top: {pos.top}px; left: {pos.left}px; max-height: {pos.maxHeight || 0}px;"
 >
   {#if form}
@@ -622,6 +671,38 @@
     from { opacity: 0; transform: scale(0.97); }
   }
 
+  .dock-flyout.on-phone {
+    border-radius: 15px;
+    transform-origin: var(--anchor-x, 50%) bottom;
+    animation: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    :global(html:not([data-motion="reduced"])) .on-phone.is-placed {
+      animation: dock-rise 195ms cubic-bezier(0.22, 0.8, 0.24, 1);
+    }
+    :global(html:not([data-motion="reduced"])) .on-phone.switching.is-placed {
+      animation: dock-switch 165ms var(--ease-out-expo);
+    }
+    :global(html:not([data-motion="reduced"])) .on-phone [data-dock-create] {
+      animation: dock-create 155ms var(--ease-out-expo);
+    }
+    :global(html:not([data-motion="reduced"])) .on-phone .dock-leaf:global([data-dock-pressed]) :global(.leaf-icon),
+    :global(html:not([data-motion="reduced"])) .on-phone .form-btn:global([data-dock-pressed]) {
+      transform: scale(0.93);
+      transition-duration: 75ms;
+    }
+  }
+  @keyframes dock-rise {
+    from { opacity: 0.12; transform: translateY(6px) scale(0.94); }
+    55% { opacity: 1; }
+  }
+  @keyframes dock-switch {
+    from { opacity: 0.65; transform: translateX(var(--from-x)) scale(0.98); }
+  }
+  @keyframes dock-create {
+    from { opacity: 0.55; transform: translateY(5px); }
+  }
+
   .dock-leaf {
     position: relative;
     isolation: isolate;
@@ -753,6 +834,33 @@
   }
   .form-btn.is-primary:hover { background: var(--btn-success-hover); color: var(--btn-success-text); }
   .form-btn[aria-disabled="true"] { opacity: 0.7; cursor: progress; }
+
+  .on-phone .dock-leaf {
+    border-radius: 10px;
+    padding: 0 12px;
+    gap: 12px;
+    touch-action: manipulation;
+  }
+  /* Initial focus on a touch-opened menu isn't a selection. */
+  .on-phone .dock-leaf:focus:not(:focus-visible) { background: transparent; }
+  .on-phone .dock-leaf[aria-current="page"] {
+    background: color-mix(in oklab, var(--accent) 10%, var(--surface));
+  }
+  .on-phone .dock-leaf[aria-current="page"] :global(.leaf-icon) { color: var(--accent); }
+  .on-phone .dock-leaf :global(.leaf-icon) {
+    width: 18px;
+    height: 18px;
+    transition: transform 150ms var(--ease-out-expo);
+  }
+  .on-phone .dock-leaf:global([data-dock-pressed]):focus,
+  .on-phone .dock-leaf:global([data-dock-pressed]) {
+    background: color-mix(in oklab, var(--text) 10%, var(--surface));
+    transition-duration: 65ms;
+  }
+  .on-phone .form-btn {
+    min-height: 44px;
+    transition: transform 145ms var(--ease-out-expo), background-color 120ms ease-out;
+  }
 
   @media (pointer: coarse), (width < 48rem) {
     .dock-flyout { font-size: var(--text-body); }

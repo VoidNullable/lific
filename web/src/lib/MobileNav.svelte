@@ -54,6 +54,7 @@
   import { signInRoute } from "./signedOut";
   import { ensurePresence } from "./planning/shared/presence.svelte";
   import { currentLeaf, projectViewGroups } from "./dock/views";
+  import { dockPress } from "./dock/press";
   import { fuzzyMatch } from "./fuzzy";
   import type { AuthUser, Project, ProjectGroup } from "./api";
   import { NEW_GROUP } from "./projectGroups";
@@ -1001,7 +1002,7 @@
       <!-- The thumb row. It takes the dock's place and shape: Back where
            Projects was, then up to four pinned projects, each switching to
            where you last were in it. -->
-      <nav class="mobile-pins shrink-0" aria-label="Pinned projects">
+      <nav class="mobile-pins shrink-0" aria-label="Pinned projects" onpointerdown={dockPress}>
         <button class="mobile-pin" onclick={close}>
           <span class="mobile-pin-icon"><ChevronLeft size={22} /></span>
           <span class="mobile-pin-label">Back</span>
@@ -1190,12 +1191,9 @@
     border-radius: 0.625rem;
     color: var(--text-muted);
     text-decoration: none;
-    transition:
-      transform 120ms var(--ease-out-expo),
-      color 120ms var(--ease-out-expo);
-  }
-  .mobile-pin:active {
-    transform: scale(0.94);
+    transition: color 120ms var(--ease-out-expo);
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
   .mobile-pin-icon {
     width: 2rem;
@@ -1203,7 +1201,13 @@
     display: grid;
     place-items: center;
     border-radius: 0.5rem;
-    transition: background-color 120ms var(--ease-out-expo);
+    transition: transform 190ms var(--ease-out-expo), background-color 120ms var(--ease-out-expo);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    :global(html:not([data-motion="reduced"])) .mobile-pin:global([data-dock-pressed]) .mobile-pin-icon {
+      transform: translateY(1px) scale(0.88);
+      transition-duration: 75ms;
+    }
   }
   .mobile-pin-label {
     max-width: 100%;
@@ -1252,9 +1256,6 @@
     .mobile-pin,
     .mobile-pin-icon {
       transition: none;
-    }
-    .mobile-pin:active {
-      transform: none;
     }
   }
 </style>
