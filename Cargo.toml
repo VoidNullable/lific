@@ -2,10 +2,10 @@
 name = "lific"
 version = "3.1.1"
 edition = "2024"
-description = "Local-first, lightweight issue tracker. Single binary, SQLite-backed, MCP-native."
+description = "Local-first issue tracker for coding agents. Claim work and resume a project over MCP. One binary with SQLite and a web UI."
 license = "Apache-2.0"
 repository = "https://github.com/VoidNullable/lific"
-keywords = ["issue-tracker", "project-management", "mcp", "sqlite", "local-first"]
+keywords = ["issue-tracker", "coding-agents", "mcp", "sqlite", "local-first"]
 categories = ["command-line-utilities", "development-tools"]
 rust-version = "1.88"
 include = [
@@ -16,6 +16,7 @@ include = [
     "/Cargo.toml",
     "/LICENSE",
     "/README.md",
+    "/skills/lific/SKILL.md",
 ]
 
 [lints.clippy]

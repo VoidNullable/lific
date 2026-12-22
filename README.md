@@ -9,7 +9,7 @@
 
 <p align="center">
   <strong>A local-first issue tracker for you and your coding agents.</strong><br>
-  In a fresh chat, one MCP call tells your agent what changed and where to pick up.
+  A worker can claim an issue before editing. A fresh session can read what changed in one MCP call.
 </p>
 
 <p align="center">
@@ -41,23 +41,24 @@ The web app, CLI, REST API and [Model Context Protocol (MCP) server](https://lif
 | WinGet | `winget install VoidNullable.lific` |
 | [Cargo](https://crates.io/crates/lific) | `cargo install lific` |
 
-Then start Lific and connect your coding tools:
+For a new instance, run `lific init`. It creates your administrator account and normally installs a background service that starts the web app at [127.0.0.1:3456](http://127.0.0.1:3456). Choose passwords if anyone else can reach that port. Joining a team that already runs Lific? Skip initialization and [connect to its server](https://lific.dev/docs/agent-setup#shared-server).
+
+For a local demo, check your username with `lific user list`. Replace `ada` with that name and `codex` with your client. Preview the change first:
 
 ```sh
-lific init
-lific connect
+lific connect --stdio --client codex --user ada --skip-agents --dry-run
 ```
 
-`lific init` creates your admin account and starts the web app at [127.0.0.1:3456](http://127.0.0.1:3456). Choose passwords if anyone else can reach that port.
+Check the target database and client file. Remove `--dry-run` to write the entry and create or rotate the tool's key. Restart that client and [verify its account](https://lific.dev/docs/agent-setup#check-the-account-and-project). `--skip-agents` leaves repository instructions alone.
 
-`lific connect` detects installed clients and writes their MCP configuration. For the demo, choose **Local stdio** and restart the clients you selected.
+**Local stdio in v4:** choose Claude Code, Codex or OpenCode on a trusted machine. Use authenticated HTTP for the other clients. Existing 3.1.1 configurations may still run with operator privileges. [Check them before upgrading](https://lific.dev/docs/agent-setup#upgrading-from-311).
 
 <details>
 <summary>Supported clients and connection options</summary>
 
 `lific connect` supports Claude Code, Claude Desktop, Codex, Crush, Cursor, Gemini CLI, Goose, OpenCode, VS Code, Windsurf and Zed.
 
-Local stdio runs `lific mcp` directly, even when the web server is stopped. Claude Code, Codex and OpenCode pass a per-client key in `LIFIC_TOKEN`. The other clients run as the instance operator in this mode.
+Local stdio runs `lific mcp` directly, even when the web server is stopped. The three supported adapters pass a per-client key in `LIFIC_TOKEN`. A bare `lific mcp` with no key still runs as the local operator. Keep the database file out of reach of agents that need restricted access.
 
 For a shared server, use [HTTP with an API key or OAuth](https://lific.dev/docs/connect). A [local proxy](https://lific.dev/docs/repository-bindings#use-a-remote-server) can also tell a remote server which project your Git checkout belongs to.
 
@@ -70,7 +71,7 @@ For a shared server, use [HTTP with an API key or OAuth](https://lific.dev/docs/
 
 On Linux, if you use the service with Homebrew, run `lific service install` after `brew upgrade lific` (with the same `--config` if you used one). This points the service at the new binary.
 
-`lific doctor` checks your configuration and database, contacts the server and makes an MCP round trip. See the [quickstart](https://lific.dev/docs/quickstart) and [installation guide](https://lific.dev/docs/installation).
+`lific doctor` checks your configuration and database and can probe the HTTP endpoint. It cannot verify the local client's identity. See the [quickstart](https://lific.dev/docs/quickstart) and [installation guide](https://lific.dev/docs/installation).
 
 </details>
 
@@ -88,11 +89,25 @@ Ask the first agent:
 
 > Claim SYNC-1 in Lific for 15 minutes. Leave it open and tell me when the claim expires.
 
-Once it has the claim, open a second agent in another terminal. You can use the same client twice.
+Once it has the claim, open a second agent in another terminal. Give it a [separate worker identity](https://lific.dev/docs/parallel-agents#check-that-workers-are-separate). Two tabs sharing one connection can renew the same claim.
 
 > Call Lific’s `list_issues` with `project="SYNC"` and `workable=true`. What can I start?
 
 **Only `SYNC-2` comes back.** Both issues are still on the board. If the first agent disappears, `SYNC-1` becomes available again when its [claim](https://lific.dev/docs/concepts/issues#claims) expires.
+
+If both agents read the queue before either claims, both can see the same issue. Have each one claim it and wait for success before editing. See [the four-worker test and raw results](https://lific.dev/benchmarks#claims).
+
+## Agent skill
+
+The [Lific skill](skills/lific/SKILL.md) gives an agent instructions for choosing unblocked work, recording decisions and handing off a change with its test results. It uses your existing connection. Review the file, then install it in a client that supports [Agent Skills](https://agentskills.io/) or use the [skills CLI](https://skills.sh/docs/cli):
+
+```sh
+npx skills add VoidNullable/lific --skill lific
+```
+
+Try asking: “Use the Lific skill to find one unblocked issue in SYNC. Check for duplicate work and claim it before starting.”
+
+An agent can also read just the [setup instructions in Markdown](https://lific.dev/docs/agent-setup.md) or choose a task from the [documentation index](https://lific.dev/llms.txt).
 
 ## Pick up in a fresh chat
 
@@ -143,4 +158,4 @@ By default Lific keeps 24 hourly backups. Run [`lific dump`](https://lific.dev/d
 
 Ask a question in [Discord](https://discord.gg/uWvaFC4f7D) or [report a bug](https://github.com/VoidNullable/lific/issues). For larger changes, open an issue first. [CONTRIBUTING.md](CONTRIBUTING.md) covers building from source and running the tests.
 
-[Apache-2.0](LICENSE) · [Changelog](CHANGELOG.md) · [MCP Registry](https://registry.modelcontextprotocol.io): `mcp-name: io.github.VoidNullable/lific`
+[Apache-2.0](LICENSE) · [Changelog](CHANGELOG.md) · [Browse Lific’s MCP tools on Glama](https://glama.ai/mcp/servers/VoidNullable/lific) · [MCP Registry](https://registry.modelcontextprotocol.io): `mcp-name: io.github.VoidNullable/lific`
