@@ -1,5 +1,6 @@
 /* eslint-disable @next/next/no-img-element */
 import { Reveal } from "../Reveal";
+import Link from "next/link";
 import { SectionTitle, Body, Window } from "../landing";
 
 // Project roles, as projects.mdx defines them. Each includes the ones below.
@@ -68,8 +69,10 @@ export function ForTeams() {
           ))}
         </ul>
         <Body className="mt-6">
-          Each AI tool connects as its own account under yours, so you can
-          revoke one without touching the others.
+          <Link href="/docs/agent-setup" className="underline underline-offset-4">
+            Give each tool its own bot account
+          </Link>{" "}
+          to see which one changed an issue and revoke its access separately.
         </Body>
       </Reveal>
     </section>

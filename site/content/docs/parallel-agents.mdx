@@ -17,9 +17,26 @@ Start with two workers. Add more when you have more independent issues and the c
 
 ## Before you start
 
-Connect your client with [`lific connect --stdio`](/docs/connect) if the database is on the same machine, or with [`lific mcp --remote`](/docs/repository-bindings#use-a-remote-server) if it is on a server. Use the client's user-wide configuration: a new worktree does not contain untracked files such as a local `.mcp.json`.
+[Set up the client and verify its account](/docs/agent-setup). For Claude Code, OpenCode or Codex with a trusted local database, use `lific connect --stdio`. For a shared server, use [`lific mcp --remote`](/docs/repository-bindings#use-a-remote-server) or direct HTTP. Use the client's user-wide configuration: a new worktree does not contain untracked files such as a local `.mcp.json`.
 
-Open one session in the main checkout for the coordinator. You will open the workers' sessions in step 3, once their worktrees exist. With either command above, each session gets its own Lific process and can hold its own claims. If you connect directly over HTTP or use subagents, first [check that workers are separate](#check-that-workers-are-separate).
+Open one session in the main checkout for the coordinator. You will open the workers' sessions in step 3, once their worktrees exist. Each separate Lific stdio process gets its own worker id. Two chat tabs sharing one connection may count as one worker.
+
+### Try two claims
+
+Two agents can read the same issue before either claims it. Have each one wait for a successful claim before editing. A different worker's live claim excludes the issue from `workable=true`. Claims do not prevent someone from editing files directly.
+
+With permission, use a test project with just two unblocked Todo issues. In separate MCP sessions, run these calls in order, substituting your project and issue IDs:
+
+| Session | Call | Expected result |
+| --- | --- | --- |
+| A | `update_issue(identifier="SYNC-1", claim=true)` | A holds `SYNC-1`. |
+| B | `list_issues(project="SYNC", workable=true)` | Only `SYNC-2` appears. |
+| B | `update_issue(identifier="SYNC-1", claim=true)` | Conflict. A still holds it. |
+| B | `update_issue(identifier="SYNC-2", claim=true)` | B holds `SYNC-2`. |
+
+If B renews A's claim, [separate the workers](#check-that-workers-are-separate) before relying on claims. Release each claim from the session that took it: A calls `update_issue(identifier="SYNC-1", claim=false)` and B calls `update_issue(identifier="SYNC-2", claim=false)`. The issues stay active. See the [four-worker benchmark](/benchmarks#claims) for the results of simultaneous attempts.
+
+## Example: CSV export
 
 The example below adds CSV export to a project called `APP`. The repository is in a directory called `app`, its main branch is `main`, and `npm test` runs its tests. The tool calls are written as `tool(argument=value)`. You can paste the prompts and let the agents make the calls.
 

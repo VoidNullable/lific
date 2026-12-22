@@ -137,7 +137,7 @@ lific completion bash > ~/.local/share/bash-completion/completions/lific
 
 ### connect
 
-Adds Lific to your AI tools' MCP configuration. At a terminal it asks how the tools should reach Lific (local stdio is preselected), then which tools to configure; tools found on your machine are already selected. Each selected tool gets its own bot account and API key, named after the tool, so the activity log shows which tool made a change and you can revoke one without touching the others. [Connect agents](/docs/connect) walks through the choices.
+Adds Lific to your AI tools' MCP configuration. At a terminal the menu preselects local stdio and detected clients. Check the [supported combinations](/docs/connect#supported-clients) before accepting. For new keys, specify an active human owner with `--user` to give each client its own bot. [Set up a coding agent](/docs/agent-setup) shows how to verify its access.
 
 ```shell
 lific connect [--client <CLIENT>]... [--scope global|project] [--stdio] [--oauth] [--url <URL>] [--key <API_KEY>] [--user <USERNAME>] [--yes] [--dry-run] [--skip-agents]
@@ -145,7 +145,7 @@ lific connect [--client <CLIENT>]... [--scope global|project] [--stdio] [--oauth
 
 Known clients are `opencode`, `claude-code`, `claude-desktop`, `cursor`, `vscode`, `codex`, `zed`, `gemini`, `windsurf`, `goose` and `crush`.
 
-Without a terminal, `connect` defaults to the remote transport, and you must name at least one `--client` and pass `--yes`. It also needs an existing Lific database.
+Without a terminal, `connect` defaults to remote HTTP and requires at least one `--client`. It needs an existing local Lific database, even with `--url`.
 
 | Flag | What it does |
 | --- | --- |
@@ -156,9 +156,9 @@ Without a terminal, `connect` defaults to the remote transport, and you must nam
 | `--url <URL>` | The remote MCP address. Defaults to `server.public_url` plus `/mcp`, or `http://127.0.0.1:<port>/mcp`. |
 | `--key <API_KEY>` | Writes this key for every selected tool instead of creating new ones. |
 | `--user <USERNAME>` | The active human account whose project access the new bots inherit. Required when Lific cannot pick a single owner. Omit when using `--key` or `--oauth`. |
-| `--yes` | Skips confirmation prompts. |
+| `--yes` | Consents to the `AGENTS.md` edit when offered. Does not select a transport or clients. |
 | `--dry-run` | Shows the proposed Lific entry, destination, scope and intended identity. Hides credentials and other client settings. Does not open the database or write files. |
-| `--skip-agents` | Leaves `./AGENTS.md` alone. Otherwise `connect` adds or updates a Lific section in it. |
+| `--skip-agents` | Leaves `./AGENTS.md` alone. In project scope or a directory containing `.git`, `connect` otherwise offers to update it. |
 
 ### mcp
 
@@ -234,7 +234,7 @@ Every `lific tool` run is a separate process, so a claim it takes belongs to the
 
 ### agents-md
 
-Writes a Lific section into an `AGENTS.md` file so agents working in the repository know to use Lific for tracking. It creates the file if needed, and running it again replaces only its own marked section. `lific connect` does this for you unless you pass `--skip-agents`.
+Writes a Lific section into an `AGENTS.md` file so agents working in the repository know to use Lific for tracking. It creates the file if needed, and running it again replaces only its own marked section. [`lific connect`](/docs/connect#agentsmd) can also do this with your consent.
 
 ```shell
 lific agents-md [--path <PATH>] [--project <PROJECT>]

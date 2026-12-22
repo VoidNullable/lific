@@ -3,7 +3,7 @@ title: Connect agents
 description: lific connect detects installed AI tools and writes MCP configuration for them.
 ---
 
-`lific connect` configures AI coding tools to use your Lific server over MCP. It detects the clients installed on your machine and writes a `lific` server entry into each client's MCP configuration, in one of three forms: local stdio, remote HTTP with an API key, or remote HTTP with OAuth. It knows 11 clients, and can write the OAuth form for 8 of them.
+[Set up a coding agent](/docs/agent-setup) walks through the first connection and how to check its permissions. `lific connect` writes a `lific` entry to selected MCP client files. It supports HTTP with an API key for 11 clients, OAuth for 8 and local stdio for 3.
 
 For stdio and remote, `lific connect` mints each client its own credential unless you pass `--key` to reuse one. With `--oauth` it mints nothing, and the client signs in itself.
 
@@ -13,9 +13,9 @@ lific connect
 
 In a terminal, the command asks two questions. First it shows a transport menu, with local stdio preselected and remote and OAuth also on offer. Then it shows an arrow-key multiselect of supported clients. Detected clients are preselected. Detection checks for the client's configuration file or its marker directory.
 
-`--stdio` and `--oauth` skip the transport menu. Without a terminal and without either flag, the transport is remote, which is the historical default.
+`--stdio` and `--oauth` skip the transport menu. Without a terminal and without either flag, the transport is remote HTTP with an API key.
 
-`lific connect` requires an initialized instance. It refuses to run without a database and recommends `lific init`. It does not require the HTTP server to be running while it writes configuration.
+`lific connect` requires an initialized local instance. The HTTP server can be stopped while it writes configuration.
 
 If your database lives only on a remote server, use the
 [remote stdio proxy](/docs/repository-bindings#use-a-remote-server) instead of
@@ -42,7 +42,7 @@ several servers with separate credentials and explicit write destinations.
 
 With `--oauth`, Claude Desktop, Goose and Crush are skipped with a note, and the rest of the run continues. Claude Desktop's OAuth path is its Settings > Connectors screen, not a configuration file, so add Lific there. Goose and Crush have no confirmed OAuth support; connect them with the default API key mode.
 
-For `--stdio`, choose clients that can pass `LIFIC_TOKEN`. If a selected client cannot pass it, Lific stops before changing any registration. Use remote HTTP for that client. Running `lific mcp` yourself without a token still starts a local operator session.
+For `--stdio`, select only OpenCode, Claude Code or Codex. If any selected adapter cannot pass `LIFIC_TOKEN`, v4 stops before changing any registration. Use remote HTTP for that client. Running `lific mcp` without a token still starts a local operator session. [Review existing 3.1.1 entries](/docs/agent-setup#upgrading-from-311) after upgrading.
 
 Claude Desktop global paths: `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `~/.config/Claude/claude_desktop_config.json` on Linux, `%APPDATA%\Claude\claude_desktop_config.json` on Windows.
 
@@ -63,21 +63,21 @@ Reconnecting reuses the bot and rotates its credential. Lific stages the replace
 
 ## Non-interactive use
 
-Pass `--client` (repeatable) and `--yes` to skip all prompts. This is the form for scripts and agents.
+With no terminal, name each client and specify the owner for new keys. This example uses HTTP and leaves `AGENTS.md` alone:
 
 ```bash
-lific connect --client claude-code --client opencode --yes
+lific connect --client claude-code --client opencode --user ada-lovelace --skip-agents --yes
 ```
 
 Without a terminal, `--client` is required. `--json` switches the output to JSON.
 
 `--dry-run` checks the proposed client configuration without opening SQLite. It checks that the database path exists but does not run migrations, resolve an owner, mint keys or write files.
 
-The preview shows the target, scope, transport and intended identity. It checks that the client file can be merged, then shows only the Lific entry. Credentials are placeholders. URL user information, query strings and fragments are omitted. In JSON output, each client's `contents` is a snippet, not a replacement file.
+The v4 preview shows the target, scope, transport and intended identity. It checks that the client file can be merged, then shows only the Lific entry. Credentials are placeholders. URL user information, query strings and fragments are omitted. In JSON output, each client's `contents` is a snippet, not a replacement file. Keep 3.1.1 previews private: they could include the rest of the client file and open the database.
 
 ## Credentials
 
-When `--key` is not supplied, `lific connect` mints one credential per selected client in both remote and stdio mode. The plaintext value is embedded in the written configuration and is not otherwise persisted by connect. On a server with human accounts, the minted key belongs to a bot user named `{tool}-{owner}`, so the connected tool acts as itself and inherits that owner's project access. Re-running rotates the existing active key for the same tool. Disconnecting or deleting a bot revokes its OAuth tokens as well.
+Without `--key` or `--oauth`, `lific connect` mints one credential per selected client. The configuration contains the plaintext key except for remote Codex. Keep these files out of version control. On an instance with human accounts the key belongs to a bot named `{tool}-{owner}` that inherits the owner's project access. Reconnecting the same tool and owner rotates its key, including for other machines using it. Disconnecting or deleting a bot revokes its OAuth tokens as well.
 
 Lific picks the only human account, or the only administrator when there are several humans. Otherwise pass `--user <username>` to choose the owner. Both stdio and remote setup stop if the owner is ambiguous, missing, a bot or inactive. Existing registrations and keys stay valid. An instance with no human accounts and no explicit `--user` still issues an unassigned operator key per client.
 
@@ -124,17 +124,17 @@ Doctor checks root `/mcp/<token>` URLs. It reports a failure when the entry's ke
 
 The default URL is `server.public_url` from `lific.toml` plus `/mcp`. Without a configured public URL, it falls back to `http://127.0.0.1:<port>/mcp`.
 
-Use `--url` to point clients at a remote server:
+When minting keys, use `--url` only for an endpoint serving the same database. It changes the client's destination, not where `connect` creates keys. At a terminal choose **Remote (API key)**:
 
 ```bash
-lific connect --url https://your-server.example/mcp --client opencode --yes
+lific connect --url https://your-server.example/mcp --client opencode --user ada-lovelace --skip-agents --yes
 ```
 
 ## Transports
 
 `lific connect` writes one of three entry forms. The interactive menu offers all three and preselects stdio.
 
-- `--stdio` writes a local command form, `lific --db <absolute-db-path> mcp`, and mints the tool a bot and key that it writes into the entry's environment as `LIFIC_TOKEN`. The client launches Lific as a subprocess and there is no network authentication. This suits a machine where the client and the database live together.
+- `--stdio` writes a local command, `lific --db <absolute-db-path> mcp`, with the tool's key in `LIFIC_TOKEN`. Use this only if you trust the client with the database file. A process that can open it can also unset the variable and run as operator.
 - Remote HTTP with a bearer key. This is the transport a non-interactive run uses when neither transport flag is passed.
 - `--oauth` writes the URL with no credentials. An OAuth-capable client completes the [OAuth 2.1 flow](/docs/mcp) on first connection. `--oauth` conflicts with `--stdio` and `--key`.
 
@@ -147,6 +147,8 @@ lific connect --url https://your-server.example/mcp --client opencode --yes
 In project scope, or when the current directory contains `.git`, `lific connect` offers to write a marker-delimited Lific block into `./AGENTS.md`. The block tells agents working in the repository that Lific is available. Re-runs replace the block in place and leave the rest of the file untouched. Consent follows the run mode: an interactive terminal asks, `--yes` writes it, and a non-interactive run without `--yes` skips it. `--skip-agents` opts out entirely.
 
 ## Verifying the result
+
+Restart the client and [verify the account with an MCP read and an approved test issue](/docs/agent-setup#check-the-account-and-project).
 
 `lific doctor` checks the configuration, database, and server state. It accepts `--key`, falls back to the `LIFIC_API_KEY` environment variable, and then to the credential stored by `lific login`. It exits nonzero when something is broken. `LIFIC_TOKEN` is not part of this path; it belongs to a stdio session, not to an HTTP check.
 
