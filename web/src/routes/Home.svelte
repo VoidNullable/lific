@@ -42,6 +42,7 @@
   import ClaimChip from "../lib/issues/ClaimChip.svelte"; // LIF-525
   import { liveClaim } from "../lib/issues/claims";
   import { refreshOnClaimExpiry, serverNow } from "../lib/serverClock.svelte";
+  import { homeActivityText } from "../lib/home/activity";
   import { recordHomeVisit } from "../lib/home/lastVisit";
   import { ageLabel, daysSince, heat } from "../lib/issues/importance";
   import { idColumnWidth } from "../lib/issues/idColumn";
@@ -324,39 +325,6 @@
   );
 
   // ── Activity digest ──────────────────────────────────────────
-
-  function activityVerb(a: Activity): string {
-    switch (a.action) {
-      case "create":
-        return a.entity_type === "comment" ? "commented on" : `created ${a.entity_type}`;
-      case "delete":
-        return a.entity_type === "comment" ? "deleted a comment on" : `deleted ${a.entity_type}`;
-      case "update":
-        return a.entity_type === "comment"
-          ? "edited a comment on"
-          : a.field
-            ? `changed ${a.field} on`
-            : "updated";
-      case "attach":
-        return "labeled";
-      case "detach":
-        return "unlabeled";
-      case "link":
-        return "linked";
-      case "unlink":
-        return "unlinked";
-      case "assign":
-        return "assigned";
-      case "unassign":
-        return "unassigned";
-      case "wait":
-        return "set a wait on";
-      case "unwait":
-        return "cleared a wait on";
-      default:
-        return a.action;
-    }
-  }
 
   function activityActor(a: Activity): string {
     return ownedName(a.actor_display_name || a.actor_username || "system", a.actor_owner_username);
@@ -781,7 +749,7 @@
               <ol class="flex flex-col">
                 {#each activityItems as a (a.id)}
                   {@const dest = activityDest(a)}
-                  {@const ident = projectIdent(a.project_id)}
+                  {@const text = homeActivityText(a, projectIdent(a.project_id) ?? "")}
                   <li>
                     <button
                       type="button"
@@ -800,12 +768,9 @@
                       </span>
                       <span class="flex-1 min-w-0 pt-1 text-[var(--text-muted)] break-words">
                         <span class="font-medium text-[var(--text)]">{activityActor(a)}</span>
-                        {activityVerb(a)}
-                        {#if ident}
-                          <span class="font-mono text-caption text-[var(--accent)]">
-                            {a.entity_label ?? `${ident} #${a.entity_id}`}
-                          </span>
-                        {/if}
+                        {text.verb}
+                        <span class="font-mono text-caption text-[var(--accent)]">{text.target}</span>
+                        {text.detail ?? ""}
                       </span>
                     </button>
                   </li>
