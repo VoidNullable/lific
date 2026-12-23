@@ -581,20 +581,20 @@
   </section>
 {/snippet}
 
-{#snippet activityLine(line: ActivityLine, linked: boolean)}
+{#snippet activityLine(line: ActivityLine, dest: string | null)}
   <span class="size-7 shrink-0 grid place-items-center">
     {@render actorMark(line.isBot, line.source.actor_user_id, line.source.actor_username, line.source.actor_display_name)}
   </span>
   <span class="flex-1 min-w-0 pt-1">
     <span class="text-[var(--text-muted)]">
       <span class="font-medium text-[var(--text)]">{line.actor}</span>
-      <ActivitySentence words={line} {linked} />
+      <ActivitySentence words={line} href={dest ? `#${dest}` : undefined} stretched />
       {#if line.count > 1}
         <span class="text-caption text-[var(--text-faint)]">and {line.count - 1} more {line.count === 2 ? "change" : "changes"}</span>
       {/if}
     </span>
     {#if line.title}
-      <span class="block text-caption text-[var(--text-faint)] truncate mt-0.5" title={line.title}>{line.title}</span>
+      <span class="block text-caption text-[var(--text-faint)] truncate mt-0.5">{line.title}</span>
     {/if}
     {#if line.quote}
       <span class="block text-caption text-[var(--text-muted)] mt-1 pl-2 border-l-2 border-[var(--border)] line-clamp-2">{line.quote}</span>
@@ -617,16 +617,13 @@
               {#each day.lines as line (line.id)}
                 {@const dest = activityRoute(line.source, projectIdentifier)}
                 <li>
-                  {#if dest}
-                    <a href="#{dest}" use:navLink={navigate}
-                       class="ov-line flex items-start gap-3 px-1 py-2 rounded-md text-body-sm leading-snug hover:bg-[var(--chart-hover)] transition-colors">
-                      {@render activityLine(line, dest !== null)}
-                    </a>
-                  {:else}
-                    <div class="flex items-start gap-3 px-1 py-2 rounded-md text-body-sm leading-snug">
-                      {@render activityLine(line, dest !== null)}
-                    </div>
-                  {/if}
+                  <!-- The target's link covers the row, so another record the
+                       line names can be a link too. -->
+                  <div title={line.title ?? undefined}
+                       class="ov-line relative flex items-start gap-3 px-1 py-2 rounded-md text-body-sm leading-snug
+                              {dest ? 'hover:bg-[var(--chart-hover)] transition-colors' : ''}">
+                    {@render activityLine(line, dest)}
+                  </div>
                 </li>
               {/each}
             </ol>

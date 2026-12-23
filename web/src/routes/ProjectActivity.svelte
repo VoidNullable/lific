@@ -71,13 +71,17 @@
   let feedError = $state("");
   /** The filter changed and its first page is on the way. */
   let filtering = $state(false);
+  /** The actor that page is for; `filterActor` once it arrives. */
+  let wantedActor = $state<number | null | undefined>(undefined);
   let scroller = $state<HTMLElement>();
 
   // Row expansion (one at a time — the expanded card is the focus).
   let expandedId = $state<number | null>(null);
 
   // Actor filter: undefined = everyone, null = system bucket, number = user.
-  // The server applies it, so `items` only ever holds the chosen actor's rows.
+  // The server applies it, and this is the filter `items` was loaded with: it
+  // changes with the rows, never before them, so the label, the count, Load
+  // more and a refresh always describe what is on screen.
   let filterActor = $state<number | null | undefined>(undefined);
 
   $effect(() => {
@@ -151,9 +155,8 @@
   async function setActor(actor: number | null | undefined) {
     actorsOpen = false;
     if (!project) return;
-    const previous = filterActor;
     const mine = ++ticket;
-    filterActor = actor;
+    wantedActor = actor;
     loadingMore = false;
     filtering = true;
     feedError = "";
@@ -161,10 +164,12 @@
     if (mine !== ticket) return;
     filtering = false;
     if (!res.ok) {
-      filterActor = previous;
       feedError = `Couldn't change the filter. ${res.error}`;
+      // Changing the filter dropped any refresh on its way to these rows.
+      void refreshFeed();
       return;
     }
+    filterActor = actor;
     expandedId = null;
     items = res.data.items;
     hasMore = res.data.has_more;
@@ -181,6 +186,9 @@
     ]);
     if (mine !== ticket) return;
     if (newer.ok && newer.restart) {
+      // A Load more on its way continues the rows this replaces.
+      ticket++;
+      loadingMore = false;
       items = newer.items;
       hasMore = newer.restart.hasMore;
     } else if (newer.ok && newer.items.length > 0) {
@@ -321,8 +329,11 @@
     expandedId = expandedId === id ? null : id;
   }
 
+  /** The list marks a choice at once; the rows and their label follow. */
+  let chosenActor = $derived(filtering ? wantedActor : filterActor);
+
   function toggleActorFilter(s: ActorStat) {
-    void setActor(filterActor === s.actor_user_id ? undefined : s.actor_user_id);
+    void setActor(chosenActor === s.actor_user_id ? undefined : s.actor_user_id);
   }
 
   /** Enter and Space open a row, as a click does; keys on the link inside it
@@ -558,7 +569,7 @@
                           agent
                         </span>
                       {/if}
-                      <ActivitySentence {words} onOpen={dest ? () => navigate(dest) : undefined} />
+                      <ActivitySentence {words} href={dest ? `#${dest}` : undefined} />
                       {#if a.entity_type === "comment" && a.action === "create"}
                         <span class="text-[var(--text-faint)] italic">“{shortValue(a.new_value, 48)}”</span>
                       {:else if words.title}
@@ -788,7 +799,7 @@
           >
             {#each actors as s (s.actor_user_id)}
               {@const name = actorStatName(s)}
-              {@const active = filterActor === s.actor_user_id}
+              {@const active = chosenActor === s.actor_user_id}
               <button
                 class="relative text-left px-2.5 py-2 rounded-md transition-colors
                        overflow-hidden

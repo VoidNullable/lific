@@ -291,6 +291,36 @@ fn issue_identifier_readable(
     Ok(project.is_some_and(|project| readable.contains(&project)))
 }
 
+/// The plan a `PAY-PLAN-3` identifier names in the row's own project.
+fn plan_named(
+    conn: &Connection,
+    project_id: Option<i64>,
+    identifier: Option<&str>,
+) -> Result<Option<(i64, String)>, LificError> {
+    let sequence: Option<i64> = identifier
+        .and_then(|identifier| identifier.rsplit_once("-PLAN-"))
+        .and_then(|(_, sequence)| sequence.parse().ok());
+    Ok(rusqlite::OptionalExtension::optional(
+        conn.prepare_cached("SELECT id, title FROM plans WHERE project_id = ?1 AND sequence = ?2")?
+            .query_row(rusqlite::params![project_id, sequence], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            }),
+    )?)
+}
+
+/// The plan a feature or milestone row links or unlinks. Both hold only plans
+/// of their own project.
+fn linked_plan(conn: &Connection, activity: &Activity) -> Result<Option<i64>, LificError> {
+    if activity.field.as_deref() != Some("plan") {
+        return Ok(None);
+    }
+    let value = activity
+        .new_value
+        .as_deref()
+        .or(activity.old_value.as_deref());
+    Ok(plan_named(conn, activity.project_id, value)?.map(|(id, _)| id))
+}
+
 /// Name what a row is about, by primary key or unique index. Runs after
 /// [`ActivityAccess::redact`], which has already dropped the issue or page id
 /// of anything the reader cannot open; plans, features and milestones never
@@ -327,20 +357,9 @@ fn add_titles(conn: &Connection, activity: &mut Activity) -> Result<(), LificErr
                 activity.entity_id,
             )?;
             // Found through the label, so a deleted step still names its plan.
-            let sequence: Option<i64> = activity
-                .entity_label
-                .as_deref()
-                .and_then(|label| label.rsplit_once("-PLAN-"))
-                .and_then(|(_, sequence)| sequence.parse().ok());
-            let plan: Option<(i64, String)> = conn
-                .prepare_cached(
-                    "SELECT id, title FROM plans WHERE project_id = ?1 AND sequence = ?2",
-                )?
-                .query_row(rusqlite::params![activity.project_id, sequence], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })
-                .optional()?;
-            if let Some((id, title)) = plan {
+            if let Some((id, title)) =
+                plan_named(conn, activity.project_id, activity.entity_label.as_deref())?
+            {
                 activity.plan_id = Some(id);
                 activity.entity_title = Some(title);
             }
@@ -350,12 +369,14 @@ fn add_titles(conn: &Connection, activity: &mut Activity) -> Result<(), LificErr
                 "SELECT title FROM features WHERE id = ?1",
                 activity.entity_id,
             )?;
+            activity.plan_id = linked_plan(conn, activity)?;
         }
         "milestone" => {
             activity.entity_title = title(
                 "SELECT title FROM milestones WHERE id = ?1",
                 activity.entity_id,
             )?;
+            activity.plan_id = linked_plan(conn, activity)?;
             // `check C2`, `check C2 title`: the field names the check.
             let check: Option<i64> = activity
                 .field
@@ -1304,7 +1325,8 @@ mod tests {
              DELETE FROM plan_steps WHERE title = 'Dropped step';
              INSERT INTO milestones (project_id, sequence, title) VALUES ({pid}, 1, 'Pilot');
              INSERT INTO milestone_checks (milestone_id, number, title) VALUES (1, 1, 'Replay it');
-             INSERT INTO milestone_check_results (check_id, result) VALUES (1, 'failed');"
+             INSERT INTO milestone_check_results (check_id, result) VALUES (1, 'failed');
+             INSERT INTO milestone_plans (milestone_id, plan_id) VALUES (1, 1);"
         ))
         .unwrap();
         let feed = list_activity(&conn, ActivityScope::Project(pid), Some(50), None)
@@ -1330,6 +1352,8 @@ mod tests {
                 .any(|a| a.entity_type == "plan_step"
                     && a.part_title.as_deref() == Some("Kept step"))
         );
+        assert_eq!(row("milestone", "attach").field.as_deref(), Some("plan"));
+        assert_eq!(row("milestone", "attach").plan_id, Some(1));
         let failed = row("milestone", "update");
         assert_eq!(failed.entity_title.as_deref(), Some("Pilot"));
         assert_eq!(failed.part_title.as_deref(), Some("Replay it"));

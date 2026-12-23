@@ -1498,7 +1498,7 @@ export interface Activity {
   entity_title?: string | null;
   /** Current title of the plan step or milestone check that changed. */
   part_title?: string | null;
-  /** The plan a step row belongs to. */
+  /** The plan a step row belongs to, or a feature or milestone row links. */
   plan_id?: number | null;
 }
 

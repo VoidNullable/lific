@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { IssueAssignee } from "../src/lib/api";
 import {
-  assignActivity,
   assigneesIn,
   assignmentFields,
   assignmentKind,
@@ -125,15 +124,6 @@ describe("list filter", () => {
   test("collects each named person once, sorted by name", () => {
     const list = assigneesIn([people, { needs_human: true, assignees: [bob] }, human, agents]);
     expect(list.map((a) => a.username)).toEqual(["alice", "bob"]);
-  });
-});
-
-describe("activity wording", () => {
-  test("reads assign and unassign entries", () => {
-    expect(assignActivity("assign", "@alice")).toEqual({ verb: "assigned", subject: "@alice" });
-    expect(assignActivity("unassign", "@alice")).toEqual({ verb: "unassigned", subject: "@alice" });
-    expect(assignActivity("assign", "human")).toEqual({ verb: "marked for any person", subject: null });
-    expect(assignActivity("unassign", "human")).toEqual({ verb: "removed the any-person mark", subject: null });
   });
 });
 

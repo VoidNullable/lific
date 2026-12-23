@@ -10,6 +10,8 @@
  *   * System changes (no user) can be chosen too.
  *   * A signed-out reader's counts match the entries they can page through.
  *   * Both feeds name a failed check, and nothing prints a raw action.
+ *   * An issue's own history and Home use the same words: the history calls
+ *     the issue "this", and Home says which project a row is about.
  *
  * Run:  cd e2e && bun project-activity.ts   ($LIFIC_BIN, else target/debug/lific)
  * Screenshots: $SHOTS, else a folder in the temp dir.
@@ -67,7 +69,7 @@ try {
     const res = await fetch(`${f.base}/api${path}`, {
       method,
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
     assert.ok(res.ok, `${method} ${path}: ${res.status} ${await res.clone().text()}`);
   };
@@ -112,6 +114,75 @@ try {
   assert.doesNotMatch(text, /plan_step|target_date|relates_to|\bmention PAY|\bassign PAY|\bwait PAY/);
   await words.close();
 
+  // Home and a record's own history use the same words.
+  const { ledger } = issue;
+  await call(f.token, "POST", `/issues/${ledger.id}/comments`, { content: "@max please look" });
+  await call(f.token, "DELETE", `/issues/${ledger.id}`, undefined);
+  await call(f.token, "POST", `/issues/${ledger.id}/restore`, undefined);
+  await call(f.token, "PUT", `/issues/${ledger.id}`, { target_date: "2031-12-28", status: "active" });
+  await call(f.token, "PUT", `/issues/${ledger.id}`, { labels: ["tax"] });
+  await call(f.token, "POST", "/issues/link", { source: issue.coupon.identifier, target: issue.vat.identifier, relation_type: "relates_to" });
+  const history = await open(`/${P}/issues/${ledger.identifier}`);
+  await history.getByRole("region", { name: "Discussion" }).getByRole("button", { name: /^Activity/ }).click();
+  const timeline = history.getByRole("region", { name: "Activity", exact: true });
+  await timeline.getByRole("button", { name: /^Show all/ }).click();
+  const lines = (await timeline.locator("li").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").replace(/ · .*/, ""));
+  for (const line of [
+    "ada moved this to Active (was Todo)",
+    "ada set the target date to Dec 28, 2031",
+    "ada restored this",
+    "ada deleted this",
+    "ada mentioned @max",
+    "ada added this to PAY-MS-1 Refunds pilot",
+    "ada marked this as a blocker of PAY-7",
+    "ada opened this issue",
+  ]) assert.ok(lines.includes(line), `the issue's history says "${line}": ${lines.join(" | ")}`);
+  assert.ok(!lines.some((l) => l.includes(ledger.identifier)), "the issue's own identifier goes unsaid");
+  // Values are drawn as themselves, and a related issue opens or previews.
+  const line = (text: string) => timeline.locator("li").filter({ hasText: text });
+  assert.equal(await line("moved this to").locator("svg").count(), 2, "both statuses keep their icon");
+  assert.equal(await line("added the label").first().locator("span.rounded-full.border", { hasText: "tax" }).count(), 1, "a label is a pill");
+  const related = line("as a blocker of").getByRole("link", { name: "PAY-7" });
+  await related.click({ modifiers: ["Shift"] });
+  await history.getByRole("dialog", { name: /PAY-7/ }).waitFor();
+  assert.match(history.url(), new RegExp(`${ledger.identifier}$`), "a preview stays on the page");
+  await history.keyboard.press("Escape");
+  await history.getByRole("dialog", { name: /PAY-7/ }).waitFor({ state: "hidden" });
+  await related.click();
+  await history.waitForURL(/issues\/PAY-7$/);
+  await history.close();
+
+  // On the Overview the row opens its record and the other one stays a link.
+  const digest = await open(`/${P}/overview`);
+  const relation = digest.getByTestId("overview-activity").locator("li").filter({ hasText: `linked ${issue.coupon.identifier} to` });
+  await relation.getByRole("link", { name: issue.vat.identifier }).click();
+  await digest.waitForURL(new RegExp(`issues/${issue.vat.identifier}$`));
+  await digest.goBack();
+  // Its link covers the row, so aim at a far corner rather than an element.
+  await relation.waitFor();
+  await relation.scrollIntoViewIfNeeded();
+  const box = (await relation.boundingBox())!;
+  await digest.mouse.click(box.x + box.width - 8, box.y + 8);
+  await digest.waitForURL(new RegExp(`issues/${issue.coupon.identifier}$`));
+  await digest.close();
+
+  // In the log neither link opens the row it sits in.
+  const log = await open(`/${P}/activity`);
+  const logged = rows(log).filter({ hasText: `linked ${issue.coupon.identifier} to` });
+  await logged.getByRole("link", { name: issue.vat.identifier }).click({ modifiers: ["Shift"] });
+  await log.getByRole("dialog", { name: new RegExp(issue.vat.identifier) }).waitFor();
+  assert.equal(await logged.getAttribute("aria-expanded"), "false");
+  await log.close();
+
+  const projects = await (await fetch(`${f.base}/api/projects`, { headers: { Authorization: `Bearer ${f.token}` } })).json();
+  const pay = projects.find((p: { identifier: string }) => p.identifier === P);
+  await call(f.token, "PUT", `/projects/${pay.id}`, { description: "Checkout, billing and refunds." });
+  const home = await open("/");
+  const latest = home.locator("section", { has: home.getByRole("heading", { name: "Recent activity" }) }).locator("ol li").first();
+  await latest.waitFor();
+  assert.equal((await latest.innerText()).replace(/\s+/g, " ").trim(), "ada edited the project description in PAY");
+  await home.close();
+
   for (let i = 1; i <= OLD; i++) await call(max, "POST", `/issues/${issue.vat.id}/comments`, { content: `old ${i}` });
   for (let i = 1; i <= RECENT; i++) await call(f.token, "PUT", `/issues/${issue.vat.id}`, { priority: i % 2 ? "high" : "low" });
 
@@ -152,6 +223,80 @@ try {
   await more(page).waitFor();
   assert.equal(await rows(page).count(), 50, "everyone's first page again");
   await page.close();
+
+  // The label describes the rows on screen, whatever happens to the requests.
+  const race = await open(`/${P}/activity`);
+  await rows(race).first().waitFor();
+  /** The filter label and whose rows are shown, which must agree. */
+  const agree = async (label: string | null, where: string) => {
+    const chip = race.getByRole("button", { name: "Clear actor filter" });
+    assert.equal(await chip.count(), label ? 1 : 0, `${where}: ${label ?? "no"} label`);
+    if (label) assert.match(await chip.locator("..").innerText(), new RegExp(`^${label}\\s+only`), where);
+    const names = new Set((await rows(race).allInnerTexts()).map((t) => t.trim().split(/\s/)[0]));
+    if (label) assert.deepEqual([...names], [label], `${where}: only ${label}'s rows`);
+    else assert.ok(names.size > 1, `${where}: everyone's rows, not ${[...names]}`);
+  };
+  const failure = { status: 500, contentType: "application/json", body: '{"error":"disk full"}' };
+  type Answer = (route: import("playwright").Route) => Promise<void>;
+  /** Answer the next feed requests in turn; later ones reach the server. */
+  const answer = (...answers: Answer[]) =>
+    race.route(/\/activity\?/, (route) => (answers.length ? answers.shift()!(route) : route.continue()));
+  const reset = () => race.unroute(/\/activity\?/);
+  const slow: Answer = async (route) => { await Bun.sleep(700); await route.continue().catch(() => {}); };
+  const fail: Answer = (route) => route.fulfill(failure);
+  const failed = race.getByRole("alert").filter({ hasText: "Couldn't change the filter" });
+
+  // max reads slowly, ada is chosen meanwhile and fails: still everyone's rows.
+  await call(max, "POST", `/issues/${issue.vat.id}/comments`, { content: "race 1" });
+  await rows(race).filter({ hasText: "“race 1”" }).waitFor({ timeout: 15_000 });
+  await answer(slow, fail);
+  await actor(race, "max").click();
+  await agree(null, "while max's rows are on the way");
+  await actor(race, "ada").first().click();
+  await failed.waitFor();
+  await Bun.sleep(900);
+  await agree(null, "after both");
+  assert.equal(await race.locator("#activity-actors button[aria-pressed=true]").count(), 0, "nobody is chosen");
+  await reset();
+
+  // With max shown, a failed change keeps max, even over a Load more in flight.
+  await actor(race, "max").click();
+  await race.getByRole("button", { name: "Clear actor filter" }).waitFor();
+  await agree("max", "max chosen");
+  await answer(slow, fail);
+  await more(race).click();
+  await actor(race, "system").click();
+  await failed.waitFor();
+  await Bun.sleep(900);
+  await agree("max", "a failed change during Load more");
+  await reset();
+  await loadAll(race);
+  await agree("max", "Load more after the failure");
+  assert.equal(await rows(race).count(), await shown(race), "nothing was skipped");
+
+  // A refresh of max's rows is in flight when system is chosen and fails: the
+  // label holds, and the entry that refresh was bringing still arrives.
+  await answer(slow, fail);
+  const refreshing = race.waitForRequest(/\/activity\?.*offset=0/);
+  await call(max, "POST", `/issues/${issue.vat.id}/comments`, { content: "race 2" });
+  await refreshing;
+  await actor(race, "system").click();
+  await failed.waitFor();
+  await rows(race).filter({ hasText: "“race 2”" }).waitFor({ timeout: 15_000 });
+  await agree("max", "a failed change during a refresh");
+  assert.equal(await rows(race).count(), await shown(race), "the refresh was not lost");
+
+  // The same with a change that works: the late refresh must not mix in.
+  await reset();
+  await answer(slow);
+  const late = race.waitForRequest(/\/activity\?.*offset=0/);
+  await call(max, "POST", `/issues/${issue.vat.id}/comments`, { content: "race 3" });
+  await late;
+  await actor(race, "system").click();
+  await rows(race).filter({ hasText: "created the project" }).waitFor();
+  await Bun.sleep(900);
+  await agree("system", "a refresh of max's rows landing after the change");
+  await race.close();
 
   // Signed out, on a phone: the counts leave out what the reader cannot see.
   const visitor = await open(`/${P}/activity`, false, { width: 390, height: 844 });
