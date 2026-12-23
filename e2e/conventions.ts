@@ -34,7 +34,7 @@
  * project, get the tab read-only.
  *
  * Run:  cd e2e && bun conventions.ts
- * Binary: $LIFIC_BIN, else target/debug/lific (debug rust-embed reads
+ * Binary: $LIFIC_BIN, else target/debug/lific (a debug build reads
  * web/dist from disk, so build the web UI first).
  * Screenshots: $SHOTS, else /tmp/opencode/conventions-tab-shots.
  */

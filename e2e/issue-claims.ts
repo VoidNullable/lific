@@ -16,7 +16,7 @@
  *   - the Home list fits a 390px screen.
  *
  * Run:  cd e2e && bun issue-claims.ts
- * Binary: $LIFIC_BIN, else target/debug/lific (debug rust-embed reads
+ * Binary: $LIFIC_BIN, else target/debug/lific (a debug build reads
  * web/dist from disk, so build the web UI first).
  */
 import { strict as assert } from "node:assert";

@@ -52,7 +52,7 @@ build-web = []
 axum = { version = "0.8", features = ["json", "multipart", "ws"] }
 tokio = { version = "1", features = ["full"] }
 futures-util = "0.3"
-tower-http = { version = "0.6", features = ["cors", "compression-gzip", "compression-br"] }
+tower-http = { version = "0.6", features = ["cors", "compression-gzip"] }
 # HTTP client — used by `lific doctor` to probe a running server (reachability,
 # OAuth discovery, MCP round-trip). rustls-tls (no OpenSSL linkage) so the
 # static single-binary build stays clean and `public_url` https checks work.
