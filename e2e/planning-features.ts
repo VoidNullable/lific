@@ -441,6 +441,18 @@ async function phone(browser: Browser, base: string, errors: string[]) {
   await waitFor(page, async () => (await drawer.boundingBox())?.x ?? 9999, (x) => x < 390, "the drawer slides in");
   await drawer.getByTestId("feature-home-module").waitFor();
   await shot(page, "10-phone-drawer");
+  const project = (await feature(page, "PAY-FEAT-1")).project_id;
+  const empty = await api(page, "POST", "/features", { project_id: project, title: "Refund exports" });
+  await page.goto(`${base}/#/PAY/features/${empty.identifier}`);
+  await page.locator(".cm-placeholder").waitFor();
+  await page.locator(".cm-content").first().focus();
+  // Focus opens the editor's own footer; only typing is measured here.
+  await page.locator(".md-editor__footer").first().waitFor();
+  const below = () => page.getByRole("button", { name: "Link an issue" }).evaluate((el) => el.getBoundingClientRect().top);
+  const prompted = await below();
+  await page.keyboard.type("R");
+  await page.locator(".cm-placeholder").waitFor({ state: "detached" });
+  assert.ok(Math.abs((await below()) - prompted) <= 1, `the page below stays put at the first character (${prompted} to ${await below()})`);
   console.log("ok   phone: no sideways scroll; the strip opens the details drawer");
   await context.close();
 }
