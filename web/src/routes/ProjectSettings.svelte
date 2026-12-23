@@ -760,7 +760,7 @@
           <section id="settings-webhooks" class="outline-none" aria-labelledby="settings-webhooks-heading">
             {@render sectionHead("webhooks", "Webhooks", "Send this project's events to another service.")}
             {#key project.id}
-              <WebhookSettings scope={{ kind: "project", projectId: project.id }} userId={currentUserId} {webAutoLogin} />
+              <WebhookSettings scope={{ kind: "project", projectId: project.id }} userId={currentUserId} {webAutoLogin} isAdmin={projectRole.isAdmin} />
             {/key}
           </section>
         {/if}
