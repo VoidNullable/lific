@@ -112,7 +112,16 @@
   const initialRoute = legacyBootRoute ?? bootRoute;
 
   let route = $state(initialRoute);
+  // Where Back and Cancel on the New project form lead: the last page before
+  // it. Its import page is part of the same detour, and an auth screen means
+  // the form was opened directly.
+  let beforeProjectForm = $state("/");
   function applyRoute(next: string) {
+    if (next !== route) {
+      const leaving = route.split("?")[0];
+      if (leaving === "/login" || leaving === "/signup") beforeProjectForm = "/";
+      else if (leaving !== "/projects/new" && leaving !== "/projects/import") beforeProjectForm = route;
+    }
     route = next;
   }
 
@@ -999,7 +1008,7 @@
     {:else if parsed.page === "instance-settings"}
       <InstanceSettings {navigate} />
     {:else if parsed.page === "project-new"}
-      <ProjectNew {navigate} />
+      <ProjectNew {navigate} returnTo={beforeProjectForm} />
     {:else if parsed.page === "project-import"}
       <ProjectImport {navigate} />
     {:else if parsed.page === "project-overview"}

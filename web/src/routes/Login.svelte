@@ -22,6 +22,7 @@
   const host = window.location.host;
   let instanceName = $state<string | null>(null);
   let loginMessage = $state<string | null>(null);
+  let signups = $state<"open" | "closed" | "unknown" | null>(null);
 
   onMount(async () => {
     const res = await getInstance();
@@ -29,6 +30,7 @@
       instanceName = res.data.instance_name;
       loginMessage = res.data.login_message;
     }
+    signups = !res.ok ? "unknown" : res.data.allow_signup ? "open" : "closed";
   });
 
   // Per-field touch tracking so syntax errors only surface on blur, never
@@ -89,6 +91,7 @@
 
 <AuthShell
   mode="login"
+  {signups}
   {navigate}
   {next}
   {host}

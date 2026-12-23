@@ -4,6 +4,7 @@
     listProjects,
     listProjectGroups,
     listConventionTemplates,
+    type AuthUser,
     type UserSummary,
     type ProjectGroup,
     type ConventionTemplate,
@@ -22,15 +23,19 @@
   let {
     name = $bindable(""),
     identifier = $bindable(""),
+    identifierTouched = $bindable(false),
     description = $bindable(""),
     emoji = $bindable(""),
     leadUserId = $bindable<number | null>(null),
     groupId = $bindable<number | null>(null),
     conventions = $bindable<ConventionTemplateKey>("empty"),
     identifierError = $bindable<string | null>(null),
+    creator = null,
   }: {
     name?: string;
     identifier?: string;
+    /** Whether the identifier was typed, rather than following the name. */
+    identifierTouched?: boolean;
     description?: string;
     emoji?: string;
     leadUserId?: number | null;
@@ -41,12 +46,13 @@
     conventions?: ConventionTemplateKey;
     /** Why the identifier would be refused, for the caller's Create button. */
     identifierError?: string | null;
+    /** Who is creating the project: its lead unless someone else is picked. */
+    creator?: AuthUser | null;
   } = $props();
 
   let users = $state<UserSummary[]>([]);
   let groups = $state<ProjectGroup[]>([]);
   let takenBy = $state(new Map<string, string>());
-  let identifierTouched = $state(false);
 
   $effect(() => {
     listUsers().then((res) => {
@@ -106,10 +112,19 @@
   ]);
 
   // Deactivated accounts stay in the user list for admins; they can't lead.
+  // The server makes the creator the lead when none is named, so the empty
+  // choice is the creator, not "no lead".
+  let creatorName = $derived(creator ? creator.display_name || creator.username : "");
   let userOptions = $derived([
-    { value: null, label: "No lead" },
+    {
+      value: null,
+      label: creatorName ? `${creatorName} (you)` : "You",
+      username: creator?.username,
+      is_admin: creator?.is_admin ?? false,
+      created_at: users.find((u) => u.id === creator?.id)?.created_at,
+    },
     ...users
-      .filter((u) => u.is_active !== false)
+      .filter((u) => u.is_active !== false && u.id !== creator?.id)
       .map((u) => ({
         value: u.id,
         label: u.display_name || u.username,
@@ -125,7 +140,7 @@
   }
 
   function userInitials(name: string): string {
-    return name.split(/[\s_-]+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
+    return name.replace(/ \(you\)$/, "").split(/[\s_-]+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
   }
 
   // Start in the name field with a mouse or trackpad. On a touch screen that
@@ -189,18 +204,18 @@
       <IconPicker value={emoji} onchange={(v) => { emoji = v; }} size="lg" empty={initialsTile} />
     </div>
     <div class="flex-1 min-w-0">
-      <label for="project-name" class="sr-only">Name</label>
+      <label for="project-name" class="block ml-px text-body-sm font-medium text-[var(--text)]">Name</label>
       <input
         id="project-name"
         type="text"
         bind:value={name}
-        {placeholder}
+        placeholder="e.g. {placeholder}"
         use:focusWithPointer
         autocomplete="off"
         data-display-field
         class="block w-full bg-transparent border border-transparent text-[1.55rem] sm:text-[1.9rem] font-semibold tracking-tight leading-tight
-               text-[var(--text)] placeholder:text-[var(--text-faint)] rounded-md px-2 -mx-2 py-1
-               outline-none transition-colors hover:bg-[var(--chart-hover)] focus:bg-[var(--chart-hover)]"
+               text-[var(--text)] placeholder:text-body-lg placeholder:font-normal placeholder:tracking-normal placeholder:text-[var(--text-faint)]
+               rounded-md px-2 -mx-2 py-1 outline-none transition-colors hover:bg-[var(--chart-hover)] focus:bg-[var(--chart-hover)]"
       />
       <label for="project-desc" class="sr-only">Description</label>
       <textarea
@@ -219,7 +234,7 @@
   <section aria-labelledby="new-setup-heading">
     <div class="mb-3">
       <h2 id="new-setup-heading" class="text-[1.15rem] font-semibold tracking-tight text-[var(--text)]">Setup</h2>
-      <p class="text-body-sm text-[var(--text-muted)] mt-0.5">Only the identifier is needed. The rest can change later in settings.</p>
+      <p class="text-body-sm text-[var(--text-muted)] mt-0.5">A project needs a name and an identifier. Typing the name suggests an identifier. You can change both later in settings.</p>
     </div>
     <!-- Rows go side by side by the card's own width, so the sidebar's
          width decides it, not the window's. -->
@@ -267,14 +282,15 @@
           <Select
             options={userOptions}
             bind:value={leadUserId}
-            placeholder="No lead"
+            placeholder="You"
+            ariaLabel="Lead"
             size="sm"
             renderSelected={selectedUser}
             renderOption={userOption}
           />
         </div>
       {/snippet}
-      {@render row("Lead", "Owns the project and can change its settings.", leadControl)}
+      {@render row("Lead", "Owns the project and can change its settings. That's you unless you pick someone else.", leadControl)}
 
       {#if groups.length > 0}
         {#snippet groupControl()}
@@ -304,55 +320,51 @@
 
 {#snippet selectedUser(opt: { value: string | number | null; label: string; [key: string]: unknown })}
   <div class="flex items-center gap-2">
-    {#if opt.value !== null}
-      <div
-        class="size-5 rounded-full bg-[var(--accent)] text-[var(--accent-text)]
-               flex items-center justify-center text-micro font-semibold shrink-0"
-      >
-        {userInitials(opt.label)}
-      </div>
-    {/if}
-    <span class="text-body-sm {opt.value === null ? 'text-[var(--text-muted)]' : 'text-[var(--text)]'}">{opt.label}</span>
+    <div
+      class="size-5 rounded-full bg-[var(--accent)] text-[var(--accent-text)]
+             flex items-center justify-center text-micro font-semibold shrink-0"
+    >
+      {userInitials(opt.label)}
+    </div>
+    <span class="min-w-0 truncate text-body-sm text-[var(--text)]">{opt.label}</span>
   </div>
 {/snippet}
 
 {#snippet userOption(opt: { value: string | number | null; label: string; [key: string]: unknown }, isSelected: boolean)}
-  {#if opt.value === null}
-    <span class="text-body text-[var(--text-faint)]">{opt.label}</span>
-  {:else}
-    <div class="flex items-center gap-2.5">
-      <div
-        class="size-7 rounded-full flex items-center justify-center
-               text-micro font-semibold shrink-0
-               {isSelected
-          ? 'bg-[var(--accent)] text-[var(--accent-text)]'
-          : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'}"
-      >
-        {userInitials(opt.label)}
-      </div>
-      <div class="min-w-0">
-        <div class="flex items-center gap-1.5">
+  <div class="flex items-center gap-2.5">
+    <div
+      class="size-7 rounded-full flex items-center justify-center
+             text-micro font-semibold shrink-0
+             {isSelected
+        ? 'bg-[var(--accent)] text-[var(--accent-text)]'
+        : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'}"
+    >
+      {userInitials(opt.label)}
+    </div>
+    <div class="min-w-0">
+      <div class="flex items-center gap-1.5">
+        <span
+          class="text-body truncate
+                 {isSelected ? 'text-[var(--accent)] font-medium' : 'text-[var(--text)]'}"
+        >
+          {opt.label}
+        </span>
+        {#if opt.is_admin}
           <span
-            class="text-body truncate
-                   {isSelected ? 'text-[var(--accent)] font-medium' : 'text-[var(--text)]'}"
+            class="text-micro font-semibold uppercase tracking-wide
+                   px-1 py-0.5 rounded bg-[var(--accent-subtle)] text-[var(--accent)]"
           >
-            {opt.label}
+            Admin
           </span>
-          {#if opt.is_admin}
-            <span
-              class="text-micro font-semibold uppercase tracking-wide
-                     px-1 py-0.5 rounded bg-[var(--accent-subtle)] text-[var(--accent)]"
-            >
-              Admin
-            </span>
-          {/if}
-        </div>
+        {/if}
+      </div>
+      {#if opt.created_at}
         <span class="text-caption text-[var(--text-faint)]">
           Member since {formatMemberSince(opt.created_at as string)}
         </span>
-      </div>
+      {/if}
     </div>
-  {/if}
+  </div>
 {/snippet}
 
 <style>

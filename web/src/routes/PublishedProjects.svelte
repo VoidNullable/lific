@@ -29,10 +29,9 @@
 
 {#snippet topbarContent()}
   <div class="flex items-center gap-3 px-3 md:px-6 h-12 md:h-[3.25rem] w-full">
-    <h1 class="font-display text-heading font-medium tracking-tight text-[var(--text)] leading-none">
+    <h1 class="flex-1 min-w-0 font-display text-heading font-medium tracking-tight text-[var(--text)] leading-none">
       Published projects
     </h1>
-    <div class="flex-1"></div>
     <SignInButton />
   </div>
 {/snippet}
