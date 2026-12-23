@@ -65,6 +65,14 @@ const BODY = [
   "| Replay | `refund-replay --drop-first-reply --store northgate --count 100` | One refund ID per request and one ledger credit per original refund |",
   `| Audit | \`ledger audit ${"--since 1h --group-by request_id ".repeat(8)}--url https://ledger.test/${"a".repeat(120)}\` | No request ID with two credits |`,
   "",
+  "| Request | First attempt | Notes |",
+  "| --- | --- | --- |",
+  "| req_01HZX4A9F3K2M7Q8R1T6V0W5Y | accepted | the second credit appears after 41 seconds |",
+  "",
+  "| Before the change | After the change |",
+  "| --- | --- |",
+  "| A retry could pay the refund twice | A retry finds the first refund |",
+  "",
   "| Key | Value |",
   "| --- | --- |",
   "| Fits | `yes` |",
@@ -186,6 +194,12 @@ async function checkTables(page: Page, mode: "editor" | "viewer") {
   assert.ok(cells.long < 700 && cells.right <= cells.scroll, `${mode}: long code can be scrolled to: ${JSON.stringify(cells)}`);
   assert.ok(cells.sentence >= 150, `${mode}: the sentence keeps a readable width: ${JSON.stringify(cells)}`);
   assert.ok(cells.scroll > cells.room, `${mode}: the table scrolls on a phone`);
+
+  // The same holds beside a plain id, while two columns of prose still fit.
+  const notes = await body.locator("td", { hasText: "the second credit" }).evaluate((el) => el.getBoundingClientRect().width);
+  assert.ok(notes >= 150, `${mode}: a sentence beside a long id keeps a readable width (${notes}px)`);
+  const prose = await body.locator("table").filter({ hasText: "Before the change" }).evaluate((el) => el.scrollWidth - el.clientWidth);
+  assert.equal(prose, 0, `${mode}: two columns of prose wrap instead of scrolling`);
 
   // [before, after] as computed, at the start, in the middle and at the end.
   const shade = async (target: typeof table, x: number) => {
