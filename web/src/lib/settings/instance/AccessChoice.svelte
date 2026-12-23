@@ -44,17 +44,18 @@
   const optionId = (value: boolean) => (value ? id : `${id}-off`);
 
   async function choose(value: boolean) {
-    if (saving || auth.busy) return;
+    // The closed side always answers: it calls off a change that is waiting,
+    // and follows one that has already been sent.
     if (!value) {
       considering = false;
       void form.commit(field, false);
       return;
     }
+    if (saving || auth.step || prompting) return;
     if (stored) {
       void form.commit(field, true);
       return;
     }
-    if (prompting) return;
     acknowledged = false;
     considering = true;
     await tick();

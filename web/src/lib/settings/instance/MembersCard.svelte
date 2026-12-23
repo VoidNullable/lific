@@ -47,7 +47,7 @@
   const promptAt = (at: string) => auth.held?.owner === "members" && auth.held.at === at;
   // There is one password prompt. Demoting and deactivating never need it, so
   // they stay available whatever else is waiting.
-  const promptTaken = $derived(auth.held !== null || auth.busy || form.busy || busy);
+  const promptTaken = $derived(auth.held !== null || auth.step !== null || form.busy || busy);
 
   function initials(name: string): string {
     return name.split(/[\s_-]+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
@@ -78,8 +78,16 @@
     restore: reactivateUser,
   };
 
+  // One request at a time, so a row never ends on the older of two answers.
+  let previous: Promise<unknown> = Promise.resolve();
+  function inOrder<T>(request: () => Promise<T>): Promise<T> {
+    const next = previous.then(request);
+    previous = next.catch(() => {});
+    return next;
+  }
+
   async function attempt(id: number, username: string, action: Action, last = false): Promise<Outcome> {
-    const res = await auth.attempt(() => REQUESTS[action](id), last);
+    const res = await auth.attempt(() => inOrder(() => REQUESTS[action](id)), last);
     if (res.ok) {
       users = users.map((u) => (u.id === id ? res.data : u));
       return "done";
@@ -95,12 +103,15 @@
       return "stale";
     }
     rowError = { id, message: res.error };
+    auth.report(`@${username} was not changed: ${res.error}`);
     return "failed";
   }
 
   async function run(u: UserSummary, action: Action) {
     const grants = action === "promote" || action === "restore";
     if (working !== null || (grants && promptTaken)) return;
+    // Shutting an account out also calls off making it an admin.
+    if (action === "deactivate" && promptAt(String(u.id))) void auth.cancel();
     working = u.id;
     if (grants) busy = true;
     rowError = null;
@@ -146,6 +157,7 @@
       return "stale";
     }
     createError = res.error;
+    auth.report(`@${account.username} was not created: ${res.error}`);
     return "failed";
   }
 

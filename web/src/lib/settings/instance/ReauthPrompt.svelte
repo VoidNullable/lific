@@ -13,22 +13,26 @@
 
   // A wrong password clears the field and leaves it ready to type in again.
   $effect(() => {
-    if (auth.error && !auth.busy) field.focus({ preventScroll: true });
+    if (auth.error && !auth.step) field.focus({ preventScroll: true });
   });
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<!-- Pressing Confirm disables it, which leaves focus on the body. -->
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    if (e.target !== document.body && !panel.contains(e.target as Node)) return;
+    e.preventDefault();
+    void auth.cancel();
+  }}
+/>
+
 <form
   bind:this={panel}
   data-reauth
   class="{openedClass} gap-2.5 bg-[var(--bg-subtle)]"
   aria-label="Confirm it's you"
   onsubmit={(e) => { e.preventDefault(); void auth.confirm(); }}
-  onkeydown={(e) => {
-    if (e.key !== "Escape") return;
-    e.preventDefault();
-    void auth.cancel();
-  }}
 >
   <p id="{uid}-why" class="flex items-start gap-2 text-body-sm text-[var(--text)] leading-relaxed" role="status">
     <Lock size={14} class="shrink-0 mt-1 text-[var(--text-muted)]" aria-hidden="true" />
@@ -50,15 +54,15 @@
         autocomplete="current-password"
         aria-describedby="{uid}-why"
         aria-invalid={auth.error ? "true" : undefined}
-        readonly={auth.busy}
+        readonly={auth.step !== null}
         class={inputClass}
       />
     </label>
     <div class="flex items-center gap-1">
-      <button type="submit" class={primaryButton} disabled={auth.busy || !auth.password}>
-        {auth.busy ? "Checking…" : "Confirm"}
+      <button type="submit" class={primaryButton} disabled={auth.step !== null || !auth.password}>
+        {auth.step === "checking" ? "Checking…" : auth.step === "sending" ? "Saving…" : "Confirm"}
       </button>
-      <button type="button" class={quietButton} disabled={auth.busy} onclick={() => auth.cancel()}>Cancel</button>
+      <button type="button" class={quietButton} disabled={auth.step === "sending"} onclick={() => auth.cancel()}>Cancel</button>
     </div>
   </div>
   {#if auth.error}

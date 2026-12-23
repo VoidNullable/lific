@@ -29,7 +29,7 @@ if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const scratch = mkdtempSync(join(tmpdir(), "is-"));
 const LONG = "Maximiliana Featherstonehaugh-Cholmondeley of the Payments Reconciliation and Refunds Working Group";
 const errors: string[] = [];
-const watchdog = setTimeout(() => { console.error("instance-settings exceeded 240 seconds"); process.exit(2); }, 240_000);
+const watchdog = setTimeout(() => { console.error("instance-settings exceeded 400 seconds"); process.exit(2); }, 400_000);
 
 const f = await startFixture(BIN, scratch);
 const db = new Database(join(scratch, "dock-quality.db"));
@@ -540,6 +540,238 @@ const tests: [string, () => Promise<void>][] = [
     await context.close();
   }],
 ];
+
+tests.push(
+  ["whatever happens while the password is checked, the page and the server agree", async () => {
+    // Hold the password check, or the save after it, until released.
+    async function gate(page: Page, url: string, method: string) {
+      let release!: () => void;
+      let arrived = false;
+      const open = new Promise<void>((r) => { release = r; });
+      await page.route(url, async (r) => {
+        if (r.request().method() === method) { arrived = true; await open; }
+        await r.continue().catch(() => {});
+      });
+      return { release, reached: () => until(`${method} ${url}`, () => arrived) };
+    }
+    const CHECK = "**/api/auth/me/refresh", SAVE = "**/api/instance/settings";
+    type Undo = "escape" | "cancel" | "back" | "leave";
+    const patches = (writes: string[]) => writes.filter((w) => !w.includes("refresh")).length;
+    const nav = async (page: Page, path: string) => page.evaluate((p) => { location.hash = p; }, path);
+    const comeBack = async (page: Page) => {
+      await nav(page, "/settings/instance");
+      await page.getByLabel("Name", { exact: true }).waitFor();
+    };
+
+    // Before anything was sent, every way out means nothing is saved.
+    for (const field of ["instance_name", "allow_signup", "web_auto_login"] as const) {
+      for (const how of ["escape", "cancel", "back", "leave"] as Undo[]) {
+        db.run("UPDATE instance_settings SET instance_name = 'Stored', allow_signup = 0, web_auto_login = 0");
+        const { page, context, writes } = await open(DESKTOP);
+        age();
+        const at = row(page, field);
+        const name = page.getByLabel("Name", { exact: true });
+        if (field === "instance_name") {
+          await name.fill("Changed");
+          await name.press("Enter");
+        } else {
+          await at.locator(`#instance-${field}`).click();
+          await at.getByRole("checkbox").check();
+          await at.getByRole("button", { name: /Open sign-ups|Skip web sign-in/ }).last().click();
+        }
+        await prompt(page).waitFor();
+        const check = await gate(page, CHECK, "POST");
+        await prompt(page).getByLabel("Your current password").fill(PASSWORD);
+        await prompt(page).getByRole("button", { name: "Confirm" }).click();
+        await check.reached();
+        const before = patches(writes);
+        if (how === "escape") await page.keyboard.press("Escape");
+        else if (how === "cancel") await prompt(page).getByRole("button", { name: "Cancel" }).click();
+        else if (how === "leave") await nav(page, "/PAY/issues");
+        else if (field === "instance_name") { await name.fill("Stored"); await name.press("Enter"); }
+        else await at.getByRole("button", { name: /Closed|Require sign-in/ }).click();
+        if (how === "leave") await page.getByText("nothing was changed").waitFor();
+        else await until(`${field} ${how}: the prompt closes`, async () => (await prompt(page).count()) === 0);
+        check.release();
+        await page.waitForTimeout(400);
+        assert.equal(patches(writes), before, `${field} ${how} sends nothing`);
+        if (how === "leave") await comeBack(page);
+        const now = stored();
+        assert.deepEqual([now.instance_name, now.allow_signup, now.web_auto_login], ["Stored", 0, 0], `${field} ${how}`);
+        assert.equal(await name.inputValue(), "Stored");
+        assert(await pressed(row(page, "allow_signup"), "Closed"));
+        assert(await pressed(row(page, "web_auto_login"), "Require sign-in"));
+        // The page still works, on the session that check renewed.
+        await name.fill("After");
+        await name.press("Enter");
+        await until(`${field} ${how}: a later save`, () => stored().instance_name === "After");
+        await context.close();
+      }
+    }
+
+    // Once the save itself is on its way, undoing it saves the old value again.
+    for (const field of ["instance_name", "allow_signup", "web_auto_login"] as const) {
+      for (const how of ["back", "leave"] as Undo[]) {
+        db.run("UPDATE instance_settings SET instance_name = 'Stored', allow_signup = 0, web_auto_login = 0");
+        const { page, context } = await open(DESKTOP);
+        age();
+        const at = row(page, field);
+        const name = page.getByLabel("Name", { exact: true });
+        if (field === "instance_name") { await name.fill("Changed"); await name.press("Enter"); }
+        else {
+          await at.locator(`#instance-${field}`).click();
+          await at.getByRole("checkbox").check();
+          await at.getByRole("button", { name: /Open sign-ups|Skip web sign-in/ }).last().click();
+        }
+        await prompt(page).waitFor();
+        const save = await gate(page, SAVE, "PATCH");
+        await prompt(page).getByLabel("Your current password").fill(PASSWORD);
+        await prompt(page).getByRole("button", { name: "Confirm" }).click();
+        await save.reached();
+        assert(await prompt(page).getByRole("button", { name: "Cancel" }).isDisabled(), "a sent change cannot be cancelled");
+        if (how === "leave") {
+          await nav(page, "/PAY/issues");
+          await page.getByText("Retrying a refund after a timeout").first().waitFor();
+          await nav(page, "/settings/instance");
+          await page.waitForTimeout(200);
+        } else if (field === "instance_name") { await name.fill("Stored"); await name.press("Enter"); }
+        else await at.getByRole("button", { name: /Closed|Require sign-in/ }).click();
+        save.release();
+        const landed = how === "leave";
+        await name.waitFor();
+        await page.waitForTimeout(400);
+        const now = stored();
+        const want = field === "instance_name" ? (landed ? "Changed" : "Stored") : landed ? 1 : 0;
+        assert.equal(now[field], want, `${field} ${how} while saving`);
+        assert.equal(await name.inputValue(), now.instance_name);
+        assert.equal(await pressed(row(page, "allow_signup"), "Open"), now.allow_signup === 1);
+        assert.equal(await pressed(row(page, "web_auto_login"), "Skip web sign-in"), now.web_auto_login === 1);
+        assert.equal(await prompt(page).count(), 0);
+        await context.close();
+      }
+    }
+
+    // Members: making an admin, restoring and creating.
+    for (const action of ["promote", "restore", "create"] as const) {
+      for (const how of ["escape", "cancel", "back", "leave"] as Undo[]) {
+        if (how === "back" && action !== "promote") continue;
+        db.run("UPDATE users SET is_admin = 0, is_active = ? WHERE username = 'max'", [action === "restore" ? 0 : 1]);
+        db.run("UPDATE instance_settings SET web_auto_login = 0");
+        const { page, context, writes } = await open(DESKTOP);
+        age();
+        if (action === "create") {
+          await row(page, "create").getByLabel("Username").fill("ghost");
+          await row(page, "create").getByLabel("Password", { exact: true }).fill("ghost-password-123");
+          await row(page, "create").getByRole("button", { name: "Create account" }).click();
+        } else {
+          await chooseAction(page, "max", action === "promote" ? "Make admin" : "Restore account");
+          if (action === "promote") await member(page, "max").getByRole("button", { name: "Make admin" }).click();
+        }
+        await prompt(page).waitFor();
+        const check = await gate(page, CHECK, "POST");
+        await prompt(page).getByLabel("Your current password").fill(PASSWORD);
+        await prompt(page).getByRole("button", { name: "Confirm" }).click();
+        await check.reached();
+        const before = patches(writes);
+        if (how === "escape") await page.keyboard.press("Escape");
+        else if (how === "cancel") await prompt(page).getByRole("button", { name: "Cancel" }).click();
+        else if (how === "leave") await nav(page, "/PAY/issues");
+        else {
+          await chooseAction(page, "max", "Deactivate account");
+          await member(page, "max").getByRole("button", { name: "Deactivate", exact: true }).click();
+        }
+        await until(`${action} ${how}: the prompt closes`, async () => (await prompt(page).count()) === 0);
+        check.release();
+        await page.waitForTimeout(400);
+        assert.equal(patches(writes), before + (how === "back" ? 1 : 0), `${action} ${how}`);
+        if (how === "leave") await comeBack(page);
+        assert.equal(person("ghost"), null);
+        const active = action === "restore" || how === "back" ? 0 : 1;
+        assert.deepEqual([person("max")!.is_admin, person("max")!.is_active], [0, active], `${action} ${how}`);
+        assert.equal(await member(page, "max").getByText("Admin", { exact: true }).count(), 0);
+        assert.equal(await member(page, "max").getByText("Deactivated", { exact: true }).count(), 1 - active);
+        await context.close();
+      }
+    }
+
+    // Deactivating someone while their promotion is being saved: both land,
+    // and the row ends on the last one.
+    db.run("UPDATE users SET is_admin = 0, is_active = 1 WHERE username = 'max'");
+    const { page, context } = await open(DESKTOP);
+    age();
+    await chooseAction(page, "max", "Make admin");
+    await member(page, "max").getByRole("button", { name: "Make admin" }).click();
+    await prompt(page).waitFor();
+    const save = await gate(page, "**/api/users/*/promote", "POST");
+    await prompt(page).getByLabel("Your current password").fill(PASSWORD);
+    await prompt(page).getByRole("button", { name: "Confirm" }).click();
+    await save.reached();
+    await chooseAction(page, "max", "Deactivate account");
+    await member(page, "max").getByRole("button", { name: "Deactivate", exact: true }).click();
+    await page.waitForTimeout(200);
+    assert.equal(person("max")!.is_active, 1, "waits for the promotion");
+    save.release();
+    await until("both landed", () => person("max")!.is_admin === 1 && person("max")!.is_active === 0);
+    await member(page, "max").getByText("Deactivated", { exact: true }).waitFor();
+    await member(page, "max").getByText("Admin", { exact: true }).waitFor();
+    await context.close();
+    db.run("UPDATE users SET is_admin = 0, is_active = 1 WHERE username = 'max'");
+    renew();
+  }],
+
+  ["the last admin and your own account are protected", async () => {
+    db.run("UPDATE users SET is_admin = 1, is_active = 1 WHERE username = 'max'");
+    const others = db.query("SELECT id FROM users WHERE is_admin = 1 AND is_bot = 0 AND username <> 'ada'").all() as { id: number }[];
+    const setOthers = (admin: number) => { for (const o of others) db.run("UPDATE users SET is_admin = ? WHERE id = ?", [admin, o.id]); };
+    const ada = person("ada")!.id;
+    const { page, context } = await open(DESKTOP);
+    assert.equal(await member(page, "ada").getByRole("button").count(), 0, "no actions on your own row");
+    for (const [path, menu, button, refusal] of [
+      ["demote", "Remove admin", "Remove admin", "cannot demote the last instance admin"],
+      ["deactivate", "Deactivate account", "Deactivate", "cannot deactivate the last instance admin"],
+    ]) {
+      // The server's own refusal, by aiming the request at the only admin left.
+      await page.route(`**/api/users/*/${path}`, async (r) => {
+        setOthers(0);
+        const response = await r.fetch({ url: `${f.base}/api/users/${ada}/${path}` });
+        setOthers(1);
+        await r.fulfill({ response });
+      });
+      await chooseAction(page, "max", menu);
+      await member(page, "max").getByRole("button", { name: button, exact: true }).click();
+      await member(page, "max").getByRole("alert").filter({ hasText: refusal }).waitFor();
+      await member(page, "max").getByText("Admin", { exact: true }).waitFor();
+      assert.equal(await member(page, "max").getByText("Deactivated", { exact: true }).count(), 0);
+      assert.deepEqual([person("ada")!.is_admin, person("ada")!.is_active], [1, 1]);
+      await page.unroute(`**/api/users/*/${path}`);
+    }
+
+    // Someone else took your admin away: the next change is refused and the
+    // page stops offering any.
+    db.run("UPDATE users SET is_admin = 0 WHERE id = ?", [ada]);
+    await chooseAction(page, "max", "Remove admin");
+    await member(page, "max").getByRole("button", { name: "Remove admin" }).click();
+    await page.getByText("Admins only").waitFor();
+    assert.equal(person("max")!.is_admin, 1);
+    db.run("UPDATE users SET is_admin = 1 WHERE id = ?", [ada]);
+    await context.close();
+
+    // Someone else deactivated you: nothing changes and the page says why.
+    const gone = await open(DESKTOP);
+    const max = await login("max");
+    const res = await fetch(`${f.base}/api/users/${ada}/deactivate`, { method: "POST", headers: { Authorization: `Bearer ${max}` } });
+    assert.equal(res.status, 200, await res.text());
+    const before = stored().instance_name;
+    const name = gone.page.getByLabel("Name", { exact: true });
+    await name.fill("From a closed account");
+    await name.press("Enter");
+    await row(gone.page, "instance_name").getByRole("alert").filter({ hasText: "no longer signed in" }).waitFor();
+    assert.equal(stored().instance_name, before);
+    await gone.context.close();
+    db.run("UPDATE users SET is_active = 1 WHERE id = ?", [ada]);
+    db.run("UPDATE users SET is_admin = 0 WHERE username = 'max'");
+  }],
+);
 
 const only = process.argv[2];
 let failed = 0;
