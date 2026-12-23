@@ -49,6 +49,7 @@
   import { projectRole, loadProjectRole, deriveCanPublish } from "../lib/projectRole.svelte";
   import { toast } from "../lib/toast/toast.svelte";
   import { folderPaths } from "../lib/sidebarTree";
+  import { cleanIdentifier, identifierProblem, IDENTIFIER_MAX } from "../lib/projectIdentifier";
 
   const topbarCtx = getContext<{
     set: (s: import("svelte").Snippet | undefined) => void;
@@ -84,6 +85,9 @@
   let newIdent = $state("");
   let identError = $state("");
   let renaming = $state(false);
+  let identAsk = $state<{ from: string; to: string } | null>(null);
+  let identInput = $state<HTMLInputElement | null>(null);
+  let identCancel = $state<HTMLButtonElement | null>(null);
   let leadValue = $state("");
   let lastLead = $state<number | null>(null);
   let deleteTotal = $state<number | null>(null);
@@ -107,6 +111,7 @@
     error = "";
     // Neither a rename draft nor an open confirmation can follow a switch.
     newIdent = identError = "";
+    identAsk = null;
     archiveTotal = deleteTotal = counting = null;
     archiveError = deleteError = deleteConfirmText = "";
     const projRes = await listProjects();
@@ -367,10 +372,30 @@
     ...users.map((u) => ({ value: String(u.id), label: u.display_name || u.username })),
   ]);
 
+  // Changing the identifier asks first, naming both. The question keeps the
+  // answer it was asked about, so nothing typed meanwhile can change it.
+  async function askIdentifier() {
+    if (!project || renaming) return;
+    const to = newIdent.trim();
+    if (!to || to === project.identifier) return;
+    identError = identifierProblem(to) ?? "";
+    if (identError) return;
+    identAsk = { from: project.identifier, to };
+    await tick();
+    identCancel?.focus();
+  }
+
+  async function cancelIdentifier() {
+    if (renaming) return;
+    identAsk = null;
+    identError = "";
+    await tick();
+    identInput?.focus();
+  }
+
   async function renameIdentifier() {
-    if (!project) return;
-    const nid = newIdent.trim().toUpperCase();
-    if (!nid || nid === project.identifier) return;
+    if (!project || !identAsk || renaming) return;
+    const { from, to } = identAsk;
     renaming = true; identError = "";
     const res = await updateProject(project.id, { identifier: to });
     renaming = false;
@@ -378,6 +403,12 @@
       identError = res.error;
       return;
     }
+    project = res.data;
+    onProjectChange?.();
+    newIdent = "";
+    identAsk = null;
+    toast(`${from} is now ${res.data.identifier}`, { kind: "success" });
+    navigate(`/${res.data.identifier}/settings`);
   }
 
   // Count when the warning opens. A failed read must leave the action
@@ -773,34 +804,88 @@
                 <div class="@xl:w-52 shrink-0">
                   <p class="text-body-sm font-medium text-[var(--text)]">Change identifier</p>
                   <p class="text-caption text-[var(--text-muted)] mt-0.5 leading-relaxed">
-                    Re-keys every issue, page and plan. References to <span class="font-mono">{project.identifier}-NNN</span>
-                    written inside other issues and pages stop resolving. It can't be undone automatically.
+                    New prefix for every issue, page and plan. References already written with
+                    <span class="font-mono">{project.identifier}</span> stop resolving.
                   </p>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <input
-                      bind:value={newIdent}
-                      aria-label="New identifier"
-                      placeholder={project.identifier}
-                      class="w-[130px] px-2.5 py-1.5 text-body-sm font-mono uppercase rounded-md
-                             border border-[var(--border)] bg-[var(--bg)] text-[var(--text)]
-                             outline-none focus-visible:ring-2 focus-visible:ring-[var(--error)]"
-                      onkeydown={(e) => { if (e.key === "Enter") renameIdentifier(); }}
-                    />
-                    <button
-                      class="text-body-sm font-medium text-[var(--error-text)] bg-[var(--error)] px-3 py-1.5 rounded-md
-                             hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed"
-                      disabled={renaming || !newIdent.trim() || newIdent.trim().toUpperCase() === project.identifier}
-                      onclick={renameIdentifier}
+                  {#if identAsk}
+                    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+                    <div
+                      role="alertdialog"
+                      aria-labelledby="identifier-ask"
+                      aria-describedby="identifier-ask-body"
+                      tabindex="-1"
+                      onkeydown={(e) => {
+                        if (e.key !== "Escape") return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void cancelIdentifier();
+                      }}
                     >
-                      {renaming ? "Renaming…" : "Rename"}
-                    </button>
-                  </div>
-                  {#if newIdent.trim() && newIdent.trim().toUpperCase() !== project.identifier}
-                    <p class="text-caption text-[var(--text-muted)] mt-1.5 font-mono [overflow-wrap:anywhere]">
-                      {project.identifier}-1 becomes {newIdent.trim().toUpperCase()}-1
-                    </p>
+                      <p id="identifier-ask" class="text-body-sm font-medium text-[var(--text)]">
+                        Change <span class="font-mono">{identAsk.from}</span> to <span class="font-mono">{identAsk.to}</span>?
+                      </p>
+                      <p id="identifier-ask-body" class="text-caption text-[var(--text-muted)] mt-1 mb-3 leading-relaxed">
+                        <span class="font-mono">{identAsk.from}-1</span> becomes <span class="font-mono">{identAsk.to}-1</span>, and
+                        so on for everything in the project. Links to this project and references like
+                        <span class="font-mono">{identAsk.from}-1</span> stop resolving wherever they are written: issues,
+                        pages, comments, commits and chat. Lific doesn't rewrite them.
+                      </p>
+                      <div class="flex flex-wrap items-center gap-2">
+                        <button
+                          class="text-body-sm font-medium text-[var(--error-text)] bg-[var(--error)] px-3 py-1.5 rounded-md
+                                 hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed"
+                          disabled={renaming}
+                          onclick={renameIdentifier}
+                        >
+                          {renaming ? "Changing…" : `Change to ${identAsk.to}`}
+                        </button>
+                        <button
+                          bind:this={identCancel}
+                          class="text-body-sm text-[var(--text-muted)] px-2 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
+                          disabled={renaming}
+                          onclick={cancelIdentifier}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  {:else}
+                    <div class="flex flex-wrap items-center gap-2">
+                      <input
+                        bind:this={identInput}
+                        value={newIdent}
+                        oninput={(e) => {
+                          newIdent = e.currentTarget.value = cleanIdentifier(e.currentTarget.value);
+                          identError = "";
+                        }}
+                        maxlength={IDENTIFIER_MAX}
+                        aria-label="New identifier"
+                        aria-invalid={identError ? "true" : undefined}
+                        aria-describedby={identError ? "identifier-error" : undefined}
+                        placeholder={project.identifier}
+                        autocomplete="off"
+                        spellcheck="false"
+                        class="w-[130px] px-2.5 py-1.5 text-body-sm font-mono uppercase rounded-md
+                               border border-[var(--border)] bg-[var(--bg)] text-[var(--text)]
+                               outline-none focus-visible:ring-2 focus-visible:ring-[var(--error)]"
+                        onkeydown={(e) => {
+                          if (e.key !== "Enter") return;
+                          // Or the same press would answer the question.
+                          e.preventDefault();
+                          void askIdentifier();
+                        }}
+                      />
+                      <button
+                        class="text-body-sm text-[var(--error)] border border-[var(--error)] px-3 py-1.5 rounded-md
+                               hover:bg-[var(--error-bg)] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        disabled={!newIdent.trim() || newIdent.trim() === project.identifier}
+                        onclick={askIdentifier}
+                      >
+                        Change identifier
+                      </button>
+                    </div>
                   {/if}
                   {#if identError}<p id="identifier-error" class="text-caption text-[var(--error)] mt-1.5" role="alert">{identError}</p>{/if}
                 </div>
