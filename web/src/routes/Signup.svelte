@@ -26,9 +26,6 @@
   // Touch tracking: syntax errors surface on blur, never per-keystroke.
   let usernameTouched = $state(false);
   let emailTouched = $state(false);
-  // The password checklist is the exception: it is progress feedback, so it
-  // appears as soon as the user starts typing (and turns green live).
-  let passwordTouched = $state(false);
 
   let usernameEl: HTMLInputElement | undefined = $state();
   let emailEl: HTMLInputElement | undefined = $state();
@@ -40,25 +37,30 @@
   // brand-new instance (be the first account) from one you are joining, and
   // surfaces a real closed-signup state instead of submitting then erroring.
   const host = window.location.host;
-  let infoLoaded = $state(false);
-  let allowSignup = $state(true); // optimistic: open is the common case
-  let hasUsers = $state(true); //    optimistic: avoids a "be the first" flash
+  let signups = $state<"open" | "closed" | "unknown" | null>(null);
+  let hasUsers = $state(true);
+  let checkError = $state("");
   let instanceName = $state<string | null>(null);
   let loginMessage = $state<string | null>(null);
 
-  onMount(async () => {
+  async function checkInstance() {
+    signups = null;
     const result = await getInstance();
     if (result.ok) {
-      allowSignup = result.data.allow_signup;
       hasUsers = result.data.has_users;
       instanceName = result.data.instance_name;
       loginMessage = result.data.login_message;
+      signups = result.data.allow_signup ? "open" : "closed";
+    } else {
+      checkError = result.error;
+      signups = "unknown";
     }
-    infoLoaded = true;
-  });
+  }
+  onMount(checkInstance);
 
-  const closed = $derived(infoLoaded && !allowSignup);
-  const fresh = $derived(allowSignup && !hasUsers);
+  const closed = $derived(signups === "closed");
+  const unknown = $derived(signups === "unknown");
+  const fresh = $derived(signups === "open" && !hasUsers);
 
   const title = $derived(
     closed ? "Signups are closed." : fresh ? "Be the first." : "Create your account.",
@@ -66,9 +68,11 @@
   const subtitle = $derived(
     closed
       ? "This instance is not accepting new accounts right now."
-      : fresh
-        ? "No one has an account on this instance yet. Create the first one to get started."
-        : "Join this instance and start tracking work.",
+      : unknown
+        ? "First we need to check that this instance is accepting new accounts."
+        : fresh
+          ? "No one has an account on this instance yet. Create the first one to get started."
+          : "Join this instance and start tracking work.",
   );
 
   // ── Getting started, as real Lific issue rows ──
@@ -132,7 +136,6 @@
     error = "";
     usernameTouched = true;
     emailTouched = true;
-    passwordTouched = true;
 
     if (!usernameOk) return usernameEl?.focus();
     if (!emailOk) return emailEl?.focus();
@@ -155,6 +158,7 @@
 
 <AuthShell
   mode="signup"
+  {signups}
   {navigate}
   {next}
   {host}
@@ -186,6 +190,26 @@
                focus-visible:ring-2 focus-visible:ring-[var(--btn-success)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)]"
       >
         Go to sign in
+      </button>
+    </div>
+  {:else if unknown}
+    <div class="flex flex-col gap-5">
+      <div
+        class="flex items-start gap-2.5 text-body-sm text-[var(--error)] bg-[var(--error-bg)] px-3.5 py-3 rounded-lg"
+        role="alert"
+      >
+        <AlertTriangle size={15} class="shrink-0 mt-0.5" />
+        <span class="min-w-0 [overflow-wrap:anywhere]">Couldn't check this instance. {sentence(checkError)}</span>
+      </div>
+      <button
+        type="button"
+        onclick={checkInstance}
+        class="rounded-lg bg-[var(--btn-success)] text-[var(--btn-success-text)]
+               text-body-lg font-medium py-2.5 px-5 transition-all duration-200
+               hover:bg-[var(--btn-success-hover)] motion-safe:active:scale-[0.98]
+               focus-visible:ring-2 focus-visible:ring-[var(--btn-success)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)]"
+      >
+        Try again
       </button>
     </div>
   {:else}
@@ -275,7 +299,6 @@
             bind:this={passwordEl}
             type={showPassword ? "text" : "password"}
             bind:value={password}
-            oninput={() => (passwordTouched = true)}
             autocomplete="new-password"
             aria-describedby="signup-password-reqs"
             class="input-field w-full rounded-lg pl-3.5 pr-11 py-2.5 text-body-lg"
@@ -299,10 +322,34 @@
           </button>
         </div>
 
-        <!-- Strength meter + checklist. Appears once the user starts typing;
-             collapses to nothing on an empty field so the form stays calm. -->
-        {#if passwordTouched && password !== ""}
-          <div id="signup-password-reqs" class="mt-2 flex flex-col gap-2.5">
+        <!-- The length rule is there from the start and keeps its place. The
+             optional advice and the meter join it once there is something to
+             judge. -->
+        <div id="signup-password-reqs" class="mt-1 flex flex-col gap-2.5">
+          <ul class="flex flex-col gap-1">
+            {#each password === "" ? reqs.slice(0, 1) : reqs as req (req.label)}
+              <li
+                class="flex items-center gap-2 text-caption transition-colors duration-200"
+                style="color: {req.met ? 'var(--success)' : 'var(--text-muted)'}"
+              >
+                <span
+                  class="flex items-center justify-center size-4 rounded-full shrink-0 transition-all duration-200"
+                  style="background-color: {req.met
+                    ? 'color-mix(in srgb, var(--success) 18%, transparent)'
+                    : 'var(--bg-subtle)'}"
+                >
+                  {#if req.met}
+                    <Check size={11} strokeWidth={3} />
+                  {:else}
+                    <span class="size-1 rounded-full bg-[var(--text-faint)]"></span>
+                  {/if}
+                </span>
+                {req.label}
+              </li>
+            {/each}
+          </ul>
+
+          {#if password !== ""}
             <div class="flex items-center gap-2">
               <div class="flex gap-1 grow">
                 {#each [0, 1, 2] as i (i)}
@@ -321,31 +368,8 @@
                 {strength.label}
               </span>
             </div>
-
-            <ul class="flex flex-col gap-1">
-              {#each reqs as req (req.label)}
-                <li
-                  class="flex items-center gap-2 text-caption transition-colors duration-200"
-                  style="color: {req.met ? 'var(--success)' : 'var(--text-faint)'}"
-                >
-                  <span
-                    class="flex items-center justify-center size-4 rounded-full shrink-0 transition-all duration-200"
-                    style="background-color: {req.met
-                      ? 'color-mix(in srgb, var(--success) 18%, transparent)'
-                      : 'var(--bg-subtle)'}"
-                  >
-                    {#if req.met}
-                      <Check size={11} strokeWidth={3} />
-                    {:else}
-                      <span class="size-1 rounded-full bg-[var(--text-faint)]"></span>
-                    {/if}
-                  </span>
-                  {req.label}
-                </li>
-              {/each}
-            </ul>
-          </div>
-        {/if}
+          {/if}
+        </div>
       </div>
 
       <button

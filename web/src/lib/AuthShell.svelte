@@ -17,6 +17,7 @@
   // mascot rests silently in the corner at the app's empty-state scale.
   import GitHubLink from "./GitHubLink.svelte";
   import Mascot from "./Mascot.svelte";
+  import Skeleton from "./Skeleton.svelte";
   import {
     getPreference,
     setPreference,
@@ -28,6 +29,7 @@
 
   let {
     mode,
+    signups,
     navigate,
     next = "/",
     host,
@@ -42,6 +44,9 @@
   }: {
     /** Which auth surface is active; drives the switcher + breadcrumb. */
     mode: "login" | "signup";
+    /** Whether this instance takes new accounts: null while that is being
+     *  asked, "unknown" when the answer could not be read. */
+    signups: "open" | "closed" | "unknown" | null;
     navigate: (path: string) => void;
     /** The page to continue to after auth; kept when switching sign in / sign up. */
     next?: string;
@@ -59,7 +64,17 @@
     children: import("svelte").Snippet;
   } = $props();
 
-  const crumb = $derived(mode === "signup" ? "Create account" : "Sign in");
+  // Nothing here offers or names account creation until the instance has said
+  // it is open, so a closed one never shows it, not even for a moment.
+  const pending = $derived(mode === "signup" && signups === null);
+  const crumb = $derived(
+    mode === "login" ? "Sign in" : pending ? "" : signups === "closed" ? "Signups closed" : "Create account",
+  );
+  const prompt = $derived(
+    pending ? "" : mode === "signup" && signups !== "closed" ? "Create account to continue" : "Sign in to continue",
+  );
+  // Unknown keeps the way to the signup page, which can ask again.
+  const canSwitch = $derived(signups === "open" || signups === "unknown");
 
   // Theme cycle, identical behavior to the real sidebar footer control.
   let themePref = $state<ThemePreference>(getPreference());
@@ -153,7 +168,7 @@
             Not signed in
           </div>
           <div class="text-micro text-[var(--text-faint)] leading-tight mt-0.5">
-            {crumb} to continue
+            {prompt || "\u00a0"}
           </div>
         </div>
       </div>
@@ -177,12 +192,17 @@
             {host}
           </span>
         {/if}
-        <ChevronRight size={12} class="hidden sm:inline text-[var(--text-faint)] shrink-0" />
-        <span class="hidden sm:inline text-body-sm font-medium text-[var(--text)] whitespace-nowrap">{crumb}</span>
+        {#if crumb}
+          <ChevronRight size={12} class="hidden sm:inline text-[var(--text-faint)] shrink-0" />
+          <span class="hidden sm:inline text-body-sm font-medium text-[var(--text)] whitespace-nowrap">{crumb}</span>
+        {/if}
       </div>
 
       <div class="ml-auto flex items-center gap-1 sm:gap-2 shrink-0">
-        {@render switcher()}
+        <!-- Holds its height while hidden, so the bar never changes size. -->
+        <div class={canSwitch ? "" : "invisible w-0 overflow-hidden"} inert={!canSwitch}>
+          {@render switcher()}
+        </div>
         {@render themeButton("lg:hidden")}
       </div>
     </div>
@@ -193,12 +213,19 @@
         <div class="min-h-full flex flex-col">
           <div class="flex-1 px-6 sm:px-10 lg:px-14 py-10 lg:py-14">
             <div class="w-full max-w-[28rem]">
-              <h1 class="font-display text-display font-semibold tracking-[-0.02em] text-[var(--text)] leading-[1.08] animate-reveal">
-                {title}
-              </h1>
-              <p class="text-body-lg text-[var(--text-muted)] leading-relaxed mt-2.5 max-w-[40ch] animate-reveal delay-100">
-                {subtitle}
-              </p>
+              {#if pending}
+                <div class="flex flex-col gap-4" role="status" aria-label="Checking whether signups are open">
+                  <Skeleton variant="bar" class="h-9 w-64 max-w-full" />
+                  <Skeleton variant="bar" class="h-4 w-72 max-w-full" />
+                </div>
+              {:else}
+                <h1 class="font-display text-display font-semibold tracking-[-0.02em] text-[var(--text)] leading-[1.08] animate-reveal">
+                  {title}
+                </h1>
+                <p class="text-body-lg text-[var(--text-muted)] leading-relaxed mt-2.5 max-w-[40ch] animate-reveal delay-100">
+                  {subtitle}
+                </p>
+              {/if}
 
               {#if loginMessage}
                 <div class="mt-5 text-body-sm text-[var(--text-muted)] leading-relaxed bg-[var(--bg-subtle)] border border-[var(--border)] rounded-lg px-3.5 py-2.5 max-w-[40ch] animate-reveal delay-100">
@@ -208,9 +235,11 @@
 
               <!-- No reveal on the form itself: a field you can already type
                    into must never be invisible. -->
-              <div class="mt-8">
-                {@render children()}
-              </div>
+              {#if !pending}
+                <div class="mt-8">
+                  {@render children()}
+                </div>
+              {/if}
             </div>
           </div>
 
