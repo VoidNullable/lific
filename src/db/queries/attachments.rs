@@ -1372,17 +1372,18 @@ pub fn set_extracted_text(
 /// predate migration 042, or ones whose extraction failed. Returns
 /// `(id, sha256)` so the caller can read the blob and index it.
 ///
-/// Cheap by construction: bounded by the number of `text/*` rows, and the
-/// `NOT EXISTS` short-circuits on the first indexed row per attachment.
+/// Runs at every server start. An FTS table has no index on `attachment_id`,
+/// so the subquery must not depend on the row: this way it is read once, and
+/// not once per text attachment.
 pub fn unindexed_text_attachments(conn: &Connection) -> Result<Vec<(i64, String)>, LificError> {
     let mut stmt = conn.prepare(
         "SELECT a.id, a.sha256
          FROM attachments a
          WHERE a.mime LIKE 'text/%'
            AND a.size_bytes <= ?1
-           AND NOT EXISTS (
-               SELECT 1 FROM attachments_fts f
-               WHERE f.attachment_id = a.id AND f.extracted_text <> ''
+           AND a.id NOT IN (
+               SELECT f.attachment_id FROM attachments_fts f
+               WHERE f.extracted_text <> ''
            )
          ORDER BY a.id",
     )?;
