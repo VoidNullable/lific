@@ -4,7 +4,7 @@
   import { noteExcerpt, targetLine, unseenBlocked, unseenBlockedRow } from "../overview/delivery";
   import { milestoneVerdict } from "../planning/shared/milestoneModel";
   import { milestoneRoute } from "../planning/shared/routes";
-  import { count, period, timeLabel, utcDay, type Inspect, type RecordRow } from "./report";
+  import { count, period, stampDay, timeLabel, utcDay, type Inspect, type RecordRow } from "./report";
   import { comparison, impediments, movements, remainingTitle, scopeHistory, states, type Snapshot } from "./milestone";
   import type { DeliveryReport } from "./scopes";
 
@@ -49,7 +49,7 @@
 
 {#snippet snapshot(name: string, time: string | null, item: Snapshot, note?: string)}
   <div class="balance line">
-    <span class="when">{name}{#if time}<small>{utcDay(time, true)}</small>{/if}</span>
+    <span class="when">{name}{#if time}<small>{stampDay(time, true)}</small>{/if}</span>
     <span class="bar" aria-hidden="true">
       {#each states as key}
         <i class={key} style:width="{100 * item.counts[key] / maximum}%"></i>
@@ -68,7 +68,7 @@
       <span class="code">{m.identifier}</span>{m.title}<ArrowUpRight size={15} aria-hidden="true" />
     </a>
     {#if dates.date}
-      <p>Target {dates.date}{dates.draft ? ", draft" : ""}{#if !final && dates.remaining}<span> · {dates.remaining}</span>{/if}</p>
+      <p>Target {dates.date}{dates.draft ? ", draft" : ""}{#if !final && dates.remaining}{" "}<span>· {dates.remaining}</span>{/if}</p>
     {/if}
   </div>
   <h1 data-testid="insight-headline">
@@ -113,7 +113,7 @@
   {#if unchanged && start?.rows && start.total}
     {@const rows = start.rows}
     <button class="ir-action same" onclick={() => show("At start", Object.values(rows).flat(), startingNote)}>
-      Matches starting scope{m.activated_at ? ` · ${utcDay(m.activated_at)}` : ""} <ChevronRight size={14} />
+      Matches starting scope{m.activated_at ? ` · ${stampDay(m.activated_at)}` : ""} <ChevronRight size={14} />
     </button>
   {:else if start && (m.figures.added || m.figures.removed || (final && m.figures.blocked))}
     <div class="delta">

@@ -919,9 +919,12 @@
     padding-right: max(1.25rem, env(safe-area-inset-right));
     transition: transform 200ms var(--ease-out-expo);
   }
+  /* A sticky offset counts from inside the drawer's padding, so `top` has to
+     undo it too or the bar settles lower than its space, over the fields. */
   .details-drawer > :first-child {
     padding-top: max(0.75rem, env(safe-area-inset-top));
     margin-top: calc(-1 * max(0.75rem, env(safe-area-inset-top)));
+    top: calc(-1 * max(0.75rem, env(safe-area-inset-top)));
   }
   @media (prefers-reduced-motion: reduce) {
     .details-drawer {

@@ -273,6 +273,42 @@ async function run(browser: Browser, f: Fixture, scratch: string) {
   assert.equal(await delivery.count(), 0);
   console.log("ok   active, planned and whole project, including required check evidence");
 
+  // One moment, one day: the report and the Milestone page agree on both
+  // sides of the reader's midnight.
+  for (const [timezoneId, ...moments] of [
+    ["America/Chicago", "2026-12-23T05:59:00Z", "2026-12-23T06:00:00Z"],
+    ["UTC", "2026-12-22T23:59:00Z", "2026-12-23T00:00:00Z"],
+    ["Asia/Tokyo", "2026-12-22T14:59:00Z", "2026-12-22T15:00:00Z"],
+  ]) {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, timezoneId, reducedMotion: "reduce" });
+    await context.addCookies([{ name: "lific_token", value: f.token, url: f.base, httpOnly: true }]);
+    for (const [i, moment] of moments.entries()) {
+      const day = ["Dec 22", "Dec 23"][i];
+      const q = await context.newPage();
+      await q.clock.setFixedTime(moment);
+      // The server never rewrites an activation, so date it on the way in.
+      await q.route(`**/api/milestones/**`, async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        if (json.id === pilot.id) Object.assign(json, { activated_at: moment.slice(0, 19).replace("T", " "), target_date: "2026-12-20" });
+        await route.fulfill({ response, json });
+      });
+      await q.goto(pay);
+      const report = q.getByTestId("insights-delivery");
+      await report.waitFor();
+      const text = await report.innerText();
+      assert.ok(text.includes(`Matches starting scope · ${day}`), `${timezoneId} ${moment}: ${text}`);
+      assert.ok(text.includes(`Target Dec 20 · ${i + 2} days past`), `${timezoneId} ${moment}: ${text}`);
+      await q.goto(`${f.base}/PAY/milestones/${pilot.identifier}`);
+      const started = q.locator('[data-field="started"]').first();
+      await started.waitFor({ state: "attached" });
+      assert.ok((await started.textContent())!.includes(`${day},`), `${timezoneId} ${moment}: Milestone page`);
+      await q.close();
+    }
+    await context.close();
+  }
+  console.log("ok   start dates match the Milestone page around midnight in Chicago, UTC and Tokyo");
+
   const secret = await api("/issues", { project_id: shop.id, title: "Private contract review" });
   await api("/issues/link", { source: secret.identifier, target: f.ids.issues.retry.identifier, relation_type: "blocks" });
   const visitor = await visit(320, false);

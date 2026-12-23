@@ -3,7 +3,7 @@ import { isUnresolved } from "../issues/grouping";
 import { baselineRows, scopeRows } from "../planning/milestones/model";
 import { deliveryModel, outstanding } from "../planning/shared/milestoneModel";
 import { featureRoute } from "../planning/shared/routes";
-import { count, durations, issueRow, timeLabel, utcDay, weekEnd, type RecordRow } from "./report";
+import { count, durations, issueRow, stampDay, timeLabel, weekEnd, type RecordRow } from "./report";
 
 export type ScopeHistory = Pick<InsightsReport["details"], "weeks" | "through" | "outcomes"> & {
   detached: Map<number, string>;
@@ -63,7 +63,7 @@ export function comparison(m: Milestone, project: string) {
   if (current.rows) {
     for (const { issue, note } of scopeRows(m)) {
       const extra = model.started && !issue.in_baseline;
-      const hint = [extra && `Added ${utcDay(issue.added_at)}`, note].filter(Boolean).join(" · ");
+      const hint = [extra && `Added ${stampDay(issue.added_at)}`, note].filter(Boolean).join(" · ");
       const row = issueRow(issue, hint);
       current.rows[state(issue.status)].push(row);
       if (extra) added.push(row);
@@ -136,7 +136,7 @@ export function scopeHistory(m: Milestone, history: ScopeHistory) {
   const samples: { seconds: number; issue: MilestoneIssue }[] = [];
   let undated = 0;
   for (const i of m.issues) {
-    if (!i.in_baseline) record(i.added_at, "added", issueRow(i, `Added ${utcDay(i.added_at, true)}`));
+    if (!i.in_baseline) record(i.added_at, "added", issueRow(i, `Added ${stampDay(i.added_at, true)}`));
     if (isUnresolved(i.status)) continue;
     const outcome = closed.get(i.id);
     if (!outcome) {
@@ -149,14 +149,14 @@ export function scopeHistory(m: Milestone, history: ScopeHistory) {
     if (at < activation || at < i.added_at || (at === activation && i.baseline_status === i.status)
       || (at === i.added_at && !i.in_baseline)) continue;
     const kind = i.status === "done" ? "done" : "cancelled";
-    if (record(at, kind, issueRow(i, utcDay(at, true))) && kind === "done" && outcome.elapsed_seconds != null) {
+    if (record(at, kind, issueRow(i, stampDay(at, true))) && kind === "done" && outcome.elapsed_seconds != null) {
       samples.push({ issue: i, seconds: outcome.elapsed_seconds });
     }
   }
   for (const i of m.removed) {
     const at = detached.get(i.id);
     if (!at) { undated++; continue; }
-    const row = issueRow({ ...i, status: i.baseline_status }, `Removed ${utcDay(at, true)} · Status at start`);
+    const row = issueRow({ ...i, status: i.baseline_status }, `Removed ${stampDay(at, true)} · Status at start`);
     if (i.status === null) row.path = undefined;
     record(at, "removed", row);
   }

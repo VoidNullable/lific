@@ -474,6 +474,12 @@ async function phone(browser: Browser, base: string, errors: string[]) {
   const drawer = page.getByRole("dialog", { name: "Details" });
   await waitFor(page, async () => (await drawer.boundingBox())?.x ?? 9999, (x) => x < 390, "the drawer slides in");
   await drawer.getByTestId("feature-home-module").waitFor();
+  const hidden = await drawer.evaluate((el) => {
+    const bar = el.querySelector("[data-drawer-close]")!.parentElement!.getBoundingClientRect();
+    const label = el.querySelector(".issue-meta-field-label")!.getBoundingClientRect();
+    return bar.bottom - label.top;
+  });
+  assert.ok(hidden <= 0, `the close bar covers ${hidden}px of the first label`);
   await shot(page, "10-phone-drawer");
   const project = (await feature(page, "PAY-FEAT-1")).project_id;
   const empty = await api(page, "POST", "/features", { project_id: project, title: "Refund exports" });

@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { InsightsReport, Milestone, MilestoneIssue } from "../src/lib/api";
 import { comparison, impediments, scopeHistory, type ScopeHistory } from "../src/lib/insights/milestone";
-import type { IssueRow } from "../src/lib/sync/types";
+import { shortDay } from "../src/lib/planning/shared/milestoneModel";
+import type { IssueRow, PageRow } from "../src/lib/sync/types";
 import {
-  currentWork, durations, flowHeadline, flowRecords, timedIssues, timeline, timeLabel,
+  currentWork, durations, flowHeadline, flowRecords, pageRow, stampDay, timedIssues, timeline, timeLabel,
   validReport, weekEnd, workGroups,
 } from "../src/lib/insights/report";
 
@@ -241,4 +242,61 @@ describe("milestone report", () => {
     expect(blockers[0].held).toHaveLength(2);
     expect(blockers[0].source.path).toBe("/BILL/issues/BILL-4");
   });
+});
+
+describe("dates around the reader's midnight", () => {
+  // Date formatting keeps the zone a process started in, so each zone gets
+  // its own run of this block.
+  const zone = process.env.INSIGHTS_ZONE;
+
+  // The last minute of Dec 22 and the first of Dec 23 in each zone, in UTC.
+  for (const [tz, before, after] of [
+    ["America/Chicago", "2026-12-23 05:59:00", "2026-12-23 06:00:00"],
+    ["UTC", "2026-12-22 23:59:00", "2026-12-23 00:00:00"],
+    ["Asia/Tokyo", "2026-12-22 14:59:00", "2026-12-22 15:00:00"],
+  ]) {
+    test(`${tz}: timestamps show the reader's day and weeks stay UTC`, () => {
+      if (!zone) {
+        const run = Bun.spawnSync([process.execPath, "test", import.meta.path, "-t", `${tz}: timestamps`], {
+          env: { ...process.env, TZ: tz, INSIGHTS_ZONE: tz }, stderr: "pipe",
+        });
+        const output = run.stderr.toString();
+        expect(run.exitCode, output).toBe(0);
+        expect(output).toContain("1 pass");
+        return;
+      }
+      for (const [ts, day] of [[before, "Dec 22"], [after, "Dec 23"]]) {
+        const now = new Date(`${ts.replace(" ", "T")}Z`);
+        expect(stampDay(ts)).toBe(day);
+        expect(stampDay(ts)).toBe(shortDay(ts, now));
+        expect(pageRow("PAY", { status: "active", updated_at: ts } as PageRow).note).toContain(`Edited ${day}, 2026`);
+
+        const m = milestone([chosen(1, "todo", { in_baseline: false, added_at: ts }), chosen(2, "done")]);
+        expect(comparison(m, "PAY").added[0].note).toBe(`Added ${day}`);
+        const h = history();
+        h.weeks = [{ ...h.weeks[0], week_start: "2026-12-21" }];
+        h.through = "2026-12-23";
+        h.outcomes = [{ issue_id: 2, closed_at: ts, elapsed_seconds: null }];
+        m.removed = [{ id: 3, title: "Gone", identifier: "PAY-3", baseline_status: "todo", status: "todo" }];
+        h.detached.set(3, ts);
+        const [week] = scopeHistory(m, h)!.active;
+        expect(week.start).toBe("2026-12-21");
+        expect(week.rows.added[0].note).toBe(`Added ${day}, 2026`);
+        expect(week.rows.done[0].note).toBe(`${day}, 2026`);
+        expect(week.rows.removed[0].note).toContain(`Removed ${day}, 2026`);
+
+        const data = report();
+        data.details.issues[3].updated_at = before;
+        data.details.work[4].blocked = false;
+        expect(currentWork(data, now).note(data.details.issues[3])).toBe(day === "Dec 22" ? "Updated today" : "Updated 1d ago");
+      }
+      // Sunday 23:59:59 and Monday 00:00 UTC keep their weeks in every zone.
+      const data = report();
+      const [first, second] = timeline(data);
+      expect(flowRecords(data, "opened", first).rows).toHaveLength(3);
+      expect(flowRecords(data, "opened", second).rows).toHaveLength(2);
+      expect(flowRecords(data, "opened", second).note).toStartWith("Dec 7 to Dec 8 UTC");
+      expect(flowRecords(data, "opened", second).rows[0].note).toBe(tz === "America/Chicago" ? "Dec 6, 2026" : "Dec 7, 2026");
+    });
+  }
 });
