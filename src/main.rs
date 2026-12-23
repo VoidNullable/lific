@@ -1051,8 +1051,9 @@ async fn run(
             // expire; the server's retention sweep never runs here.
             retention::start_op_key_expiry_task(pool.clone());
 
-            let server =
-                mcp::LificMcp::for_stdio(pool, stdio_auth).with_bound_project(bound_project);
+            let server = mcp::LificMcp::for_stdio(pool, stdio_auth)
+                .with_bound_project(bound_project)
+                .with_early_reader();
 
             info!("lific MCP server started (stdio)");
 

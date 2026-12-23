@@ -26,6 +26,8 @@ mod projects;
 pub(crate) mod repo_bindings;
 mod resources;
 mod search;
+#[cfg(test)]
+pub(crate) mod search_index_tests;
 pub(crate) mod settings;
 pub(crate) mod stale;
 pub(crate) mod trash;
