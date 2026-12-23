@@ -128,14 +128,33 @@ fn removed_server_url_status(
     }
 }
 
+/// Far above any real client configuration.
+const MAX_CONFIG_BYTES: u64 = 64 * 1024 * 1024;
+
 /// The writer refuses links because it replaces the file. Doctor only reads, so
 /// it follows them.
 fn read(path: &std::path::Path) -> std::io::Result<Option<String>> {
-    use std::io::ErrorKind;
+    use std::io::{ErrorKind, Read};
     match std::fs::metadata(path) {
         // Reading a FIFO would block.
         Ok(metadata) if !metadata.is_file() => Err(ErrorKind::InvalidInput.into()),
-        Ok(_) => std::fs::read_to_string(path).map(Some),
+        Ok(_) => {
+            let mut contents = String::new();
+            // Counted while reading: a link can lead to a file such as those
+            // in /proc that reports no length.
+            let read = std::fs::File::open(path)?
+                .take(MAX_CONFIG_BYTES + 1)
+                .read_to_string(&mut contents)?;
+            if read as u64 > MAX_CONFIG_BYTES {
+                return Err(ErrorKind::FileTooLarge.into());
+            }
+            // Windows editors may save a byte order mark, which the parsers
+            // reject.
+            if contents.starts_with('\u{feff}') {
+                contents.remove(0);
+            }
+            Ok(Some(contents))
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
@@ -274,6 +293,30 @@ mod tests {
         assert_eq!(read(&hard).unwrap().as_deref(), Some("{}"));
         assert_eq!(read(&dangling).unwrap(), None);
         assert!(read(&device).is_err());
+    }
+
+    #[test]
+    fn reads_a_windows_file_with_a_byte_order_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "\u{feff}{\r\n  // note\r\n  \"a\": 1,\r\n}\r\n").unwrap();
+        let contents = read(&path).unwrap().unwrap();
+        assert_eq!(
+            parse(&contents, Format::Json),
+            Some(serde_json::json!({"a": 1}))
+        );
+    }
+
+    #[test]
+    fn refuses_a_file_too_large_to_be_a_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge.json");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_CONFIG_BYTES + 1).unwrap();
+        assert_eq!(
+            read(&path).unwrap_err().kind(),
+            std::io::ErrorKind::FileTooLarge
+        );
     }
 
     #[cfg(unix)]
