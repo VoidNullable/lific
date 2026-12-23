@@ -21,6 +21,7 @@
     "issue-claims": "bun issue-claims.ts",
     "issue-scope": "bun issue-scope.ts",
     "image-layout": "bun image-layout.ts",
+    "image-caret": "bun image-caret.ts",
     "attachment-panel": "bun attachment-panel.ts",
     "document-reading": "bun document-reading.ts",
     "insights": "bun insights.ts",
