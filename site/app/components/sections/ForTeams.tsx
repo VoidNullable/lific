@@ -28,7 +28,7 @@ export function ForTeams() {
       </Reveal>
 
       <Reveal delay={100} className="mt-9 min-w-0">
-        {/* One morning on APP: the issue page that records who closed
+        {/* One morning on APP: the history that records who closed
             APP-42 and how, beside the plan that closing it advanced. Both
             are the running app, taken by e2e/shots/landing.ts at one
             height, so the column ratio keeps the windows level. */}
@@ -39,7 +39,7 @@ export function ForTeams() {
               width={1404}
               height={936}
               loading="lazy"
-              alt="APP-42 activity, newest first: OpenCode (agent) changed status from Active to Done and auto-completed a step (issue closed), both via mcp; Cursor (agent) changed the description via mcp; Ada changed priority from Medium to High via web; OpenCode changed status from Todo to Active via mcp; Blake added the plan step via web. Below, a comment from OpenCode marked Verification: cargo test: 412 passed, 0 failed."
+              alt="The Activity tab of APP-42, newest first: Blake's OpenCode (agent) changed status from Active to Done and auto-completed a step (issue closed), both via mcp; Ada's Cursor (agent) changed the description via mcp; Ada changed priority from Medium to High via web; Blake's OpenCode changed status from Todo to Active via mcp; Blake added the plan step via web."
               className="block h-auto w-full"
             />
           </Window>

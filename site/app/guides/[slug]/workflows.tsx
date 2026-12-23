@@ -324,7 +324,7 @@ git diff --name-only HEAD...export-ui`}</Snippet>
           width={1404} height={936}
           alt="OpenCode closed APP-42 via MCP. Cursor edited its description and Ada changed its priority on the web." />
         <figcaption className="mt-3 text-body-sm text-text-muted">
-          APP-42: the status change is a history entry. The test count below it is a comment from OpenCode.
+          APP-42’s Activity tab. OpenCode’s test results are in a comment, one tab over.
         </figcaption>
       </figure>
     ),

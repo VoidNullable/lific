@@ -22,7 +22,7 @@ export function ForHumans() {
                 width={2100}
                 height={1906}
                 loading="lazy"
-                alt="Lific Home in the morning, greeting Blake. Only you lists APP-51 Pick the launch date as assigned to him, APP-52 Sign the vendor contract as marked for a person, and APP-44 Approve retry limits as waiting on him. Beside it, the agent queue ranks five issues agents can take, and Claimed now shows OpenCode holding APP-43 for another hour. Above, charts of open work by age and over the last 90 days."
+                alt="Lific Home in the morning, greeting Blake. Needs you lists APP-51 Pick the launch date as assigned to him, APP-52 Sign the vendor contract as for anyone, and APP-44 Approve retry limits as waiting on him. Beside it, the agent queue ranks three issues agents can take, and Claimed now shows Blake's OpenCode holding APP-43 for another hour. Below, charts of open work by age and over the last 90 days."
                 className="block h-auto w-full"
               />
             </Window>
