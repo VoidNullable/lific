@@ -39,7 +39,7 @@ The [upgrade guide](https://lific.dev/docs/upgrading#v40) has the commands.
 
 - `lific tool` calls any MCP tool from a shell, so scripts can reach plans, attachments, activity and boards. Local calls need no running server, and `--backend http` uses a remote one. (PR #131 by [@solar0x](https://github.com/solar0x))
 - `lific import beads` reads the file from `bd export` and brings over issues, comments, labels and blockers. A later export adds only what's new. [What maps to what](https://lific.dev/docs/cli#import-from-beads).
-- `lific connect --stdio` works with Claude Code, Codex and OpenCode, which can carry a key. It refuses other clients, and stops when it can't tell which person should own the agent.
+- `lific connect --stdio` works with Claude Code, Codex and OpenCode, which can carry a key. It refuses other clients, and stops when it can't tell which person should own the agent. In a terminal, the menu lists only the clients that work with the connection you pick.
 - `lific connect --dry-run` shows just the Lific entry, with credentials hidden, and doesn't open the database. If a client file can't be written, the previous key keeps working.
 - `lific doctor` checks client configurations that are symlinks, contain comments or trailing commas, or start with a byte order mark, as some Windows editors save them. ([#133](https://github.com/VoidNullable/lific/issues/133), reported by [@jannschu](https://github.com/jannschu); PR #138 by [@mirfalltnixein](https://github.com/mirfalltnixein))
 

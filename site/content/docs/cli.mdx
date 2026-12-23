@@ -137,7 +137,7 @@ lific completion bash > ~/.local/share/bash-completion/completions/lific
 
 ### connect
 
-Adds Lific to your AI tools' MCP configuration. At a terminal the menu preselects local stdio and detected clients. Check the [supported combinations](/docs/connect#supported-clients) before accepting. For new keys, specify an active human owner with `--user` to give each client its own bot. [Set up a coding agent](/docs/agent-setup) shows how to verify its access.
+Adds Lific to your AI tools' MCP configuration. At a terminal it asks how to connect, then lists the clients that work that way, with the ones it detected already selected. See the [supported combinations](/docs/connect#supported-clients). For new keys, specify an active human owner with `--user` to give each client its own bot. [Set up a coding agent](/docs/agent-setup) shows how to verify its access.
 
 ```shell
 lific connect [--client <CLIENT>]... [--scope global|project] [--stdio] [--oauth] [--url <URL>] [--key <API_KEY>] [--user <USERNAME>] [--yes] [--dry-run] [--skip-agents]

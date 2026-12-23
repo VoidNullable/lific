@@ -11,7 +11,9 @@ For stdio and remote, `lific connect` mints each client its own credential unles
 lific connect
 ```
 
-In a terminal, the command asks two questions. First it shows a transport menu, with local stdio preselected and remote and OAuth also on offer. Then it shows an arrow-key multiselect of supported clients. Detected clients are preselected. Detection checks for the client's configuration file or its marker directory.
+In a terminal, the command asks two questions. First, how your clients should connect: local stdio, remote or OAuth. The menu starts on local stdio if you have a client that can use it, and on remote otherwise. Then it lists the clients that work with your choice, with the ones it detected already selected. If you choose local stdio, it finishes by naming the installed clients it left out and the command that connects them over HTTP.
+
+Detection checks for the client's configuration file or its marker directory.
 
 `--stdio` and `--oauth` skip the transport menu. Without a terminal and without either flag, the transport is remote HTTP with an API key.
 
@@ -42,7 +44,7 @@ several servers with separate credentials and explicit write destinations.
 
 With `--oauth`, Claude Desktop, Goose and Crush are skipped with a note, and the rest of the run continues. Claude Desktop's OAuth path is its Settings > Connectors screen, not a configuration file, so add Lific there. Goose and Crush have no confirmed OAuth support; connect them with the default API key mode.
 
-For `--stdio`, select only OpenCode, Claude Code or Codex. If any selected adapter cannot pass `LIFIC_TOKEN`, v4 stops before changing any registration. Use remote HTTP for that client. Running `lific mcp` without a token still starts a local operator session. [Review existing 3.1.1 entries](/docs/agent-setup#upgrading-from-311) after upgrading.
+With the `--stdio` flag, name only OpenCode, Claude Code or Codex. If any client you pass cannot carry `LIFIC_TOKEN`, v4 stops before changing any registration. Use remote HTTP for that client. Running `lific mcp` without a token still starts a local operator session. [Review existing 3.1.1 entries](/docs/agent-setup#upgrading-from-311) after upgrading.
 
 Claude Desktop global paths: `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `~/.config/Claude/claude_desktop_config.json` on Linux, `%APPDATA%\Claude\claude_desktop_config.json` on Windows.
 
@@ -132,7 +134,7 @@ lific connect --url https://your-server.example/mcp --client opencode --user ada
 
 ## Transports
 
-`lific connect` writes one of three entry forms. The interactive menu offers all three and preselects stdio.
+`lific connect` writes one of three entry forms. The interactive menu offers all three.
 
 - `--stdio` writes a local command, `lific --db <absolute-db-path> mcp`, with the tool's key in `LIFIC_TOKEN`. Use this only if you trust the client with the database file. A process that can open it can also unset the variable and run as operator.
 - Remote HTTP with a bearer key. This is the transport a non-interactive run uses when neither transport flag is passed.

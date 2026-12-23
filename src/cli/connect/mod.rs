@@ -136,6 +136,9 @@ pub struct ConnectResult {
     /// The resolved transport (LIFIC-19), so interactive and flag runs report
     /// the same choice.
     pub transport: TransportMode,
+    /// Installed clients the menu didn't offer, because the chosen transport
+    /// can't set them up.
+    pub left_out: Vec<DetectedClient>,
 }
 
 /// The intended identity. A preview must not open the database to resolve it.
@@ -346,20 +349,43 @@ pub fn detect_clients(base: &PathBase, scope: Scope) -> Vec<DetectedClient> {
         .collect()
 }
 
+/// Whether local stdio can set this client up. Its entry has to carry the
+/// agent's token, or the agent would run as the operator.
+fn takes_stdio(id: &str) -> bool {
+    clients::find_client(id).is_some_and(|spec| spec.stdio_env_key.is_some())
+}
+
+/// The clients to list for this transport, and the installed ones it leaves
+/// out. A menu that preselected a client only for the run to refuse it would
+/// stop the others from connecting, too.
+fn clients_to_offer(
+    found: &[DetectedClient],
+    stdio: bool,
+) -> (Vec<DetectedClient>, Vec<DetectedClient>) {
+    let (offered, mut rest): (Vec<_>, Vec<_>) = found
+        .iter()
+        .cloned()
+        .partition(|c| !stdio || takes_stdio(&c.id));
+    rest.retain(|c| c.detected);
+    (offered, rest)
+}
+
 /// The default interactive picker: a real arrow-key multiselect (space to
 /// toggle, enter to confirm). Detected clients are listed first and
 /// preselected; the rest follow so an undetected client can still be chosen.
 /// The prompt names the target instance so it's impossible to wire clients to
 /// the wrong one without noticing.
-fn interactive_picker(detected: &[DetectedClient], target: &str) -> Result<Vec<String>, String> {
-    let any_installed = detected.iter().any(|c| c.detected);
-    let mut ordered: Vec<&DetectedClient> = detected.iter().filter(|c| c.detected).collect();
-    ordered.extend(detected.iter().filter(|c| !c.detected));
+fn interactive_picker(offered: &[DetectedClient], target: &str) -> Result<Vec<String>, String> {
+    let any_installed = offered.iter().any(|c| c.detected);
+    let mut ordered: Vec<&DetectedClient> = offered.iter().filter(|c| c.detected).collect();
+    ordered.extend(offered.iter().filter(|c| !c.detected));
 
     let mut prompt = cliclack::multiselect(if any_installed {
         format!("Which clients should connect to {target}?")
     } else {
-        format!("No installed clients detected in this scope — pick any to configure for {target}:")
+        format!(
+            "None of these clients was detected in this scope. Pick any to configure for {target}:"
+        )
     })
     .required(true);
     for c in &ordered {
@@ -390,8 +416,8 @@ fn interactive_picker(detected: &[DetectedClient], target: &str) -> Result<Vec<S
 
 /// Resolve the transport for a run. The flags win when present (non-interactive
 /// path, unchanged). With neither `--stdio` nor `--oauth`, an interactive TTY
-/// gets a visible transport menu with stdio preselected; a non-TTY falls back
-/// to the remote default (the historical behavior).
+/// gets a visible transport menu; a non-TTY falls back to the remote default
+/// (the historical behavior).
 ///
 /// Factored to take an injected `stdin_tty` and a picker closure so the
 /// flag/NON-tty branches are unit-testable (mirrors `resolve_clients_inner`).
@@ -415,28 +441,50 @@ pub fn resolve_transport_inner(
     }
 }
 
-/// The interactive transport menu: stdio preselected, with remote and OAuth
-/// available. Does not prompt for a URL — the target URL is a server-config
-/// fact derived upstream (LIFIC-19 AC: never a connect-time prompt).
-fn interactive_transport_picker() -> Result<TransportMode, String> {
+/// Where the transport menu starts: on stdio, unless it can't set up what this
+/// run is for. That is every client named with `--client`, or else at least one
+/// of the installed ones.
+fn starting_transport(requested: &[String], found: &[DetectedClient]) -> TransportMode {
+    let stdio = if requested.is_empty() {
+        let installed: Vec<_> = found.iter().filter(|c| c.detected).collect();
+        installed.is_empty() || installed.iter().any(|c| takes_stdio(&c.id))
+    } else {
+        requested.iter().all(|id| takes_stdio(id))
+    };
+    if stdio {
+        TransportMode::Stdio
+    } else {
+        TransportMode::Remote
+    }
+}
+
+/// The interactive transport menu. Does not prompt for a URL — the target URL
+/// is a server-config fact derived upstream (LIFIC-19 AC: never a connect-time
+/// prompt).
+fn interactive_transport_picker(start: TransportMode) -> Result<TransportMode, String> {
+    let on_stdio: Vec<_> = clients::all_clients()
+        .iter()
+        .filter(|c| takes_stdio(c.id))
+        .map(|c| c.display)
+        .collect();
     let mut prompt = cliclack::Select::new("How should clients connect to this Lific instance?");
     prompt = prompt
         .item(
             TransportMode::Stdio,
             "Local stdio",
-            "spawn lific --db <path> mcp; the agent carries its own token",
+            format!("{}; no running server needed", listed(&on_stdio)),
         )
         .item(
             TransportMode::Remote,
             "Remote (API key)",
-            "reach the running server over HTTP with a bearer key",
+            "any client, over HTTP to the running server",
         )
         .item(
             TransportMode::Oauth,
             "OAuth",
-            "header-less config; the client authenticates via its native MCP OAuth flow",
+            "you approve the client in your browser; no key is written",
         )
-        .initial_value(TransportMode::Stdio);
+        .initial_value(start);
     prompt.interact().map_err(|e| {
         if e.kind() == std::io::ErrorKind::Interrupted {
             "cancelled".to_string()
@@ -444,6 +492,15 @@ fn interactive_transport_picker() -> Result<TransportMode, String> {
             format!("transport selection failed: {e}")
         }
     })
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 /// The CLI-shown label for a resolved transport (used in the run announcement
@@ -718,10 +775,13 @@ pub fn run(
 
     // LIFIC-19: resolve the transport — flags win (non-interactive path, the
     // scripted equivalent); an interactive TTY with neither flag gets a visible
-    // menu with stdio preselected. Resolving into the same `ConnectArgs` the
-    // flag path would have produced guarantees the two can never diverge.
+    // menu. Resolving into the same `ConnectArgs` the flag path would have
+    // produced guarantees the two can never diverge.
     let transport = resolve_transport_inner(args.stdio, args.oauth, stdin_tty, || {
-        interactive_transport_picker()
+        interactive_transport_picker(starting_transport(
+            &args.clients,
+            &detect_clients(base, args.scope),
+        ))
     })?;
     let mut args = args.clone();
     match transport {
@@ -746,8 +806,11 @@ pub fn run(
     if args.dry_run && !args.stdio {
         args.url = Some(target.clone());
     }
-    let selected = resolve_clients_inner(&args.clients, stdin_tty, base, args.scope, |d| {
-        interactive_picker(d, &target)
+    let mut left_out = Vec::new();
+    let selected = resolve_clients_inner(&args.clients, stdin_tty, base, args.scope, |found| {
+        let (offered, rest) = clients_to_offer(found, args.stdio);
+        left_out = rest;
+        interactive_picker(&offered, &target)
     })?;
 
     // A client that drops LIFIC_TOKEN would run as the operator even with a
@@ -807,6 +870,7 @@ pub fn run(
         oauth: args.oauth,
         url: target,
         transport,
+        left_out,
     })
 }
 
@@ -1030,6 +1094,22 @@ fn print_json(result: &ConnectResult) {
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
 }
 
+/// The clients the menu left out, and the command that connects them.
+fn connect_the_rest(left_out: &[DetectedClient], scope: Scope) -> Option<(String, String)> {
+    if left_out.is_empty() {
+        return None;
+    }
+    let names: Vec<_> = left_out.iter().map(|c| c.display.as_str()).collect();
+    let mut command = "lific connect".to_string();
+    if scope == Scope::Project {
+        command.push_str(" --scope project");
+    }
+    for client in left_out {
+        command.push_str(&format!(" --client {}", client.id));
+    }
+    Some((listed(&names), command))
+}
+
 fn print_human(result: &ConnectResult) {
     use crate::cli::ui;
 
@@ -1097,6 +1177,13 @@ fn print_human(result: &ConnectResult) {
                 .unwrap_or_default();
             ui::note(path, contents.trim_end());
         }
+    }
+
+    if let Some((names, command)) = connect_the_rest(&result.left_out, result.scope) {
+        ui::info(format!(
+            "{names} can't use local stdio. To connect over HTTP, run {}",
+            ui::command(command)
+        ));
     }
 
     if let Some(a) = &result.agents_md {
@@ -1412,6 +1499,63 @@ mod tests {
         assert_eq!(got, TransportMode::Remote);
         let got = resolve_transport_inner(false, false, true, || Ok(TransportMode::Oauth)).unwrap();
         assert_eq!(got, TransportMode::Oauth);
+    }
+
+    fn found(installed: &[&str]) -> Vec<DetectedClient> {
+        clients::all_clients()
+            .iter()
+            .map(|c| DetectedClient {
+                id: c.id.into(),
+                display: c.display.into(),
+                detected: installed.contains(&c.id),
+            })
+            .collect()
+    }
+
+    fn ids(clients: &[DetectedClient]) -> Vec<&str> {
+        clients.iter().map(|c| c.id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_stdio_menu_lists_only_clients_the_run_would_accept() {
+        let found = found(&["claude-code", "cursor", "vscode", "codex"]);
+        let (offered, left_out) = clients_to_offer(&found, true);
+        assert_eq!(ids(&offered), ["opencode", "claude-code", "codex"]);
+        assert_eq!(ids(&left_out), ["cursor", "vscode"]);
+        assert_eq!(
+            connect_the_rest(&left_out, Scope::Global).unwrap(),
+            (
+                "Cursor and VS Code".into(),
+                "lific connect --client cursor --client vscode".into()
+            )
+        );
+        assert_eq!(
+            connect_the_rest(&left_out[..1], Scope::Project).unwrap().1,
+            "lific connect --scope project --client cursor"
+        );
+    }
+
+    #[test]
+    fn other_transports_offer_every_client() {
+        let found = found(&["cursor"]);
+        let (offered, left_out) = clients_to_offer(&found, false);
+        assert_eq!(offered.len(), found.len());
+        assert!(left_out.is_empty());
+        assert!(connect_the_rest(&left_out, Scope::Global).is_none());
+    }
+
+    #[test]
+    fn the_transport_menu_starts_where_the_clients_can_connect() {
+        let start = |requested: &[&str], installed: &[&str]| {
+            let requested: Vec<String> = requested.iter().map(|s| s.to_string()).collect();
+            starting_transport(&requested, &found(installed))
+        };
+        assert_eq!(start(&[], &[]), TransportMode::Stdio);
+        assert_eq!(start(&[], &["cursor", "codex"]), TransportMode::Stdio);
+        assert_eq!(start(&[], &["cursor", "vscode"]), TransportMode::Remote);
+        assert_eq!(start(&["codex"], &["cursor"]), TransportMode::Stdio);
+        // Named clients are refused together, so one is enough to need HTTP.
+        assert_eq!(start(&["codex", "cursor"], &[]), TransportMode::Remote);
     }
 
     #[test]
