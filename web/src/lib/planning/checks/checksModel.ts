@@ -249,6 +249,25 @@ export function draftSignature(draft: ResultDraft): string {
   return JSON.stringify([draft.result, draft.note.trim(), draft.url.trim(), draft.file?.id ?? null]);
 }
 
+/** What moved between the check someone judged and the one stored now: its
+ *  wording, or a result they haven't read. Null when they judged this one. */
+export function judgedDifferently(judged: MilestoneCheck, stored: MilestoneCheck): string | null {
+  const label = checkLabel(stored);
+  if (judged.title !== stored.title || judged.description !== stored.description) {
+    return `${label} was reworded while you were writing. It now asks: “${stored.title}”.`;
+  }
+  const latest = stored.history[0];
+  if (latest && latest.id !== judged.history[0]?.id) {
+    return `${label} got another result while you were writing: ${recordSentence(latest)}.`;
+  }
+  return null;
+}
+
+/** A draft as text, for copying out of a form that can't record it. */
+export function draftText(draft: ResultDraft): string {
+  return [draft.note.trim(), draft.url.trim(), draft.file?.filename ?? ""].filter(Boolean).join("\n");
+}
+
 /** The primary button names what it will record. */
 export function submitLabel(result: CheckResult | null, saving: boolean): string {
   if (saving) return "Recording…";
