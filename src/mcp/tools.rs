@@ -3125,18 +3125,35 @@ No issues found."
             .map_err(|error| error.to_string())?;
         let this = self.clone();
         let identifier = ident.to_string();
-        let (bundle, _slot) = tokio::task::spawn_blocking(move || {
+        let (offset, limit) = export_pages::window(input.offset, input.limit);
+        let (text, _slot) = tokio::task::spawn_blocking(move || {
             let visible = visible.as_ref();
-            let bundle = match kind {
-                Kind::Issue => {
-                    this.read(|conn| crate::export::export_issue(conn, &identifier, visible))
-                }
-                Kind::Page => this.read(|conn| crate::export::export_page(conn, &identifier)),
+            let first_file = |bundle: crate::export::ExportBundle| {
+                bundle.files.into_iter().next().map(|file| file.content)
+            };
+            let text = match kind {
+                Kind::Issue => this
+                    .read(|conn| crate::export::export_issue(conn, &identifier, visible))
+                    .map(first_file)?
+                    .unwrap_or_else(|| "Error: issue export produced no files".into()),
+                Kind::Page => this
+                    .read(|conn| crate::export::export_page(conn, &identifier))
+                    .map(first_file)?
+                    .unwrap_or_else(|| "Error: page export produced no files".into()),
                 Kind::Project => {
-                    this.read(|conn| crate::export::export_project(conn, &identifier, visible))
+                    let project = this.read(|conn| {
+                        crate::export::export_project_documents(
+                            conn,
+                            &identifier,
+                            visible,
+                            offset,
+                            limit,
+                        )
+                    })?;
+                    export_pages::render_project_page(&project, offset)
                 }
-            }?;
-            Ok::<_, String>((bundle, slot))
+            };
+            Ok::<_, String>((text, slot))
         })
         .await
         .map_err(|error| format!("export worker failed: {error}"))??;
@@ -3147,21 +3164,7 @@ No issues found."
             Kind::Project => "project",
         };
         log.entity(project_id, entity_type, entity_id, ident);
-        match kind {
-            Kind::Page => Ok(bundle.files.into_iter().next().map_or_else(
-                || "Error: page export produced no files".into(),
-                |file| file.content,
-            )),
-            Kind::Issue => Ok(bundle.files.into_iter().next().map_or_else(
-                || "Error: issue export produced no files".into(),
-                |file| file.content,
-            )),
-            Kind::Project => Ok(export_pages::render_project_page(
-                &bundle,
-                input.offset,
-                input.limit,
-            )),
-        }
+        Ok(text)
     }
 
     #[tool(
