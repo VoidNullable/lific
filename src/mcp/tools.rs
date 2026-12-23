@@ -6914,14 +6914,12 @@ No issues found."
     fn attachment_read_project(&self, attachment_id: i64) -> Result<Option<i64>, String> {
         let visible = readable_project_ids_mcp(&self.db)?;
         self.read(|conn| {
-            for (entity, entity_id) in queries::attachments::links_for(conn, attachment_id)? {
-                if let Some((_, Some(project_id))) = attachment_link_label(conn, entity, entity_id)?
-                    && visible.as_ref().is_none_or(|ids| ids.contains(&project_id))
-                {
-                    return Ok(Some(project_id));
-                }
-            }
-            Ok(None)
+            Ok(queries::attachments::link_labels(conn, &[attachment_id])?
+                .remove(&attachment_id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|link| link.project_id)
+                .find(|id| visible.as_ref().is_none_or(|ids| ids.contains(id))))
         })
     }
 
@@ -7109,23 +7107,28 @@ No issues found."
             (Some(set), Some(id)) => set.contains(&id),
         };
         self.read(|conn| {
+            let ids: Vec<i64> = attachments.iter().map(|attachment| attachment.id).collect();
+            let mut labels = queries::attachments::link_labels(conn, &ids)?;
+            let mut usernames = std::collections::HashMap::<i64, Option<String>>::new();
             attachments
                 .iter()
                 .map(|attachment| {
-                    let uploader = attachment
-                        .uploader_id
-                        .and_then(|id| queries::users::get_user_by_id(conn, id).ok())
-                        .map(|user| user.username);
-                    let mut links = Vec::new();
-                    for (entity, entity_id) in queries::attachments::links_for(conn, attachment.id)?
-                    {
-                        if let Some(label) = attachment_link_label(conn, entity, entity_id)?
-                            .filter(|(_, project_id)| is_visible(*project_id))
-                            .map(|(label, _)| label)
-                        {
-                            links.push(label);
-                        }
-                    }
+                    let uploader = attachment.uploader_id.and_then(|id| {
+                        usernames
+                            .entry(id)
+                            .or_insert_with(|| {
+                                let user = queries::users::get_user_by_id(conn, id).ok()?;
+                                Some(user.username)
+                            })
+                            .clone()
+                    });
+                    let links = labels
+                        .remove(&attachment.id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|link| is_visible(link.project_id))
+                        .map(|link| link.label)
+                        .collect();
                     Ok(AttachmentRow {
                         id: attachment.id,
                         filename: attachment.filename.clone(),
@@ -7326,51 +7329,6 @@ impl Display for AttachmentLines<'_> {
             writeln!(formatter)
         })
     }
-}
-
-/// Render one attachment link as `(display label, owning project)`. The
-/// project comes back so the caller can drop links it has no role on;
-/// `None` means the linked entity is gone (a dangling link the GC has not
-/// swept yet) and the row simply omits it.
-fn optional_entity<T>(
-    result: Result<T, crate::error::LificError>,
-) -> Result<Option<T>, crate::error::LificError> {
-    match result {
-        Ok(entity) => Ok(Some(entity)),
-        Err(crate::error::LificError::NotFound(_)) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn attachment_link_label(
-    conn: &rusqlite::Connection,
-    entity: models::AttachmentEntity,
-    entity_id: i64,
-) -> Result<Option<(String, Option<i64>)>, crate::error::LificError> {
-    let label = match entity {
-        models::AttachmentEntity::Issue => optional_entity(queries::get_issue(conn, entity_id))?
-            .map(|issue| (issue.identifier, Some(issue.project_id))),
-        models::AttachmentEntity::Page => optional_entity(queries::get_page(conn, entity_id))?
-            .map(|page| (page.identifier, page.project_id)),
-        models::AttachmentEntity::Comment => {
-            match optional_entity(queries::comments::get_comment(conn, entity_id))? {
-                None => None,
-                Some(comment) => {
-                    let parent = match (comment.issue_id, comment.page_id) {
-                        (Some(issue_id), _) => optional_entity(queries::get_issue(conn, issue_id))?
-                            .map(|issue| (issue.identifier, Some(issue.project_id))),
-                        (None, Some(page_id)) => optional_entity(queries::get_page(conn, page_id))?
-                            .map(|page| (page.identifier, page.project_id)),
-                        (None, None) => None,
-                    };
-                    parent.map(|(identifier, project_id)| {
-                        (format!("{identifier}#c{entity_id}"), project_id)
-                    })
-                }
-            }
-        }
-    };
-    Ok(label)
 }
 
 // LIFIC-11: process-wide serialization lock for MCP tests. `MCP_REQUEST_USER`
@@ -15327,24 +15285,6 @@ mod tests {
             .filter_map(|content| content.as_text().map(|text| text.text.clone()))
             .collect::<Vec<_>>()
             .join("\n")
-    }
-
-    #[test]
-    fn attachment_link_label_ignores_missing_entities_but_propagates_database_errors() {
-        let db = crate::db::open_memory().expect("test db");
-        let conn = db.write().unwrap();
-
-        assert!(
-            attachment_link_label(&conn, models::AttachmentEntity::Issue, 1)
-                .unwrap()
-                .is_none()
-        );
-
-        conn.execute("DROP TABLE issues", []).unwrap();
-        assert!(matches!(
-            attachment_link_label(&conn, models::AttachmentEntity::Issue, 1),
-            Err(crate::error::LificError::Database(_))
-        ));
     }
 
     #[test]
