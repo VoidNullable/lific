@@ -24,6 +24,7 @@
   import { linkMentionsInText, type MentionUser } from "./mentions"; // LIF-263
   import { attachmentThumbnailUrl, attachmentUrl } from "./api"; // LIF-418
   import { isSignedOut } from "./signedOut"; // LIF-583
+  import { decorateTableCell } from "./tableCells";
   import { groupCommentImages, THUMBNAIL_EDGE, withImageParagraphs, withImageWidths } from "./imageSize";
 
   // LIF-471: for a signed-out reader an <img> may only point at this
@@ -205,6 +206,8 @@
   // title renders as a captioned figure (see imageSize.ts).
   renderer.image = withImageWidths(renderer.image.bind(renderer));
   const paragraph = renderer.paragraph.bind(renderer);
+  const tablecell = renderer.tablecell.bind(renderer);
+  renderer.tablecell = (token) => decorateTableCell(tablecell(token));
 
   // Normalize literal \n sequences left over from the escaped-newline bug (LIF-10).
   let normalized = $derived(content.replace(/\\n/g, "\n"));

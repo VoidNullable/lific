@@ -1104,9 +1104,78 @@ html[data-motion="reduced"] *::after {
   text-align: left;
 }
 
+/* Translucent, so the edge cue below shows through the header row too. */
 .prose th {
-  background: var(--bg-subtle);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
   font-weight: 600;
+}
+
+/* Commands in a cell stay on one line; the table scrolls. The doubled class
+   outranks the wrapping that plan steps give inline code in running text. */
+.prose.prose table :is(th, td) code {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+/* tableCells.ts marks these two. Wide code would otherwise squeeze a
+   sentence beside it to one word per line, and a page-long command would
+   push the next column out of reach. */
+.prose table:has(td code) .cell-text {
+  min-width: 10rem;
+}
+
+.prose.prose table :is(th, td) code.code-long {
+  display: inline-block;
+  width: max-content;
+  max-width: 72ch;
+  white-space: normal;
+}
+
+.prose .code-long > span {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* A table or code block that scrolls sideways is shaded on each side that
+   has more. An inset shadow is painted under the content and doesn't move
+   with it; the scroll position itself drives the strength, so there is
+   nothing to listen to. Content that fits has no scroll timeline and no
+   shade. Browsers without scroll timelines keep the plain scrollbar. */
+@property --more-before {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+@property --more-after {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+@keyframes more-before {
+  from { --more-before: 0; }
+  to { --more-before: 1; }
+}
+
+@keyframes more-after {
+  from { --more-after: 1; }
+  to { --more-after: 0; }
+}
+
+@supports (animation-timeline: scroll(self inline)) {
+  .prose table,
+  .prose pre {
+    box-shadow:
+      inset 0.75rem 0 0.625rem -0.625rem color-mix(in srgb, var(--text) calc(var(--more-before) * 20%), transparent),
+      inset -0.75rem 0 0.625rem -0.625rem color-mix(in srgb, var(--text) calc(var(--more-after) * 20%), transparent);
+    /* The timeline sets the pace. Without a duration the build writes 0s,
+       which counts as already finished. */
+    animation: more-before 1ms linear both, more-after 1ms linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 1.5rem, calc(100% - 1.5rem) 100%;
+  }
 }
 
 /* Smaller prose variant for comments */
