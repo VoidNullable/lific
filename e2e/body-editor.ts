@@ -408,6 +408,41 @@ try {
     assert.ok(share > 0.4, `the selection shows in ${selector}: ${share.toFixed(2)} of its pixels changed`);
   }
 
+  // Unselected, a reference stays readable on its fill in every accent.
+  await caretAt(page, 0);
+  await page.locator(".cm-selectionBackground").waitFor({ state: "detached" });
+  for (const theme of ["light", "dark"]) {
+    for (const accent of ["indigo", "teal", "rose", "amber", "green", "violet"]) {
+      await page.evaluate(
+        ([theme, accent]) => {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+          document.documentElement.dataset.accent = accent;
+        },
+        [theme, accent],
+      );
+      const chip = page.locator(".cm-md-ref").first();
+      const contrast = await chip.evaluate(async (el, data) => {
+        const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+        const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+        context.drawImage(bitmap, 0, 0);
+        const fill = context.getImageData(3, Math.floor(bitmap.height / 2), 1, 1).data;
+        context.fillStyle = getComputedStyle(el).color;
+        context.fillRect(0, 0, 1, 1);
+        const ink = context.getImageData(0, 0, 1, 1).data;
+        const luminance = (c: Uint8ClampedArray) => {
+          const [r, g, b] = [c[0], c[1], c[2]].map((v) => {
+            const s = v / 255;
+            return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const [a, b] = [luminance(fill), luminance(ink)];
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      }, (await chip.screenshot({ animations: "disabled" })).toString("base64"));
+      assert.ok(contrast >= 4.5, `${accent} ${theme}: reference contrast ${contrast.toFixed(2)}`);
+    }
+  }
+
   assert.deepEqual(errors, []);
   console.log("body editor: ok");
 } finally {
