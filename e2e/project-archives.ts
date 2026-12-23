@@ -10,7 +10,7 @@ import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 
 const ROOT = resolve(import.meta.dir, "..");
-const BIN = join(ROOT, "target/debug/lific");
+const BIN = process.env.LIFIC_BIN ?? join(ROOT, "target/debug/lific");
 const PASSWORD = "archive-smoke-password-123";
 const scratch = mkdtempSync(join(tmpdir(), "lific-archives-"));
 const children: ChildProcess[] = [];
@@ -149,7 +149,7 @@ async function changeSession(page: Page, base: string, token: string) {
 
 async function staleDownload(page: Page, base: string, leave: () => Promise<void>) {
   await page.goto(`${base}/ARC/settings`);
-  const panel = page.locator("section").filter({ has: page.getByRole("heading", { name: "Project archive", exact: true }) });
+  const panel = page.locator("section").filter({ has: page.getByRole("heading", { name: "Copy to another Lific instance", exact: true }) });
   await panel.getByRole("checkbox").check();
   let release!: () => void, arrived!: () => void, finished!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
@@ -166,7 +166,7 @@ async function staleDownload(page: Page, base: string, leave: () => Promise<void
     await route.fulfill({ response }).catch(() => {});
     finished();
   });
-  await panel.getByRole("button", { name: "Download project archive" }).click();
+  await panel.getByRole("button", { name: "Download transfer file" }).click();
   await started;
   await leave();
   release();
@@ -196,10 +196,10 @@ async function main() {
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH });
   const source = await signedPage(a.base, a.token);
   await source.goto(`${a.base}/ARC/settings`);
-  const exportPanel = source.locator("section").filter({ has: source.getByRole("heading", { name: "Project archive", exact: true }) });
+  const exportPanel = source.locator("section").filter({ has: source.getByRole("heading", { name: "Copy to another Lific instance", exact: true }) });
   await exportPanel.getByRole("checkbox").check();
   const downloaded = source.waitForEvent("download");
-  await exportPanel.getByRole("button", { name: "Download project archive" }).click();
+  await exportPanel.getByRole("button", { name: "Download transfer file" }).click();
   const archive = await downloaded;
   assert.equal(archive.suggestedFilename(), "ARC.lific.tar.gz");
   const archivePath = join(scratch, archive.suggestedFilename());
@@ -329,10 +329,10 @@ async function main() {
   assert.equal(denied.status, 403, "non-admin archive POST is refused");
   await regular.goto(`${b.base}/ARC/settings`);
   await visible(regular, "Archive specimen");
-  assert.equal(await regular.getByRole("button", { name: "Download project archive" }).count(), 0);
+  assert.equal(await regular.getByRole("button", { name: "Download transfer file" }).count(), 0);
   assert(await regular.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile settings overflows");
   await source.setViewportSize({ width: 390, height: 844 });
-  await exportPanel.getByRole("button", { name: "Download project archive" }).waitFor();
+  await exportPanel.getByRole("button", { name: "Download transfer file" }).waitFor();
   assert(await source.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "mobile export overflows");
 
   await source.setViewportSize({ width: 1280, height: 900 });
