@@ -11,6 +11,7 @@ const measured = ({ summary: { mcp } }: (typeof trackers)[keyof typeof trackers]
 
 export const mcp = {
   lific: measured(trackers.lific),
+  pad: measured(trackers.pad),
   beads: measured(trackers.beads),
   vikunja: measured(trackers.vikunja),
   vikunjaCommunity: measured(trackers.vikunja, 1),
@@ -19,6 +20,7 @@ export const mcp = {
 };
 
 export const number = (n: number) => n.toLocaleString("en-US");
+export const mebibytes = (bytes: number) => number(Math.round(bytes / 1024 ** 2));
 /** How much of a 200,000-token context window this many tokens fill. */
 export const share = (tokens: number) => `${(tokens / 2000).toFixed(1)}%`;
 export const longDate = (iso: string) =>

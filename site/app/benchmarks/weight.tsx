@@ -1,10 +1,9 @@
-import { trackers } from "@/lib/weight";
+import { mebibytes, trackers } from "@/lib/weight";
 
 type Tracker = (typeof trackers)[keyof typeof trackers];
 
 const all: Tracker[] = Object.values(trackers);
 const whole = (n: number) => Math.round(n).toLocaleString("en-US");
-export const mebibytes = (bytes: number) => whole(bytes / 1024 ** 2);
 export const seconds = (n: number) => (n < 1 ? n.toFixed(2) : n.toFixed(0));
 
 function running({ name, summary }: Tracker) {
@@ -21,18 +20,17 @@ export const variation = Math.max(
 
 /** Bars share one linear scale, so their lengths compare directly. */
 export function WeightChart() {
-  const rows = all.toSorted((a, b) => a.summary.busy_bytes.median - b.summary.busy_bytes.median);
-  const longest = rows[rows.length - 1].summary.busy_bytes.median;
+  const longest = Math.max(...all.map((row) => row.summary.busy_bytes.median));
   return (
     <figure className="rounded-xl border border-border bg-bg-subtle px-4 py-5 sm:px-7 sm:py-6">
       <figcaption className="font-display text-heading font-semibold">
         Memory with 1,000 issues
       </figcaption>
       <p className="mt-1 text-body text-text-muted">
-        MiB, right after 2,000 reads. Databases included.
+        MiB after 2,000 reads, databases included
       </p>
-      <ul className="mt-5 space-y-4">
-        {rows.map((row) => {
+      <ul className="mt-5 space-y-3.5">
+        {all.map((row) => {
           const bytes = row.summary.busy_bytes.median;
           const lific = row.name === "Lific";
           return (
@@ -76,31 +74,32 @@ export function WeightTable() {
     ["Tools, whole list", "tokens", ({ summary }) => whole(summary.mcp.servers[0].list_tokens)],
   ];
   return (
-    <table className="w-full table-fixed text-right text-caption tabular-nums sm:text-body-lg">
-      <caption className="pb-3 text-left text-body text-text">
+    // On a phone each label takes its own line, which leaves room for six numbers.
+    <table role="table" className="block w-full table-fixed text-right text-body-sm tabular-nums sm:table sm:text-body">
+      <caption className="block pb-3 sm:table-caption text-left text-body text-text">
         Medians of {all[0].runs.length} trials
       </caption>
-      <thead className="border-y border-border text-text">
-        <tr>
-          <th scope="col" className="w-[27%] py-3 text-left font-semibold">
+      <thead role="rowgroup" className="block border-y border-border text-text sm:table-header-group">
+        <tr role="row" className="grid grid-cols-6 sm:table-row">
+          <th role="columnheader" scope="col" className="hidden w-[25%] sm:table-cell">
             <span className="sr-only">Measure</span>
           </th>
           {all.map(({ name }) => (
-            <th key={name} scope="col" className={`py-3 font-semibold ${name === "Lific" ? "text-success" : ""}`}>
+            <th role="columnheader" key={name} scope="col" className={`py-3 font-semibold ${name === "Lific" ? "text-success" : ""}`}>
               {name}
             </th>
           ))}
         </tr>
       </thead>
-      <tbody>
+      <tbody role="rowgroup" className="block sm:table-row-group">
         {rows.map(([label, unit, value]) => (
-          <tr key={label} className="border-b border-border/60">
-            <th scope="row" className="py-2.5 pr-1 text-left font-medium leading-snug text-text">
+          <tr role="row" key={label} className="grid grid-cols-6 border-b border-border/60 py-2.5 sm:table-row">
+            <th role="rowheader" scope="row" className="col-span-6 pb-1 text-left font-medium leading-snug text-text sm:py-2.5 sm:pr-1">
               {label}
-              <span className="block font-normal text-text-muted">{unit}</span>
+              <span className="ml-1.5 font-normal text-text-muted sm:ml-0 sm:block">{unit}</span>
             </th>
             {all.map((tracker) => (
-              <td key={tracker.name} className={tracker.name === "Lific" ? "font-medium text-text" : ""}>
+              <td role="cell" key={tracker.name} className={tracker.name === "Lific" ? "font-medium text-text" : ""}>
                 {value(tracker)}
               </td>
             ))}

@@ -1,18 +1,18 @@
 import results from "@/public/benchmarks/results.json";
 import { GuideFrame, guideMetadata } from "../guides/shared";
 import { Section } from "../guides/[slug]/article";
-import { mcp, number, trackers } from "@/lib/weight";
-import { mebibytes, variation, WeightChart, WeightTable } from "./weight";
+import { mcp, mebibytes, number, trackers } from "@/lib/weight";
+import { variation, WeightChart, WeightTable } from "./weight";
 
 const { meta, summary, runs } = results;
 const { claims, pairs } = summary;
 const released = meta.version.startsWith("lific 4.");
 const rounds = runs.flatMap((run) => run.rounds);
 const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(1);
-const { lific, beads, vikunja, gitea, plane } = trackers;
+const { lific, pad, beads, vikunja, gitea, plane } = trackers;
 const title = "Lific benchmarks: memory, MCP tokens and concurrent claims";
 const description =
-  "Memory, download size, startup time and MCP tokens of Lific, Beads, Vikunja, Gitea and Plane on one machine, with the script to repeat the tests.";
+  "Memory, download size, startup time and MCP tokens of Lific, Pad, Beads, Vikunja, Gitea and Plane on one machine, with the script to repeat the tests.";
 
 export const metadata = guideMetadata("/benchmarks", title, description);
 
@@ -77,10 +77,10 @@ export default function Benchmarks() {
           <div>
             <h1 className="text-[clamp(2.25rem,5vw,3.25rem)] leading-tight">Lific benchmarks</h1>
             <p className="mt-4 max-w-[46ch] text-lead leading-relaxed text-text-muted">
-              With 1,000 issues in it and 2,000 reads done, a Lific server holds{" "}
-              <strong className="text-text">{mebibytes(lific.summary.busy_bytes.median)} MiB of memory</strong>.
-              Plane’s {plane.summary.containers} containers hold{" "}
-              {mebibytes(plane.summary.busy_bytes.median)} MiB after the same work.
+              After 1,000 new issues and 2,000 reads, Lific holds{" "}
+              <strong className="text-text">{mebibytes(lific.summary.busy_bytes.median)} MiB of memory</strong>,{" "}
+              Pad {mebibytes(pad.summary.busy_bytes.median)} and Plane’s {plane.summary.containers}{" "}
+              containers {mebibytes(plane.summary.busy_bytes.median)}.
             </p>
             <a className="mt-6 inline-block rounded-md bg-btn-success px-4 py-2.5 text-body-lg font-semibold text-btn-success-text hover:bg-btn-success-hover" href="#numbers">
               Compare all the numbers
@@ -91,7 +91,7 @@ export default function Benchmarks() {
         <Section id="numbers" title="What each tracker weighs">
           <p>
             We followed each project’s own small install on the same eight CPU threads, created
-            1,000 issues and made 2,000 reads through its API. Lific, Vikunja and Gitea used
+            1,000 issues and made 2,000 reads through its API. Lific, Pad, Vikunja and Gitea used
             SQLite. Plane ran from its Community edition’s Docker Compose file. The highest and lowest
             trials were within {Math.ceil(variation)}% of the median memory after work.
           </p>
@@ -105,15 +105,43 @@ export default function Benchmarks() {
             takes {Math.round(lific.summary.cli.list.ms.median)} ms.
           </p>
           <p>
-            Clients such as Claude Code show the model each MCP tool’s name, description and input
+            Pad’s commands go through its server and start one if none is running. With the server
+            up, <code>pad item list</code> peaks
+            at {mebibytes(pad.summary.cli.list.peak_bytes.median)} MiB and
+            takes {Math.round(pad.summary.cli.list.ms.median)} ms.
+          </p>
+          <p>
+            Once a client loads an MCP tool, the model reads its name, description and input
             schema. The whole list also has output schemas and annotations, which stay in the client.
           </p>
           <p>
-            We tested Beads {beads.version}, Vikunja {vikunja.version}, Gitea {gitea.version} and
+            We tested Pad {pad.version}, Beads {beads.version}, Vikunja {vikunja.version}, Gitea {gitea.version} and
             Plane {plane.version} on <time className="whitespace-nowrap" dateTime={plane.date}>{plane.date}</time>
             {lific.provisional
               ? <>, against a Lific 4.0 development build whose numbers will change before release.</>
               : <>, and Lific {lific.version} on <time className="whitespace-nowrap" dateTime={lific.date}>{lific.date}</time>.</>}
+          </p>
+        </Section>
+        <Section id="first-call" title="What an agent reads first">
+          <p>
+            Both Lific and Pad tell an agent to begin with one call that says how the project works
+            and what to do next. With our 1,000 open issues, Lific’s <code>get_briefing</code>{" "}
+            answered in <strong>{number(lific.summary.mcp.opening.reply_tokens)} tokens</strong> and
+            Pad’s <code>bootstrap</code> in {number(pad.summary.mcp.opening.reply_tokens)}.
+          </p>
+          <p>
+            They don’t contain the same things. Lific’s listed the first issues to pick up. In a
+            project with a past it also has your Conventions page, which adds up to 4,000 characters,
+            changes since the last session, plans and questions for you. Pad’s had the fields of every
+            collection, which an agent needs because you can change them, an index of rules and
+            playbooks from its startup template, and a dashboard with recent activity.
+          </p>
+          <p>
+            The servers also send instructions when a client connects:{" "}
+            {number(lific.summary.mcp.opening.instructions_tokens)} tokens from Lific
+            and {number(pad.summary.mcp.opening.instructions_tokens)} from Pad. A client may
+            cut them. Claude Code passes on the first 4,096 characters. Read{" "}
+            <a href="/benchmarks/weight-openings.json">both replies in full</a>.
           </p>
         </Section>
         <Section id="not-lightest" title="Where Lific isn’t the lightest">
@@ -126,6 +154,7 @@ export default function Benchmarks() {
         </Section>
         <Section id="heavier" title="What the others do that Lific doesn’t">
           <ul className="space-y-4">
+            <li><strong>Pad</strong> lets you define your own collections and fields. It has rules that agents load when a trigger comes up, playbooks they run by name, live co-editing, and apps for iOS and Android. <a href="/compare#pad">Compare Pad and Lific</a>.</li>
             <li><strong>Gitea</strong> is a whole code forge. It hosts your Git repositories and runs pull requests and CI beside the issues.</li>
             <li><strong>Plane</strong> is a full project suite with cycles, estimates and pages that several people can edit at once. Its containers include PostgreSQL, a cache, a message queue and file storage.</li>
             <li><strong>Vikunja</strong> plans personal tasks too. It draws Gantt charts, sends reminders and syncs with calendar apps over CalDAV.</li>
@@ -242,7 +271,7 @@ export default function Benchmarks() {
           </p>
           <p>
             Follow the <a href="/benchmarks/method.md">build and measurement instructions</a>.{" "}
-            <a href="/benchmarks/weight.py" download>weight.py</a> installs the five trackers,
+            <a href="/benchmarks/weight.py" download>weight.py</a> installs the six trackers,
             measures them and removes them again. Its results are in{" "}
             <a href="/benchmarks/weight.json">weight.json</a>.
           </p>
