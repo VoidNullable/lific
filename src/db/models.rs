@@ -2366,6 +2366,11 @@ pub struct ProjectAttachment {
     /// and the row icons can never disagree with what the filter matched.
     pub mime_class: String,
     pub size_bytes: i64,
+    /// Pixel dimensions, when the server could decode them.
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    /// Same meaning as [`Attachment::has_thumbnail`].
+    pub has_thumbnail: bool,
     pub uploader_id: Option<i64>,
     /// Username of the uploader, or `None` when the account is gone (the FK is
     /// `ON DELETE SET NULL`).
@@ -2387,11 +2392,17 @@ pub struct ProjectAttachmentPage {
     pub has_more: bool,
     pub total_count: i64,
     pub total_bytes: i64,
+    /// Everyone who uploaded a file in the project, whatever the filters:
+    /// the values `uploader` accepts, sorted by name.
+    pub uploaders: Vec<String>,
 }
 
 /// Query parameters for the project files listing.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ProjectAttachmentQuery {
+    /// Text the filename must contain, ignoring case. `%`, `_`, `*` and `?`
+    /// are ordinary characters.
+    pub search: Option<String>,
     /// image | video | audio | text | pdf | archive | other
     pub mime_class: Option<String>,
     /// Uploader username (case-insensitive exact match).

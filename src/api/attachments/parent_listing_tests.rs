@@ -415,3 +415,70 @@ async fn include_comments_keeps_the_read_gate() {
         StatusCode::BAD_REQUEST
     );
 }
+
+#[tokio::test]
+async fn project_file_search_keeps_the_read_gate_and_reaches_signed_out_readers() {
+    let (db, _admin, _lead, _maintainer, viewer, non_member, project_id) = setup_membership_test();
+    let target = issue(&db, project_id, "target");
+    let private = crate::db::queries::create_project(
+        &db.write().unwrap(),
+        &crate::db::models::CreateProject {
+            name: "Private".into(),
+            identifier: "PRV".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    let hidden = issue(&db, private, "hidden");
+    for (sha, name, entity) in [
+        ("done", "100%_done", target),
+        ("near", "100x_done", target),
+        ("umlaut", "Übersicht", target),
+        ("secret", "100%_done secret", hidden),
+    ] {
+        let id = attachment(&db, name, sha);
+        link(&db, id, AttachmentEntity::Issue, entity);
+    }
+    let uri = |project: i64, search: &str| {
+        format!("/api/projects/{project}/attachments?search={search}&mime_class=image")
+    };
+
+    let member = app_as_user(db.clone(), &viewer);
+    let stranger = app_as_user(db.clone(), &non_member);
+    let anonymous = anonymous_app(&db);
+    assert_eq!(
+        json_get(&stranger, &uri(project_id, "done")).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_ne!(
+        json_get(&anonymous, &uri(project_id, "done"))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    db.write()
+        .unwrap()
+        .execute(
+            "UPDATE projects SET is_public = 1 WHERE id = ?1",
+            params![project_id],
+        )
+        .unwrap();
+    for app in [&member, &anonymous] {
+        for (search, expected) in [
+            ("100%25_DONE", "100%_done.png"),
+            ("%C3%BCbersicht", "Übersicht.png"),
+        ] {
+            let body = parse_json(json_get(app, &uri(project_id, search)).await).await;
+            assert_eq!(body["total_count"], 1, "{search}: {body}");
+            assert_eq!(body["items"][0]["filename"], expected);
+            assert_eq!(body["items"][0]["has_thumbnail"], false);
+        }
+        assert_ne!(
+            json_get(app, &uri(private, "secret")).await.status(),
+            StatusCode::OK,
+            "a private project stays closed"
+        );
+    }
+}
