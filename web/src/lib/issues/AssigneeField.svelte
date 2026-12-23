@@ -44,9 +44,9 @@
   >
     {#if kind === "people"}
       {#each issue.assignees ?? [] as person (person.user_id)}
-        <span class="flex items-center gap-2 min-w-0">
+        <span class="flex items-center gap-2 min-w-0 max-w-full">
           <PersonAvatar {person} size="xs" />
-          <span class="text-[var(--text)] truncate">{personName(person)}</span>
+          <span class="min-w-0 text-[var(--text)] [overflow-wrap:anywhere]">{personName(person)}</span>
         </span>
       {/each}
     {:else if kind === "human"}

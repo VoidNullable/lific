@@ -394,6 +394,10 @@
       current?.focus({ preventScroll: true });
     });
   }
+  /** Before a menu closes, hand focus back to the control that opened it. */
+  function focusTrigger(inMenu: HTMLElement) {
+    inMenu.closest("[role=menu]")?.parentElement?.querySelector<HTMLElement>("[aria-haspopup]")?.focus();
+  }
   function onMenuKeydown(e: KeyboardEvent, close: () => void) {
     const items = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>("button")];
     const at = items.indexOf(document.activeElement as HTMLElement);
@@ -407,9 +411,8 @@
         e.preventDefault();
         e.stopPropagation();
       }
-      const trigger = (e.currentTarget as HTMLElement).parentElement?.querySelector<HTMLElement>("[aria-haspopup]");
+      if (e.key === "Escape") focusTrigger(e.currentTarget as HTMLElement);
       close();
-      if (e.key === "Escape") trigger?.focus();
       return;
     }
     if (next >= 0) {
@@ -613,7 +616,7 @@
                           : 'text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
                         role="menuitemradio"
                         aria-checked={s.value === status}
-                        onclick={() => { status = s.value; statusOpen = false; }}
+                        onclick={(e) => { focusTrigger(e.currentTarget); status = s.value; statusOpen = false; }}
                       >
                         <StatusIcon status={s.value} size={14} />
                         {s.label}
@@ -666,7 +669,7 @@
                           : 'text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
                         role="menuitemradio"
                         aria-checked={p.value === priority}
-                        onclick={() => { priority = p.value; priorityOpen = false; }}
+                        onclick={(e) => { focusTrigger(e.currentTarget); priority = p.value; priorityOpen = false; }}
                       >
                         <PriorityIcon priority={p.value} />
                         {p.label}
@@ -718,7 +721,7 @@
                                transition-colors"
                         role="menuitemradio"
                         aria-checked={moduleId === null}
-                        onclick={() => { moduleId = null; moduleOpen = false; }}
+                        onclick={(e) => { focusTrigger(e.currentTarget); moduleId = null; moduleOpen = false; }}
                       >
                         None
                       </button>
@@ -731,7 +734,7 @@
                             : 'text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
                           role="menuitemradio"
                           aria-checked={mod.id === moduleId}
-                          onclick={() => { moduleId = mod.id; moduleOpen = false; }}
+                          onclick={(e) => { focusTrigger(e.currentTarget); moduleId = mod.id; moduleOpen = false; }}
                         >
                           {mod.name}
                         </button>

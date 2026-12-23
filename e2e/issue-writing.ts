@@ -107,11 +107,22 @@ async function exercise(browser: Browser, f: Fixture) {
     await shot(p, `new-status-open-${width}`);
     await p.keyboard.press("ArrowDown");
     await p.keyboard.press("Enter");
-    await p.getByRole("button", { name: "Status: Todo", exact: true }).waitFor();
+    assert.ok(await focused(p.getByRole("button", { name: "Status: Todo", exact: true })), "a pick returns to the control");
+    for (const [field, pick] of [["Priority", "Urgent"], ["Module", "Billing"], ["Module", "None"]]) {
+      const control = p.getByRole("button", { name: new RegExp(`^${field}:`) });
+      if (width < 768) await control.tap();
+      else await control.click();
+      const option = menu.getByRole("menuitemradio", { name: pick, exact: true });
+      if (width < 768) await option.tap();
+      else await option.click();
+      await menu.waitFor({ state: "hidden" });
+      assert.ok(await focused(control), `${field} keeps focus after ${pick}`);
+    }
     await controls[3].click();
     await p.getByRole("button", { name: "refunds", exact: true }).click();
     await p.keyboard.press("Escape");
     const beside = p.getByRole("button", { name: "Add label", exact: true });
+    assert.ok(await focused(beside), "the label picker returns to its button");
     if (width < 768) assert.ok(await beside.evaluate((el) => {
       const { left, top, width, height } = el.getBoundingClientRect();
       const x = left + width / 2, y = top + height / 2;
@@ -229,6 +240,203 @@ async function exercise(browser: Browser, f: Fixture) {
   assert.ok(await top(wide.box) > await top(wide.items.last()), "a pointer and keyboard keep the box below, with C to reach it");
   await desk.close();
   console.log("ok   60 comments: reply from the top by touch, through a keyboard, sort changes, files and older pages");
+
+  // ── Writing while a comment posts, and deleting ────────
+  const vat = f.ids.issues.vat;
+  for (const width of [390, 1400]) {
+    const p = await open(f.token, width);
+    await p.goto(`${f.base}/#/PAY/issues/${vat.identifier}`);
+    const { thread, reply, items } = parts(p);
+    await reply.waitFor();
+    // An empty description takes focus on arrival once its editor loads.
+    if (width === 1400) await p.locator(".cm-content:focus").waitFor();
+    const send = thread.getByRole("button", { name: "Comment", exact: true });
+    const comments = "**/api/issues/*/comments";
+    let posting = Promise.withResolvers<void>();
+    let refuse = false;
+    await p.route(comments, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await posting.promise;
+      return refuse
+        ? route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"disk full"}' })
+        : route.continue();
+    });
+    await reply.fill(`First from ${width}`);
+    await send.click();
+    await thread.getByRole("button", { name: "Posting…" }).waitFor();
+    assert.equal(await reply.inputValue(), "", "the posted text leaves the box");
+    await reply.focus();
+    await p.keyboard.type("A second thought");
+    await p.locator('.cmt input[type="file"]').first().setInputFiles({ name: "later.txt", mimeType: "text/plain", buffer: Buffer.from("ok\n") });
+    await p.waitForFunction(() => /later\.txt/.test(document.querySelector<HTMLTextAreaElement>(".cmt__input")!.value));
+    const next = await reply.inputValue();
+    posting.resolve();
+    await items.getByText(`First from ${width}`, { exact: true }).waitFor();
+    await send.waitFor();
+    assert.equal(await reply.inputValue(), next, "what was written while it posted stays");
+    assert.match(next, /^A second thought/);
+    assert.ok(await focused(reply));
+    const stored = await api(`/issues/${vat.id}/comments`);
+    const latest = (Array.isArray(stored) ? stored : stored.items).at(-1).content;
+    assert.equal(latest, `First from ${width}`, "only the posted text was posted");
+
+    posting = Promise.withResolvers<void>();
+    refuse = true;
+    await reply.fill("Not saved yet");
+    await send.click();
+    await reply.focus();
+    await p.keyboard.type("Then this");
+    posting.resolve();
+    await p.waitForFunction(() => document.querySelector<HTMLTextAreaElement>(".cmt__input")!.value === "Not saved yet\n\nThen this");
+    await p.keyboard.type(" too");
+    assert.equal(await reply.inputValue(), "Not saved yet\n\nThen this too", "a refused comment comes back and the caret stays put");
+    await p.unroute(comments);
+    await reply.fill("");
+
+    // An edit keeps what is typed during its save, too.
+    const saving = Promise.withResolvers<void>();
+    await p.route("**/api/comments/*", async (route) => { await saving.promise; await route.continue(); });
+    await items.first().getByRole("button", { name: /actions$/ }).click();
+    await items.first().getByRole("menuitem", { name: "Edit" }).click();
+    const editor = items.first().locator("textarea");
+    await editor.fill("Edited");
+    await items.first().getByRole("button", { name: "Save", exact: true }).click();
+    await editor.focus();
+    await p.keyboard.type(" again");
+    const put = p.waitForResponse((r) => r.request().method() === "PUT");
+    saving.resolve();
+    await put;
+    await items.first().getByRole("button", { name: "Save", exact: true }).click();
+    await editor.waitFor({ state: "hidden" });
+    await items.first().getByText("Edited again", { exact: true }).waitFor();
+    await p.unroute("**/api/comments/*");
+
+    // Delete by keyboard: focus stays in the menu, then moves on.
+    await reply.fill("Doomed");
+    await send.click();
+    await items.first().getByText("Doomed", { exact: true }).waitFor();
+    const remove = async () => {
+      const actions = items.first().getByRole("button", { name: /actions$/ });
+      await actions.focus();
+      await p.keyboard.press("Enter");
+      await items.first().getByRole("menuitem", { name: "Delete" }).focus();
+      await p.keyboard.press("Enter");
+      const cancel = items.first().getByRole("button", { name: "Cancel", exact: true });
+      await cancel.waitFor();
+      await p.waitForFunction(() => document.activeElement?.textContent === "Cancel");
+      return actions;
+    };
+    const actions = await remove();
+    await p.keyboard.press("Escape");
+    assert.ok(await focused(actions), "Escape returns to the comment's menu");
+    let left = await items.count();
+    while (left > 0) {
+      const after = left > 1 ? await items.nth(1).getAttribute("id") : null;
+      await remove();
+      await p.keyboard.press("Tab");
+      await p.keyboard.press("Enter");
+      await p.waitForFunction((n) => document.querySelectorAll(".cmt__item").length === n, --left);
+      await p.waitForFunction(() => document.activeElement !== document.body);
+      assert.ok(await focused(after ? p.locator(`#${after} .cmt__menu-button`) : reply), "focus moves to the next comment, then the box");
+    }
+    await p.close();
+  }
+  console.log("ok   writing during a post or save is kept, refused comments come back, deletion keeps focus");
+
+  // ── The order control ──────────────────────────────────
+  for (const [width, path] of [[390, `issues/${identifier}`], [320, `issues/${identifier}`], [820, `issues/${identifier}`], [390, `pages/${f.ids.pages.runbook}`]] as const) {
+    const p = await open(f.token, width);
+    if (width === 320) await p.addInitScript(() => localStorage.setItem("lific_font_scale", "lg"));
+    if (path.startsWith("pages")) await api(`/pages/${f.ids.pages.runbook}/comments`, { content: "Checked." });
+    await p.goto(`${f.base}/#/PAY/${path}`);
+    if (path.startsWith("pages")) await p.getByRole("button", { name: /^Comments,/ }).tap();
+    const select = p.getByLabel("Show comments");
+    await select.waitFor();
+    const sizes = await select.evaluate((el) => {
+      const order = el.closest(".cmt__order")!, r = order.getBoundingClientRect();
+      const text = order.querySelector("span");
+      return {
+        field: parseFloat(getComputedStyle(el).fontSize), hidden: getComputedStyle(el).opacity,
+        shown: text && parseFloat(getComputedStyle(text).fontSize),
+        tab: parseFloat(getComputedStyle(document.querySelector(".cmt__tab")!).fontSize),
+        height: r.height,
+        row: [...document.querySelectorAll(".cmt__tab")].every((tab) => {
+          const t = tab.getBoundingClientRect(), head = tab.parentElement!.getBoundingClientRect();
+          return t.top < r.bottom && t.bottom > r.top && Math.abs(t.bottom - head.bottom) <= 1;
+        }),
+        hit: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el,
+      };
+    });
+    assert.ok(sizes.field >= 16, "iOS doesn't zoom in on the field");
+    assert.equal(sizes.hidden, "0");
+    if (sizes.shown) assert.ok(sizes.shown <= sizes.tab && sizes.height >= 44, JSON.stringify(sizes));
+    if (sizes.shown) assert.ok(sizes.row, "one row, with the tab's underline on the rule");
+    assert.ok(sizes.hit, "the whole control opens it");
+    if (sizes.shown) {
+      await select.selectOption("oldest");
+      assert.equal(await p.locator(".cmt__order span").innerText(), "Oldest first");
+    }
+    await shot(p, `order-${width}-${path.split("/")[0]}`);
+    await p.close();
+  }
+  console.log("ok   the order control matches its tabs and stays a 16px field");
+
+  // ── Long names and notes in Details ────────────────────
+  const project = (await api("/projects")).find((x: { identifier: string }) => x.identifier === "PAY").id;
+  const names = ["maximiliane-von-hohenstein", "bartholomew_featherstonehaugh_the_3rd"];
+  for (const username of names) {
+    const user = await api("/users", { username, password: PASSWORD });
+    await api(`/projects/${project}/members`, { user_id: user.id, role: "maintainer" });
+  }
+  const { receipt } = f.ids.issues;
+  await api(`/issues/${receipt.id}`, { assignees: names }, "PUT");
+  await api(`/issues/${receipt.id}/waits`, { user: names[1], note: `https://ci.example.test/${"a1b2c3d4".repeat(14)}` });
+  await fetch(`${f.base}/api/issues/${receipt.id}/claim`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${f.token}`, "Content-Type": "application/json", "X-Lific-Worker": "worker-" + "0123456789".repeat(5) },
+    body: JSON.stringify({ minutes: 60 }),
+  });
+  for (const width of [1400, 320]) {
+    const p = await open(f.token, width);
+    if (width === 320) await p.addInitScript(() => localStorage.setItem("lific_font_scale", "lg"));
+    await p.goto(`${f.base}/#/PAY/issues/${receipt.identifier}`);
+    await p.getByRole("button", { name: "Show details" }).click();
+    const panel = p.locator("#document-details");
+    await panel.getByRole("button", { name: /^Clear blocker/ }).waitFor();
+    const problems = await panel.evaluate((el, names) => {
+      const out: string[] = [];
+      const edge = el.getBoundingClientRect().left + el.clientWidth;
+      if (el.scrollWidth > el.clientWidth) out.push(`the panel scrolls sideways by ${el.scrollWidth - el.clientWidth}`);
+      for (const id of ["issue-assignee", "issue-claim", "issue-waits"]) {
+        const field = el.querySelector(`[data-testid=${id}]`);
+        if (!field) { out.push(`no ${id}`); continue; }
+        for (const node of field.querySelectorAll("span, p, button")) {
+          const r = node.getBoundingClientRect();
+          if (r.right > edge + 0.5) out.push(`${id} "${node.textContent!.trim().slice(0, 20)}" ends at ${r.right} of ${edge}`);
+        }
+        if (id === "issue-waits") continue;
+        const label = document.createRange();
+        label.selectNodeContents(field.querySelector(".issue-meta-field-label")!);
+        for (const node of field.querySelectorAll(":scope > :not(.issue-meta-field-label) > span"))
+          if (node.getBoundingClientRect().left < label.getBoundingClientRect().right) out.push(`${id} covers its label`);
+      }
+      for (const span of el.querySelectorAll<HTMLElement>("[data-testid=issue-assignee] button > span > span"))
+        if (names.includes(span.innerText) && span.scrollWidth > span.clientWidth) out.push(`${span.innerText} is cut`);
+      return out;
+    }, names);
+    assert.deepEqual(problems, []);
+    for (const name of names) await panel.getByTestId("issue-assignee").getByText(name, { exact: true }).waitFor();
+    await shot(p, `details-${width}`);
+    const clear = panel.getByRole("button", { name: /^Clear blocker/ });
+    await clear.scrollIntoViewIfNeeded();
+    await shot(p, `details-wait-${width}`);
+    if (width === 320) {
+      await clear.tap();
+      await clear.waitFor({ state: "detached" });
+    }
+    await p.close();
+  }
+  console.log("ok   long assignees, holders and wait notes wrap inside Details");
 
   // ── Viewers and signed-out readers ─────────────────────
   const pay = (await api("/projects")).find((x: { identifier: string }) => x.identifier === "PAY").id;
