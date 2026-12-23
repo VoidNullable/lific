@@ -111,7 +111,7 @@ lific bind`}</Snippet>
         </Section>
       </>
     ),
-    related: ["mobile-issue-tracker", "coding-agent-project-memory"],
+    related: ["mobile-issue-tracker", "beads-alternative"],
   },
 
   "mcp-issue-tracker": {
@@ -324,6 +324,6 @@ get_issue(identifier="APP-1", include_comments="none")`}</Snippet>
         </Section>
       </>
     ),
-    related: ["human-approval-for-ai-agents", "prevent-duplicate-agent-work"],
+    related: ["beads-alternative", "prevent-duplicate-agent-work"],
   },
 } satisfies Record<string, Article>;

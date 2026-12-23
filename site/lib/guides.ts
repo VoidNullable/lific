@@ -47,7 +47,13 @@ export const guides = {
     topic: "Switching trackers",
     title: "Beads vs Lific for parallel coding agents",
     description:
-      "Compare how Beads and Lific claim unblocked tasks. See how to share a backlog across repos and review issues from your phone.",
+      "Compare atomic claims, lease expiry and crash recovery. See when a Beads web UI is enough and when to share a Lific backlog across repositories.",
+  },
+  "migrate-from-beads": {
+    topic: "Switching trackers",
+    title: "Moving issues from Beads to Lific",
+    description:
+      "Try a manual migration with two linked Beads issues. Keep the original IDs as references, recreate the dependency and check which task an agent can start.",
   },
   "track-multiple-ai-coding-projects": {
     topic: "Running Lific",

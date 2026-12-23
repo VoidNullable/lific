@@ -1,6 +1,78 @@
 import { Mapping, Section, Snippet, type Article } from "./article";
 
 export const switching = {
+  "migrate-from-beads": {
+    lead:
+      "Lific has no built-in Beads importer. Try a manual migration with two issues where one blocks the other. Keep Beads as the working tracker until you’ve checked the dependency and the people who can see the new project.",
+    action: { label: "Try the two-issue transfer", href: "#transfer" },
+    example: (
+      <Mapping
+        columns={["Beads issue", "New Lific ID"]}
+        rows={[
+          ["demo-wk4 · Define the export format", "TRY-1"],
+          ["demo-s93 · Write the export reader", "TRY-2"],
+        ]}
+        caption="In this example, the reader waits for the format. Only TRY-1 should appear in the ready queue."
+      />
+    ),
+    body: (
+      <>
+        <Section title="Choose a small part of the backlog">
+          <p>
+            Run <code>bd ready</code> in the Beads workspace. Pick one task
+            and a second task it blocks. Use <code>bd show &lt;id&gt;</code> on
+            each to check the direction of the dependency. Record the original
+            IDs so you can find the discussion later.
+          </p>
+          <p>
+            For a larger inventory, <a href="https://beads.gascity.com/cli-reference/export"><code>bd export</code></a>{" "}
+            writes issue records as JSONL. Keep the file private. Lific’s{" "}
+            <a href="/docs/cli#import">import commands</a> don’t read that format.
+            To preserve Dolt branches and history, use a{" "}
+            <a href="https://beads.gascity.com/cli-reference/backup">Beads database backup</a>.
+          </p>
+        </Section>
+        <Section id="transfer" title="Recreate the dependency in Lific">
+          <p>
+            Use a <a href="/docs/quickstart">disposable local instance</a> with no
+            existing TRY project or connected workers. These commands create
+            sample records. When using your own issues, substitute their titles
+            and IDs and copy the acceptance criteria into each description.
+          </p>
+          <Snippet label="Create the trial project and issues">{`lific project create --name Trial --identifier TRY
+lific issue create --project TRY --status todo --title "Define the export format" --description "Beads: demo-wk4"
+lific issue create --project TRY --status todo --title "Write the export reader" --description "Beads: demo-s93"`}</Snippet>
+          <p>
+            Check the IDs Lific returned. In a fresh project, the format is
+            TRY-1 and the reader is TRY-2. Put the prerequisite first when
+            linking them.
+          </p>
+          <Snippet label="Link and check the ready queue">{`lific issue link TRY-1 TRY-2 --type blocks
+lific issue list --project TRY --workable --status todo --assignee none`}</Snippet>
+          <p>
+            Expect only TRY-1. On the sample project, run{" "}
+            <code>lific issue update TRY-1 --status done</code> and repeat just
+            the list command. Now only TRY-2 should appear.
+          </p>
+        </Section>
+        <Section title="Switch one queue at a time">
+          <p>
+            The trial copies two titles and their source IDs. Comments, ownership,
+            active leases and change history stay in Beads. Check project access
+            before copying any private issue text.
+          </p>
+          <p>
+            For a live move, pause workers on the selected issues and reconcile
+            any edits since the trial. Recreate blockers before putting work
+            in Todo. Record each new Lific ID on its Beads issue and agree on
+            which queue workers will use. A claim in one tracker won’t stop
+            another agent taking the same job in the other.
+          </p>
+        </Section>
+      </>
+    ),
+    related: ["beads-alternative", "track-multiple-ai-coding-projects"],
+  },
   "plane-alternative": {
     lead:
       "Lific serves a web board and an MCP endpoint for coding agents from one executable with SQLite. You can try it without running Plane’s Docker Compose stack. There’s no built-in Plane importer.",

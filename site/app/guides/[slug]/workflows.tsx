@@ -42,6 +42,11 @@ update_issue(identifier="APP-12", claim=true,
             check for a shared connection. Lific identifies a claimant by account and worker ID.
             Subagents sharing one MCP session can renew or release each other’s claims.
           </p>
+          <p>
+            If your worker already uses <code>bd ready --claim</code>, account for
+            the extra round trip. <a href="/guides/beads-alternative#task-claims">Beads can select
+            and claim in one operation</a>. In Lific, handle a conflict by refreshing the list.
+          </p>
         </Section>
         <Section id="renew-a-claim" title="Renew or release a task lease">
           <p>
@@ -115,6 +120,11 @@ get_issue(identifier="APP-12")`}</Snippet>
             Release the test claim with <code>update_issue(identifier="APP-12", claim=false)</code>.
             Moving an idle issue back to Todo is a{" "}
             <a href="/docs/concepts/issues#idle-active-issues">separate maintenance rule</a>.
+          </p>
+          <p>
+            If you’re used to running <code>bd reclaim</code> in Beads, there’s
+            no equivalent job to schedule in Lific. See{" "}
+            <a href="/guides/beads-alternative#lease-expiry">how each tracker handles an expired lease</a>.
           </p>
         </Section>
       </>
@@ -410,22 +420,36 @@ list_issues(project="APP", status="todo",
   },
   "beads-alternative": {
     lead:
-      "Beads can keep a local Dolt database so you can branch and sync task history. Lific keeps multiple projects in one SQLite database. Each project has its own Kanban board. Home and Inbox span projects, so you can check several repos from your phone without a combined board.",
-    action: { label: "See Lific on a phone", href: "/guides/mobile-issue-tracker" },
+      "Choose Beads if you want to branch and sync issue history with Dolt. Lific is a self-hosted Beads alternative with a built-in web UI. It keeps multiple projects in one SQLite database, with a Kanban board per project and one Inbox across repositories.",
+    action: { label: "Compare task claims", href: "#task-claims" },
     example: (
       <Mapping
-        columns={["Beads CLI", "Lific MCP equivalent"]}
+        columns={["Beads", "Lific"]}
         rows={[
-          ["bd ready", "List workable issues"],
-          ["bd update <id> --claim", "Claim for a set duration"],
-          ["bd show <id>", "Read the issue"],
-          ["bd history <id> --events", "Read activity"],
+          ["Versioned Dolt storage", "Shared SQLite database"],
+          ["Community web UIs", "Built-in web board"],
+          ["Pick and claim in one call", "List work, then claim by ID"],
+          ["Reopen with bd reclaim", "Claim again at expiry"],
         ]}
-        caption="Similar operations. The filters and ownership rules differ."
+        caption="Beads 1.4.2 and Lific 4. Both support atomic claims on a specific issue."
       />
     ),
     body: (
       <>
+        <Section id="web-ui" title="Keep Beads or switch trackers">
+          <p>
+            If all you need is a browser view of your existing issues, start with
+            the <a href="https://github.com/gastownhall/beads/blob/main/docs/community-tools.md">Beads community web UIs</a>.
+            Choose one that reads through the current <code>bd</code> CLI so it
+            sees changes without waiting for a file export.
+          </p>
+          <p>
+            Lific’s board and MCP server read the same records. When an agent
+            claims a Todo issue, the card moves to Active. A reviewer can open it,
+            read the last test result and leave a decision for the next session.
+            The local CLI and stdio MCP client work with the web server stopped.
+          </p>
+        </Section>
         <Section id="mobile-review" title="Review multiple repos on a phone">
           <p>
             For one central backlog, bind repositories that share the same
@@ -437,24 +461,42 @@ list_issues(project="APP", status="todo",
           <p>
             Open Lific in a mobile browser over <a href="/docs/self-hosting#reach-it-over-https">HTTPS</a>{" "}
             or install it on your home screen. You can swipe between board columns
-            and reply on an issue. The phone needs a connection to your server.
+            and <a href="/guides/mobile-issue-tracker">answer an agent from your phone</a>.
+            Your server must be reachable.
           </p>
         </Section>
-        <Section title="Decide where concurrent writes go">
+        <Section id="task-claims" title="How workers claim ready tasks">
           <p>
-            The <a href="https://github.com/gastownhall/beads/blob/main/README.md">Beads README</a> describes
-            embedded Dolt for a single writer and server mode for concurrent writers. Beads supports
-            Dolt remotes and an atomic claim that sets the assignee and marks work in progress.
-            If your agents already use that workflow, claims alone are a poor reason to switch.
+            In Beads, <a href="https://beads.gascity.com/cli-reference/ready"><code>bd ready --claim</code></a>{" "}
+            picks and claims the first matching ready issue atomically.
+            If you already know the ID, <code>bd update &lt;id&gt; --claim</code>{" "}
+            assigns it to you and marks it in progress. The{" "}
+            <a href="https://github.com/gastownhall/beads/blob/v1.4.2/README.md">Beads setup guide</a>{" "}
+            covers embedded Dolt for a single writer and server mode for concurrent writers.
           </p>
           <p>
-            With <a href="/docs/self-hosting">self-hosted Lific</a>, connect agents to the same
-            instance and let reviewers use its web UI. A <a href="/docs/concepts/issues#claims">claim</a> belongs
-            to a worker for a limited time. Assignment is separate: it marks work for a person.
-            A shared server needs to be reachable when remote workers claim tasks.
+            Lific workers ask for unblocked tasks with <code>list_issues</code>,
+            then claim one by ID with <code>update_issue</code>. Only the claim is atomic.
+            A direct claim doesn’t recheck dependencies. Two workers can see the same
+            candidate, so each must wait for a successful claim before editing.
+            See <a href="/benchmarks#claims">what happened when four workers raced</a>.
           </p>
         </Section>
-        <Section title="Try the same dependency in both">
+        <Section id="lease-expiry" title="What happens when a worker crashes">
+          <p>
+            Beads workers renew a lease with <a href="https://beads.gascity.com/cli-reference/heartbeat"><code>bd heartbeat</code></a>.
+            When a worker stops, <a href="https://beads.gascity.com/cli-reference/reclaim"><code>bd reclaim</code></a>{" "}
+            can clear the stale assignment and reopen the issue after a grace period.
+            Schedule it on the replica that granted the lease for automatic recovery.
+          </p>
+          <p>
+            Lific checks expiry on each read. By default another worker can
+            claim the issue 15 minutes after the last claim or renewal, without a
+            cleanup job. The issue stays Active. Check the previous worker’s
+            branch before <a href="/guides/expired-task-claims">taking over unfinished work</a>.
+          </p>
+        </Section>
+        <Section id="try-both" title="Try the same dependency in both">
           <p>
             Use an initialized Beads workspace and a disposable Lific project with maintainer
             access over MCP. In each, create two tasks: define an export format and write a reader.
@@ -472,13 +514,13 @@ list_issues(project="APP", workable=true)`}</Snippet>
             worker sees and how you would recover if the first worker disconnected.
           </p>
           <p>
-            Before moving a backlog, try one handoff with a teammate. Check that they can find the
-            decision and resume work using their own account. This exercise creates separate sample
-            records and doesn’t transfer history between trackers.
+            To try this with existing work, follow the{" "}
+            <a href="/guides/migrate-from-beads">manual Beads migration walkthrough</a>.
+            Lific has no native Beads importer.
           </p>
         </Section>
       </>
     ),
-    related: ["prevent-duplicate-agent-work", "cli-issue-tracker"],
+    related: ["migrate-from-beads", "prevent-duplicate-agent-work"],
   },
 } satisfies Record<string, Article>;

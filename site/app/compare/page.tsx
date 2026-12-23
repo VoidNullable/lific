@@ -17,12 +17,12 @@ const UPDATED_ISO = "2026-12-22";
 export const metadata: Metadata = {
   title: "Issue trackers with MCP support, compared · Lific",
   description:
-    "Lific, beads, Vikunja, Gitea, Plane and Linear side by side: MCP tools, token cost, hosting and license.",
+    "Lific, Beads, Vikunja, Gitea, Plane and Linear side by side: MCP tools, token cost, hosting and license.",
   alternates: { canonical: "/compare", types: { "text/markdown": "/compare.md" } },
   openGraph: {
     title: "Issue trackers with MCP support, compared",
     description:
-      "Lific, beads, Vikunja, Gitea, Plane and Linear side by side: MCP tools, token cost, hosting and license.",
+      "Lific, Beads, Vikunja, Gitea, Plane and Linear side by side: MCP tools, token cost, hosting and license.",
     url: "https://lific.dev/compare",
     siteName: "Lific",
     type: "article",
@@ -41,7 +41,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "Issue trackers with MCP support, compared",
     description:
-      "Lific, beads, Vikunja, Gitea, Plane and Linear side by side: MCP tools, token cost, hosting and license.",
+      "Lific, Beads, Vikunja, Gitea, Plane and Linear side by side: MCP tools, token cost, hosting and license.",
     images: ["/og.png"],
   },
 };
@@ -51,8 +51,8 @@ export const metadata: Metadata = {
 // visible FAQ section verbatim.
 const FAQS: { q: string; a: string }[] = [
   {
-    q: "How is Lific different from beads?",
-    a: "Beads uses Dolt to version and sync task data. Lific keeps multiple projects in one SQLite database. Its web UI includes a board for each project and one Inbox across projects. You can review issues on a phone in the browser while connected to your server.",
+    q: "How is Lific different from Beads?",
+    a: "Beads versions task history with Dolt and can select and claim a ready task in one command. Lific stores issues in SQLite and claims a specific issue after a separate search. Beads has community web UIs. Lific includes a board per project and one Inbox across projects, accessible from a phone while connected to your server.",
   },
   {
     q: "Which issue trackers have first-party MCP servers?",
@@ -60,7 +60,7 @@ const FAQS: { q: string; a: string }[] = [
   },
   {
     q: "How many context tokens does an issue tracker's MCP server cost?",
-    a: `Lific's 34 tool definitions took 7,673 tokens on ${LIFIC_MEASURED}. On ${STAMP}, beads took 2,871 tokens (15 tools), Gitea 6,676 (53), a Vikunja community server 7,213 (53), and Plane 30,105 (139). We counted compact tools/list definitions with tiktoken o200k_base. Clients can load definitions on demand.`,
+    a: `Lific's 34 tool definitions took 7,673 tokens on ${LIFIC_MEASURED}. On ${STAMP}, Beads took 2,871 tokens (15 tools), Gitea 6,676 (53), a Vikunja community server 7,213 (53), and Plane 30,105 (139). We counted compact tools/list definitions with tiktoken o200k_base. Clients can load definitions on demand.`,
   },
 ];
 
@@ -70,7 +70,7 @@ const JSONLD = JSON.stringify([
     "@type": "TechArticle",
     headline: "Issue trackers with MCP support, compared",
     description:
-      "A comparison of issue trackers usable by coding agents over the Model Context Protocol: Lific, beads, Vikunja, Gitea, Plane, and Linear.",
+      "A comparison of issue trackers usable by coding agents over the Model Context Protocol: Lific, Beads, Vikunja, Gitea, Plane, and Linear.",
     datePublished: STAMP_ISO,
     dateModified: UPDATED_ISO,
     url: "https://lific.dev/compare",
@@ -220,7 +220,7 @@ function Mark({ yes, note }: { yes: boolean; note?: number }) {
   );
 }
 
-const TRACKERS = ["Lific", "beads", "Vikunja", "Gitea", "Plane", "Linear"];
+const TRACKERS = ["Lific", "Beads", "Vikunja", "Gitea", "Plane", "Linear"];
 
 // Each row: [feature label, then one cell per tracker in TRACKERS order].
 // A cell is boolean, or [boolean, footnoteNumber].
@@ -230,7 +230,7 @@ const GLANCE_ROWS: [string, ...GlanceCell[]][] = [
   ["Tracker and MCP server are one process", true, false, [true, 1], false, false, false],
   ["Built for coding agents first", true, true, false, false, false, false],
   ["Ready-work query (unblocked issues, one call)", true, true, false, false, false, false],
-  ["Web UI for humans included", true, false, true, true, true, true],
+  ["Web UI included", true, [false, 3], true, true, true, true],
   ["Self-host with a single binary", true, [true, 2], true, true, false, false],
   ["Free and open source", true, true, true, true, true, false],
   ["Repo-local mode (tracker lives in your repo)", false, true, false, false, false, false],
@@ -240,6 +240,7 @@ const GLANCE_ROWS: [string, ...GlanceCell[]][] = [
 const GLANCE_NOTES = [
   "Vikunja 2.7.0 adds MCP to its own API. The July token counts cover the community server listed below.",
   "Beads supports embedded Dolt for a single writer and server mode for concurrent writers.",
+  "Beads lists community web UIs that you can install separately.",
 ];
 
 function GlanceTable() {
@@ -248,7 +249,7 @@ function GlanceTable() {
       <div className="mt-8 w-full min-w-0 max-w-full overflow-x-auto rounded-xl border border-border bg-bg-subtle/40">
         <table className="w-full min-w-[720px] border-collapse">
           <caption className="sr-only">
-            Feature support across issue trackers with MCP: Lific, beads,
+            Feature support across issue trackers with MCP: Lific, Beads,
             Vikunja, Gitea, Plane, and Linear
           </caption>
           <thead>
@@ -487,7 +488,7 @@ export default function Compare() {
                 ],
               },
               {
-                name: "beads",
+                name: "Beads",
                 cells: [
                   <>
                     First-party:{" "}
@@ -499,7 +500,7 @@ export default function Compare() {
                   <>stdio</>,
                   <>
                     15 tools: dependency-aware issue graph, ready-work
-                    detection, persistent agent memory. beads&apos; own docs
+                    detection, persistent agent memory. Beads&apos; own docs
                     recommend the CLI over MCP when the agent has a shell,
                     since it costs fewer tokens.
                   </>,
@@ -625,7 +626,7 @@ export default function Compare() {
                 ],
               },
               {
-                name: "beads",
+                name: "Beads",
                 cells: [
                   <>
                     <Ext href="https://pypi.org/project/beads-mcp/">
@@ -698,7 +699,7 @@ export default function Compare() {
           />
           <Body>
             Four of the five measured catalogs fit the budget. The smallest,
-            beads, exposes most commands through <Cmd>discover_tools</Cmd>,
+            Beads, exposes most commands through <Cmd>discover_tools</Cmd>,
             so later lookups add to its count. Loading Plane&apos;s entire
             catalog would take 15 percent of a 200k window. Its 139 tools exceed{" "}
             <Ext href="https://code.visualstudio.com/docs/chat/chat-tools">
@@ -752,7 +753,7 @@ export default function Compare() {
                 ],
               },
               {
-                name: "beads",
+                name: "Beads",
                 cells: [
                   <>
                     CLI with embedded or server-backed Dolt.{" "}
@@ -970,10 +971,12 @@ export default function Compare() {
               </>
             }
           >
-            Beads can branch and sync task data with Dolt. Lific keeps a
-            shared queue across checkouts. Both support claims and finding
-            unblocked tasks. <Ext href={guidePath("beads-alternative")}>Compare Beads and Lific</Ext>,
-            including <Ext href="/guides/beads-alternative#mobile-review">how to review multiple repos on a phone</Ext>.
+            Keep Beads if you rely on Dolt history or use <Cmd>bd ready --claim</Cmd>{" "}
+            to reserve the next task in one step. If you want an integrated web
+            UI for several repositories, <Ext href={guidePath("beads-alternative")}>compare
+            Beads and Lific</Ext>. The guide covers{" "}
+            <Ext href="/guides/beads-alternative#lease-expiry">expired claims</Ext> and{" "}
+            <Ext href="/guides/beads-alternative#mobile-review">reviewing work on a phone</Ext>.
           </AltSection>
 
           <AltSection
