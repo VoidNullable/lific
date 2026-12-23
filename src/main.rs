@@ -1262,7 +1262,7 @@ fn stdio_bound_project(
                     user: user.clone(),
                     transport: actor::Transport::Mcp,
                 };
-                match authz::can_view_project(pool, &identity, binding.project_id) {
+                match authz::can_view_project_conn(&conn, &identity, binding.project_id) {
                     Ok(true) => {}
                     Ok(false) => return None,
                     Err(e) => {

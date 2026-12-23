@@ -2066,8 +2066,8 @@ impl LificMcp {
         let visible = readable_project_ids_mcp(&self.db)?;
         let project_id = match &input.project {
             Some(p) => {
-                let conn = self.read_conn()?;
-                match queries::resolve_project_identifier(&conn, p) {
+                let resolved = queries::resolve_project_identifier(&*self.read_conn()?, p);
+                match resolved {
                     Ok(project_id)
                         if visible.as_ref().is_none_or(|ids| ids.contains(&project_id)) =>
                     {
@@ -2457,8 +2457,10 @@ impl LificMcp {
         }
         let scope = match &filter {
             None => {
-                let conn = self.read_conn()?;
-                let pid = resolve_project(&conn, self.project_or_bound(input.project.as_deref())?)?;
+                let pid = resolve_project(
+                    &*self.read_conn()?,
+                    self.project_or_bound(input.project.as_deref())?,
+                )?;
                 require_read_mcp(&self.db, pid)?;
                 IssueScope {
                     project_id: Some(pid),
@@ -3235,8 +3237,10 @@ No issues found."
         if input.title.trim().is_empty() {
             return Err("title is required (or pass issues to create several)".into());
         }
-        let conn = self.read_conn()?;
-        let pid = resolve_project(&conn, self.project_or_bound(input.project.as_deref())?)?;
+        let pid = resolve_project(
+            &*self.read_conn()?,
+            self.project_or_bound(input.project.as_deref())?,
+        )?;
         require_role_mcp(&self.db, pid, models::Role::Maintainer)?;
         // The project a binding supplied is not in `input`, so the resolved
         // one is part of the fingerprint: two sessions bound to different
@@ -3245,6 +3249,7 @@ No issues found."
         if let Some(replayed) = self.replay(op_key.as_ref())? {
             return Ok(replayed);
         }
+        let conn = self.read_conn()?;
         let module_id = match &input.module {
             Some(name) => Some(resolve_module(&conn, pid, name)?),
             None => None,
@@ -4013,10 +4018,10 @@ No issues found."
     }
 
     fn bulk_update_inner(&self, input: BulkUpdateInput) -> Result<String, String> {
-        let conn = self.read_conn()?;
-        let pid = resolve_project(&conn, &input.project)?;
+        let pid = resolve_project(&*self.read_conn()?, &input.project)?;
         // Authz: mirror update_issue — project-scoped Maintainer gate.
         require_role_mcp(&self.db, pid, models::Role::Maintainer)?;
+        let conn = self.read_conn()?;
         let filter_module_id = match &input.filter_module {
             Some(name) => Some(resolve_module(&conn, pid, name)?),
             None => None,
@@ -4463,9 +4468,8 @@ No issues found."
     }
 
     fn create_page_inner(&self, input: CreatePageInput) -> Result<String, String> {
-        let conn = self.read_conn()?;
         let project_id = match &input.project {
-            Some(p) => Some(resolve_project(&conn, p)?),
+            Some(p) => Some(resolve_project(&*self.read_conn()?, p)?),
             None => None,
         };
         require_page_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
@@ -4478,11 +4482,10 @@ No issues found."
             return Ok(replayed);
         }
         let folder_id = match (&input.folder, project_id) {
-            (Some(name), Some(pid)) => Some(resolve_folder(&conn, pid, name)?),
+            (Some(name), Some(pid)) => Some(resolve_folder(&*self.read_conn()?, pid, name)?),
             (Some(_), None) => return Err("folder requires a project".into()),
             _ => None,
         };
-        drop(conn);
         let context = current_issue_link_context();
         let render = |page: &models::Page| {
             // LIF-481: warn the writer when readers will get an outline.
@@ -5039,9 +5042,8 @@ No issues found."
                 Ok((text, listed(items, has_more.then_some(offset + limit))))
             }
             "page" => {
-                let resolver = self.read_conn()?;
                 let project_id = match &input.project {
-                    Some(p) => Some(resolve_project(&resolver, p)?),
+                    Some(p) => Some(resolve_project(&*self.read_conn()?, p)?),
                     None => None,
                 };
                 // Project-scoped: Viewer gate. Without `project`: every page the
@@ -5055,10 +5057,11 @@ No issues found."
                 };
                 log.scope(project_id);
                 let folder_id = match (&input.folder, project_id) {
-                    (Some(name), Some(pid)) => Some(resolve_folder(&resolver, pid, name)?),
+                    (Some(name), Some(pid)) => {
+                        Some(resolve_folder(&*self.read_conn()?, pid, name)?)
+                    }
                     _ => None,
                 };
-                drop(resolver);
                 let label = input.label.as_deref();
                 let status = input.status.as_deref();
                 let order_by = input.order_by.as_deref();
@@ -5182,10 +5185,10 @@ No issues found."
             }
             "module" => {
                 let proj = self.project_or_bound(input.project.as_deref())?;
-                let resolver = self.read_conn()?;
-                let pid = resolve_project(&resolver, proj)?;
+                let pid = resolve_project(&*self.read_conn()?, proj)?;
                 require_read_mcp(&self.db, pid)?;
                 log.scope(Some(pid));
+                let resolver = self.read_conn()?;
                 let canonical_project = canonical_project_identifier(&resolver, pid)?;
                 let modules = queries::list_modules(&resolver, pid).map_err(|e| e.to_string())?;
                 let items = modules
@@ -5430,9 +5433,9 @@ No issues found."
                 let Some(ref proj) = input.project else {
                     return Err("project required".into());
                 };
-                let resolver = self.read_conn()?;
-                let pid = resolve_project(&resolver, proj)?;
+                let pid = resolve_project(&*self.read_conn()?, proj)?;
                 require_structure_role_mcp(&self.db, pid)?;
+                let resolver = self.read_conn()?;
                 let canonical_project = canonical_project_identifier(&resolver, pid)?;
                 drop(resolver);
                 let Some(ref name) = input.name else {
@@ -5463,9 +5466,9 @@ No issues found."
                 let Some(ref proj) = input.project else {
                     return Err("project required".into());
                 };
-                let resolver = self.read_conn()?;
-                let pid = resolve_project(&resolver, proj)?;
+                let pid = resolve_project(&*self.read_conn()?, proj)?;
                 require_structure_role_mcp(&self.db, pid)?;
+                let resolver = self.read_conn()?;
                 let canonical_project = canonical_project_identifier(&resolver, pid)?;
                 let Some(ref current) = input.current_name else {
                     return Err("current_name required to identify module".into());

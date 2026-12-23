@@ -198,9 +198,16 @@ pub(crate) fn can_view_project(
     identity: &ResolvedIdentity,
     project_id: i64,
 ) -> Result<bool, LificError> {
-    let conn = db.read()?;
-    let effective = effective_user(&conn, &Some(identity.user.clone()));
-    Ok(project_role(&conn, &effective, project_id)?.is_some())
+    can_view_project_conn(&*db.read()?, identity, project_id)
+}
+
+pub(crate) fn can_view_project_conn(
+    conn: &Connection,
+    identity: &ResolvedIdentity,
+    project_id: i64,
+) -> Result<bool, LificError> {
+    let effective = effective_user(conn, &Some(identity.user.clone()));
+    Ok(project_role(conn, &effective, project_id)?.is_some())
 }
 
 pub(crate) fn require_role_conn(

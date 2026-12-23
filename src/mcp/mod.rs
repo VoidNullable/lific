@@ -692,9 +692,10 @@ impl LificMcp {
     }
 
     /// LIF-387: one borrowed read connection for a tool's whole pre-flight
-    /// (resolve the project, then its module or folder), instead of a fresh
-    /// checkout per resolver. Reads never block each other, so holding it
-    /// across the authz gates that follow costs nothing.
+    /// (resolve a module, then the relations), instead of a fresh checkout per
+    /// resolver. Give it back before an authz gate or another read: holding
+    /// two makes the pool open a connection, and parse the schema, that the
+    /// session has no other use for.
     pub(crate) fn read_conn(&self) -> Result<crate::db::ReadConn, String> {
         self.db.read().map_err(sanitize_error)
     }
