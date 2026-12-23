@@ -542,5 +542,5 @@ For a private local deployment, `[auth] required = false` is a separate setting 
    lific restore ./lific-before-upgrade.tar.gz --force
    ```
 
-   `--force` moves the current database aside rather than deleting it. Changes made since the backup are not in the restored copy.
+   `--force` moves the current database aside rather than deleting it. Changes made since the backup are not in the restored copy. If the restore stops with `archive contents exceed total restore size limit` or another size limit, add `--allow-large`. Do that only for a backup you made yourself.
 4. Run `lific doctor`, compare the configuration and client credentials with what you recorded, and only then send traffic back.
