@@ -211,7 +211,7 @@ async function errorScreens(browser: Browser, f: Fixture) {
     await mascotClear(page, `not found at ${size.name}`);
     await shot(page, "not-found", size);
     await go(page, `/${POPULATED}/issues/${POPULATED}-9999`);
-    await page.getByText(/Couldn't load this issue/).waitFor();
+    await page.getByText(`Couldn't find ${POPULATED}-9999`).waitFor();
     await mascotClear(page, `missing issue at ${size.name}`);
     await shot(page, "issue-missing", size);
 

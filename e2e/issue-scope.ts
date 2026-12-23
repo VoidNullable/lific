@@ -199,9 +199,10 @@ async function checkProject(page: Page, base: string, sql: Database, pid: number
 
   sql.run("INSERT INTO issues(project_id,sequence,module_id,title) VALUES(?,503,?,'Other module')", [pid, other]);
   await page.goto(`${project}/modules`);
-  await page.getByText("498/502 done", { exact: true }).first().waitFor();
+  await page.getByText(/^498\/502 done/).first().waitFor();
   await page.goto(`${project}/modules/${moduleId}`);
-  await page.getByText("498/502 done", { exact: true }).waitFor();
+  await page.getByText(/^498\/502 done/).waitFor();
+  await page.getByRole("button", { name: /^Closed/ }).click();
   await page.getByText("CAP-502", { exact: true }).waitFor();
   const members = await page.locator("main button span.font-mono").allTextContents();
   assert.deepEqual(members.map((s) => s.trim()).sort(), Array.from({ length: 502 }, (_, n) => `CAP-${n+1}`).sort());

@@ -392,7 +392,7 @@ try {
   // CodeMirror draws the selection behind the text, so an opaque background on
   // an inline element hides it. Compare pixels with and without a selection.
   const inline = "Before\n\nRun `cargo test` for LIF-12, see [notes.txt](/api/attachments/2).";
-  await page.evaluate((t) => (window as unknown as { __remote(t: string, s: number): void }).__remote(t, 502), inline);
+  await page.evaluate((t) => (window as unknown as { __remote(t: string, s: number): void }).__remote(t, 601), inline);
   await page.locator(".cm-md-attachment").waitFor();
   await page.addStyleTag({ content: ".cm-cursorLayer, .fmt { display: none !important }" });
   // The share of pixels that differ: a hidden selection still leaks a few

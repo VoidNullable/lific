@@ -267,6 +267,8 @@ in
             bun run inbox-phone
             bun run issue-writing
             bun run files
+            bun run first-run
+            bun run plan-editing
             bun run home-assigned
             bun run project-activity
             bun run agent-activity

@@ -43,6 +43,8 @@
     "inbox-phone": "bun inbox-phone.ts",
     "issue-writing": "bun issue-writing.ts",
     "files": "bun files.ts",
+    "first-run": "bun first-run.ts",
+    "plan-editing": "bun plan-editing.ts",
     "home-assigned": "bun home-assigned.ts",
     "project-activity": "bun project-activity.ts",
     "agent-activity": "bun agent-activity.ts",
