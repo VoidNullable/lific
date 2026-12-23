@@ -39,6 +39,7 @@ pub fn get_issue(conn: &Connection, id: i64) -> Result<Issue, LificError> {
                 labels: Vec::new(),
                 blocks: Vec::new(),
                 blocked_by: Vec::new(),
+                hidden_blocker: false,
                 relates_to: Vec::new(),
                 duplicates: Vec::new(),
                 duplicated_by: Vec::new(),
@@ -158,7 +159,8 @@ pub fn get_issue(conn: &Connection, id: i64) -> Result<Issue, LificError> {
 /// caller cannot view. `None` keeps everything: an admin, or an instance
 /// without enforcement. A related issue that no longer resolves is dropped
 /// too. Lookups are cached per identifier, so a board of related issues costs
-/// one resolve per distinct neighbour.
+/// one resolve per distinct neighbour. An unfinished blocker dropped this way
+/// sets `hidden_blocker`, since it holds the issue all the same.
 pub fn retain_visible_relations(
     conn: &Connection,
     issues: &mut [Issue],
@@ -170,6 +172,7 @@ pub fn retain_visible_relations(
     let mut project_of: std::collections::HashMap<String, Option<i64>> =
         std::collections::HashMap::new();
     for issue in issues.iter_mut() {
+        let blockers = issue.blocked_by.clone();
         for relations in [
             &mut issue.blocks,
             &mut issue.blocked_by,
@@ -186,6 +189,15 @@ pub fn retain_visible_relations(
                 project.is_some_and(|project_id| visible.contains(&project_id))
             });
         }
+        // Same rule as `HAS_BLOCKER`: anything but done holds.
+        issue.hidden_blocker = blockers
+            .iter()
+            .filter(|identifier| !issue.blocked_by.contains(identifier))
+            .any(|identifier| {
+                resolve_identifier(conn, identifier)
+                    .and_then(|id| issue_status(conn, id))
+                    .is_ok_and(|status| status != "done")
+            });
     }
 }
 
@@ -533,6 +545,7 @@ pub fn list_issues_page(
             labels: Vec::new(),
             blocks: Vec::new(),
             blocked_by: Vec::new(),
+            hidden_blocker: false,
             relates_to: Vec::new(),
             duplicates: Vec::new(),
             duplicated_by: Vec::new(),

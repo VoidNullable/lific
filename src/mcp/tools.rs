@@ -10241,6 +10241,7 @@ mod tests {
             labels: vec!["bug".into()],
             blocks: vec!["T-2".into()],
             blocked_by: vec![],
+            hidden_blocker: false,
             relates_to: vec![],
             duplicates: vec!["T-3".into()],
             duplicated_by: vec!["T-4".into()],

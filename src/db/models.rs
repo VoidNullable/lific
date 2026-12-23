@@ -366,6 +366,11 @@ pub struct Issue {
     pub blocks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_by: Vec<String>,
+    /// An unfinished blocker was left out of `blocked_by` because the caller
+    /// cannot view its project. It still holds the issue, so a reader is told
+    /// that one exists and nothing else about it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden_blocker: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relates_to: Vec<String>,
     /// Issues this one is a duplicate of (source→target 'duplicate' links where
