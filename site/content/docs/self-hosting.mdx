@@ -235,7 +235,7 @@ lific restore /var/backups/lific/lific_20260101_120000.tar.gz --force
 
 Restore checks the archive before it touches anything. The manifest and database must be present, attachment entries must be plain content hashes that match their contents, the database must pass an integrity check, and its schema must not be newer than the running binary. The files are unpacked into a staging directory and moved into place, so a failed restore leaves your current data as it was.
 
-Without `--force`, restore refuses to replace an existing database. With `--force`, the current database is moved aside to `lific.db.pre-restore-<timestamp>` and kept. The current `attachments` and `archived-projects` directories are replaced by the archive's and are not kept, so take a `lific dump` first if you might want it back. Start the server afterwards; if the archive came from an older release, its migrations run on startup.
+Without `--force`, restore refuses to replace an existing database. With `--force`, the current database is moved aside to a file whose name starts with `lific.db.pre-restore-` and kept. The current `attachments` and `archived-projects` directories are replaced by the archive's and are not kept, so take a `lific dump` first if you might want it back. Start the server afterwards; if the archive came from an older release, its migrations run on startup.
 
 Restore also caps the unpacked size, so a hostile archive cannot fill the disk before validation rejects it: 512 MiB of database, 64 MiB per attachment, 512 MiB per archived project, 1 GiB in total and 10,000 entries. A large instance can produce archives beyond that. `--allow-large` accepts them; use it only for an archive you made yourself. Every other check still runs.
 

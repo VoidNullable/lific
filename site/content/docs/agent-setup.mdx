@@ -53,7 +53,7 @@ For a key, have the owner use a trusted HTTP client with that same bearer key, n
 
 In the restarted client, refresh MCP tools and ask for `get_briefing(project="EX")`, substituting an approved private project. Check the returned project. If the web UI is running, look for the tool's read in **Agent activity**. A public read alone doesn't prove membership. Stop on an unexpected identity or access level.
 
-With permission to write, call `create_issue(project="EX", title="Check agent access")` once. Use the returned id in `get_issue(identifier="EX-2")` and `get_activity(identifier="EX-2")`. Check the title and look for the owner's tool marked `(agent) via mcp` on the creation entry. If it names the administrator instead, stop and check the launch configuration.
+With permission to write, call `create_issue(project="EX", title="Check agent access")` once. Use the returned id in `get_issue(identifier="EX-2")` and `get_activity(identifier="EX-2")`. Check the title and look for the owner's tool marked `(agent) via mcp` on the creation entry. If the entry says `system via mcp` instead, the agent has no key and runs as the operator. Stop and check the launch configuration.
 
 ## Upgrading from 3.1.1
 

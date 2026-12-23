@@ -373,7 +373,7 @@ pub enum Command {
     /// extraction in a temp dir and moves it into place, so a failure leaves
     /// the original data dir untouched. Refuses to overwrite an existing
     /// database unless `--force`; with `--force` the current db is moved aside
-    /// to `lific.db.pre-restore-<timestamp>` rather than deleted. After a
+    /// to a file starting `lific.db.pre-restore-` rather than deleted. After a
     /// restore, start the server — any pending migrations apply on startup.
     Restore {
         /// Path to the `.tar.gz` archive produced by `lific dump`.
