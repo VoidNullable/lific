@@ -17,7 +17,7 @@
     type Activity,
     type Issue,
   } from "../lib/api";
-  import { getContext } from "svelte";
+  import { getContext, tick } from "svelte";
   import { pageTitle, PAGE_TITLE_CONTEXT } from "../lib/pageTitle";
   import DocumentDetail from "../lib/DocumentDetail.svelte";
   import PlanningLinks from "../lib/planning/shared/PlanningLinks.svelte";
@@ -25,6 +25,8 @@
   import type { PlanningKind } from "../lib/planning/shared/routes";
   import IssuePickerModal from "../lib/IssuePickerModal.svelte";
   import Markdown from "../lib/Markdown.svelte";
+  import DeleteStepDialog from "../lib/plans/DeleteStepDialog.svelte";
+  import { focusAfterDelete, locateStep } from "../lib/plans/steps";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
   import { formatDate } from "../lib/format";
   import { recordRecent } from "../lib/home/recents"; // LIF-237
@@ -272,13 +274,50 @@
     editingDescOf = null;
   }
 
-  async function removeStep(step: PlanStep) {
-    if (!plan) return;
+  // Every delete action opens the confirmation; only confirming sends one.
+  // The step is looked up live, so the count it shows follows a refresh and
+  // the dialog closes if someone else deletes the step first.
+  let deletingId = $state<number | null>(null);
+  let deleteBusy = $state(false);
+  let deleteError = $state("");
+  let deleteOpener: HTMLElement | null = null;
+  const deletingStep = $derived(
+    plan && deletingId !== null ? (locateStep(plan.steps, deletingId)?.step ?? null) : null,
+  );
+
+  function stepTitleEl(id: number | null): HTMLElement | null {
+    return document.querySelector<HTMLElement>(id === null ? ".step-add" : `[data-step-title="${id}"]`);
+  }
+
+  function askRemoveStep(step: PlanStep) {
+    const active = document.activeElement;
+    deleteOpener = active instanceof HTMLElement && active.closest(".step-row") ? active : stepTitleEl(step.id);
+    deleteError = "";
+    deletingId = step.id;
+  }
+
+  async function cancelRemoveStep() {
+    deletingId = null;
+    await tick();
+    deleteOpener?.focus({ preventScroll: true });
+  }
+
+  async function removeStep() {
+    if (!plan || deletingId === null || deleteBusy) return;
+    const id = deletingId;
+    const next = focusAfterDelete(plan.steps, id);
+    deleteBusy = true;
+    deleteError = "";
     mutating = true;
-    const res = await deletePlanStep(plan.id, step.id);
+    const res = await deletePlanStep(plan.id, id);
     mutating = false;
-    if (res.ok) { plan = res.data; refreshActivity(); }
-    else error = res.error;
+    deleteBusy = false;
+    if (!res.ok) { deleteError = res.error; return; }
+    deletingId = null;
+    plan = res.data;
+    refreshActivity();
+    await tick();
+    stepTitleEl(next)?.focus({ preventScroll: true });
   }
 
   async function detachIssue(step: PlanStep) {
@@ -373,7 +412,7 @@
       step.issue_identifier
         ? { label: `Unlink ${step.issue_identifier}`, icon: Unlink, action: () => void detachIssue(step) }
         : { label: "Link an issue…", icon: Link2, action: () => attachIssue(step) },
-      { label: "Delete step", icon: Trash2, action: () => void removeStep(step) },
+      { label: "Delete step…", icon: Trash2, action: () => askRemoveStep(step) },
     ];
   }
 
@@ -465,6 +504,16 @@
     allowClear={pickerAllowClear}
     onSelect={onPickerSelect}
     onClear={onPickerClear}
+  />
+{/if}
+
+{#if deletingStep}
+  <DeleteStepDialog
+    step={deletingStep}
+    busy={deleteBusy}
+    error={deleteError}
+    onConfirm={removeStep}
+    onCancel={cancelRemoveStep}
   />
 {/if}
 
@@ -580,6 +629,7 @@
             {:else}
               <button
                 class="step-title text-body {step.done ? 'step-title-done' : ''} {canEdit ? '' : 'cursor-default'}"
+                data-step-title={step.id}
                 ondblclick={() => { if (canEdit) startEditTitle(step); }}
                 onkeydown={(e) => { if (canEdit && e.key === "F2") { e.preventDefault(); startEditTitle(step); } }}
                 title={canEdit ? "Double-click to rename" : undefined}
@@ -617,7 +667,7 @@
                 <button class="step-action" title="Link an issue" onclick={() => attachIssue(step)}><Link2 size={13} /></button>
               {/if}
               <button class="step-action" title="Add sub-step" onclick={() => startAddChild(step.id)}><Plus size={13} /></button>
-              <button class="step-action step-action-danger" title="Delete step" onclick={() => removeStep(step)}><X size={13} /></button>
+              <button class="step-action step-action-danger" title="Delete step…" onclick={() => askRemoveStep(step)}><X size={13} /></button>
               <button class="step-action" title="More step actions" aria-haspopup="menu" onclick={(e) => openStepMenu(e, step)}><Ellipsis size={13} /></button>
             </div>
             <button
