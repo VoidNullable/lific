@@ -629,7 +629,7 @@ fn recent(
     raw.sort_by(|a, b| b.ts.cmp(&a.ts));
     raw.truncate(RECENT_LIMIT);
     raw.into_iter()
-        .map(|item| describe(conn, bots, item))
+        .map(|item| describe(conn, bots, visible, item))
         .collect()
 }
 
@@ -872,13 +872,38 @@ fn current(
     Ok(found)
 }
 
+/// Whether an issue has moved, since this action on it, to a project the
+/// caller can't open. Issues are the only records that change project.
+fn moved_out_of_sight(
+    conn: &Connection,
+    visible: &dyn Fn(Option<i64>, i64) -> bool,
+    item: &RawRecent,
+    issue_id: i64,
+) -> Result<bool, LificError> {
+    let project: Option<i64> = conn
+        .query_row(
+            "SELECT project_id FROM issues WHERE id = ?1",
+            params![issue_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(project.is_some_and(|id| !visible(Some(id), item.actor)))
+}
+
 fn describe(
     conn: &Connection,
     bots: &HashMap<i64, Bot>,
+    visible: &dyn Fn(Option<i64>, i64) -> bool,
     item: RawRecent,
 ) -> Result<RecentAction, LificError> {
     let target = target(conn, &item)?;
     let now = match target.entity_id {
+        // The row keeps the identifier it was recorded with, and no link.
+        Some(id)
+            if target.entity_type == "issue" && moved_out_of_sight(conn, visible, &item, id)? =>
+        {
+            None
+        }
         Some(id) => current(conn, &target.entity_type, id)?,
         None => None,
     };

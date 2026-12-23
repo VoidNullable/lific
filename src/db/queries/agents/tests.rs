@@ -450,6 +450,76 @@ fn hidden_projects_and_other_owners_workspace_rows_stay_hidden() {
     assert_eq!(out.agents.len(), 2);
 }
 
+/// The rows stay with the project they were recorded in. What the issue is
+/// called now belongs to the project it is in now.
+#[test]
+fn a_moved_issue_shows_its_new_name_only_to_people_who_can_open_it() {
+    let pool = db();
+    let conn = pool.write().unwrap();
+    let bot = user(&conn, "worker", Some(user(&conn, "operator", None)));
+    let shared = project(&conn, "PAY");
+    let private = project(&conn, "SEC");
+    let id = issue(&conn, shared, "Pick a provider");
+    for (minutes, entity, action, field, value) in [
+        (5, ("issue", id), "create", None, Some("Pick a provider")),
+        (4, ("comment", 9), "create", None, Some("Looks good")),
+        (3, ("issue", id), "update", Some("priority"), Some("high")),
+    ] {
+        audit(
+            &conn,
+            bot,
+            &ago(minutes, 0),
+            entity,
+            Some(shared),
+            Some(id),
+            action,
+            field,
+            value,
+        );
+    }
+    let read = Some(("issue", id, "PAY-1"));
+    read_row(&conn, bot, &ago(2, 0), Some(shared), read);
+
+    queries::issue_move::move_issue(&conn, id, private, &Default::default()).unwrap();
+    conn.execute(
+        "UPDATE issues SET title = 'Buy Initech' WHERE id = ?1",
+        params![id],
+    )
+    .unwrap();
+    let seen = |visible: Option<&HashSet<i64>>| {
+        let input = ActivityInput {
+            visible,
+            ..input(Window::Hour)
+        };
+        let recent = activity(&conn, &input).unwrap().recent;
+        assert_eq!(recent.len(), 4);
+        recent
+    };
+
+    let member = seen(Some(&HashSet::from([shared])));
+    let identifiers: Vec<_> = member.iter().map(|r| r.identifier.as_deref()).collect();
+    assert_eq!(
+        identifiers,
+        [
+            Some("PAY-1"),
+            Some("SNAP-1"),
+            Some("SNAP-1"),
+            Some("SNAP-1")
+        ]
+    );
+    assert_eq!(member[3].title.as_deref(), Some("Pick a provider"));
+    assert!(member[..3].iter().all(|r| r.title.is_none()));
+    assert!(member.iter().all(|r| r.route.is_none()));
+
+    for recent in [seen(Some(&HashSet::from([shared, private]))), seen(None)] {
+        for row in recent {
+            assert_eq!(row.identifier.as_deref(), Some("SEC-1"));
+            assert_eq!(row.title.as_deref(), Some("Buy Initech"));
+            assert_eq!(row.route.as_deref(), Some("/SEC/issues/SEC-1"));
+        }
+    }
+}
+
 #[test]
 fn people_are_not_agents() {
     let pool = db();
