@@ -504,7 +504,8 @@
       read: () => draft,
       write: (next, caret) => {
         draft = next;
-        requestAnimationFrame(() => {
+        // Not a frame later: a key pressed before it would end up behind the caret.
+        void tick().then(() => {
           const el = textareaEl;
           if (!el) return;
           // No caret means a background rewrite (the alt-text prompt): resize
@@ -533,7 +534,7 @@
       read: () => editDraft,
       write: (next, caret) => {
         editDraft = next;
-        requestAnimationFrame(() => {
+        void tick().then(() => {
           const el = editTextareaEl;
           if (!el) return;
           if (caret != null) {

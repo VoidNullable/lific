@@ -172,6 +172,27 @@ try {
   assert.equal(requests.length, importsBeforeEditing);
   console.log("image URL offer dismisses on edit; newline and Ctrl+Enter submit: ok");
 
+  // Typing can reach the box before the frame after a paste. Hold that frame:
+  // the text cursor must already be behind the pasted address.
+  await comment.fill("");
+  await comment.focus();
+  const typed = await page.evaluate(async (url) => {
+    const box = document.activeElement as HTMLTextAreaElement;
+    const frame = window.requestAnimationFrame;
+    const held: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (run) => held.push(run);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", url);
+    box.dispatchEvent(new ClipboardEvent("paste", {clipboardData, bubbles: true, cancelable: true}));
+    await new Promise(done => setTimeout(done));
+    document.execCommand("insertText", false, " note");
+    window.requestAnimationFrame = frame;
+    held.forEach(run => run(performance.now()));
+    return {value: box.value, caret: box.selectionStart};
+  }, url);
+  assert.deepEqual(typed, {value: `${url} note`, caret: url.length + 5});
+  console.log("typing right after a paste keeps its place: ok");
+
   await comment.fill("Before ");
   await comment.press("End");
   await paste(url);
