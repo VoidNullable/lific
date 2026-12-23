@@ -52,8 +52,9 @@ fn check_reference<'a>(
     )
 }
 
-fn check_line(reference: Reference<'_>, check: &models::MilestoneCheck) -> String {
-    let mut line = format!("{} {}: ", reference, title(&check.title));
+/// The latest result of a check, with its evidence.
+fn check_result(check: &models::MilestoneCheck) -> String {
+    let mut line = String::new();
     match check.history.first() {
         Some(latest) => {
             let _ = write!(
@@ -119,12 +120,8 @@ impl LificMcp {
         for milestone in &shown {
             let figures = &milestone.figures;
             let mut line = format!(
-                "{} {} | work {}/{} done, {} open",
-                milestone_reference(context, milestone),
-                title(&milestone.title),
-                figures.delivered,
-                figures.scope,
-                figures.open
+                "work {}/{} done, {} open",
+                figures.delivered, figures.scope, figures.open
             );
             if figures.blocked > 0 {
                 let _ = write!(line, " ({} blocked)", figures.blocked);
@@ -155,14 +152,18 @@ impl LificMcp {
                     " | work done and no check blocks; completing is explicit (manage_milestone action='complete')",
                 );
             }
-            lines.push(line);
-            items.push(item(
-                "milestone",
-                Some(milestone_reference(context, milestone)),
-                &milestone.identifier,
-                Some(&milestone.title),
-                Some(&milestone.status),
-            ));
+            let reference = milestone_reference(context, milestone);
+            lines.push(format!("{reference} {} | {line}", title(&milestone.title)));
+            items.push(outputs::BriefingItem {
+                detail: Some(line),
+                ..item(
+                    "milestone",
+                    Some(reference),
+                    &milestone.identifier,
+                    Some(&milestone.title),
+                    Some(&milestone.status),
+                )
+            });
 
             // Failed before pending: the failure is the news.
             let mut unmet: Vec<&models::MilestoneCheck> = milestone
@@ -172,17 +173,19 @@ impl LificMcp {
                 .collect();
             unmet.sort_by_key(|check| (check.result != "failed", check.number));
             for check in unmet.iter().take(CHECK_LINES) {
-                lines.push(check_line(
-                    check_reference(context, milestone, check),
-                    check,
-                ));
-                items.push(item(
-                    "check",
-                    Some(check_reference(context, milestone, check)),
-                    &check.identifier,
-                    Some(&check.title),
-                    Some(&check.result),
-                ));
+                let reference = check_reference(context, milestone, check);
+                let result = check_result(check);
+                lines.push(format!("{reference} {}: {result}", title(&check.title)));
+                items.push(outputs::BriefingItem {
+                    detail: Some(result),
+                    ..item(
+                        "check",
+                        Some(reference),
+                        &check.identifier,
+                        Some(&check.title),
+                        Some(&check.result),
+                    )
+                });
             }
 
             for issue in milestone
@@ -217,13 +220,17 @@ impl LificMcp {
                     milestone.identifier,
                     named.join(", ")
                 ));
-                items.push(item(
-                    "issue",
-                    Some(reference),
-                    &issue.identifier,
-                    Some(&issue.title),
-                    Some(&issue.status),
-                ));
+                items.push(outputs::BriefingItem {
+                    blocked_by: named,
+                    detail: Some(format!("in {}", milestone.identifier)),
+                    ..item(
+                        "issue",
+                        Some(reference),
+                        &issue.identifier,
+                        Some(&issue.title),
+                        Some(&issue.status),
+                    )
+                });
             }
         }
         let more = match shown.as_slice() {

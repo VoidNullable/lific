@@ -337,7 +337,7 @@ pub(super) fn workable_sql(
         holder.as_ref().map(|(u, w)| (u.as_str(), w.as_str())),
     );
     format!(
-        "i.status NOT IN ('done', 'cancelled') AND NOT {HAS_BLOCKER} AND NOT {wait} AND NOT {held}"
+        "i.status IN ('backlog', 'todo', 'active') AND NOT {HAS_BLOCKER} AND NOT {wait} AND NOT {held}"
     )
 }
 
@@ -394,16 +394,15 @@ pub fn list_issues_page(
         param_values.push(Box::new(status));
     }
     if !q.exclude_statuses.is_empty() {
-        let placeholders = q
-            .exclude_statuses
-            .iter()
-            .map(|status| {
-                param_values.push(Box::new(status.as_str()));
-                format!("?{}", param_values.len())
-            })
+        // The statuses that are left, not NOT IN: the status index can find
+        // those, and most of a project is closed.
+        let left = Status::ALL
+            .into_iter()
+            .filter(|status| !q.exclude_statuses.contains(status))
+            .map(|status| format!("'{status}'"))
             .collect::<Vec<_>>()
             .join(", ");
-        conditions.push(format!("i.status NOT IN ({placeholders})"));
+        conditions.push(format!("i.status IN ({left})"));
     }
     if let Some(priority) = q.priority {
         conditions.push(format!("i.priority = ?{}", param_values.len() + 1));

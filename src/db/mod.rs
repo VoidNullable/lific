@@ -258,13 +258,14 @@ impl DbPool {
             .map_err(|e| poisoned(&e))
     }
 
-    /// Acquire the exclusive write connection.
+    /// Acquire the exclusive write connection, for writes the audit log
+    /// doesn't record: checkpoints, pruning, sessions and tokens.
     ///
-    /// LIF-155: stamps the current actor context (task-local set by the
-    /// REST middleware / MCP wrapper / CLI default) onto `_actor_state`
-    /// so the audit triggers attribute every write that follows. The
-    /// exclusive guard makes the stamp race-free: nobody else can write
-    /// between the stamp and the mutation.
+    /// Anything it does record belongs in [`transaction`](Self::transaction).
+    /// The guard keeps out this process's other threads, not other processes,
+    /// and the actor stamped here is a commit of its own: another process can
+    /// replace it before the caller writes, and the change is then credited
+    /// to whoever that was.
     pub fn write(&self) -> Result<std::sync::MutexGuard<'_, Connection>, LificError> {
         self.use_since_quiet.note();
         let connection = self.lock_writer()?;
@@ -276,6 +277,11 @@ impl DbPool {
     ///
     /// The immediate lock serializes the caller's reads and writes with
     /// writers in other processes. Errors roll back on drop.
+    ///
+    /// LIF-155: the current actor (a task-local set by the REST middleware and
+    /// the MCP wrapper, or the CLI's default) is stamped onto `_actor_state`
+    /// under that same lock, so the audit triggers credit the operation's
+    /// writes to it whatever other processes do.
     pub fn transaction<T>(
         &self,
         operation: impl FnOnce(&Transaction<'_>) -> Result<T, LificError>,
@@ -304,6 +310,7 @@ fn open_write_connection(path: &Path) -> Result<Connection, LificError> {
     // on the write connection (used for many reads in CLI/tests too) keeps
     // every distinct static query compiled. See open_read_connection().
     conn.set_prepared_statement_cache_capacity(64);
+    compile_statements_once(&conn)?;
     // Copying the WAL back when the last connection closes means an fsync, at
     // the end of a command that may only have read. `Writer` decides instead.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
@@ -345,7 +352,16 @@ fn open_read_connection(path: &Path) -> Result<Connection, LificError> {
     // recompilation (~2µs/statement → ~80ns cache hit); rusqlite's default
     // capacity is 16, which a read connection can exceed across endpoints.
     conn.set_prepared_statement_cache_capacity(64);
+    compile_statements_once(&conn)?;
     Ok(conn)
+}
+
+/// SQLite 3.47 and later plan a `LIMIT ?` around the number bound to it, and
+/// compile the statement again every time one is bound. That was a third of
+/// `get_briefing`. The planner stability guarantee keeps the first plan.
+fn compile_statements_once(conn: &Connection) -> Result<(), LificError> {
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
+    Ok(())
 }
 
 /// Hands out a distinct name to every test database. See the comment at the
@@ -556,6 +572,25 @@ mod tests {
         assert!(matches!(result, Err(LificError::BadRequest(_))));
         let conn = db.read().unwrap();
         assert!(queries::list_projects(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn binding_a_limit_does_not_compile_the_statement_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lific.db");
+        let writer = open_write_connection(&path).unwrap();
+        writer.execute_batch("CREATE TABLE t (n)").unwrap();
+        let reader = open_read_connection(&path).unwrap();
+        for conn in [&writer, &reader] {
+            let mut statement = conn.prepare("SELECT n FROM t LIMIT ?1").unwrap();
+            for limit in [1, 2, 3] {
+                assert!(!statement.exists([limit]).unwrap());
+            }
+            assert_eq!(
+                statement.get_status(rusqlite::StatementStatus::RePrepare),
+                0
+            );
+        }
     }
 
     fn file_pool() -> (tempfile::TempDir, DbPool) {
