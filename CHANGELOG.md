@@ -71,6 +71,7 @@ The [upgrade guide](https://lific.dev/docs/upgrading#v40) has the commands.
 
 ### Fixes
 
+- Saving an issue, page or comment takes the same time however much the database holds. Each save used to read all its text: 22 ms on one with 3,900 issues and 1,000 pages, now under 1.5.
 - Editing a plan step, milestone or feature no longer replaces text someone else saved in the meantime. You see that it changed and choose which version to keep. Unsaved plan text is kept until you close the tab.
 - Text you type while a comment is posting stays in the box, and typing right after a paste no longer lands in the wrong place.
 - Inbox shortcuts and bulk actions change only the issues on screen.
