@@ -88,5 +88,5 @@ export function drainStep<P extends object>(landed: boolean, parked: P | null): 
 
 /** Note for the caller: because a parked patch accumulates every field that
  *  was refused, restoring on cancel must walk the whole merged patch, not just
- *  the last field touched. `InstanceSettings.hydrateFields` does that by
+ *  the last field touched. `SettingsForm.abandon` does that by
  *  keying off which fields the patch defines. */
