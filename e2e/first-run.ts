@@ -263,7 +263,9 @@ async function signInButton(browser: Browser, f: Fixture) {
     await page.waitForLoadState("networkidle");
     const button = page.locator("[data-dock-content] [data-sign-in]:visible").first();
     await button.waitFor();
-    const problem = await button.evaluate((el) => {
+    const measure = () => button.evaluate((el) => {
+      // A page's bar is drawn again once its record has loaded.
+      if (!el.isConnected) return "replaced";
       const box = el.getBoundingClientRect();
       const range = document.createRange();
       range.selectNodeContents(el);
@@ -280,6 +282,8 @@ async function signInButton(browser: Browser, f: Fixture) {
       });
       return hit ? `overlaps ${hit.textContent?.trim() || hit.getAttribute("aria-label")}` : null;
     });
+    let problem = await measure();
+    for (let i = 0; problem === "replaced" && i < 5; i++) problem = await measure();
     assert.equal(problem, null, `Sign in on ${route}: ${problem}`);
     if (route === "/" || route.endsWith("/issues")) await shot(page, route === "/" ? "directory" : "public-issues", SMALL);
   }
