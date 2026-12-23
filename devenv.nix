@@ -262,6 +262,7 @@ in
             bun run inbox-blocked
             bun run dock-menus
             bun run dock-pins
+            bun run dock-toggle
             bun run modules
             bun run settings
             bun run instance-settings

@@ -38,6 +38,7 @@
     "dock-quality": "bun dock-quality.ts",
     "dock-menus": "bun dock-menus.ts",
     "dock-pins": "bun dock-pins.ts",
+    "dock-toggle": "bun dock-toggle.ts",
     "modules": "bun modules.ts",
     "settings": "bun settings.ts",
     "instance-settings": "bun instance-settings.ts",
