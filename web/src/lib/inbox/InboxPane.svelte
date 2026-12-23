@@ -145,7 +145,7 @@
 <article class="h-full flex flex-col min-h-0" aria-label="{issue.identifier} preview" data-testid="inbox-pane">
   <header class="shrink-0 px-5 pt-4 pb-3 border-b border-[var(--border)]">
     <div class="flex items-center gap-2 text-caption text-[var(--text-faint)]">
-      <span class="font-mono">{issue.identifier}</span>
+      <span class="font-mono shrink-0 whitespace-nowrap">{issue.identifier}</span>
       <CopyIdButton value={issue.identifier} label="ID" iconSize={12} />
       <span aria-hidden="true">·</span>
       <span class="truncate">{projectName ?? projectCodeOf(issue.identifier)}</span>
@@ -160,7 +160,7 @@
         <X size={14} />
       </button>
     </div>
-    <h2 class="mt-1.5 text-heading font-display tracking-tight leading-snug text-[var(--text)]">
+    <h2 class="mt-1.5 text-heading font-display tracking-tight leading-snug text-[var(--text)] [overflow-wrap:anywhere]">
       <a href={`#${path}`} class="hover:underline" onclick={(e) => {
         if (e.metaKey || e.ctrlKey || e.button !== 0) return;
         e.preventDefault();
@@ -207,7 +207,6 @@
           {#if laterOpen}
             <LaterMenu
               {today}
-              align="left"
               onPick={(day) => {
                 laterOpen = false;
                 onLater(day);
@@ -240,7 +239,7 @@
             {@const d = describeWait(w, today)}
             <li class="flex items-start gap-2 text-caption {TONE[d.state]}">
               {#if w.kind === "user"}<Hourglass size={12} class="mt-0.5 shrink-0" />{:else}<Clock size={12} class="mt-0.5 shrink-0" />{/if}
-              <span class="flex-1 min-w-0">
+              <span class="flex-1 min-w-0 [overflow-wrap:anywhere]">
                 {isInboxLater(w) && d.state !== "holding" ? "Back from later" : d.headline}
                 {#if w.note && !isInboxLater(w)}<span class="text-[var(--text-muted)]"> · {w.note}</span>{/if}
               </span>

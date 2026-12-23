@@ -9,13 +9,11 @@
     today,
     onPick,
     onClose,
-    align = "right",
   }: {
     /** Server day, YYYY-MM-DD. */
     today: string;
     onPick: (day: string) => void;
     onClose: () => void;
-    align?: "left" | "right";
   } = $props();
 
   let custom = $state("");
@@ -24,6 +22,9 @@
 
   /** Opens upward when the list (or window) has no room below the anchor. */
   let flip = $state(false);
+  /** Pixels to the right of its place against the anchor's right edge, so a
+   *  menu near the window's left edge stays whole. */
+  let shift = $state(0);
 
   // Open with focus on the first choice and fully in view, flipping above
   // the last rows of a list, and hand focus back on Escape.
@@ -32,6 +33,8 @@
     if (!menu) return;
     returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const anchor = (menu.offsetParent as HTMLElement | null)?.getBoundingClientRect();
+    if (anchor) shift = Math.max(0, 8 - (anchor.right - menu.offsetWidth));
+    let scroller: HTMLElement | null = null;
     let top = 0;
     let bottom = window.innerHeight;
     for (let el = menu.parentElement; el; el = el.parentElement) {
@@ -39,12 +42,14 @@
         const r = el.getBoundingClientRect();
         top = Math.max(top, r.top);
         bottom = Math.min(bottom, r.bottom);
+        scroller = el;
         break;
       }
     }
     const need = menu.offsetHeight + 12;
     if (anchor && anchor.bottom + need > bottom && anchor.top - need >= top) flip = true;
-    else menu.scrollIntoView({ block: "nearest" });
+    // Not scrollIntoView, which would also slide the page sideways.
+    else if (anchor && scroller) scroller.scrollTop += Math.max(0, anchor.bottom + need + 6 - bottom);
     menu.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
   });
 
@@ -70,11 +75,10 @@
 <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
 <div
   bind:this={menuEl}
-  class="popover-in absolute z-40 w-[232px] p-1 rounded-xl scroll-mb-3
+  class="popover-in absolute z-40 right-0 w-[232px] p-1 rounded-xl
          bg-[var(--surface)] border border-[var(--border)] shadow-lg text-body-sm
-         {flip ? 'bottom-full mb-1.5' : 'top-full mt-1.5'}
-         {align === 'right' ? 'right-0' : 'left-0'}
-         {flip ? (align === 'right' ? 'origin-bottom-right' : 'origin-bottom-left') : align === 'right' ? 'origin-top-right' : 'origin-top-left'}"
+         {flip ? 'bottom-full mb-1.5 origin-bottom-right' : 'top-full mt-1.5 origin-top-right'}"
+  style:margin-right="{-shift}px"
   role="menu"
   tabindex="-1"
   onclick={(e) => e.stopPropagation()}

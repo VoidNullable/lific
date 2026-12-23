@@ -476,6 +476,73 @@ try {
     }
     await p.context().close();
   }
+  // ── The Later menu and long text ──
+  // Text without spaces wraps in the pane, ids stay whole, and opening Later
+  // from the pane or a row never slides anything sideways.
+  await reset();
+  await api("POST", `/issues/${retry.id}/waits`, { user: "ada", note: "refund_".repeat(30) });
+  await api("PUT", `/issues/${retry.id}`, { title: "RefundRequestIdentifier".repeat(8), priority: "urgent" });
+  const longest = await api("POST", "/issues", { project_id: long.id, title: "PilotStoreAgreement".repeat(9), status: "todo", priority: "urgent", assignees: ["ada"] });
+  const slid = (page: Page) => page.evaluate(() =>
+    [...document.querySelectorAll("*")].filter((el) => el.scrollLeft !== 0).map((el) => `${el.tagName}.${el.className} by ${el.scrollLeft}`));
+  const whole = async (page: Page, what: string) => {
+    const menu = page.getByRole("menu").filter({ hasText: "Put off until" });
+    await menu.waitFor();
+    await Bun.sleep(200);
+    assert.deepEqual(await slid(page), [], `${what}: opening Later scrolled sideways`);
+    const m = (await menu.boundingBox())!, v = page.viewportSize()!;
+    assert.ok(m.x >= 0 && m.x + m.width <= v.width && m.y >= 0 && m.y + m.height <= v.height, `${what}: the menu at ${JSON.stringify(m)} leaves the window`);
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "detached" });
+  };
+  for (const scale of ["md", "lg"]) {
+    const p = await open({ name: `later-${scale}`, width: 1440, height: 900, scale, theme: "light" }, false);
+    await p.goto(`${base}/#/inbox`);
+    const shown = p.getByTestId("inbox-pane");
+    for (const width of [1100, 1200, 1280, 1366, 1440, 1536, 1600, 1728, 1920]) {
+      await p.setViewportSize({ width, height: 900 });
+      for (const issue of [retry, longest]) {
+        await p.locator(`[data-identifier="${issue.identifier}"]`).getByRole("link").click();
+        const id = shown.locator("header").getByText(issue.identifier, { exact: true });
+        await id.waitFor();
+        assert.equal(await id.evaluate((el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getClientRects().length; }), 1, `${width}, ${scale}: ${issue.identifier} breaks in two`);
+        const past = await shown.evaluate((el) => {
+          const edge = el.getBoundingClientRect().right;
+          return [...el.querySelectorAll("h2, h2 *, li *, button")].filter((c) => {
+            const r = document.createRange();
+            r.selectNodeContents(c);
+            return r.getBoundingClientRect().right > edge;
+          }).map((c) => c.textContent!.trim().slice(0, 30));
+        });
+        assert.deepEqual(past, [], `${width}, ${scale}: text past the pane`);
+        await shown.getByRole("button", { name: "Later", exact: true }).click();
+        if (width === 1100 && issue === retry) await shot(p, { name: `later-${scale}` }, "pane");
+        await whole(p, `${width}, ${scale}, pane`);
+      }
+    }
+    // From a row's hover actions, first and last.
+    for (const row of [p.locator("[data-identifier]").first(), p.locator("[data-identifier]").last()]) {
+      await row.hover();
+      await row.getByRole("button", { name: "Put off until later" }).click();
+      await whole(p, `${scale}, row`);
+    }
+    await p.context().close();
+  }
+  for (const size of [SMALL, PHONE]) {
+    const p = await open(size);
+    await p.goto(`${base}/#/inbox`);
+    const buttons = p.getByRole("button", { name: /^Actions for / });
+    await buttons.first().waitFor();
+    for (const last of [false, true]) {
+      await (last ? buttons.last() : buttons.first()).tap();
+      await p.getByRole("menuitem", { name: "Put off until…" }).tap();
+      await p.getByLabel("Pick a day").waitFor();
+      if (last) await shot(p, size, "later");
+      await whole(p, `${size.name}, row`);
+    }
+    await p.context().close();
+  }
+
   assert.deepEqual(errors, []);
   console.log("ok  Inbox on phones: first row, Filter sheet, active filters, search, tabs, steady rows, 0, 2 and 60 issues");
 } finally {
