@@ -16,6 +16,9 @@
     type PlanStep,
     type Activity,
     type Issue,
+    type StepDoneEffect,
+    type UpdatePlanInput,
+    type UpdateStepInput,
   } from "../lib/api";
   import { getContext, tick } from "svelte";
   import { pageTitle, PAGE_TITLE_CONTEXT } from "../lib/pageTitle";
@@ -33,6 +36,7 @@
   import { openPeek } from "../lib/issues/peek.svelte"; // LIF-248
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
   import { openContextMenu, type ContextMenuItem } from "../lib/contextMenuState.svelte";
+  import { toast } from "../lib/toast/toast.svelte";
   import { motionReduced } from "../lib/theme";
   import { fly } from "svelte/transition";
   import { expoOut } from "svelte/easing";
@@ -81,14 +85,19 @@
   let saving = $state(false);
   let savedAt = $state<number | null>(null);
 
+  // Open fields, by what they edit: `title:<step>`, `note:<step>` and
+  // `add:<parent>` (ROOT for the plan itself). A field stays open, text and
+  // all, until its save lands.
+  interface Draft { value: string; saving: boolean; error: string; focus: boolean }
+  const ROOT = -1;
+  let drafts = $state<Record<string, Draft>>({});
+
+  // Failed edits that have no field to stay in, shown where they were made:
+  // `step:<step>`, `add:<parent>:<n>`, or one of the plan's own fields.
+  interface Failure { message: string; retry: () => void }
+  let failures = $state<Record<string, Failure>>({});
+
   // Inline UI state.
-  let mutating = $state(false);
-  let addingChildOf = $state<number | null>(null); // step id, -1 = root
-  let childTitle = $state("");
-  let editingTitleOf = $state<number | null>(null);
-  let titleDraft = $state("");
-  let editingDescOf = $state<number | null>(null);
-  let descDraft = $state("");
   let collapsed = $state<Set<number>>(new Set());
   let statusOpen = $state(false);
 
@@ -113,12 +122,10 @@
     startAutoRefresh({
       refresh: reload,
       isBusy: () =>
-        mutating ||
+        writing > 0 ||
         statusOpen ||
         pickerOpen ||
-        addingChildOf !== null ||
-        editingTitleOf !== null ||
-        editingDescOf !== null,
+        Object.keys(drafts).length > 0,
       shouldRefresh: (event) =>
         event.type === "resync.required" ||
         (event.type.startsWith("project.") &&
@@ -127,30 +134,89 @@
     }),
   );
 
+  let loadRequest = 0;
   async function load(id: number) {
+    const request = ++loadRequest;
     loading = true;
     error = "";
+    drafts = {};
+    failures = {};
+    deletingId = null;
     const res = await getPlan(id);
+    if (request !== loadRequest) return;
     if (!res.ok) { error = res.error; loading = false; return; }
     plan = res.data;
     loadProjectRole(plan.project_id); // LIF-234
     recordRecent({ type: "plan", routeId: String(plan.id), identifier: plan.identifier, title: plan.title, project: projectIdentifier }); // LIF-237
     const act = await listPlanActivity(id);
+    if (request !== loadRequest) return;
     if (act.ok) activity = act.data.items;
     loading = false;
   }
 
   async function reload() {
     if (!plan) return;
-    const [p, a] = await Promise.all([getPlan(plan.id), listPlanActivity(plan.id)]);
-    if (p.ok) plan = p.data;
-    if (a.ok) activity = a.data.items;
+    const id = plan.id;
+    const read = revision;
+    void refreshActivity();
+    const p = await getPlan(id);
+    // A read that overlapped a write may predate it.
+    if (p.ok && plan?.id === id && read === revision && writing === 0) plan = p.data;
   }
 
+  let activityRequest = 0;
   async function refreshActivity() {
     if (!plan) return;
-    const a = await listPlanActivity(plan.id);
-    if (a.ok) activity = a.data.items;
+    const id = plan.id;
+    const request = ++activityRequest;
+    const a = await listPlanActivity(id);
+    if (a.ok && request === activityRequest && plan?.id === id) activity = a.data.items;
+  }
+
+  // ── Writes ──
+  // Every write answers with the whole plan, so two in flight could land in
+  // the wrong order and put an old tree back. They go one at a time, and each
+  // is built from the plan the one before it left.
+
+  type Sent = { ok: true; plan: Plan; effect?: StepDoneEffect } | { ok: false; error: string; plan?: Plan };
+  let queue: Promise<unknown> = Promise.resolve();
+  let writing = $state(0);
+  let revision = 0;
+
+  function write(send: (current: Plan) => Promise<Sent>): Promise<Sent> {
+    const from = plan!;
+    writing += 1;
+    const sent = queue.then(async () => {
+      const res = await send(plan?.id === from.id ? plan : from);
+      revision += 1;
+      if (res.plan && plan?.id === from.id) plan = res.plan;
+      if (res.ok) void refreshActivity();
+      return res;
+    }).finally(() => (writing -= 1));
+    queue = sent.catch(() => {});
+    return sent;
+  }
+
+  /** A write with no field of its own. On failure the plan stays as it was
+   *  and the message appears at `spot` with a way to try again. */
+  async function attempt(spot: string, what: string, send: (current: Plan) => Promise<Sent>): Promise<Sent> {
+    const from = plan?.id;
+    delete failures[spot];
+    const res = await write(send);
+    if (!res.ok && plan?.id === from) {
+      failures[spot] = { message: `Couldn't ${what}. ${res.error}`, retry: () => void attempt(spot, what, send) };
+    }
+    return res;
+  }
+
+  async function sendPlan(id: number, input: UpdatePlanInput): Promise<Sent> {
+    const res = await updatePlan(id, input);
+    return res.ok ? { ok: true, plan: res.data } : res;
+  }
+
+  async function sendStep(planId: number, stepId: number, input: UpdateStepInput): Promise<Sent> {
+    const res = await updatePlanStep(planId, stepId, input);
+    return res.ok ? { ok: true, plan: res.data.plan, effect: res.data.effect } : res;
   }
 
   function flash(msg: string) {
@@ -167,18 +233,15 @@
   async function saveTitle(next: string) {
     if (!plan || next === plan.title) return;
     saving = true;
-    const res = await updatePlan(plan.id, { title: next });
+    const res = await attempt("title", "rename the plan", (p) => sendPlan(p.id, { title: next }));
     saving = false;
-    if (res.ok) { plan = res.data; markSaved(); refreshActivity(); }
+    if (res.ok) markSaved();
   }
 
   async function setStatus(status: string) {
     statusOpen = false;
     if (!plan || status === plan.status) return;
-    mutating = true;
-    const res = await updatePlan(plan.id, { status });
-    mutating = false;
-    if (res.ok) { plan = res.data; refreshActivity(); }
+    await attempt("status", "change the status", (p) => sendPlan(p.id, { status }));
   }
 
   function setAnchor() {
@@ -192,88 +255,180 @@
 
   async function applyAnchor(issueId: number | null) {
     if (!plan) return;
-    mutating = true;
-    const res = await updatePlan(plan.id, { issue_id: issueId });
-    mutating = false;
-    if (res.ok) plan = res.data;
-    else error = res.error;
-    refreshActivity();
+    await attempt("anchor", "change the anchor issue", (p) => sendPlan(p.id, { issue_id: issueId }));
   }
 
   async function removePlan(): Promise<boolean> {
     if (!plan) return false;
     const res = await deletePlan(plan.id);
     if (res.ok) { navigate(`/${projectIdentifier}/plans`); return true; }
-    error = res.error;
+    toast(`Couldn't delete ${plan.identifier}. ${res.error}`, { kind: "error" });
     return false;
   }
 
   // ── Step-level ──
 
-  async function toggleDone(step: PlanStep) {
-    if (!plan) return;
-    mutating = true;
-    const res = await updatePlanStep(plan.id, step.id, { done: !step.done });
-    mutating = false;
-    if (res.ok) {
-      plan = res.data.plan;
-      const eff = res.data.effect;
-      if (eff?.issue_status_changed && eff.issue_identifier) {
-        flash(`${eff.issue_identifier} marked done`);
-      }
-      refreshActivity();
-    } else error = res.error;
+  function stepTitleEl(id: number): HTMLElement | null {
+    return document.querySelector<HTMLElement>(id === ROOT ? ".step-add" : `[data-step-title="${id}"]`);
   }
 
-  function startAddChild(stepId: number) {
-    if (stepId !== -1) expand(stepId);
-    addingChildOf = stepId;
-    childTitle = "";
+  /** Put focus back on a step after the control that had it went away. A
+   *  reader who has already moved on keeps their place. */
+  async function restoreFocus(id: number) {
+    await tick();
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    const target = stepTitleEl(id);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "nearest" });
   }
-  async function commitAddChild() {
-    if (!plan || addingChildOf === null || !childTitle.trim()) { addingChildOf = null; return; }
-    mutating = true;
-    const parent = addingChildOf === -1 ? undefined : addingChildOf;
-    const res = await addPlanStep(plan.id, { parent_step_id: parent, title: childTitle.trim() });
-    mutating = false;
-    addingChildOf = null;
-    if (res.ok) { plan = res.data; refreshActivity(); }
-    else error = res.error;
+
+  function toggleDone(step: PlanStep) {
+    return attempt(`step:${step.id}`, step.done ? "uncheck the step" : "check off the step", async (p) => {
+      // Read when its turn comes: a second click undoes the first.
+      const done = locateStep(p.steps, step.id)?.step.done ?? step.done;
+      const res = await sendStep(p.id, step.id, { done: !done });
+      if (res.ok && res.effect?.issue_status_changed && res.effect.issue_identifier) {
+        flash(`${res.effect.issue_identifier} marked done`);
+      }
+      return res;
+    });
   }
+
+  const draftField = (key: string) => document.querySelector<HTMLElement>(`[data-draft="${key}"]`);
+
+  function openDraft(key: string, value: string, focus = true) {
+    // Already open, from the menu a second time: keep what is typed.
+    if (drafts[key]) { draftField(key)?.focus(); return; }
+    drafts[key] = { value, saving: false, error: "", focus };
+  }
+
+  /** Esc, Discard, or a save that landed. */
+  function closeDraft(key: string, stepId: number, refocus = true) {
+    delete drafts[key];
+    if (refocus) void restoreFocus(stepId);
+  }
+
+  // ── Adding ──
+
+  function startAdd(parent: number) {
+    if (parent !== ROOT) expand(parent);
+    openDraft(`add:${parent}`, "");
+  }
+
+  /** Titles that failed while the next one was already being typed. */
+  const unsentUnder = (parent: number) =>
+    Object.entries(failures).filter(([spot]) => spot.startsWith(`add:${parent}:`));
+
+  function discardAdd(parent: number) {
+    for (const [spot] of unsentUnder(parent)) delete failures[spot];
+    closeDraft(`add:${parent}`, parent);
+  }
+
+  /** Enter saves and leaves the field empty for the next step. */
+  function submitAdd(parent: number) {
+    const draft = drafts[`add:${parent}`];
+    if (!draft) return;
+    const title = draft.value.trim();
+    if (!title) { if (!unsentUnder(parent).length) closeDraft(`add:${parent}`, parent); return; }
+    draft.value = "";
+    draft.error = "";
+    void addStep(parent, title);
+  }
+
+  function blurAdd(e: FocusEvent, parent: number) {
+    // Switching windows blurs the field without moving focus off it.
+    const field = e.currentTarget;
+    if (document.activeElement === field) return;
+    afterPress(() => {
+      // The press was on this field's own Try again, which hands focus back.
+      if (document.activeElement === field) return;
+      const draft = drafts[`add:${parent}`];
+      if (!draft || (draft.error && draft.value.trim())) return;
+      const title = draft.value.trim();
+      if (unsentUnder(parent).length) draft.value = "";
+      else closeDraft(`add:${parent}`, parent, false);
+      if (title) void addStep(parent, title);
+    });
+  }
+
+  let unsent = 0;
+  async function addStep(parent: number, title: string) {
+    const from = plan?.id;
+    const res = await write(async (p): Promise<Sent> => {
+      const sent = await addPlanStep(p.id, { parent_step_id: parent === ROOT ? undefined : parent, title });
+      return sent.ok ? { ok: true, plan: sent.data } : sent;
+    });
+    if (plan?.id !== from) return;
+    const key = `add:${parent}`;
+    if (res.ok) {
+      await tick();
+      const field = draftField(key);
+      if (field === document.activeElement) field?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    // The title goes back in the field, unless the next one is already there.
+    if (!drafts[key]) openDraft(key, "", false);
+    if (!drafts[key].value.trim()) {
+      drafts[key].value = title;
+      drafts[key].error = `Couldn't add the step. ${res.error}`;
+      return;
+    }
+    const spot = `${key}:${++unsent}`;
+    failures[spot] = {
+      message: `Couldn't add “${title}”. ${res.error}`,
+      retry: () => { delete failures[spot]; void addStep(parent, title); },
+    };
+  }
+
+  // Closing a field on blur moves the rows below it. Wait for the press that
+  // caused the blur to finish, or its click misses what it was aimed at.
+  let pressing = false;
+  function afterPress(run: () => void) {
+    if (!pressing) { run(); return; }
+    window.addEventListener("pointerup", () => setTimeout(run), { once: true });
+  }
+
+  // ── Renaming and notes ──
 
   function startEditTitle(step: PlanStep) {
-    editingTitleOf = step.id;
-    titleDraft = step.title;
+    openDraft(`title:${step.id}`, step.title);
   }
-  async function commitEditTitle() {
-    if (!plan || editingTitleOf === null || !titleDraft.trim()) { editingTitleOf = null; return; }
-    mutating = true;
-    const res = await updatePlanStep(plan.id, editingTitleOf, { title: titleDraft.trim() });
-    mutating = false;
-    editingTitleOf = null;
-    if (res.ok) { plan = res.data.plan; refreshActivity(); }
-    else error = res.error;
+
+  async function commitEditTitle(id: number, blurred = false) {
+    const key = `title:${id}`;
+    const draft = drafts[key];
+    if (!plan || !draft || draft.saving || (blurred && draft.error)) return;
+    const title = draft.value.trim();
+    if (!title || title === locateStep(plan.steps, id)?.step.title) { closeDraft(key, id, !blurred); return; }
+    await saveDraft(key, id, "rename the step", { title }, !blurred);
   }
 
   function startEditDesc(step: PlanStep) {
-    editingDescOf = step.id;
-    descDraft = step.description;
     expand(step.id);
-  }
-  async function commitEditDesc() {
-    if (!plan || editingDescOf === null) { editingDescOf = null; return; }
-    const id = editingDescOf;
-    mutating = true;
-    const res = await updatePlanStep(plan.id, id, { description: descDraft });
-    mutating = false;
-    editingDescOf = null;
-    if (res.ok) { plan = res.data.plan; refreshActivity(); }
-    else error = res.error;
-  }
-  function cancelEditDesc() {
-    editingDescOf = null;
+    openDraft(`note:${step.id}`, step.description);
   }
 
+  async function commitEditDesc(id: number) {
+    const key = `note:${id}`;
+    const draft = drafts[key];
+    if (!plan || !draft || draft.saving) return;
+    if (draft.value === locateStep(plan.steps, id)?.step.description) { closeDraft(key, id); return; }
+    await saveDraft(key, id, "save the details", { description: draft.value }, true);
+  }
+
+  async function saveDraft(key: string, id: number, what: string, input: UpdateStepInput, refocus: boolean) {
+    const draft = drafts[key];
+    draft.saving = true;
+    draft.error = "";
+    const res = await write((p) => sendStep(p.id, id, input));
+    if (drafts[key] !== draft) return;
+    draft.saving = false;
+    if (res.ok) closeDraft(key, id, refocus);
+    else draft.error = `Couldn't ${what}. ${res.error}`;
+  }
+
+  // ── Deleting ──
   // Every delete action opens the confirmation; only confirming sends one.
   // The step is looked up live, so the count it shows follows a refresh and
   // the dialog closes if someone else deletes the step first.
@@ -284,10 +439,6 @@
   const deletingStep = $derived(
     plan && deletingId !== null ? (locateStep(plan.steps, deletingId)?.step ?? null) : null,
   );
-
-  function stepTitleEl(id: number | null): HTMLElement | null {
-    return document.querySelector<HTMLElement>(id === null ? ".step-add" : `[data-step-title="${id}"]`);
-  }
 
   function askRemoveStep(step: PlanStep) {
     const active = document.activeElement;
@@ -305,27 +456,27 @@
   async function removeStep() {
     if (!plan || deletingId === null || deleteBusy) return;
     const id = deletingId;
-    const next = focusAfterDelete(plan.steps, id);
+    let next: number | null = null;
     deleteBusy = true;
     deleteError = "";
-    mutating = true;
-    const res = await deletePlanStep(plan.id, id);
-    mutating = false;
+    const res = await write(async (p): Promise<Sent> => {
+      next = focusAfterDelete(p.steps, id);
+      const sent = await deletePlanStep(p.id, id);
+      return sent.ok ? { ok: true, plan: sent.data } : sent;
+    });
     deleteBusy = false;
+    if (deletingId !== id) return;
     if (!res.ok) { deleteError = res.error; return; }
     deletingId = null;
-    plan = res.data;
-    refreshActivity();
     await tick();
-    stepTitleEl(next)?.focus({ preventScroll: true });
+    stepTitleEl(next ?? ROOT)?.focus({ preventScroll: true });
   }
 
-  async function detachIssue(step: PlanStep) {
-    if (!plan) return;
-    mutating = true;
-    const res = await updatePlanStep(plan.id, step.id, { issue_id: null });
-    mutating = false;
-    if (res.ok) { plan = res.data.plan; refreshActivity(); }
+  // ── Linking ──
+
+  function detachIssue(step: PlanStep) {
+    return attempt(`step:${step.id}`, `unlink ${step.issue_identifier ?? "the issue"}`, (p) =>
+      sendStep(p.id, step.id, { issue_id: null }));
   }
   function attachIssue(step: PlanStep) {
     if (!plan) return;
@@ -336,13 +487,9 @@
     pickerOpen = true;
   }
 
-  async function linkStepIssue(stepId: number, issueId: number) {
-    if (!plan) return;
-    mutating = true;
-    const res = await updatePlanStep(plan.id, stepId, { issue_id: issueId });
-    mutating = false;
-    if (res.ok) { plan = res.data.plan; refreshActivity(); }
-    else error = res.error;
+  function linkStepIssue(stepId: number, issue: Issue) {
+    return attempt(`step:${stepId}`, `link ${issue.identifier}`, (p) =>
+      sendStep(p.id, stepId, { issue_id: issue.id }));
   }
 
   // Dispatch a picker selection to whichever target opened it.
@@ -351,7 +498,7 @@
     pickerTarget = null;
     if (!t) return;
     if (t.kind === "anchor") void applyAnchor(issue.id);
-    else void linkStepIssue(t.stepId, issue.id);
+    else void linkStepIssue(t.stepId, issue);
   }
 
   function onPickerClear() {
@@ -408,7 +555,7 @@
     return [
       { label: "Rename", icon: Pencil, action: () => startEditTitle(step) },
       { label: hasBody ? "Edit details" : "Add details", icon: AlignLeft, action: () => startEditDesc(step) },
-      { label: "Add sub-step", icon: Plus, action: () => startAddChild(step.id) },
+      { label: "Add sub-step", icon: Plus, action: () => startAdd(step.id) },
       step.issue_identifier
         ? { label: `Unlink ${step.issue_identifier}`, icon: Unlink, action: () => void detachIssue(step) }
         : { label: "Link an issue…", icon: Link2, action: () => attachIssue(step) },
@@ -437,7 +584,8 @@
   // Svelte's `autofocus` only fires when nothing else has focus, but these
   // fields open from a focused button or the row menu, which hands focus
   // back to its trigger first. Take focus once the field is in the page.
-  function focusField(node: HTMLInputElement | HTMLTextAreaElement) {
+  function focusField(node: HTMLInputElement | HTMLTextAreaElement, wanted: boolean) {
+    if (!wanted) return;
     queueMicrotask(() => {
       if (!node.isConnected) return;
       node.focus({ preventScroll: true });
@@ -532,29 +680,17 @@
         {/each}
       </div>
 
-      {#if plan.steps.length === 0 && addingChildOf !== -1}
+      {#if plan.steps.length === 0 && !drafts[`add:${ROOT}`]}
         <p class="py-2 text-body-sm text-[var(--text-muted)]">
           {canEdit ? "No steps yet. Add the first one, then nest sub-steps under it." : "No steps yet."}
         </p>
       {/if}
 
       {#if canEdit}
-        {#if addingChildOf === -1}
-          <div class="step-row step-new" in:reveal>
-            <span class="step-gutter" aria-hidden="true"></span>
-            <span class="step-gutter" aria-hidden="true"><Plus size={14} /></span>
-            <input
-              class="step-input text-body"
-              placeholder="Step title…"
-              aria-label="New step title"
-              bind:value={childTitle}
-              use:focusField
-              onkeydown={(e) => { if (e.key === "Enter") commitAddChild(); if (e.key === "Escape") escape(e, () => (addingChildOf = null)); }}
-              onblur={commitAddChild}
-            />
-          </div>
+        {#if drafts[`add:${ROOT}`]}
+          {@render addField(ROOT, drafts[`add:${ROOT}`])}
         {:else}
-          <button class="step-add text-body-sm" onclick={() => startAddChild(-1)}>
+          <button class="step-add text-body-sm" onclick={() => startAdd(ROOT)}>
             <span class="step-gutter" aria-hidden="true"></span>
             <span class="step-gutter" aria-hidden="true"><Plus size={14} /></span>
             Add step
@@ -566,6 +702,9 @@
 {/snippet}
 
 {#snippet belowTitle(openDetails: () => void, docked: boolean)}
+  {#if failures.title}
+    <div class="mb-4 -mt-2">{@render planProblem("title")}</div>
+  {/if}
   {#if plan && !docked}
     <!-- When the details are a drawer, this strip says what it holds. -->
     <button type="button" class="plan-strip" aria-label="Open plan details" onclick={openDetails}>
@@ -578,12 +717,74 @@
   {/if}
 {/snippet}
 
+<!-- One "couldn't save" line, wherever the edit was made. -->
+{#snippet problem(message: string, onRetry: () => void, dropLabel: string, onDrop: () => void)}
+  <div class="step-problem">
+    <span role="alert">{message}</span>
+    <span class="step-problem-actions">
+      <button type="button" onclick={onRetry}>Try again</button>
+      <button type="button" onclick={onDrop}>{dropLabel}</button>
+    </span>
+  </div>
+{/snippet}
+
+{#snippet addField(parent: number, draft: Draft)}
+  {@const noun = parent === ROOT ? "step" : "sub-step"}
+  <div role={parent === ROOT ? undefined : "listitem"} in:reveal>
+    {#each unsentUnder(parent) as [spot, failure] (spot)}
+      <div class="step-new-problem">
+        {@render problem(
+          failure.message,
+          () => { draftField(`add:${parent}`)?.focus(); failure.retry(); },
+          "Discard",
+          () => { draftField(`add:${parent}`)?.focus(); delete failures[spot]; },
+        )}
+      </div>
+    {/each}
+    <div class="step-row step-new">
+      <span class="step-gutter" aria-hidden="true"></span>
+      <span class="step-gutter" aria-hidden="true"><Plus size={14} /></span>
+      <input
+        class="step-input text-body"
+        placeholder={parent === ROOT ? "Step title…" : "Sub-step title…"}
+        aria-label="New {noun} title"
+        aria-invalid={draft.error ? "true" : undefined}
+        enterkeyhint="done"
+        data-draft={`add:${parent}`}
+        bind:value={draft.value}
+        use:focusField={draft.focus}
+        onkeydown={(e) => {
+          if (e.isComposing) return;
+          // Prevented, or the key goes on to press the button that takes focus.
+          if (e.key === "Enter") { e.preventDefault(); submitAdd(parent); }
+          if (e.key === "Escape") escape(e, () => discardAdd(parent));
+        }}
+        onblur={(e) => blurAdd(e, parent)}
+      />
+    </div>
+    {#if draft.error}
+      <div class="step-new-problem">
+        {@render problem(draft.error, () => { draftField(`add:${parent}`)?.focus(); submitAdd(parent); }, "Discard", () => closeDraft(`add:${parent}`, parent))}
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet planProblem(spot: string)}
+  {#if failures[spot]}
+    {@render problem(failures[spot].message, failures[spot].retry, "Dismiss", () => delete failures[spot])}
+  {/if}
+{/snippet}
+
 {#snippet stepNode(step: PlanStep, depth: number)}
   {@const prov = provenance(step)}
   {@const expanded = isExpanded(step)}
   {@const hasBody = step.description.trim().length > 0}
   {@const hasChildren = step.children.length > 0}
-  {@const editingDesc = canEdit && editingDescOf === step.id}
+  {@const titleDraft = canEdit ? drafts[`title:${step.id}`] : undefined}
+  {@const noteDraft = canEdit ? drafts[`note:${step.id}`] : undefined}
+  {@const addDraft = canEdit ? drafts[`add:${step.id}`] : undefined}
+  {@const failure = failures[`step:${step.id}`]}
   <div class="plan-step" role="listitem">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="step-row" oncontextmenu={(e) => openStepMenu(e, step)}>
@@ -617,14 +818,21 @@
       <div class="step-main">
         <div class="step-line {canEdit ? 'step-line-editable' : ''}">
           <div class="step-heading">
-            {#if editingTitleOf === step.id}
+            {#if titleDraft}
               <input
                 class="step-input text-body"
                 aria-label="Step title"
-                bind:value={titleDraft}
-                use:focusField
-                onkeydown={(e) => { if (e.key === "Enter") commitEditTitle(); if (e.key === "Escape") escape(e, () => (editingTitleOf = null)); }}
-                onblur={commitEditTitle}
+                data-draft={`title:${step.id}`}
+                aria-invalid={titleDraft.error ? "true" : undefined}
+                bind:value={titleDraft.value}
+                readonly={titleDraft.saving}
+                use:focusField={titleDraft.focus}
+                onkeydown={(e) => {
+                  if (e.isComposing) return;
+                  if (e.key === "Enter") { e.preventDefault(); void commitEditTitle(step.id); }
+                  if (e.key === "Escape") escape(e, () => closeDraft(`title:${step.id}`, step.id));
+                }}
+                onblur={() => commitEditTitle(step.id, true)}
               />
             {:else}
               <button
@@ -654,7 +862,7 @@
           </div>
 
           <!-- row actions (LIF-234: hidden for viewers) -->
-          {#if canEdit && editingTitleOf !== step.id}
+          {#if canEdit && !titleDraft}
             <!-- Wide column with a mouse: revealed over the line end on hover
                  or keyboard focus. Phones and narrow columns: one "…" menu. -->
             <div class="step-actions">
@@ -666,7 +874,7 @@
               {:else}
                 <button class="step-action" title="Link an issue" onclick={() => attachIssue(step)}><Link2 size={13} /></button>
               {/if}
-              <button class="step-action" title="Add sub-step" onclick={() => startAddChild(step.id)}><Plus size={13} /></button>
+              <button class="step-action" title="Add sub-step" onclick={() => startAdd(step.id)}><Plus size={13} /></button>
               <button class="step-action step-action-danger" title="Delete step…" onclick={() => askRemoveStep(step)}><X size={13} /></button>
               <button class="step-action" title="More step actions" aria-haspopup="menu" onclick={(e) => openStepMenu(e, step)}><Ellipsis size={13} /></button>
             </div>
@@ -682,24 +890,42 @@
           {/if}
         </div>
 
-        {#if expanded && (hasBody || editingDesc)}
+        {#if titleDraft?.error}
+          {@render problem(titleDraft.error, () => { draftField(`title:${step.id}`)?.focus(); void commitEditTitle(step.id); }, "Discard", () => closeDraft(`title:${step.id}`, step.id))}
+        {/if}
+        {#if failure}
+          {@render problem(
+            failure.message,
+            () => { stepTitleEl(step.id)?.focus({ preventScroll: true }); failure.retry(); },
+            "Dismiss",
+            () => { delete failures[`step:${step.id}`]; void restoreFocus(step.id); },
+          )}
+        {/if}
+
+        {#if expanded && (hasBody || noteDraft)}
           <!-- description body -->
           <div class="mt-1 mb-1" in:reveal>
             {#if !canEdit}
               <!-- LIF-234: viewer — render markdown read-only, no edit CTA. -->
               <div class="prose-step"><Markdown content={step.description} /></div>
-            {:else if editingDesc}
+            {:else if noteDraft}
               <textarea
                 class="step-textarea text-body-sm"
                 aria-label="Step details"
-                bind:value={descDraft}
-                use:focusField
+                data-draft={`note:${step.id}`}
+                bind:value={noteDraft.value}
+                aria-invalid={noteDraft.error ? "true" : undefined}
+                readonly={noteDraft.saving}
+                use:focusField={noteDraft.focus}
                 placeholder="Describe this step… (markdown supported)"
-                onkeydown={(e) => { if (e.key === 'Escape') escape(e, cancelEditDesc); if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); commitEditDesc(); } }}
+                onkeydown={(e) => { if (e.isComposing) return; if (e.key === 'Escape') escape(e, () => closeDraft(`note:${step.id}`, step.id)); if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); commitEditDesc(step.id); } }}
               ></textarea>
+              {#if noteDraft.error}
+                <p class="m-0 mt-1.5 text-body-sm text-[var(--error)] [overflow-wrap:anywhere]" role="alert">{noteDraft.error}</p>
+              {/if}
               <div class="flex flex-wrap items-center gap-2 mt-1.5">
-                <button class="step-save" onclick={commitEditDesc}>Save</button>
-                <button class="step-cancel" onclick={cancelEditDesc}>Cancel</button>
+                <button class="step-save" onclick={() => commitEditDesc(step.id)}>{noteDraft.error ? "Try again" : "Save"}</button>
+                <button class="step-cancel" onclick={() => closeDraft(`note:${step.id}`, step.id)}>Cancel</button>
                 <span class="max-md:hidden pointer-coarse:hidden text-micro text-[var(--text-faint)] ml-auto">Markdown · Esc to cancel · ⌘S to save</span>
               </div>
             {:else}
@@ -712,27 +938,15 @@
       </div>
     </div>
 
-    {#if (expanded && hasChildren) || addingChildOf === step.id}
+    {#if (expanded && hasChildren) || addDraft}
       <div class="step-children {depth >= 2 ? 'step-children-deep' : ''}" role="list" in:reveal>
         {#if expanded}
           {#each step.children as child (child.id)}
             {@render stepNode(child, depth + 1)}
           {/each}
         {/if}
-        {#if addingChildOf === step.id}
-          <div class="step-row step-new" role="listitem" in:reveal>
-            <span class="step-gutter" aria-hidden="true"></span>
-            <span class="step-gutter" aria-hidden="true"><Plus size={14} /></span>
-            <input
-              class="step-input text-body"
-              placeholder="Sub-step title…"
-              aria-label="New sub-step title"
-              bind:value={childTitle}
-              use:focusField
-              onkeydown={(e) => { if (e.key === "Enter") commitAddChild(); if (e.key === "Escape") escape(e, () => (addingChildOf = null)); }}
-              onblur={commitAddChild}
-            />
-          </div>
+        {#if addDraft}
+          {@render addField(step.id, addDraft)}
         {/if}
       </div>
     {/if}
@@ -770,6 +984,8 @@
         </div>
       </div>
 
+      {@render planProblem("status")}
+
       <!-- Progress -->
       <div class="issue-meta-field">
         <p class="issue-meta-field-label">Progress</p>
@@ -802,6 +1018,8 @@
         </div>
       </div>
 
+      {@render planProblem("anchor")}
+
       <!-- 4.0: only when linked; the "…" menu links on demand. -->
       <PlanningLinks
         subject={{ kind: "plan", id: plan.id, identifier: plan.identifier, projectId: plan.project_id, title: plan.title }}
@@ -828,7 +1046,12 @@
   {/if}
 {/snippet}
 
-<svelte:window onclick={() => (statusOpen = false)} />
+<svelte:window
+  onclick={() => (statusOpen = false)}
+  onpointerdowncapture={() => (pressing = true)}
+  onpointerupcapture={() => (pressing = false)}
+  onpointercancelcapture={() => (pressing = false)}
+/>
 
 <style>
   /* The tree measures its own column, so a docked sidebar or the details
@@ -946,6 +1169,26 @@
   }
   .step-new .step-gutter { color: var(--accent); }
 
+  .step-problem {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 0.75rem;
+    row-gap: 0.125rem;
+    font-size: 0.8125rem;
+    line-height: 1.375rem;
+    color: var(--error);
+    overflow-wrap: anywhere;
+  }
+  .step-problem > span { min-width: 0; }
+  .step-problem-actions { display: inline-flex; gap: 0.75rem; }
+  .step-problem button { min-height: 1.5rem; color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+  @media (pointer: coarse) {
+    .step-problem button { min-height: 2.75rem; }
+  }
+  /* Under the new step's text, past the two gutters. */
+  .step-new-problem { padding-left: calc(var(--gutter) * 2 + 0.5rem); }
+
   .step-textarea {
     display: block;
     width: 100%;
@@ -1049,7 +1292,7 @@
   }
   .step-add .step-gutter { color: inherit; }
 
-  .step-tree :is(button, input):focus-visible {
+  :is(.step-tree, .step-problem) :is(button, input):focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
   }

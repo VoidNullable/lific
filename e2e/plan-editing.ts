@@ -11,6 +11,14 @@
  *   - confirming sends one DELETE, removes only that branch and survives a
  *     reload; a failed delete keeps the tree and can be retried.
  *
+ * Editing (LIF-632), at both sizes:
+ *   - one submit creates one plan, and a failed one keeps the typed title;
+ *   - a failed toggle, rename, note, link, unlink or add keeps the tree
+ *     and the draft, says so on the row and can be retried;
+ *   - quick edits don't overwrite each other's result;
+ *   - Enter adds a step and keeps the field open; Escape or an empty Enter
+ *     closes it.
+ *
  * Run:  cd e2e && bun plan-editing.ts
  * Binary: $LIFIC_BIN, else target/debug/lific (debug rust-embed reads
  * web/dist from disk, so build the web UI first).
@@ -180,6 +188,248 @@ async function deleting(browser: Browser, touch: boolean) {
   console.log(`ok deleting (${size})`);
 }
 
+/** Refuse the next plan write. (Playwright's `times` would count reads too.) */
+function failNext(page: Page) {
+  let armed = true;
+  return page.route("**/api/plans/**", async (r) => {
+    if (!armed || r.request().method() === "GET") return r.fallback();
+    armed = false;
+    await r.fulfill({ status: 500, contentType: "application/json", body: '{"error":"disk full"}' });
+  });
+}
+
+async function creating(browser: Browser, touch: boolean) {
+  const { context, page, writes } = await open(browser, touch);
+  const size = touch ? "touch" : "desktop";
+  const count = async () => (await api("GET", `/plans?project_id=${projectId}`)).length as number;
+  const before = await count();
+  await page.goto(`${f.base}/#/${POPULATED}/plans`);
+  await page.getByRole("button", { name: "Plan", exact: true }).click();
+  const field = page.getByLabel("New plan title");
+
+  await page.route("**/api/plans", (r) => r.fulfill({ status: 500, contentType: "application/json", body: '{"error":"disk full"}' }), { times: 1 });
+  await field.fill("Refund emails");
+  await field.press("Enter");
+  await page.getByRole("alert").filter({ hasText: "Couldn't create the plan. disk full" }).waitFor();
+  assert.equal(await field.inputValue(), "Refund emails", "the typed title stays");
+  await shot(page, `create-failed-${size}`);
+  assert.equal(await count(), before);
+
+  await page.route("**/api/plans", async (r) => { await Bun.sleep(400); await r.continue(); });
+  writes.length = 0;
+  await field.press("Enter");
+  await field.press("Enter");
+  await field.press("Escape");
+  await page.waitForURL(/plans\/\d+$/);
+  await quiet(page);
+  assert.equal(writes.length, 1, "Enter twice creates one plan");
+
+  await page.goto(`${f.base}/#/${POPULATED}/plans`);
+  await page.getByRole("button", { name: "Plan", exact: true }).click();
+  await field.fill("Refund texts");
+  const button = page.getByRole("button", { name: "Create", exact: true });
+  await button.dblclick();
+  await page.waitForURL(/plans\/\d+$/);
+  await quiet(page);
+  assert.equal(writes.length, 2, "a double click on Create creates one plan");
+  assert.equal(await count(), before + 2);
+
+  await context.close();
+  console.log(`ok creating (${size})`);
+}
+
+async function failing(browser: Browser, touch: boolean) {
+  const { context, page, writes } = await open(browser, touch);
+  const size = touch ? "touch" : "desktop";
+  const id = await newPlan();
+  await visit(page, id);
+  const problem = (text: string) => page.locator(".step-problem").filter({ hasText: text });
+  const retry = (text: string) => problem(text).getByRole("button", { name: "Try again" });
+  const whole = async (n = 6) => {
+    assert.equal(await page.getByText("Couldn't load this plan").count(), 0);
+    assert.equal(await page.locator(".step-box").count(), n, "the tree stays");
+  };
+  const find = async (name: string) => flat(await steps(id)).find((s) => s.title === name);
+
+  // Toggle.
+  await failNext(page);
+  await row(page, "Alpha").locator(".step-check").click();
+  await problem("Couldn't check off the step. disk full").waitFor();
+  await whole();
+  assert.equal(await row(page, "Alpha").locator(".step-problem").count(), 1, "the error is on the step's own row");
+  await shot(page, `toggle-failed-${size}`);
+  await retry("check off").click();
+  await row(page, "Alpha").locator(".step-box-done").waitFor();
+  assert.equal(await page.locator(".step-problem").count(), 0);
+
+  // Rename.
+  await failNext(page);
+  await menu(page, "Delta", "Rename", touch);
+  const rename = page.getByLabel("Step title", { exact: true });
+  await rename.fill("Delta renamed");
+  await rename.press("Enter");
+  await problem("Couldn't rename the step").waitFor();
+  assert.equal(await rename.inputValue(), "Delta renamed", "the draft stays");
+  await whole();
+  await shot(page, `rename-failed-${size}`);
+  writes.length = 0;
+  await retry("rename").click();
+  await title(page, "Delta renamed").waitFor();
+  assert.equal(writes.length, 1);
+  assert.equal(await focused(page), "Delta renamed", "focus stays on the renamed step");
+
+  // Note.
+  await failNext(page);
+  await menu(page, "Alpha", "Add details", touch);
+  const note = page.getByLabel("Step details");
+  await note.fill("Check the ledger first.");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "Couldn't save the details" }).waitFor();
+  assert.equal(await note.inputValue(), "Check the ledger first.");
+  await whole();
+  await page.getByRole("button", { name: "Try again" }).click();
+  await note.waitFor({ state: "detached" });
+  assert.equal((await find("Alpha"))!.description, "Check the ledger first.");
+
+  // Unlink, then link.
+  await failNext(page);
+  const linked = (await find("Gamma"))!.issue_identifier!;
+  await menu(page, "Gamma", `Unlink ${linked}`, touch);
+  await problem(`Couldn't unlink ${linked}`).waitFor();
+  await whole();
+  assert.equal(await row(page, "Gamma").locator(".step-chip").count(), 1);
+  await retry("unlink").click();
+  await row(page, "Gamma").locator(".step-chip").waitFor({ state: "detached" });
+  await failNext(page);
+  await menu(page, "Gamma", /Link an issue/, touch);
+  await page.getByPlaceholder(/^Search PAY issues/).fill(linked);
+  await page.locator(".fixed").getByText(linked, { exact: true }).first().click();
+  await problem(`Couldn't link ${linked}`).waitFor();
+  await retry("link").click();
+  await row(page, "Gamma").locator(".step-chip").waitFor();
+  assert.equal((await find("Gamma"))!.issue_identifier, linked);
+
+  // Add: the title comes back; if the next one is being typed, it waits.
+  await page.locator(".step-add").click();
+  const add = page.getByLabel("New step title");
+  await failNext(page);
+  await add.fill("Epsilon");
+  await add.press("Enter");
+  await problem("Couldn't add the step. disk full").waitFor();
+  assert.equal(await add.inputValue(), "Epsilon");
+  await whole();
+  await shot(page, `add-failed-${size}`);
+  await add.press("Enter");
+  await title(page, "Epsilon").waitFor();
+  await page.route("**/api/plans/*/steps", async (r) => {
+    await Bun.sleep(400);
+    await r.fulfill({ status: 500, contentType: "application/json", body: '{"error":"disk full"}' });
+  }, { times: 1 });
+  await add.fill("Zeta");
+  await add.press("Enter");
+  await add.pressSequentially("Eta");
+  await problem("Couldn't add “Zeta”").waitFor();
+  assert.equal(await add.inputValue(), "Eta", "typing ahead is not overwritten");
+  await add.press("Enter");
+  await title(page, "Eta").waitFor();
+  await retry("Zeta").click();
+  await title(page, "Zeta").waitFor();
+  assert.deepEqual(titles(await steps(id)).slice(-3), ["Epsilon", "Eta", "Zeta"]);
+
+  // The plan's own title.
+  await page.keyboard.press("Escape");
+  await failNext(page);
+  await page.getByRole("button", { name: "Ship refunds" }).click();
+  await page.getByLabel("Title", { exact: true }).fill("Ship refunds in May");
+  await page.keyboard.press("Enter");
+  await retry("Couldn't rename the plan").click();
+  await page.getByRole("button", { name: "Ship refunds in May" }).waitFor();
+
+  // Only a failed load replaces the page.
+  await page.route("**/api/plans/*", (r) => r.fulfill({ status: 500, contentType: "application/json", body: '{"error":"disk full"}' }), { times: 1 });
+  await page.reload();
+  await page.getByText("Couldn't load this plan").waitFor();
+  await page.getByRole("button", { name: /try again/i }).click();
+  await title(page, "Alpha").waitFor();
+  await context.close();
+  console.log(`ok failing (${size})`);
+}
+
+async function quickEdits(browser: Browser) {
+  const { context, page, writes } = await open(browser, false);
+  const id = await newPlan();
+  await visit(page, id);
+  // The first answer is slow. Without a queue it lands last and puts back a
+  // tree where the second edit never happened.
+  let slow = true;
+  await page.route("**/api/plans/*/steps/*", async (r) => {
+    const response = await r.fetch();
+    if (slow) { slow = false; await Bun.sleep(700); }
+    await r.fulfill({ response });
+  });
+  await row(page, "Alpha").locator(".step-check").click();
+  await row(page, "Gamma").locator(".step-check").click();
+  await row(page, "Delta").locator(".step-check").click();
+  await page.waitForFunction(() => document.querySelectorAll(".step-box-done").length === 4);
+  await page.waitForTimeout(1_200); // past the slow answer
+  assert.equal(await page.locator(".step-box-done").count(), 4);
+  assert.equal(writes.length, 3);
+  assert.equal(flat(await steps(id)).filter((s) => s.done).length, 4);
+
+  // Enter then blur, and a click elsewhere while renaming, send one rename.
+  writes.length = 0;
+  await title(page, "Alpha").dblclick();
+  await page.getByLabel("Step title", { exact: true }).fill("Alpha two");
+  await page.keyboard.press("Enter");
+  await page.mouse.click(700, 700);
+  await title(page, "Alpha two").waitFor();
+  await quiet(page);
+  assert.equal(writes.length, 1);
+  await context.close();
+  console.log("ok quick edits");
+}
+
+async function adding(browser: Browser, touch: boolean) {
+  const { context, page, writes } = await open(browser, touch);
+  const size = touch ? "touch" : "desktop";
+  const id = await newPlan();
+  await visit(page, id);
+  await page.locator(".step-add").click();
+  const add = page.getByLabel("New step title");
+  for (const name of ["One", "Two", "Three"]) {
+    await add.pressSequentially(name);
+    await page.keyboard.press("Enter");
+  }
+  await title(page, "Three").waitFor();
+  assert.ok(await add.evaluate((el) => el === document.activeElement), "the field stays open and focused");
+  await shot(page, `add-open-${size}`);
+  await page.keyboard.press("Enter");
+  await add.waitFor({ state: "detached" });
+  assert.equal(await focused(page), "Add step");
+
+  await menu(page, "Beta", "Add sub-step", touch);
+  const sub = page.getByLabel("New sub-step title");
+  await sub.fill("Beta three");
+  await sub.press("Enter");
+  await title(page, "Beta three").waitFor();
+  await page.keyboard.press("Escape");
+  await sub.waitFor({ state: "detached" });
+  assert.equal(await focused(page), "Beta");
+  assert.match(page.url(), /plans\/\d+$/);
+
+  // Leaving the field with text in it still saves, and the click that left
+  // lands on what it was aimed at although the field above it closes.
+  await menu(page, "Beta", "Add sub-step", touch);
+  await sub.fill("Beta four");
+  await row(page, "Delta").locator(".step-check").click();
+  await title(page, "Beta four").waitFor();
+  await row(page, "Delta").locator(".step-box-done").waitFor();
+  assert.deepEqual(titles(await steps(id)), ["Alpha", "Beta", "Beta one", "Beta two", "Beta three", "Beta four", "Gamma", "Delta", "One", "Two", "Three"]);
+  assert.equal(writes.filter((w) => w.method === "POST").length, 5, "one request per step");
+  await context.close();
+  console.log(`ok adding (${size})`);
+}
+
 const scratch = mkdtempSync(join(tmpdir(), "plan-editing-"));
 f = await startFixture(BIN, scratch);
 const browser = await chromium.launch();
@@ -187,7 +437,11 @@ try {
   projectId = (await api("GET", "/projects")).find((p: { identifier: string }) => p.identifier === POPULATED).id;
   for (const touch of [false, true]) {
     await deleting(browser, touch);
+    await creating(browser, touch);
+    await failing(browser, touch);
+    await adding(browser, touch);
   }
+  await quickEdits(browser);
   console.log("plan-editing: all checks passed");
 } finally {
   await browser.close();
