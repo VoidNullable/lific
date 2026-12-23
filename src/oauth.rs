@@ -295,25 +295,37 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), &'static str> {
 ///
 /// Native clients listen on whichever port is free, so an `http` loopback
 /// redirect may differ from the registered one in its port (RFC 8252 section
-/// 7.3). Everything else has to match once both are parsed. `localhost` counts
-/// as loopback because MCP clients register it.
+/// 7.3). Everything else has to match character for character. `localhost`
+/// counts as loopback because MCP clients register it.
 fn redirect_uri_is_registered(registered: &[String], requested: &str) -> bool {
     registered
         .iter()
         .any(|uri| uri == requested || is_same_loopback_redirect(uri, requested))
 }
 
+/// Compared as text, not as parsed URLs. The browser gets the requested string
+/// as it was sent and the consent page shows it, so a spelling that only
+/// parses to a loopback address (`http://2130706433/`) is not accepted.
 fn is_same_loopback_redirect(registered: &str, requested: &str) -> bool {
     let without_port = |uri: &str| {
-        let mut url = reqwest::Url::parse(uri).ok()?;
-        let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        if url.scheme() != "http" || !loopback {
+        let (host, rest) = ["http://localhost", "http://127.0.0.1", "http://[::1]"]
+            .into_iter()
+            .find_map(|host| Some((host, uri.strip_prefix(host)?)))?;
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
+        let (port, path) = rest.split_at(end);
+        if let Some(port) = port.strip_prefix(':') {
+            let digits = port.bytes().all(|byte| byte.is_ascii_digit());
+            if !digits || port.parse::<std::num::NonZeroU16>().is_err() {
+                return None;
+            }
+        } else if !port.is_empty() {
             return None;
         }
-        url.set_port(None).ok()?;
-        Some(url)
+        // Clients add the slash of an empty path when they serialize a URL.
+        let path = if path.is_empty() { "/" } else { path };
+        Some((host, path.to_owned()))
     };
-    without_port(registered).is_some_and(|url| without_port(requested) == Some(url))
+    without_port(registered).is_some_and(|uri| without_port(requested) == Some(uri))
 }
 
 pub fn router(state: OAuthState) -> Router {
@@ -4679,6 +4691,7 @@ mod tests {
                 "http://localhost:3000/cb?a=1",
                 "http://localhost:4000/cb?a=1",
             ),
+            ("http://localhost", "http://localhost:3000/"),
             ("https://app.example/cb", "https://app.example/cb"),
         ] {
             assert!(
@@ -4733,6 +4746,51 @@ mod tests {
             assert!(
                 !redirect_uri_is_registered(&[registered.into()], requested),
                 "{registered} should not allow {requested}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_loopback_redirect_must_be_spelled_as_registered() {
+        for requested in [
+            "http://@localhost:3000/callback",
+            "http://:@localhost:3000/callback",
+            "http://\\localhost:3000/callback",
+            "http://localhost:3000\\callback",
+            "http://%6cocalhost:3000/callback",
+            "http://\u{ff4c}ocalhost:3000/callback",
+            "http://local\u{200b}host:3000/callback",
+            "http://localhost.:3000/callback",
+            "http://localhost:3000/evil.example/../callback",
+            "http://localhost:/callback",
+            "http://localhost:0/callback",
+            "http://localhost:+80/callback",
+            "http://localhost:65536/callback",
+        ] {
+            assert!(
+                !redirect_uri_is_registered(&["http://localhost/callback".into()], requested),
+                "{requested}"
+            );
+        }
+        for (registered, requested) in [
+            ("http://127.0.0.1/callback", "http://127.1:3000/callback"),
+            (
+                "http://127.0.0.1/callback",
+                "http://2130706433:3000/callback",
+            ),
+            ("http://127.0.0.1/callback", "http://0x7f.1:3000/callback"),
+            (
+                "http://127.0.0.1/callback",
+                "http://127.0.0.1.:3000/callback",
+            ),
+            (
+                "http://[::1]/callback",
+                "http://[0:0:0:0:0:0:0:1]:3000/callback",
+            ),
+        ] {
+            assert!(
+                !redirect_uri_is_registered(&[registered.into()], requested),
+                "{requested}"
             );
         }
     }
