@@ -44,6 +44,8 @@
   import DeliveryBand from "../lib/overview/DeliveryBand.svelte";
   import { DeliveryState } from "../lib/overview/deliveryState.svelte";
   import { byDay, digest, type ActivityLine } from "../lib/overview/activity";
+  import { activityRoute } from "../lib/activityWords";
+  import ActivitySentence from "../lib/ActivitySentence.svelte";
   import { ownedName } from "../lib/agentName";
   import OpenTrend from "../lib/home/OpenTrend.svelte";
   import { recordProjectVisit } from "../lib/home/lastVisit";
@@ -419,34 +421,6 @@
   const days = $derived(byDay(lines));
   const lastActive = $derived(activity[0]?.ts ?? null);
 
-  /** Titles for the identifiers activity lines name. */
-  const titles = $derived.by(() => {
-    const m = new Map<string, string>();
-    for (const i of issues) m.set(i.identifier, i.title);
-    for (const p of pages) m.set(p.identifier, p.title);
-    for (const p of plans) m.set(p.identifier, p.title);
-    return m;
-  });
-
-  function lineDest(line: ActivityLine): string | null {
-    const a = line.source;
-    const ident = projectIdentifier;
-    if (a.entity_type === "plan" || a.entity_type === "plan_step") {
-      const plan = plans.find((p) => p.identifier === a.entity_label);
-      if (plan) return `/${ident}/plans/${plan.id}`;
-      return a.entity_type === "plan" ? `/${ident}/plans/${a.entity_id}` : `/${ident}/plans`;
-    }
-    if (a.issue_id !== null && a.entity_label && a.entity_type !== "page") {
-      return a.entity_type === "issue" || a.entity_type === "comment"
-        ? `/${ident}/issues/${a.entity_label}`
-        : null;
-    }
-    if (a.entity_type === "page") return `/${ident}/pages/${a.entity_id}`;
-    if (a.page_id !== null) return `/${ident}/pages/${a.page_id}`;
-    if (a.entity_type === "module" && a.action !== "delete") return `/${ident}/modules/${a.entity_id}`;
-    return null;
-  }
-
   const sinceLine = $derived.by(() => {
     const s = overview?.since;
     if (visitSince === null || !s) return null;
@@ -607,24 +581,20 @@
   </section>
 {/snippet}
 
-{#snippet activityLine(line: ActivityLine, title: string | undefined)}
+{#snippet activityLine(line: ActivityLine, linked: boolean)}
   <span class="size-7 shrink-0 grid place-items-center">
     {@render actorMark(line.isBot, line.source.actor_user_id, line.source.actor_username, line.source.actor_display_name)}
   </span>
   <span class="flex-1 min-w-0 pt-1">
     <span class="text-[var(--text-muted)]">
       <span class="font-medium text-[var(--text)]">{line.actor}</span>
-      {line.verb}
-      {#if line.target}
-        <span class="font-mono text-caption text-[var(--accent)]">{line.target}</span>
-      {/if}
-      {#if line.detail}<span class="text-[var(--text)]">{line.detail}</span>{/if}
+      <ActivitySentence words={line} {linked} />
       {#if line.count > 1}
         <span class="text-caption text-[var(--text-faint)]">and {line.count - 1} more {line.count === 2 ? "change" : "changes"}</span>
       {/if}
     </span>
-    {#if title}
-      <span class="block text-caption text-[var(--text-faint)] truncate mt-0.5" {title}>{title}</span>
+    {#if line.title}
+      <span class="block text-caption text-[var(--text-faint)] truncate mt-0.5" title={line.title}>{line.title}</span>
     {/if}
     {#if line.quote}
       <span class="block text-caption text-[var(--text-muted)] mt-1 pl-2 border-l-2 border-[var(--border)] line-clamp-2">{line.quote}</span>
@@ -645,17 +615,16 @@
             <p class="text-caption font-medium text-[var(--text-faint)] mb-0.5 px-1">{day.label}</p>
             <ol class="flex flex-col">
               {#each day.lines as line (line.id)}
-                {@const dest = lineDest(line)}
-                {@const title = line.target ? titles.get(line.target) : undefined}
+                {@const dest = activityRoute(line.source, projectIdentifier)}
                 <li>
                   {#if dest}
                     <a href="#{dest}" use:navLink={navigate}
                        class="ov-line flex items-start gap-3 px-1 py-2 rounded-md text-body-sm leading-snug hover:bg-[var(--chart-hover)] transition-colors">
-                      {@render activityLine(line, title)}
+                      {@render activityLine(line, dest !== null)}
                     </a>
                   {:else}
                     <div class="flex items-start gap-3 px-1 py-2 rounded-md text-body-sm leading-snug">
-                      {@render activityLine(line, title)}
+                      {@render activityLine(line, dest !== null)}
                     </div>
                   {/if}
                 </li>
