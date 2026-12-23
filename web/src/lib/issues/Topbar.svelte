@@ -133,7 +133,7 @@
   );
   let showChips = $derived(view.hasActiveFilters() || (!searchInBar && !!view.searchQuery.trim()));
   let narrowed = $derived(view.hasActiveFilters() || !!view.searchQuery.trim());
-  let compactScope = $derived(changedCount > 0 || view.issueSubTab !== "all" || narrowed);
+  let compactScope = $derived(changedCount > 0 || view.issueSubTab !== "all" || narrowed || (!canEdit && isSignedOut()));
 
   // The board's column strip has a hidden scrollbar. Fade only the edges
   // that still have controls beyond them.
@@ -839,7 +839,7 @@
       </div>
     {:else if isSignedOut()}
       <!-- LIF-583: where New issue would be, for a signed-out reader. -->
-      <SignInButton />
+      <SignInButton class="shrink-0 whitespace-nowrap" />
     {/if}
   </div>
 
