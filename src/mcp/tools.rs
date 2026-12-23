@@ -6795,7 +6795,7 @@ No issues found."
                 result
             })?
             .ok_or_else(|| {
-                "attachment storage is busy (a backup or restore is running); retry shortly"
+                "attachment storage is busy, for example with a project export; retry shortly"
                     .to_string()
             })?;
         event.into_iter().for_each(|event| self.emit(event));

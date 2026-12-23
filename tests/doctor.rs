@@ -315,3 +315,153 @@ fn a_damaged_search_index_is_named_repaired_and_mentioned_by_a_failed_search() {
     assert!(check["detail"].as_str().unwrap().contains("rebuilt"));
     ok(&["search", "refund"]);
 }
+
+#[test]
+fn a_damaged_database_never_replaces_good_backups() {
+    let scratch = tempfile::tempdir().unwrap();
+    let config = scratch.path().join("lific.toml");
+    let backups = scratch.path().join("backups");
+    std::fs::write(
+        &config,
+        "[server]\nhost = '127.0.0.1'\nport = 0\n[backup]\nretain = 2\n[database]\npath = 'lific.db'\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_lific"))
+            .current_dir(scratch.path())
+            .env("HOME", scratch.path())
+            .env("LIFIC_CONNECT_HOME", scratch.path().join("home"))
+            .env_remove("LIFIC_URL")
+            .env_remove("LIFIC_TOKEN")
+            .env_remove("LIFIC_API_KEY")
+            .arg("--config")
+            .arg(&config)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let ok = |args: &[&str]| {
+        let output = run(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    let archives = || {
+        let mut names: Vec<_> = std::fs::read_dir(&backups)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".tar.gz"))
+            .collect();
+        names.sort();
+        names
+    };
+    // Every command takes a backup once the newest one, or the last refusal,
+    // is an interval old.
+    let an_interval_passes = || {
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+        for entry in std::fs::read_dir(&backups).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                let file = std::fs::File::options().write(true).open(path).unwrap();
+                file.set_modified(past).unwrap();
+            }
+        }
+    };
+    let backups_check = |args: &[&str]| {
+        let output = run(args);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let checks = report["checks"].as_array().unwrap();
+        checks
+            .iter()
+            .find(|c| c["name"] == "backups")
+            .unwrap()
+            .clone()
+    };
+
+    ok(&[
+        "init",
+        "--no-service",
+        "--auth-mode",
+        "login-free",
+        "--name",
+        "Ada",
+    ]);
+    ok(&[
+        "project",
+        "create",
+        "--name",
+        "Shop",
+        "--identifier",
+        "SHOP",
+    ]);
+    ok(&["issue", "create", "--project", "SHOP", "--title", "refund"]);
+    std::fs::remove_dir_all(&backups).unwrap();
+    for day in [
+        "lific_20260101_000000.tar.gz",
+        "lific_20260102_000000.tar.gz",
+    ] {
+        ok(&["project", "list"]);
+        let written = archives().pop().unwrap();
+        std::fs::rename(backups.join(written), backups.join(day)).unwrap();
+        an_interval_passes();
+    }
+    let good = archives();
+    assert_eq!(good.len(), 2);
+
+    let damage = "DELETE FROM search_index_data WHERE id > 10";
+    let database = scratch.path().join("lific.db");
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute(damage, [])
+        .unwrap();
+    let note = backups.join(".lific.backup.refused");
+    for _ in 0..3 {
+        ok(&["project", "list"]);
+        assert_eq!(archives(), good, "both good backups are kept");
+        // The refusal counts as this interval's attempt.
+        let noted = std::fs::metadata(&note).unwrap().modified().unwrap();
+        ok(&["project", "list"]);
+        assert_eq!(std::fs::metadata(&note).unwrap().modified().unwrap(), noted);
+        an_interval_passes();
+    }
+
+    let check = backups_check(&["doctor", "--json"]);
+    assert_eq!(check["status"], "fail");
+    let detail = check["detail"].as_str().unwrap();
+    for words in [
+        "backups have stopped",
+        "search_index",
+        "lific doctor --repair",
+        "is kept",
+    ] {
+        assert!(detail.contains(words), "{detail}");
+    }
+
+    let by_hand = scratch.path().join("by-hand.tar.gz");
+    let by_hand = by_hand.to_str().unwrap();
+    let refused = run(&["dump", "--out", by_hand]);
+    assert!(!refused.status.success());
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        message.contains("search_index") && message.contains("--allow-damaged"),
+        "{message}"
+    );
+    assert!(!std::path::Path::new(by_hand).exists());
+    let kept = run(&["dump", "--out", by_hand, "--allow-damaged"]);
+    assert!(kept.status.success(), "{kept:?}");
+    assert!(String::from_utf8_lossy(&kept.stderr).contains("will refuse this archive"));
+
+    let elsewhere = scratch.path().join("elsewhere.db");
+    let restore = |archive: &str| run(&["--db", elsewhere.to_str().unwrap(), "restore", archive]);
+    assert!(!restore(by_hand).status.success(), "as the warning says");
+
+    let check = backups_check(&["doctor", "--repair", "--json"]);
+    assert!(
+        !check["detail"].as_str().unwrap().contains("stopped"),
+        "{check}"
+    );
+    ok(&["project", "list"]);
+    let newest = archives().pop().unwrap();
+    assert!(!good.contains(&newest), "backups work again");
+    assert!(!note.exists());
+    let restored = restore(backups.join(newest).to_str().unwrap());
+    assert!(restored.status.success(), "{restored:?}");
+}

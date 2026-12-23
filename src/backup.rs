@@ -13,6 +13,10 @@
 //!
 //! - [`start_scheduler`]: long-running processes (`lific start`, `lific mcp`).
 //! - [`run_if_due`]: one-shot commands, in-line, after their own work.
+//!
+//! A database whose file is mostly empty space is made smaller right after a
+//! backup was written, so a fresh archive exists whenever that happens; see
+//! [`compact`].
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -27,9 +31,16 @@ use crate::config::{BackupConfig, Config};
 use crate::db::DbPool;
 use crate::dump;
 
+mod compact;
+
 /// How long a long-running process waits before its first check, so the
 /// backup does not compete with startup.
 const STARTUP_DELAY: Duration = Duration::from_secs(5);
+
+/// With backups off there is nothing to run after, so a long-running process
+/// looks for empty space on its own: first after a minute, then hourly.
+const COMPACT_DELAY: Duration = Duration::from_secs(60);
+const COMPACT_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// How long to wait when another process holds the schedule lock. It is
 /// writing the backup this process would have written, so the next check
@@ -94,11 +105,11 @@ enum Attempt {
 }
 
 /// Run automatic backups for as long as this process lives, when `[backup]`
-/// is enabled. For processes that keep running: the HTTP server and the stdio
-/// MCP server.
-pub fn start_scheduler(cfg: &Config, pool: DbPool) -> Option<tokio::task::JoinHandle<()>> {
+/// is enabled, and keep the database file free of empty space either way. For
+/// processes that keep running: the HTTP server and the stdio MCP server.
+pub fn start_scheduler(cfg: &Config, pool: DbPool) -> tokio::task::JoinHandle<()> {
     if !cfg.backup.enabled {
-        return None;
+        return tokio::spawn(compact_on_schedule(cfg.database.path.clone()));
     }
     let plan = Plan::from_config(cfg);
     info!(
@@ -108,7 +119,18 @@ pub fn start_scheduler(cfg: &Config, pool: DbPool) -> Option<tokio::task::JoinHa
         audit_retention_days = plan.audit_retention_days.unwrap_or(0),
         "automatic backups enabled"
     );
-    Some(tokio::spawn(schedule(Arc::new(pool), plan)))
+    tokio::spawn(schedule(Arc::new(pool), plan))
+}
+
+async fn compact_on_schedule(db_path: PathBuf) {
+    tokio::time::sleep(COMPACT_DELAY).await;
+    loop {
+        let db_path = db_path.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || compact::run(&db_path)).await {
+            error!(error = %e, "making the database smaller failed to run to completion");
+        }
+        tokio::time::sleep(COMPACT_INTERVAL).await;
+    }
 }
 
 /// Take a backup now if one is due, when `[backup]` is enabled. For one-shot
@@ -142,9 +164,8 @@ async fn schedule(pool: Arc<DbPool>, plan: Plan) {
 
 /// Run one scheduling attempt on the blocking pool and wait for it.
 ///
-/// `run_backup` is synchronous, file-heavy work that takes the attachment
-/// store lock, and under that lock it can wait on whatever else holds the
-/// store. Calling it directly from the async task would park a Tokio worker
+/// `run_backup` is synchronous, file-heavy work, and it can wait on whatever
+/// holds the attachment store. Calling it directly from the async task would park a Tokio worker
 /// thread for that whole time, and workers are the threads serving every HTTP
 /// request. `spawn_blocking` puts it on the pool meant for exactly this.
 async fn attempt_blocking(pool: &Arc<DbPool>, plan: &Plan) -> Attempt {
@@ -192,6 +213,7 @@ fn backup_if_due(pool: &DbPool, plan: &Plan) -> Attempt {
         plan.retain,
         plan.audit_retention_days,
     ) {
+        compact::run(&plan.db_path);
         Attempt::Written
     } else {
         Attempt::Failed
@@ -216,10 +238,41 @@ fn try_schedule_lock(path: &Path) -> std::io::Result<Option<File>> {
 }
 
 /// How long until the next backup is due. Zero when there is no backup yet or
-/// the newest is at least an interval old.
+/// the newest is at least an interval old. A refused backup counts too, or
+/// every command would try again.
 fn time_until_due(plan: &Plan) -> Duration {
+    let refused = refusal(&plan.dir, plan.db_stem()).map(|(age, _)| age);
     newest_backup_age(&plan.dir, plan.db_stem())
+        .into_iter()
+        .chain(refused)
+        .min()
         .map_or(Duration::ZERO, |age| plan.interval.saturating_sub(age))
+}
+
+/// Notes that the last backup was refused, and why. It lives beside the
+/// archives, like the schedule, because any process may have made the attempt.
+fn refusal_path(dir: &Path, db_stem: &str) -> PathBuf {
+    dir.join(format!(".{db_stem}.backup.refused"))
+}
+
+/// How long ago the last backup was refused, and why, if it was.
+fn refusal(dir: &Path, db_stem: &str) -> Option<(Duration, String)> {
+    let path = refusal_path(dir, db_stem);
+    let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let age = SystemTime::now().duration_since(modified).ok()?;
+    Some((age, std::fs::read_to_string(&path).ok()?))
+}
+
+/// When the last automatic backup was refused because the database is damaged:
+/// how long ago, and why. `None` once one was written again.
+pub fn last_refusal(cfg: &Config) -> Option<(Duration, String)> {
+    refusal(&cfg.backup_dir(), db_stem(&cfg.database.path))
+}
+
+/// Make a refused backup due again, because the database was repaired or
+/// replaced.
+pub fn forget_refusal(cfg: &Config) {
+    let _ = std::fs::remove_file(refusal_path(&cfg.backup_dir(), db_stem(&cfg.database.path)));
 }
 
 /// Age of the newest backup artifact for `db_stem` in `dir`, by mtime.
@@ -327,8 +380,21 @@ fn run_backup(
     let filename = dump::archive_filename(db_stem, &dump::archive_timestamp());
     let backup_path = backup_dir.join(&filename);
 
-    match dump::write_dump(pool, db_path, &backup_path) {
-        Ok(manifest) => {
+    match dump::write_dump(db_path, &backup_path, false) {
+        Ok(dump::Dumped::Refused(damage)) => {
+            // Returning here also skips rotation: the archives that are left
+            // are from before the damage, and nothing may push them out.
+            error!(
+                "no backup was written: {damage}. Older backups are kept until one can be written"
+            );
+            let refusal = refusal_path(backup_dir, db_stem);
+            if let Err(e) = std::fs::write(&refusal, damage.to_string()) {
+                warn!(path = %refusal.display(), error = %e, "could not note the refused backup");
+            }
+            return false;
+        }
+        Ok(dump::Dumped::Written(manifest, _)) => {
+            let _ = std::fs::remove_file(refusal_path(backup_dir, db_stem));
             let size = std::fs::metadata(&backup_path).map_or(0, |m| m.len());
             info!(
                 path = %backup_path.display(),

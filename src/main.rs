@@ -649,13 +649,21 @@ async fn run(
             return cmd_service(&cfg, resolved_config_path.as_deref(), cli.json, &action).await;
         }
 
-        Command::Dump { out } => {
+        Command::Dump { out, allow_damaged } => {
             let json = cli::term::wants_json(cli.json);
-            let result = dump::run_dump(&cfg.database.path, out.as_deref())
+            let result = dump::run_dump(&cfg.database.path, out.as_deref(), allow_damaged)
                 .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
             let m = &result.manifest;
+            if !result.damage.is_none() {
+                eprintln!(
+                    "warning: `lific restore` will refuse this archive: {}. Unpack it with \
+                     `tar -xzf` to get at the data.",
+                    result.damage
+                );
+            }
             if json {
                 let out_json = serde_json::json!({
+                    "damaged": result.damage.tables().collect::<Vec<_>>(),
                     "archive": result.archive_path.display().to_string(),
                     "lific_version": m.lific_version,
                     "schema_version": m.schema_version,
@@ -705,6 +713,7 @@ async fn run(
             let options = dump::RestoreOptions::new(force, allow_large);
             let result = dump::run_restore_with(&archive, &cfg.database.path, &options)
                 .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() })?;
+            backup::forget_refusal(&cfg);
             let m = &result.manifest;
             if json {
                 let out_json = serde_json::json!({

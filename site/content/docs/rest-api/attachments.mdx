@@ -26,7 +26,7 @@ Files may be at most 10 MiB; a larger one is `400`. Lific decides the type from 
 
 Each account may upload 30 files per 10 minutes. The 31st is refused with `403`, not `429`.
 
-A file that is never linked is removed by the hourly cleanup once it is a day old. If the attachment store is busy with a backup or restore, the upload is `503` with `Retry-After: 2`; try again.
+A file that is never linked is removed by the hourly cleanup once it is a day old. If the attachment store is busy, for example with a project export, the upload is `503` with `Retry-After: 2`; try again. Backups don't block uploads.
 
 Returns `id`, `url` (the path to reference in Markdown), `filename`, `mime`, `size`, `width`, `height`, `alt_text` and `has_thumbnail`.
 

@@ -65,7 +65,8 @@
 //!    changes nothing and runs no migrations. Not checked (locked) = warn.
 //! 3. **backups** — only when enabled. Dir missing = warn (server creates it);
 //!    dir present but unwritable = fail; no backups yet = warn; otherwise pass
-//!    with the most-recent backup age vs the configured interval.
+//!    with the most-recent backup age vs the configured interval. Fail while
+//!    the database is too damaged to back up.
 //! 4. **service** — the background service installed by `lific init`. No
 //!    service manager on this platform = skipped (the operator's only mode is
 //!    foreground `lific start`; there is nothing to diagnose). Unreadable
@@ -101,6 +102,8 @@ use crate::config::Config;
 
 mod client_configs;
 mod integrity;
+
+pub(crate) use integrity::{Damage, find_damage};
 
 /// How long read-only inspection waits for a competing lock before reporting
 /// the database as busy. Bounded so `doctor` stays a fast command even when the
@@ -453,6 +456,14 @@ async fn build_report(
         &cfg.database.path,
         database_mode,
     ));
+    // Repaired just now, or never damaged: the next backup needn't wait.
+    if matches!(database_mode, DatabaseCheckMode::Repair)
+        && checks
+            .iter()
+            .any(|check| check.name == "integrity" && check.status == Status::Pass)
+    {
+        crate::backup::forget_refusal(&cfg);
+    }
     checks.extend(check_project_access(&cfg.database.path));
     checks.extend(
         cfg.server
@@ -1029,7 +1040,23 @@ fn check_backups(cfg: &Config) -> Option<Check> {
         ));
     }
 
-    match newest_backup_age_minutes(&dir) {
+    let newest = newest_backup_age_minutes(&dir);
+    if let Some((age, reason)) = crate::backup::last_refusal(cfg) {
+        let kept = match newest {
+            Some(age_min) => format!("The newest backup is {age_min}m old and is kept."),
+            None => "There is no older backup.".to_string(),
+        };
+        return Some(Check::new(
+            "backups",
+            Status::Fail,
+            format!(
+                "backups have stopped: {}m ago, {reason}. {kept}",
+                age.as_secs() / 60
+            ),
+        ));
+    }
+
+    match newest {
         Some(age_min) => {
             let interval = cfg.backup.interval_minutes;
             // A backup older than ~2 intervals suggests the backup task isn't
