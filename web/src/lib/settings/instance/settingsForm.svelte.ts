@@ -38,6 +38,8 @@ export class SettingsForm {
   /** Refused for an old sign-in, waiting for the password. */
   parked = $state.raw<InstanceSettingsPatch | null>(null);
   private outgoing = $state.raw<InstanceSettingsPatch>({});
+  /** The patch in the current request. */
+  private inFlight = $state.raw<InstanceSettingsPatch>({});
   private savedAt = $state<Partial<Record<Field, number>>>({});
   /** True from the accepted password until everything held has been sent. The
    *  slot is emptied before each send, so `parked` cannot answer this. */
@@ -62,8 +64,8 @@ export class SettingsForm {
   }
 
   status(field: Field): "saving" | "saved" | "waiting" | null {
-    if (this.parked && field in this.parked) return "waiting";
-    if (field in this.outgoing) return "saving";
+    if (field in this.outgoing || field in this.inFlight) return "saving";
+    if (this.parked && field in this.parked) return this.replaying ? "saving" : "waiting";
     return this.savedAt[field] ? "saved" : null;
   }
 
@@ -100,25 +102,21 @@ export class SettingsForm {
    *  way. */
   commit(field: Field, value: unknown): Promise<boolean> | void {
     this.errors[field] = undefined;
-    const asked = this.parked?.[field] ?? this.outgoing[field] ?? this.storedValue(field);
+    const asked = this.parked?.[field] ?? this.outgoing[field] ?? this.inFlight[field] ?? this.storedValue(field);
     if (same(asked, value)) return;
-    if (this.parked && field in this.parked && same(value, this.storedValue(field))) return this.withdraw(field);
+    // Set back to what is stored before anything was sent: nothing to save.
+    if (this.parked && !this.replaying && same(value, this.storedValue(field))) {
+      return this.park({ ...this.parked, [field]: value });
+    }
     const patch = { [field]: value } as InstanceSettingsPatch;
     this.outgoing = { ...this.outgoing, ...patch };
-    return this.queue.push(patch).then((landed) => {
+    return this.auth.track(this.queue.push(patch)).then((landed) => {
       if (this.outgoing[field] === value) {
         const { [field]: _, ...rest } = this.outgoing;
         this.outgoing = rest;
       }
       return landed;
     });
-  }
-
-  /** The admin set a waiting field back to what is stored: nothing to save. */
-  private withdraw(field: Field) {
-    const { [field]: _, ...rest } = this.parked!;
-    if (fieldsOf(rest).length) this.park(rest);
-    else void this.auth.cancel();
   }
 
   // ── Sending ────────────────────────────────────────────
@@ -130,7 +128,9 @@ export class SettingsForm {
       this.park(disposition.patch, patch);
       return "stale";
     }
+    this.inFlight = patch;
     const res = await this.auth.attempt(() => updateInstanceSettings(patch), replay);
+    this.inFlight = {};
     if (res.ok) {
       this.adopt(res.data, patch);
       return "done";
@@ -140,6 +140,7 @@ export class SettingsForm {
       return "stale";
     }
     for (const field of fieldsOf(patch)) this.errors[field] = res.error;
+    this.auth.report(`Instance settings not saved: ${res.error}`);
     return "failed";
   }
 
@@ -156,7 +157,18 @@ export class SettingsForm {
     this.onSaved(patch);
   }
 
-  private park(patch: InstanceSettingsPatch, added: InstanceSettingsPatch = {}) {
+  private park(wanted: InstanceSettingsPatch, added: InstanceSettingsPatch = {}) {
+    // A value that is already stored needs no password, unless a request on
+    // its way is about to change it.
+    const patch = Object.fromEntries(
+      Object.entries(wanted).filter(([field, value]) =>
+        field in this.inFlight || !same(value, this.storedValue(field as Field))),
+    ) as InstanceSettingsPatch;
+    if (!fieldsOf(patch).length) {
+      this.parked = null;
+      if (this.auth.held?.owner === "settings") void this.auth.cancel();
+      return;
+    }
     this.parked = patch;
     const held = this.auth.held;
     const moved = fieldsOf(added).find((field) => field === "allow_signup" || field === "web_auto_login");

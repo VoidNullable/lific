@@ -21,11 +21,11 @@
   import SignInCard from "../lib/settings/instance/SignInCard.svelte";
   import MembersCard from "../lib/settings/instance/MembersCard.svelte";
   import ArchivedCard from "../lib/settings/instance/ArchivedCard.svelte";
-  import { RecentAuth } from "../lib/settings/instance/recentAuth.svelte";
+  import { changesSettled, RecentAuth } from "../lib/settings/instance/recentAuth.svelte";
   import { SettingsForm } from "../lib/settings/instance/settingsForm.svelte";
   import { cardClass, outlineButton, primaryButton } from "../lib/settings/instance/styles";
   import { Lock } from "lucide-svelte";
-  import { getContext, onMount, tick } from "svelte";
+  import { getContext, onDestroy, onMount, tick } from "svelte";
 
   let { navigate }: { navigate: (path: string) => void } = $props();
 
@@ -63,10 +63,12 @@
   const count = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
   onMount(load);
+  onDestroy(() => auth?.leave());
 
   async function load() {
     loading = true;
     loadError = "";
+    await changesSettled();
     const meRes = await me();
     if (!meRes.ok) {
       loadError = meRes.error;
@@ -75,7 +77,7 @@
     }
     user = meRes.data;
     if (user.is_admin) {
-      const recent = new RecentAuth(user.id);
+      const recent = new RecentAuth(user.id, recheckAdmin);
       const [settings, , usersRes, archivedRes] = await Promise.all([
         getInstanceSettings(),
         readSignInMode(recent),
@@ -106,6 +108,12 @@
   async function readSignInMode(recent: RecentAuth) {
     const res = await getInstance();
     if (res.ok) recent.passwordless = res.data.web_auto_login;
+  }
+
+  /** Another admin may have changed this account since the page loaded. */
+  async function recheckAdmin() {
+    const res = await me();
+    if (res.ok) user = res.data;
   }
 
   async function reloadUsers() {
@@ -163,7 +171,7 @@
     {:else}
       <SettingsTabs active="instance" isAdmin={user?.is_admin ?? false} {navigate} />
 
-      {#if !user || !auth || !form}
+      {#if !user?.is_admin || !auth || !form}
         <div class="flex flex-col items-center text-center py-20">
           <div class="size-12 rounded-full bg-[var(--bg-subtle)] grid place-items-center mb-4">
             <Lock size={20} class="text-[var(--text-faint)]" aria-hidden="true" />
