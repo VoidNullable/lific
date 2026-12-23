@@ -24,8 +24,9 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::db::DbPool;
 use crate::error::LificError;
+
+mod gzip;
 
 /// The DB filename inside every archive, independent of the on-disk name.
 pub const ARCHIVE_DB_NAME: &str = "lific.db";
@@ -250,29 +251,21 @@ pub(crate) fn staging_is_locked(path: &Path) -> bool {
     file.try_lock_exclusive().is_err()
 }
 
-/// Take a consistent snapshot of the live DB into the already-reserved staging
-/// file `dest`.
+/// Open a read transaction on the live DB. The connection keeps seeing the
+/// database as it is now until it is dropped, whatever is written meanwhile.
 ///
-/// The SQLite online backup API holds no long writer lock and copies into a
-/// file this process created with `O_CREAT|O_EXCL|O_NOFOLLOW` — so, unlike
-/// `VACUUM INTO`, nothing resolves a pathname a second time between reserving
-/// the destination and writing it.
-///
-/// The source is a dedicated read-only connection opened here and dropped when
-/// the snapshot finishes, not a pooled reader. Pooled connections carry
-/// `mmap_size = 64MB` and never close, and the backup API reads the entire
-/// database — so routing snapshots through the pool faulted each reader's full
-/// mmap window into RSS permanently. On the production instance that cost
-/// ~430MB of resident double-counted page-cache mappings (one 64MB window per
-/// reader the 30-minute backup task had ever touched). A short-lived source
-/// connection with SQLite's default `mmap_size = 0` reads through plain I/O
-/// and gives every page back when it closes; the pooled readers only ever map
-/// what their own queries touch.
-fn snapshot_db(db_path: &Path, dest: &TempFile) -> Result<(), LificError> {
+/// This is a dedicated read-only connection, not a pooled reader. Pooled
+/// connections carry `mmap_size = 64MB` and never close, and the backup API
+/// reads the entire database, so routing snapshots through the pool faulted
+/// each reader's full mmap window into RSS permanently. On the production
+/// instance that cost ~430MB of resident double-counted page-cache mappings
+/// (one 64MB window per reader the 30-minute backup task had ever touched). A
+/// short-lived source connection with SQLite's default `mmap_size = 0` reads
+/// through plain I/O and gives every page back when it closes; the pooled
+/// readers only ever map what their own queries touch.
+fn pin_snapshot(db_path: &Path) -> Result<rusqlite::Connection, LificError> {
     let source_path = resolve_parent_dir(db_path)
         .map_err(|e| LificError::Internal(format!("resolve database directory: {e}")))?;
-    let dest_path = resolve_parent_dir(dest.path())
-        .map_err(|e| LificError::Internal(format!("resolve staging directory: {e}")))?;
     let conn = rusqlite::Connection::open_with_flags(
         &source_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -280,15 +273,33 @@ fn snapshot_db(db_path: &Path, dest: &TempFile) -> Result<(), LificError> {
     .map_err(|e| LificError::Internal(format!("open snapshot source connection: {e}")))?;
     conn.busy_timeout(std::time::Duration::from_millis(5000))
         .map_err(|e| LificError::Internal(format!("set snapshot busy timeout: {e}")))?;
+    // `BEGIN` alone takes nothing; the first read fixes the snapshot.
+    conn.execute_batch("BEGIN; SELECT count(*) FROM sqlite_schema;")
+        .map_err(|e| LificError::Internal(format!("begin database snapshot: {e}")))?;
+    Ok(conn)
+}
+
+/// Copy a pinned snapshot into the already-reserved staging file `dest`.
+///
+/// The SQLite online backup API copies into a file this process created with
+/// `O_CREAT|O_EXCL|O_NOFOLLOW`, so, unlike `VACUUM INTO`, nothing resolves a
+/// pathname a second time between reserving the destination and writing it.
+///
+/// It copies inside the source's open transaction. Without one, every commit
+/// from another connection made it start over, so a database written to more
+/// often than it could be copied was never backed up.
+fn copy_snapshot(source: &rusqlite::Connection, dest: &TempFile) -> Result<(), LificError> {
+    let dest_path = resolve_parent_dir(dest.path())
+        .map_err(|e| LificError::Internal(format!("resolve staging directory: {e}")))?;
     let mut destination = rusqlite::Connection::open_with_flags(
         &dest_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(|e| LificError::Internal(format!("open SQLite staging file: {e}")))?;
-    let backup = rusqlite::backup::Backup::new(&conn, &mut destination)
+    let backup = rusqlite::backup::Backup::new(source, &mut destination)
         .map_err(|e| LificError::Internal(format!("create SQLite backup: {e}")))?;
     backup
-        .run_to_completion(100, std::time::Duration::ZERO, None)
+        .run_to_completion(1000, std::time::Duration::ZERO, None)
         .map_err(|e| LificError::Internal(format!("SQLite backup failed: {e}")))?;
     Ok(())
 }
@@ -300,7 +311,7 @@ fn snapshot_db(db_path: &Path, dest: &TempFile) -> Result<(), LificError> {
 /// (macOS's `/var` and `/tmp`, a relocated home) is ordinary, so the directory
 /// is resolved up front and NOFOLLOW still guards the file itself.
 #[cfg(unix)]
-fn resolve_parent_dir(path: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn resolve_parent_dir(path: &Path) -> std::io::Result<PathBuf> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -319,7 +330,7 @@ fn resolve_parent_dir(path: &Path) -> std::io::Result<PathBuf> {
     clippy::unnecessary_wraps,
     reason = "match the Unix signature; SQLite's NOFOLLOW check is Unix-only"
 )]
-fn resolve_parent_dir(path: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn resolve_parent_dir(path: &Path) -> std::io::Result<PathBuf> {
     Ok(path.to_path_buf())
 }
 
@@ -463,147 +474,340 @@ fn refresh_activity(file: &File) -> std::io::Result<()> {
 /// Write a self-contained dump archive to `out_path`.
 ///
 /// Shared code path used by both `lific dump` and the interval backup task.
-/// Produces a gzip-compressed tar containing `lific.db` (a consistent snapshot
-/// taken with SQLite's online backup API), every non-`.tmp` attachment blob
+/// Produces a gzip-compressed tar containing every non-`.tmp` attachment blob
 /// under `attachments/`, every archived-project file under
-/// `archived-projects/`, and `manifest.json`. The finished file is chmod 0600
+/// `archived-projects/`, `lific.db` (a consistent snapshot taken with SQLite's
+/// online backup API) and `manifest.json`. The finished file is chmod 0600
 /// (it contains the whole DB).
 ///
 /// Everything is staged in a private directory beside the output and published
 /// with a single rename, so nothing partial is ever visible at `out_path`, and
 /// the destination is checked for symlink/hard-link tricks first.
 ///
+/// Uploads keep working while this runs. A sidecar file never changes once it
+/// has its name, so [`DumpRun::copy_files`] copies them without the attachment
+/// store's lock. [`DumpRun::settle`] then takes the lock for a moment to fix
+/// the point in time the archive stands for: it pins a database snapshot and
+/// opens whatever appeared since the copy. Every file the pinned database
+/// knows is then either in the archive or held open, so a later delete can't
+/// take it away. A file deleted during the copy may end up in the archive
+/// without a row, which a restore accepts.
+///
 /// Returns the [`Manifest`] that was written, so callers can log/print it.
-pub fn write_dump(pool: &DbPool, db_path: &Path, out_path: &Path) -> Result<Manifest, LificError> {
-    // Hold the attachment store's lock for the whole dump: the DB snapshot,
-    // the blob scan, the hash verification and the publication. An upload,
-    // delete or GC sweep landing between the snapshot and the scan would
-    // otherwise produce an archive whose database references a blob the
-    // archive does not contain, or whose blob bytes no longer match the hash
-    // that was verified. Store lock first, then the dedicated snapshot
-    // connection inside `snapshot_db`; the pool is only used for metadata
-    // queries after the snapshot exists.
-    let store = crate::storage::AttachmentStore::from_db_path(db_path);
-    store.with_lock(|_| write_dump_locked(pool, db_path, out_path))
+pub fn write_dump(db_path: &Path, out_path: &Path) -> Result<Manifest, LificError> {
+    let mut run = DumpRun::start(db_path, out_path)?;
+    let settled = loop {
+        run.copy_files()?;
+        if let Some(settled) = run.settle()? {
+            break settled;
+        }
+    };
+    run.finish(settled)
 }
 
-fn write_dump_locked(
-    pool: &DbPool,
-    db_path: &Path,
-    out_path: &Path,
-) -> Result<Manifest, LificError> {
-    // A bare filename has an empty parent, which is the current directory.
-    let parent = match out_path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    validate_dump_destination(out_path)?;
+/// Most files [`DumpRun::settle`] holds open. When more arrived during the
+/// copy, copying goes another round instead, so neither the lock nor the
+/// process's file descriptors depend on how much was uploaded.
+const MAX_HELD_FILES: usize = 64;
 
-    // Everything is staged inside a private 0700 directory beside the output.
-    // Another user of a shared output directory therefore cannot swap either
-    // staging pathname while an open handle to it is live, and a crash leaves
-    // exactly one sweepable directory rather than loose `*.tmp` files
-    // (LIF-329).
-    let staging = tempfile::Builder::new()
-        .prefix(".lific-dump-")
-        .tempdir_in(parent)
-        .map_err(|e| LificError::Internal(format!("create dump staging directory: {e}")))?;
-    set_owner_only_dir(staging.path())
-        .map_err(|e| LificError::Internal(format!("secure dump staging directory: {e}")))?;
-    let _lock = StagingLock::create(&staging.path().join("lock"))?;
-    let activity = TempFile::create(staging.path().join("activity"))?;
-    refresh_activity(&activity.file)
-        .map_err(|e| LificError::Internal(format!("mark dump staging active: {e}")))?;
+/// How much to copy before flushing the archive to the disk. Left to pile up,
+/// gigabytes of it stand in the way of every small write that needs the disk.
+const SYNC_BYTES: u64 = 8 * 1024 * 1024;
 
-    let tmp_db = TempFile::create(staging.path().join("dbsnapshot"))?;
-    snapshot_db(db_path, &tmp_db)?;
-    refresh_activity(&activity.file)
-        .map_err(|e| LificError::Internal(format!("refresh dump staging activity: {e}")))?;
+/// One dump being written. The archive is staged beside its destination and
+/// removed on drop unless [`DumpRun::finish`] published it.
+struct DumpRun<'a> {
+    db_path: &'a Path,
+    out_path: &'a Path,
+    /// `out_path`'s directory.
+    parent: &'a Path,
+    tar: tar::Builder<gzip::GzipWriter<File>>,
+    /// What the archive already holds.
+    attachments: ArchivedFiles,
+    archived_projects: ArchivedFiles,
+    /// Bytes copied since the archive was last flushed to the disk.
+    unsynced: u64,
+    // Dropped in this order: files before the directory they are in.
+    tmp_archive: TempFile,
+    activity: TempFile,
+    _lock: StagingLock,
+    staging: tempfile::TempDir,
+}
 
-    let tmp_archive = TempFile::create(staging.path().join("archive"))?;
+/// The files of one kind already in the archive.
+#[derive(Default)]
+struct ArchivedFiles {
+    seen: std::collections::HashMap<String, BlobIdentity>,
+    bytes: u64,
+}
 
-    let db_size_bytes = tmp_db
-        .file
-        .metadata()
-        .map(|m| m.len())
-        .map_err(|e| LificError::Internal(format!("size db snapshot: {e}")))?;
+/// The point in time an archive stands for: a pinned database snapshot, and
+/// the files it needs that the archive does not hold yet.
+struct Settled {
+    snapshot: rusqlite::Connection,
+    held: Vec<(&'static SidecarFiles, String, VerifiedBlob)>,
+}
 
-    // Gather attachment blobs and archived-project files. Each candidate is
-    // opened no-follow and verified here; the manifest is built from what those
-    // handles reported, and the archive pass below re-opens each one and
-    // refuses to archive anything that is no longer the same object. A blob
-    // filename is a bare lowercase sha256 (so in-progress `.tmp` writes never
-    // qualify); anything else in the store is not ours to archive. The
-    // archived-project files are written under the same store lock this dump
-    // holds, so the file set agrees with the database snapshot above.
-    let (blobs, attachment_bytes) =
-        scan_verified_files(&attachments_dir_for(db_path), &ATTACHMENT_FILES, |name| {
-            validate_attachment_entry(&format!("{ARCHIVE_ATTACHMENTS_PREFIX}{name}")).is_ok()
-        })?;
-    let (archived_projects, archived_project_bytes) = scan_verified_files(
-        &archived_projects_dir_for(db_path),
-        &ARCHIVED_PROJECT_FILES,
-        valid_archived_project_name,
-    )?;
+impl<'a> DumpRun<'a> {
+    fn start(db_path: &'a Path, out_path: &'a Path) -> Result<Self, LificError> {
+        // A bare filename has an empty parent, which is the current directory.
+        let parent = match out_path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        validate_dump_destination(out_path)?;
 
-    let manifest = Manifest {
-        lific_version: env!("CARGO_PKG_VERSION").to_string(),
-        schema_version: schema_version(pool),
-        created_at: chrono::Utc::now().to_rfc3339(),
-        db_size_bytes,
-        attachment_count: blobs.len() as u64,
-        attachment_bytes,
-        archived_project_count: archived_projects.len() as u64,
-        archived_project_bytes,
-    };
-    let manifest_json = serde_json::to_vec_pretty(&manifest)
-        .map_err(|e| LificError::Internal(format!("serialize manifest: {e}")))?;
-
-    // Build the archive into the reserved staging file, then atomically rename
-    // it into place so a partial write is never observed at the final path.
-    {
+        // Everything is staged inside a private 0700 directory beside the output.
+        // Another user of a shared output directory therefore cannot swap either
+        // staging pathname while an open handle to it is live, and a crash leaves
+        // exactly one sweepable directory rather than loose `*.tmp` files
+        // (LIF-329).
+        let staging = tempfile::Builder::new()
+            .prefix(".lific-dump-")
+            .tempdir_in(parent)
+            .map_err(|e| LificError::Internal(format!("create dump staging directory: {e}")))?;
+        set_owner_only_dir(staging.path())
+            .map_err(|e| LificError::Internal(format!("secure dump staging directory: {e}")))?;
+        let lock = StagingLock::create(&staging.path().join("lock"))?;
+        let activity = TempFile::create(staging.path().join("activity"))?;
+        refresh_activity(&activity.file)
+            .map_err(|e| LificError::Internal(format!("mark dump staging active: {e}")))?;
+        let tmp_archive = TempFile::create(staging.path().join("archive"))?;
         let file = tmp_archive
             .file
             .try_clone()
             .map_err(|e| LificError::Internal(format!("open archive staging handle: {e}")))?;
-        let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
-        let mut tar = tar::Builder::new(enc);
-
-        // manifest.json
-        append_bytes(&mut tar, ARCHIVE_MANIFEST_NAME, &manifest_json)?;
-        // lific.db (from the snapshot file)
-        tar.append_path_with_name(tmp_db.path(), ARCHIVE_DB_NAME)
-            .map_err(|e| LificError::Internal(format!("append db to archive: {e}")))?;
-        // attachments/<sha256> and archived-projects/<name>. One handle is
-        // open at a time, so a store with thousands of blobs cannot exhaust
-        // the process's file descriptors.
-        append_verified_files(&mut tar, &activity.file, &blobs, &ATTACHMENT_FILES)?;
-        append_verified_files(
-            &mut tar,
-            &activity.file,
-            &archived_projects,
-            &ARCHIVED_PROJECT_FILES,
-        )?;
-
-        let enc = tar
-            .into_inner()
-            .map_err(|e| LificError::Internal(format!("finalize tar: {e}")))?;
-        enc.finish()
-            .map_err(|e| LificError::Internal(format!("finalize gzip: {e}")))?;
+        let gzip = gzip::GzipWriter::new(file)
+            .map_err(|e| LificError::Internal(format!("start archive: {e}")))?;
+        Ok(Self {
+            db_path,
+            out_path,
+            parent,
+            tar: tar::Builder::new(gzip),
+            attachments: ArchivedFiles::default(),
+            archived_projects: ArchivedFiles::default(),
+            unsynced: 0,
+            tmp_archive,
+            activity,
+            _lock: lock,
+            staging,
+        })
     }
 
-    tmp_archive
-        .file
-        .sync_all()
-        .map_err(|e| LificError::Internal(format!("sync archive: {e}")))?;
-    set_owner_only_file(&tmp_archive.file)
-        .map_err(|e| LificError::Internal(format!("chmod archive: {e}")))?;
-    std::fs::rename(tmp_archive.path(), out_path)
-        .map_err(|e| LificError::Internal(format!("finalize archive: {e}")))?;
-    // The rename is only durable once the directory entry is on disk.
-    sync_dir(parent).map_err(|e| LificError::Internal(format!("sync dump destination: {e}")))?;
+    /// Copy every sidecar file the archive does not hold yet, without the
+    /// store lock. A file deleted between the listing and the copy is skipped:
+    /// the database snapshot is taken later and won't refer to it.
+    fn copy_files(&mut self) -> Result<(), LificError> {
+        for kind in [&ATTACHMENT_FILES, &ARCHIVED_PROJECT_FILES] {
+            for (name, path) in self.missing_files(kind)? {
+                if let Some(file) = open_verified_blob(&path, kind.label)? {
+                    self.append(kind, &name, file)?;
+                }
+            }
+        }
+        Ok(())
+    }
 
-    Ok(manifest)
+    /// Fix the point in time this archive stands for, under the store lock.
+    /// `None` means too much arrived since the copy to hold open.
+    ///
+    /// Uploads, deletes, GC sweeps and archiving write their files and commit
+    /// their rows under the same lock, so here the two agree.
+    fn settle(&self) -> Result<Option<Settled>, LificError> {
+        let store = crate::storage::AttachmentStore::from_db_path(self.db_path);
+        store.with_lock(|_| {
+            let mut held = Vec::new();
+            for kind in [&ATTACHMENT_FILES, &ARCHIVED_PROJECT_FILES] {
+                let missing = self.missing_files(kind)?;
+                if held.len() + missing.len() > MAX_HELD_FILES {
+                    return Ok(None);
+                }
+                for (name, path) in missing {
+                    if let Some(file) = open_verified_blob(&path, kind.label)? {
+                        held.push((kind, name, file));
+                    }
+                }
+            }
+            // The name of an archived project doesn't vouch for its bytes, so
+            // the file behind it has to be the one that was copied.
+            let dir = archived_projects_dir_for(self.db_path);
+            for (name, identity) in &self.archived_projects.seen {
+                let label = ARCHIVED_PROJECT_FILES.label;
+                if let Some(file) = open_verified_blob(&dir.join(name), label)?
+                    && file.identity != *identity
+                {
+                    return Err(LificError::Internal(format!(
+                        "{label} {name} changed while the dump was running"
+                    )));
+                }
+            }
+            let snapshot = pin_snapshot(self.db_path)?;
+            Ok(Some(Settled { snapshot, held }))
+        })
+    }
+
+    /// Add what [`Self::settle`] held, the database and the manifest, then
+    /// publish the archive.
+    fn finish(mut self, settled: Settled) -> Result<Manifest, LificError> {
+        let Settled { snapshot, held } = settled;
+        // The database first: the write-ahead log can't be reset while the
+        // snapshot is pinned.
+        let schema_version = schema_version(&snapshot);
+        let tmp_db = TempFile::create(self.staging.path().join("dbsnapshot"))?;
+        copy_snapshot(&snapshot, &tmp_db)?;
+        drop(snapshot);
+        self.touch()?;
+
+        for (kind, name, file) in held {
+            self.append(kind, &name, file)?;
+        }
+
+        let db_size_bytes = tmp_db
+            .file
+            .metadata()
+            .map(|m| m.len())
+            .map_err(|e| LificError::Internal(format!("size db snapshot: {e}")))?;
+        self.compress(true)?;
+        self.tar
+            .append_path_with_name(tmp_db.path(), ARCHIVE_DB_NAME)
+            .map_err(|e| LificError::Internal(format!("append db to archive: {e}")))?;
+        drop(tmp_db);
+
+        let manifest = Manifest {
+            lific_version: env!("CARGO_PKG_VERSION").to_string(),
+            schema_version,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            db_size_bytes,
+            attachment_count: self.attachments.seen.len() as u64,
+            attachment_bytes: self.attachments.bytes,
+            archived_project_count: self.archived_projects.seen.len() as u64,
+            archived_project_bytes: self.archived_projects.bytes,
+        };
+        let manifest_json = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| LificError::Internal(format!("serialize manifest: {e}")))?;
+        // Last, because the counts are only known now.
+        append_bytes(&mut self.tar, ARCHIVE_MANIFEST_NAME, &manifest_json)?;
+
+        self.tar
+            .finish()
+            .map_err(|e| LificError::Internal(format!("finalize tar: {e}")))?;
+        self.tar
+            .get_mut()
+            .finish()
+            .map_err(|e| LificError::Internal(format!("finalize gzip: {e}")))?;
+
+        // Publish with a rename so a partial write is never observed at the
+        // final path.
+        self.tmp_archive
+            .file
+            .sync_all()
+            .map_err(|e| LificError::Internal(format!("sync archive: {e}")))?;
+        set_owner_only_file(&self.tmp_archive.file)
+            .map_err(|e| LificError::Internal(format!("chmod archive: {e}")))?;
+        std::fs::rename(self.tmp_archive.path(), self.out_path)
+            .map_err(|e| LificError::Internal(format!("finalize archive: {e}")))?;
+        // The rename is only durable once the directory entry is on disk.
+        sync_dir(self.parent)
+            .map_err(|e| LificError::Internal(format!("sync dump destination: {e}")))?;
+        Ok(manifest)
+    }
+
+    /// The files of `kind` on disk that the archive does not hold, as names
+    /// and paths. A blob filename is a bare lowercase sha256 (so in-progress
+    /// `.tmp` writes never qualify); anything else in the store is not ours to
+    /// archive. A missing directory yields nothing.
+    fn missing_files(&self, kind: &SidecarFiles) -> Result<Vec<(String, PathBuf)>, LificError> {
+        let label = kind.label;
+        let (dir, archived) = if kind.content_addressed {
+            (attachments_dir_for(self.db_path), &self.attachments)
+        } else {
+            let dir = archived_projects_dir_for(self.db_path);
+            (dir, &self.archived_projects)
+        };
+        let mut missing = Vec::new();
+        if !dir.is_dir() {
+            return Ok(missing);
+        }
+        for entry in std::fs::read_dir(&dir)
+            .map_err(|e| LificError::Internal(format!("read {label} directory: {e}")))?
+        {
+            let entry =
+                entry.map_err(|e| LificError::Internal(format!("read {label} entry: {e}")))?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let ours = if kind.content_addressed {
+                crate::storage::valid_sha256(&name)
+            } else {
+                valid_archived_project_name(&name)
+            };
+            if ours && !archived.seen.contains_key(&name) {
+                missing.push((name, entry.path()));
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Stream one file into the archive from its verified handle.
+    fn append(
+        &mut self,
+        kind: &SidecarFiles,
+        name: &str,
+        mut file: VerifiedBlob,
+    ) -> Result<(), LificError> {
+        let label = kind.label;
+        self.touch()?;
+        let compress = file
+            .worth_compressing()
+            .map_err(|e| LificError::Internal(format!("read {label} {name}: {e}")))?;
+        self.compress(compress)?;
+        let entry_name = format!("{}{name}", kind.prefix);
+        let digest = file.append_to(&mut self.tar, &entry_name, label, name)?;
+        // In a content-addressed store the name IS the digest. Hashing during
+        // the copy is the only way to be sure the bytes in the archive are the
+        // bytes that were verified: hashing a second pass over the file would
+        // prove something about a different read. A mismatch fails the dump
+        // before publication, so a corrupted store (bit rot, a hand-edited
+        // blob, a name that never matched its content) can never be published
+        // as a valid-looking backup that a restore would then reject.
+        if kind.content_addressed && digest != *name {
+            return Err(LificError::Internal(format!(
+                "{label} {name} does not match its content address (hashed {digest}); \
+                 refusing to publish a corrupt archive"
+            )));
+        }
+        let archived = if kind.content_addressed {
+            &mut self.attachments
+        } else {
+            &mut self.archived_projects
+        };
+        archived.bytes = archived
+            .bytes
+            .checked_add(file.identity.size)
+            .ok_or_else(|| LificError::Internal(format!("{label} size overflow")))?;
+        archived.seen.insert(name.to_string(), file.identity);
+        self.unsynced += file.identity.size;
+        if self.unsynced >= SYNC_BYTES {
+            self.unsynced = 0;
+            self.tmp_archive
+                .file
+                .sync_data()
+                .map_err(|e| LificError::Internal(format!("sync archive: {e}")))?;
+        }
+        Ok(())
+    }
+
+    fn compress(&mut self, compress: bool) -> Result<(), LificError> {
+        self.tar
+            .get_mut()
+            .set_compressing(compress)
+            .map_err(|e| LificError::Internal(format!("write archive: {e}")))
+    }
+
+    fn touch(&self) -> Result<(), LificError> {
+        refresh_activity(&self.activity.file)
+            .map_err(|e| LificError::Internal(format!("refresh dump staging activity: {e}")))
+    }
 }
 
 /// One kind of sidecar file a dump carries beside the database.
@@ -631,98 +835,6 @@ const ARCHIVED_PROJECT_FILES: SidecarFiles = SidecarFiles {
     content_addressed: false,
 };
 
-/// A file the scan pass accepted: its bare name, its path and the identity
-/// the archive pass must find again.
-struct ScannedFile {
-    name: String,
-    path: PathBuf,
-    identity: BlobIdentity,
-}
-
-/// Scan `dir` for regular files whose names pass `accept`, opening each one
-/// no-follow and recording its identity. Symlinks, directories, vanished
-/// entries and non-UTF-8 names are skipped; a hard-linked file fails the
-/// dump. A missing `dir` yields nothing. Returns the files and their total
-/// size.
-fn scan_verified_files(
-    dir: &Path,
-    kind: &SidecarFiles,
-    accept: impl Fn(&str) -> bool,
-) -> Result<(Vec<ScannedFile>, u64), LificError> {
-    let label = kind.label;
-    let mut files = Vec::new();
-    let mut total: u64 = 0;
-    if !dir.is_dir() {
-        return Ok((files, total));
-    }
-    for entry in std::fs::read_dir(dir)
-        .map_err(|e| LificError::Internal(format!("read {label} directory: {e}")))?
-    {
-        let entry = entry.map_err(|e| LificError::Internal(format!("read {label} entry: {e}")))?;
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !accept(name) {
-            continue;
-        }
-        let Some(file) = open_verified_blob(&path, label)? else {
-            continue;
-        };
-        total = total
-            .checked_add(file.identity.size)
-            .ok_or_else(|| LificError::Internal(format!("{label} size overflow")))?;
-        files.push(ScannedFile {
-            name: name.to_string(),
-            path: path.clone(),
-            identity: file.identity,
-        });
-    }
-    Ok((files, total))
-}
-
-/// Archive every scanned file under `kind.prefix`, re-opening each one and
-/// refusing anything that is no longer the object the scan recorded.
-fn append_verified_files<W: Write>(
-    tar: &mut tar::Builder<W>,
-    activity: &File,
-    files: &[ScannedFile],
-    kind: &SidecarFiles,
-) -> Result<(), LificError> {
-    let label = kind.label;
-    for scanned in files {
-        let name = &scanned.name;
-        refresh_activity(activity)
-            .map_err(|e| LificError::Internal(format!("refresh dump staging activity: {e}")))?;
-        let Some(mut file) = open_verified_blob(&scanned.path, label)? else {
-            return Err(LificError::Internal(format!(
-                "{label} {name} was replaced while the dump was running"
-            )));
-        };
-        if file.identity != scanned.identity {
-            return Err(LificError::Internal(format!(
-                "{label} {name} changed while the dump was running"
-            )));
-        }
-        let entry_name = format!("{}{name}", kind.prefix);
-        let digest = file.append_to(tar, &entry_name, label, name)?;
-        // In a content-addressed store the name IS the digest. Hashing during
-        // the copy is the only way to be sure the bytes in the archive are the
-        // bytes that were verified: hashing a second pass over the file would
-        // prove something about a different read. A mismatch fails the dump
-        // before publication, so a corrupted store (bit rot, a hand-edited
-        // blob, a name that never matched its content) can never be published
-        // as a valid-looking backup that a restore would then reject.
-        if kind.content_addressed && digest != *name {
-            return Err(LificError::Internal(format!(
-                "{label} {name} does not match its content address (hashed {digest}); \
-                 refusing to publish a corrupt archive"
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// A sidecar file (an attachment blob or an archived project) opened once,
 /// verified through that same handle, and archived from it.
 ///
@@ -737,8 +849,8 @@ struct VerifiedBlob {
     mtime: u64,
 }
 
-/// What the scan pass recorded about a blob, so the archive pass can prove it
-/// is streaming the same object rather than something swapped in behind it.
+/// Which file on disk was archived, so a later look can tell whether the same
+/// name still means the same object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BlobIdentity {
     size: u64,
@@ -837,6 +949,18 @@ fn open_verified_blob(path: &Path, label: &str) -> Result<Option<VerifiedBlob>, 
 }
 
 impl VerifiedBlob {
+    /// Whether compressing this file would save anything, judged by a sample
+    /// from its middle, past any header.
+    fn worth_compressing(&mut self) -> std::io::Result<bool> {
+        let sample = gzip::SAMPLE_BYTES as u64;
+        self.file.seek(std::io::SeekFrom::Start(
+            self.identity.size.saturating_sub(sample) / 2,
+        ))?;
+        let mut bytes = Vec::with_capacity(gzip::SAMPLE_BYTES);
+        (&self.file).take(sample).read_to_end(&mut bytes)?;
+        Ok(gzip::worth_compressing(&bytes))
+    }
+
     /// Stream this file into the archive from its verified handle, hashing the
     /// bytes on the way through, and return their sha256 so the caller can
     /// check a content address against exactly the bytes that were archived.
@@ -1002,18 +1126,13 @@ fn append_bytes<W: std::io::Write>(
 }
 
 /// Read the highest applied migration version from the DB (0 if unavailable).
-fn schema_version(pool: &DbPool) -> i64 {
-    pool.read()
-        .ok()
-        .and_then(|conn| {
-            conn.query_row(
-                "SELECT COALESCE(MAX(version), 0) FROM _migrations",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .ok()
-        })
-        .unwrap_or(0)
+fn schema_version(conn: &rusqlite::Connection) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM _migrations",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap_or(0)
 }
 
 // ── dump (CLI) ───────────────────────────────────────────────
@@ -1028,7 +1147,9 @@ pub struct DumpResult {
 /// DB at `db_path`, and write the archive. `out` may be `None` (current dir), a
 /// directory (default filename inside it), or a full target file path.
 pub fn run_dump(db_path: &Path, out: Option<&Path>) -> Result<DumpResult, LificError> {
-    let pool = crate::db::open(db_path)?;
+    // Migrates an older database first, and stays open so the write-ahead log
+    // has an owner while the dump reads it.
+    let _pool = crate::db::open(db_path)?;
 
     let db_stem = db_path
         .file_stem()
@@ -1058,7 +1179,7 @@ pub fn run_dump(db_path: &Path, out: Option<&Path>) -> Result<DumpResult, LificE
             .map_err(|e| LificError::Internal(format!("create output dir: {e}")))?;
     }
 
-    let manifest = write_dump(&pool, db_path, &archive_path)?;
+    let manifest = write_dump(db_path, &archive_path)?;
     Ok(DumpResult {
         archive_path,
         manifest,
@@ -2414,7 +2535,7 @@ mod tests {
         let (dir_tmp, db_path) = seed_data_dir("contents");
         let dir = dir_tmp.path();
         let out = dir.join("out.tar.gz");
-        let manifest = write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out).unwrap();
+        let manifest = write_dump(&db_path, &out).unwrap();
 
         let entries = archive_entries(&out);
         assert!(entries.contains(&ARCHIVE_DB_NAME.to_string()));
@@ -2452,7 +2573,7 @@ mod tests {
         let (dir_tmp, db_path) = seed_data_dir("perms");
         let dir = dir_tmp.path();
         let out = dir.join("out.tar.gz");
-        write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out).unwrap();
+        write_dump(&db_path, &out).unwrap();
         let mode = fs::metadata(&out).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "archive must be chmod 0600");
     }
@@ -2460,14 +2581,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn dump_reads_a_database_whose_directory_is_reached_through_a_symlink() {
-        let (dir_tmp, real_db) = seed_data_dir("symlinked_parent");
+        let (dir_tmp, _) = seed_data_dir("symlinked_parent");
         let links = temp_dir("symlinked_parent_link");
         let linked_dir = links.path().join("data");
         std::os::unix::fs::symlink(dir_tmp.path(), &linked_dir).unwrap();
         let db_path = linked_dir.join("lific.db");
         let out = dir_tmp.path().join("out.tar.gz");
 
-        let manifest = write_dump(&crate::db::open(&real_db).unwrap(), &db_path, &out).unwrap();
+        let manifest = write_dump(&db_path, &out).unwrap();
 
         assert!(archive_entries(&out).contains(&ARCHIVE_DB_NAME.to_string()));
         assert_eq!(manifest.attachment_count, 2);
@@ -2481,7 +2602,7 @@ mod tests {
         std::os::unix::fs::symlink(&real_db, &db_path).unwrap();
         let out = dir_tmp.path().join("out.tar.gz");
 
-        let err = write_dump(&crate::db::open(&real_db).unwrap(), &db_path, &out).unwrap_err();
+        let err = write_dump(&db_path, &out).unwrap_err();
 
         assert!(
             err.to_string().contains("open snapshot source connection"),
@@ -2511,7 +2632,7 @@ mod tests {
         let out = dir.join("blocked.tar.gz");
         fs::create_dir_all(&out).unwrap();
 
-        let result = write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out);
+        let result = write_dump(&db_path, &out);
         assert!(result.is_err(), "a directory is not a dump destination");
 
         assert!(
@@ -2530,7 +2651,7 @@ mod tests {
         let (dir_tmp, db_path) = seed_data_dir("staging_clean");
         let dir = dir_tmp.path();
         let out = dir.join("out.tar.gz");
-        write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out).unwrap();
+        write_dump(&db_path, &out).unwrap();
         assert!(out.exists());
         assert!(
             !has_dump_staging(dir),
@@ -2551,7 +2672,7 @@ mod tests {
         fs::hard_link(&outside, dir.join("attachments").join("c".repeat(64))).unwrap();
 
         let out = dir.join("late.tar.gz");
-        let error = write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out).unwrap_err();
+        let error = write_dump(&db_path, &out).unwrap_err();
 
         assert!(error.to_string().contains("hard-linked"), "got {error}");
         assert!(!out.exists(), "a failed dump publishes nothing");
@@ -2598,13 +2719,13 @@ mod tests {
         // to wherever it points.
         let link = dir.join("link.tar.gz");
         symlink(&target, &link).unwrap();
-        assert!(write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &link).is_err());
+        assert!(write_dump(&db_path, &link).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"existing");
 
         // Same for a hard link: the other name would see the dump's bytes.
         let hardlink = dir.join("hardlink.tar.gz");
         fs::hard_link(&target, &hardlink).unwrap();
-        assert!(write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &hardlink).is_err());
+        assert!(write_dump(&db_path, &hardlink).is_err());
 
         // And for a symlinked parent directory.
         let real_parent = dir.join("real-parent");
@@ -2612,32 +2733,21 @@ mod tests {
         let parent_link = dir.join("parent-link");
         symlink(&real_parent, &parent_link).unwrap();
         let nested = parent_link.join("nested.tar.gz");
-        assert!(write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &nested).is_err());
+        assert!(write_dump(&db_path, &nested).is_err());
 
         // A world-writable parent without the sticky bit lets anyone swap the
         // name out from under the rename.
         let loose_parent = dir.join("loose-parent");
         fs::create_dir(&loose_parent).unwrap();
         fs::set_permissions(&loose_parent, fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(
-            write_dump(
-                &crate::db::open(&db_path).unwrap(),
-                &db_path,
-                &loose_parent.join("out.tar.gz")
-            )
-            .is_err()
-        );
+        assert!(write_dump(&db_path, &loose_parent.join("out.tar.gz")).is_err());
 
         // An ordinary private parent still works.
         let safe_parent = dir.join("safe-parent");
         fs::create_dir(&safe_parent).unwrap();
         fs::set_permissions(&safe_parent, fs::Permissions::from_mode(0o755)).unwrap();
-        write_dump(
-            &crate::db::open(&db_path).unwrap(),
-            &db_path,
-            &safe_parent.join("out.tar.gz"),
-        )
-        .expect("a private parent directory is a fine destination");
+        write_dump(&db_path, &safe_parent.join("out.tar.gz"))
+            .expect("a private parent directory is a fine destination");
     }
 
     #[cfg(unix)]
@@ -2657,7 +2767,7 @@ mod tests {
         // A symlinked store entry is not attachment data; archiving it would
         // copy a file from outside the store into the backup.
         let out = dir.join("symlink.tar.gz");
-        let manifest = write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out).unwrap();
+        let manifest = write_dump(&db_path, &out).unwrap();
         assert!(!archive_entries(&out).contains(&format!("attachments/{name}")));
         assert_eq!(manifest.attachment_count, 2, "only the real blobs count");
 
@@ -2666,7 +2776,7 @@ mod tests {
         fs::remove_file(&entry).unwrap();
         fs::hard_link(&outside, &entry).unwrap();
         let out = dir.join("hardlink.tar.gz");
-        let error = write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out).unwrap_err();
+        let error = write_dump(&db_path, &out).unwrap_err();
         assert!(error.to_string().contains("hard-linked"), "got {error}");
     }
 
@@ -2681,7 +2791,7 @@ mod tests {
         fs::write(dir.join("attachments").join(&lying_name), b"tampered bytes").unwrap();
 
         let out = dir.join("corrupt.tar.gz");
-        let error = write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out).unwrap_err();
+        let error = write_dump(&db_path, &out).unwrap_err();
 
         assert!(
             error.to_string().contains("content address"),
@@ -2697,7 +2807,7 @@ mod tests {
         // restore, bytes intact.
         let (src_tmp, src_db) = seed_data_dir("hash_round_trip");
         let archive = src_tmp.path().join("backup.tar.gz");
-        let manifest = write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &archive).unwrap();
+        let manifest = write_dump(&src_db, &archive).unwrap();
         assert_eq!(manifest.attachment_count, 2);
 
         let dst = temp_dir("hash_round_trip_dst");
@@ -2711,11 +2821,11 @@ mod tests {
     }
 
     #[test]
-    fn dump_holds_the_attachment_store_lock_for_its_whole_run() {
-        // An upload, delete or GC sweep landing between the database snapshot
-        // and the blob scan would archive a database referencing blobs the
-        // archive does not contain. The dump takes the same store lock those
-        // operations take, so it cannot interleave with them.
+    fn dump_waits_for_the_attachment_store_lock_before_it_settles() {
+        // An upload, delete or GC sweep half done while the database snapshot
+        // is pinned would archive a database referencing blobs the archive
+        // does not contain. The dump takes the same store lock those
+        // operations take, so it never sees one half done.
         use std::sync::mpsc::sync_channel;
         use std::time::Duration;
 
@@ -2738,7 +2848,7 @@ mod tests {
         let dumper = std::thread::spawn({
             let out = out.clone();
             move || {
-                let result = write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out);
+                let result = write_dump(&db_path, &out);
                 done_tx.send(()).unwrap();
                 result
             }
@@ -2758,6 +2868,169 @@ mod tests {
         assert!(out.exists());
     }
 
+    /// Store `bytes` the way an upload does: file and row under one lock.
+    fn upload(db_path: &Path, bytes: &[u8]) -> String {
+        let pool = crate::db::open(db_path).unwrap();
+        crate::storage::AttachmentStore::from_db_path(db_path)
+            .try_with_lock(|store| {
+                let sha = store.write_unlocked(bytes)?;
+                crate::db::queries::attachments::create_attachment(
+                    &*pool.write()?,
+                    &sha,
+                    "note.txt",
+                    "text/plain",
+                    bytes.len() as i64,
+                    None,
+                )?;
+                Ok(sha)
+            })
+            .unwrap()
+            .expect("an upload during a dump must not find the store locked")
+    }
+
+    /// Delete an upload the way the API does: row and file under one lock.
+    fn remove(db_path: &Path, sha: &str) {
+        let pool = crate::db::open(db_path).unwrap();
+        crate::storage::AttachmentStore::from_db_path(db_path)
+            .try_with_lock(|store| {
+                pool.write()?
+                    .execute("DELETE FROM attachments WHERE sha256 = ?1", [sha])?;
+                store.delete_unlocked(sha)
+            })
+            .unwrap()
+            .expect("a delete during a dump must not find the store locked");
+    }
+
+    #[test]
+    fn uploads_and_deletes_during_a_dump_go_through_and_the_archive_stays_complete() {
+        let (dir_tmp, db_path) = seed_data_dir("dump_live");
+        let deleted_early = upload(&db_path, b"deleted before it is copied");
+        let deleted_copied = upload(&db_path, b"copied, then deleted");
+        let out = dir_tmp.path().join("live.tar.gz");
+
+        let mut run = DumpRun::start(&db_path, &out).unwrap();
+        remove(&db_path, &deleted_early);
+        run.copy_files().unwrap();
+        remove(&db_path, &deleted_copied);
+        let during_copy = upload(&db_path, b"uploaded during the copy");
+        let settled = run.settle().unwrap().unwrap();
+        // The pinned database has this row, so losing the file now would make
+        // an archive no restore accepts.
+        remove(&db_path, &during_copy);
+        let after = upload(&db_path, b"uploaded after the snapshot");
+        run.finish(settled).unwrap();
+
+        let restored = temp_dir("dump_live_dst");
+        let restored_db = restored.path().join(ARCHIVE_DB_NAME);
+        run_restore(&out, &restored_db, false).unwrap();
+        let store = crate::storage::AttachmentStore::from_db_path(&restored_db);
+        assert_eq!(
+            store.read(&during_copy).unwrap(),
+            b"uploaded during the copy"
+        );
+        let rows: Vec<String> = {
+            let conn = rusqlite::Connection::open(&restored_db).unwrap();
+            let mut stmt = conn.prepare("SELECT sha256 FROM attachments").unwrap();
+            let rows = stmt.query_map([], |row| row.get(0)).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        assert!(rows.contains(&during_copy));
+        for gone in [&deleted_early, &deleted_copied, &after] {
+            assert!(!rows.contains(gone), "{gone} is not part of that moment");
+        }
+        for sha in &rows {
+            store.read(sha).expect("every row has its file");
+        }
+    }
+
+    #[test]
+    fn a_burst_of_uploads_is_copied_before_the_dump_settles() {
+        let (dir_tmp, db_path) = seed_data_dir("dump_burst");
+        let out = dir_tmp.path().join("burst.tar.gz");
+        let mut run = DumpRun::start(&db_path, &out).unwrap();
+        run.copy_files().unwrap();
+        for i in 0..=MAX_HELD_FILES {
+            upload(&db_path, format!("burst {i}").as_bytes());
+        }
+        assert!(run.settle().unwrap().is_none(), "too many to hold open");
+        run.copy_files().unwrap();
+        let settled = run.settle().unwrap().unwrap();
+        assert!(settled.held.is_empty());
+        let manifest = run.finish(settled).unwrap();
+        assert_eq!(manifest.attachment_count, 2 + MAX_HELD_FILES as u64 + 1);
+        inspect_archive(&out, &RestoreLimits::default()).unwrap();
+    }
+
+    #[test]
+    fn a_dump_finishes_while_the_database_is_being_written() {
+        // The backup API starts over whenever another connection commits, so
+        // a snapshot that isn't pinned never gets past a commit per step.
+        let (dir_tmp, db_path) = seed_data_dir("dump_writes");
+        let writer = rusqlite::Connection::open(&db_path).unwrap();
+        writer
+            .execute_batch(
+                "CREATE TABLE filler (body BLOB);
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+                 INSERT INTO filler SELECT zeroblob(4000) FROM n;",
+            )
+            .unwrap();
+        let source = pin_snapshot(&db_path).unwrap();
+        let staged = TempFile::create(dir_tmp.path().join("staged")).unwrap();
+        let mut copy = rusqlite::Connection::open(staged.path()).unwrap();
+        let backup = rusqlite::backup::Backup::new(&source, &mut copy).unwrap();
+        let mut remaining = i32::MAX;
+        while backup.step(1000).unwrap() != rusqlite::backup::StepResult::Done {
+            assert!(
+                backup.progress().remaining < remaining,
+                "the copy started over"
+            );
+            remaining = backup.progress().remaining;
+            writer
+                .execute("INSERT INTO filler VALUES ('late')", [])
+                .unwrap();
+        }
+        drop(backup);
+        let late: i64 = copy
+            .query_row("SELECT count(*) FROM filler WHERE body = 'late'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(late, 0, "the copy is the pinned moment");
+    }
+
+    #[test]
+    fn an_archive_with_its_manifest_first_still_restores() {
+        // The order every release up to 4.0 wrote, compressed throughout.
+        let (dir_tmp, db_path) = seed_data_dir("manifest_first");
+        let current = dir_tmp.path().join("current.tar.gz");
+        write_dump(&db_path, &current).unwrap();
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut tar =
+            tar::Archive::new(flate2::read::GzDecoder::new(File::open(&current).unwrap()));
+        for entry in tar.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let name = entry.path().unwrap().to_string_lossy().into_owned();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            entries.push((name, bytes));
+        }
+        assert_eq!(entries.last().unwrap().0, ARCHIVE_MANIFEST_NAME);
+        entries.reverse();
+        let old = dir_tmp.path().join("old.tar.gz");
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            File::create(&old).unwrap(),
+            flate2::Compression::default(),
+        ));
+        for (name, bytes) in &entries {
+            append_bytes(&mut tar, name, bytes).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+
+        let restored = temp_dir("manifest_first_dst");
+        let result = run_restore(&old, &restored.path().join(ARCHIVE_DB_NAME), false).unwrap();
+        assert_eq!(result.attachment_count, 2);
+    }
+
     #[test]
     fn restore_install_waits_for_the_attachment_store_lock() {
         // The install phase swaps the attachments directory out from under the
@@ -2768,7 +3041,7 @@ mod tests {
 
         let (src_tmp, src_db) = seed_data_dir("restore_store_lock_src");
         let archive = src_tmp.path().join("backup.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &archive).unwrap();
+        write_dump(&src_db, &archive).unwrap();
 
         let dst = temp_dir("restore_store_lock_dst");
         let dst_db = dst.path().join(ARCHIVE_DB_NAME);
@@ -2844,7 +3117,7 @@ mod tests {
         fs::create_dir(dir.join("attachments").join("nested")).unwrap();
 
         let out = dir.join("out.tar.gz");
-        let manifest = write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out).unwrap();
+        let manifest = write_dump(&db_path, &out).unwrap();
 
         assert_eq!(manifest.attachment_count, 2);
         assert!(
@@ -2862,7 +3135,7 @@ mod tests {
         let (dir_tmp, db_path) = seed_data_dir("snapshot");
         let dir = dir_tmp.path();
         let out = dir.join("snap.tar.gz");
-        write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out).unwrap();
+        write_dump(&db_path, &out).unwrap();
 
         // Extract the db member and open it.
         let extract_dir = dir.join("extracted");
@@ -2908,7 +3181,7 @@ mod tests {
         let (src_dir_tmp, src_db) = seed_data_dir("rt_src");
         let src_dir = src_dir_tmp.path();
         let out = src_dir.join("backup.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &out).unwrap();
+        write_dump(&src_db, &out).unwrap();
 
         // Fresh, empty destination dir.
         let dst_dir_tmp = temp_dir("rt_dst");
@@ -2953,7 +3226,7 @@ mod tests {
         let (src_dir_tmp, src_db) = seed_data_dir("guard_src");
         let src_dir = src_dir_tmp.path();
         let out = src_dir.join("b.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &out).unwrap();
+        write_dump(&src_db, &out).unwrap();
 
         // Destination already has a db.
         let dst_dir_tmp = temp_dir("guard_dst");
@@ -2971,7 +3244,7 @@ mod tests {
         let (src_dir_tmp, src_db) = seed_data_dir("force_src");
         let src_dir = src_dir_tmp.path();
         let out = src_dir.join("b.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &out).unwrap();
+        write_dump(&src_db, &out).unwrap();
 
         let dst_dir_tmp = temp_dir("force_dst");
         let dst_dir = dst_dir_tmp.path();
@@ -3035,7 +3308,7 @@ mod tests {
     fn force_restore_refuses_an_uncheckpointable_database() {
         let (src_dir_tmp, src_db) = seed_data_dir("checkpoint_src");
         let archive = src_dir_tmp.path().join("backup.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &archive).unwrap();
+        write_dump(&src_db, &archive).unwrap();
 
         let destination = temp_dir("checkpoint_dst");
         let db_path = destination.path().join(ARCHIVE_DB_NAME);
@@ -3058,7 +3331,7 @@ mod tests {
         let (src_dir_tmp, src_db) = seed_data_dir("newer_src");
         let src_dir = src_dir_tmp.path();
         let out = src_dir.join("b.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &out).unwrap();
+        write_dump(&src_db, &out).unwrap();
 
         // Rewrite the archive with a bumped schema_version to simulate a dump
         // from a newer Lific.
@@ -3231,7 +3504,7 @@ mod tests {
         let (src_dir_tmp, src_db) = seed_data_dir("midfail_src");
         let src_dir = src_dir_tmp.path();
         let good = src_dir.join("good.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &good).unwrap();
+        write_dump(&src_db, &good).unwrap();
 
         // Truncate the good archive to corrupt it mid-stream.
         let corrupt = src_dir.join("corrupt.tar.gz");
@@ -3345,7 +3618,7 @@ mod tests {
         let (dir_tmp, db_path) = seed_data_dir("manifest_limit");
         let dir = dir_tmp.path();
         let out = dir.join("source.tar.gz");
-        write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out).unwrap();
+        write_dump(&db_path, &out).unwrap();
         let mut manifest = read_manifest(&out, &RestoreLimits::default()).unwrap();
         manifest.attachment_bytes = MAX_TOTAL_RESTORE_BYTES;
         let rewritten = dir.join("oversized.tar.gz");
@@ -3455,7 +3728,7 @@ mod tests {
     fn restore_rejects_manifest_schema_that_does_not_match_database() {
         let (dir_tmp, db_path) = seed_data_dir("schema_mismatch");
         let archive = dir_tmp.path().join("source.tar.gz");
-        write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &archive).unwrap();
+        write_dump(&db_path, &archive).unwrap();
         let rewritten = dir_tmp.path().join("mismatch.tar.gz");
         rewrite_archive_with_schema(
             &archive,
@@ -3546,7 +3819,7 @@ mod tests {
     fn restore_refuses_to_start_while_another_restore_holds_the_lock() {
         let (src_dir_tmp, src_db) = seed_data_dir("lock_busy_src");
         let archive = src_dir_tmp.path().join("backup.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &archive).unwrap();
+        write_dump(&src_db, &archive).unwrap();
 
         let dst = temp_dir("lock_busy_dst");
         let dst_db = dst.path().join(ARCHIVE_DB_NAME);
@@ -3730,7 +4003,7 @@ mod tests {
         // exceeds.
         let (src_dir_tmp, src_db) = seed_data_dir("allow_large_src");
         let archive = src_dir_tmp.path().join("backup.tar.gz");
-        let manifest = write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &archive).unwrap();
+        let manifest = write_dump(&src_db, &archive).unwrap();
         let tight = RestoreLimits {
             max_db_bytes: manifest.db_size_bytes - 1,
             ..RestoreLimits::default()
@@ -4151,7 +4424,7 @@ mod tests {
         symlink(&outside, archived.join("link.lific.tar.gz")).unwrap();
 
         let out = dir.join("out.tar.gz");
-        let manifest = write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out).unwrap();
+        let manifest = write_dump(&db_path, &out).unwrap();
 
         let entries = archive_entries(&out);
         let mut expected = vec![
@@ -4195,7 +4468,7 @@ mod tests {
         fs::hard_link(&outside, archived.join("linked.lific.tar.gz")).unwrap();
 
         let out = dir_tmp.path().join("out.tar.gz");
-        let error = write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out).unwrap_err();
+        let error = write_dump(&db_path, &out).unwrap_err();
         assert!(error.to_string().contains("hard-linked"), "got {error}");
         assert!(!out.exists());
     }
@@ -4204,7 +4477,7 @@ mod tests {
     fn dump_without_an_archived_projects_dir_declares_none() {
         let (dir_tmp, db_path) = seed_data_dir("archived_absent");
         let out = dir_tmp.path().join("out.tar.gz");
-        let manifest = write_dump(&crate::db::open(&db_path).unwrap(), &db_path, &out).unwrap();
+        let manifest = write_dump(&db_path, &out).unwrap();
         assert_eq!(manifest.archived_project_count, 0);
         assert_eq!(manifest.archived_project_bytes, 0);
         assert!(
@@ -4238,7 +4511,7 @@ mod tests {
         let (src_tmp, src_db) = seed_data_dir("archived_rt_src");
         seed_archived_projects(&src_db);
         let archive = src_tmp.path().join("backup.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &archive).unwrap();
+        write_dump(&src_db, &archive).unwrap();
 
         let dst = temp_dir("archived_rt_dst");
         let dst_db = dst.path().join(ARCHIVE_DB_NAME);
@@ -4271,7 +4544,7 @@ mod tests {
         // tracking it: unreachable and never cleaned up.
         let (src_tmp, src_db) = seed_data_dir("archived_stale_src");
         let archive = src_tmp.path().join("backup.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &archive).unwrap();
+        write_dump(&src_db, &archive).unwrap();
 
         let (dst_tmp, dst_db) = seed_data_dir("archived_stale_dst");
         let stale = seed_archived_projects(&dst_db);
@@ -4334,8 +4607,7 @@ mod tests {
         let (src_tmp, src_db) = seed_data_dir("archived_undeclared");
         seed_archived_projects(&src_db);
         let archive = src_tmp.path().join("backup.tar.gz");
-        let mut manifest =
-            write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &archive).unwrap();
+        let mut manifest = write_dump(&src_db, &archive).unwrap();
         manifest.archived_project_count = 0;
         manifest.archived_project_bytes = 0;
         let rewritten = src_tmp.path().join("undeclared.tar.gz");
@@ -4353,7 +4625,7 @@ mod tests {
         let (src_tmp, src_db) = seed_data_dir("archived_limit");
         seed_archived_projects(&src_db);
         let archive = src_tmp.path().join("backup.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &archive).unwrap();
+        write_dump(&src_db, &archive).unwrap();
         let tight = RestoreLimits {
             max_archived_project_bytes: ARCHIVED_ALPHA.1.len() as u64,
             ..RestoreLimits::default()
@@ -4423,7 +4695,7 @@ mod tests {
         track_seeded(&src_db, ARCHIVED_ALPHA);
         track_seeded(&src_db, ("gone.lific.tar.gz", b"never written"));
         let archive = src_tmp.path().join("backup.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &archive).unwrap();
+        write_dump(&src_db, &archive).unwrap();
 
         let fresh = temp_dir("archived_row_missing_fresh");
         let fresh_db = fresh.path().join(ARCHIVE_DB_NAME);
@@ -4457,7 +4729,7 @@ mod tests {
             bytes.len() as i64,
         );
         let archive = src_tmp.path().join("backup.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &archive).unwrap();
+        write_dump(&src_db, &archive).unwrap();
         assert_restore_refused_keeping_live_archives("archived_row_hash_dst", &archive, name);
         let error = run_restore(
             &archive,
@@ -4479,7 +4751,7 @@ mod tests {
             bytes.len() as i64 + 1,
         );
         let archive = src_tmp.path().join("backup.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &archive).unwrap();
+        write_dump(&src_db, &archive).unwrap();
         assert_restore_refused_keeping_live_archives(
             "archived_row_size_dst",
             &archive,
@@ -4495,7 +4767,7 @@ mod tests {
         seed_archived_projects(&src_db);
         track_seeded(&src_db, ARCHIVED_ALPHA);
         let archive = src_tmp.path().join("backup.tar.gz");
-        write_dump(&crate::db::open(&src_db).unwrap(), &src_db, &archive).unwrap();
+        write_dump(&src_db, &archive).unwrap();
 
         let dst = temp_dir("archived_stray_dst");
         let dst_db = dst.path().join(ARCHIVE_DB_NAME);

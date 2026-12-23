@@ -142,9 +142,8 @@ async fn schedule(pool: Arc<DbPool>, plan: Plan) {
 
 /// Run one scheduling attempt on the blocking pool and wait for it.
 ///
-/// `run_backup` is synchronous, file-heavy work that takes the attachment
-/// store lock, and under that lock it can wait on whatever else holds the
-/// store. Calling it directly from the async task would park a Tokio worker
+/// `run_backup` is synchronous, file-heavy work, and it can wait on whatever
+/// holds the attachment store. Calling it directly from the async task would park a Tokio worker
 /// thread for that whole time, and workers are the threads serving every HTTP
 /// request. `spawn_blocking` puts it on the pool meant for exactly this.
 async fn attempt_blocking(pool: &Arc<DbPool>, plan: &Plan) -> Attempt {
@@ -327,7 +326,7 @@ fn run_backup(
     let filename = dump::archive_filename(db_stem, &dump::archive_timestamp());
     let backup_path = backup_dir.join(&filename);
 
-    match dump::write_dump(pool, db_path, &backup_path) {
+    match dump::write_dump(db_path, &backup_path) {
         Ok(manifest) => {
             let size = std::fs::metadata(&backup_path).map_or(0, |m| m.len());
             info!(
