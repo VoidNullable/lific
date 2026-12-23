@@ -44,7 +44,7 @@ Claude Code and Codex can [share one task queue across Git worktrees](https://li
 
 Beads can pick and reserve the next ready task in one command, `bd ready --claim`. Lific lists ready work first, then claims a specific issue by ID. Its built-in web UI lets you review work across repositories from one Inbox.
 
-[Compare Beads and Lific](https://lific.dev/guides/beads-alternative) or [try moving two linked issues by hand](https://lific.dev/guides/migrate-from-beads) before switching a project.
+[Compare Beads and Lific](https://lific.dev/guides/beads-alternative) or [import a Beads export](https://lific.dev/guides/migrate-from-beads) with `lific import beads`.
 
 ## Run it locally
 

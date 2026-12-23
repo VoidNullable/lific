@@ -1,4 +1,4 @@
-//! `lific import <source>` — CLI entry for the importers (LIF-264 / LIF-265).
+//! `lific import <source>`: CLI entry for the importers (LIF-264 / LIF-265).
 //!
 //! Thin glue: validate args, resolve the destination project + import-bot
 //! owner, build the live fetcher, collect + normalize, then hand off to the
@@ -7,6 +7,7 @@
 
 use crate::config::Config;
 use crate::db::{self, DbPool};
+use crate::import::beads;
 use crate::import::github::{self, StateFilter};
 use crate::import::jira::{self, JiraStatusMap};
 use crate::import::linear::{self, LinearStatusMap};
@@ -45,6 +46,12 @@ pub fn run(
             user.as_deref(),
             *dry_run,
         )?,
+        ImportAction::Beads {
+            file,
+            project,
+            user,
+            dry_run,
+        } => run_beads(&pool, file, project, user.as_deref(), *dry_run)?,
         ImportAction::Linear {
             team,
             project,
@@ -146,6 +153,49 @@ fn run_github(
     Ok(summary)
 }
 
+fn run_beads(
+    pool: &DbPool,
+    file: &std::path::Path,
+    project: &str,
+    user: Option<&str>,
+    dry_run: bool,
+) -> Result<ImportSummary, Box<dyn std::error::Error>> {
+    let project_id = resolve_project(pool, project)?;
+    let opened =
+        std::fs::File::open(file).map_err(|e| format!("can't open {}: {e}", file.display()))?;
+    let export = beads::parse(std::io::BufReader::new(opened))
+        .map_err(|e| format!("{}: {e}\nNothing was imported.", file.display()))?;
+    let fetched = beads::collect(&export, chrono::Utc::now(), &chrono::Local);
+
+    // A skipped comment could never be recovered: the next run leaves
+    // imported issues alone. A dry run checks too, so it can't promise
+    // comments the real run would refuse.
+    let has_comments = fetched.issues.iter().any(|i| !i.comments.is_empty());
+    let owner = if has_comments || user.is_some() {
+        import::resolve_owner(pool, user)?
+    } else {
+        None
+    };
+    if has_comments && owner.is_none() {
+        return Err(
+            "the file has comments, and there is no user account to own the import bot \
+             that posts them. Create one with `lific user create`, then import again."
+                .into(),
+        );
+    }
+    let bot = match owner.filter(|_| has_comments && !dry_run) {
+        Some(owner) => Some(import::ensure_import_bot(
+            pool,
+            owner,
+            "beads",
+            "Beads Import",
+        )?),
+        None => None,
+    };
+    let summary = import::run_linked_import(pool, project_id, bot, &fetched, dry_run)?;
+    Ok(summary)
+}
+
 fn run_linear(
     pool: &DbPool,
     team: &str,
@@ -214,6 +264,7 @@ pub fn print_summary(summary: &ImportSummary, json: bool) {
         println!("    issues:   {}", summary.issues_created);
         println!("    comments: {}", summary.comments_planned);
         println!("    labels:   {}", summary.labels_planned);
+        print_links(summary);
         if summary.issues_skipped_existing > 0 {
             println!(
                 "    (skipping {} already-imported issue(s))",
@@ -225,6 +276,7 @@ pub fn print_summary(summary: &ImportSummary, json: bool) {
         println!("    issues:   {}", summary.issues_created);
         println!("    comments: {}", summary.comments_created);
         println!("    labels:   {}", summary.labels_created);
+        print_links(summary);
         if summary.issues_skipped_existing > 0 {
             println!(
                 "    skipped:  {} already imported",
@@ -232,8 +284,13 @@ pub fn print_summary(summary: &ImportSummary, json: bool) {
             );
         }
     }
+    for (project, count) in &summary.existing_in_other_projects {
+        println!("    ({count} of those in project {project})");
+    }
     // What didn't come across.
-    if summary.skipped_non_issues + summary.skipped_assignees + summary.skipped_other > 0 {
+    if summary.skipped_non_issues + summary.skipped_assignees + summary.skipped_other > 0
+        || !summary.not_carried.is_empty()
+    {
         println!();
         println!("  Not imported (by design):");
         if summary.skipped_non_issues > 0 {
@@ -248,6 +305,32 @@ pub fn print_summary(summary: &ImportSummary, json: bool) {
                 summary.skipped_other
             );
         }
+        for (name, count) in &summary.not_carried {
+            println!("    {count} {name}");
+        }
+    }
+    if !summary.notes.is_empty() {
+        println!();
+        for note in &summary.notes {
+            println!("  {note}");
+        }
+    }
+    if !summary.blockers_not_added.is_empty() {
+        println!();
+        println!("  Blockers in the file between issues imported earlier, missing in Lific.");
+        println!("  Someone may have removed them, so they weren't added. To add one, run:");
+        for link in &summary.blockers_not_added {
+            println!(
+                "    lific issue link {} {} --type blocks",
+                link.blocker, link.blocked
+            );
+        }
     }
     println!();
+}
+
+fn print_links(summary: &ImportSummary) {
+    if let Some(links) = summary.relations_created {
+        println!("    links:    {links}");
+    }
 }
