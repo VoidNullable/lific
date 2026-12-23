@@ -12,6 +12,7 @@
   } from "../lib/api";
   import SettingsTabs from "../lib/SettingsTabs.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
+  import SectionNav from "../lib/settings/SectionNav.svelte";
   import AgentAccounts from "../lib/settings/AgentAccounts.svelte";
   import {
     themePreference, setPreference, type ThemePreference,
@@ -206,38 +207,14 @@
     return name.split(/[\s_-]+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
   }
 
-  // ── Section index with scroll-spy ────────────────────────
+  // ── Section index ────────────────────────
   const sections = [
     { id: "profile", label: "Profile" },
     { id: "appearance", label: "Appearance" },
     { id: "agents", label: "Agents" },
     { id: "security", label: "Security" },
   ];
-  let activeSection = $state("profile");
   let scroller = $state<HTMLElement | null>(null);
-
-  $effect(() => {
-    if (loading || !scroller) return;
-    const root = scroller;
-    const update = () => {
-      const line = root.getBoundingClientRect().top + 96;
-      let current = sections[0].id;
-      for (const s of sections) {
-        const el = document.getElementById(`settings-${s.id}`);
-        if (el && el.getBoundingClientRect().top <= line) current = s.id;
-      }
-      if (root.scrollTop + root.clientHeight >= root.scrollHeight - 4) current = sections[sections.length - 1].id;
-      activeSection = current;
-    };
-    update();
-    root.addEventListener("scroll", update, { passive: true });
-    return () => root.removeEventListener("scroll", update);
-  });
-
-  function jump(id: string) {
-    activeSection = id;
-    document.getElementById(`settings-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
 
   const inputClass =
     "w-full text-body-sm rounded-md border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] " +
@@ -317,30 +294,11 @@
       </header>
 
       <div class="@4xl:flex @4xl:gap-12">
-        <nav aria-label="Settings sections" class="@4xl:w-44 @4xl:shrink-0">
-          <ul class="flex @4xl:flex-col gap-1 overflow-x-auto @4xl:overflow-visible pb-3 @4xl:pb-0 -mx-1 px-1 @4xl:sticky @4xl:top-6
-                     [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {#each sections as s (s.id)}
-              <li class="shrink-0">
-                <button
-                  class="w-full text-left whitespace-nowrap px-2.5 py-1.5 rounded-md text-body-sm transition-colors
-                         outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]
-                         {activeSection === s.id
-                    ? 'bg-[var(--bg-subtle)] text-[var(--text)] font-medium'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
-                  aria-current={activeSection === s.id ? "true" : undefined}
-                  onclick={() => jump(s.id)}
-                >
-                  {s.label}
-                </button>
-              </li>
-            {/each}
-          </ul>
-        </nav>
+        <SectionNav {sections} {scroller} />
 
-        <div class="flex-1 min-w-0 max-w-[780px] flex flex-col gap-12 pt-2 @4xl:pt-0">
+        <div class="flex-1 min-w-0 max-w-[780px] flex flex-col gap-12">
           <!-- ── PROFILE ─────────────────────────────────────── -->
-          <section id="settings-profile" class="scroll-mt-6" aria-labelledby="settings-profile-heading">
+          <section id="settings-profile" class="outline-none" aria-labelledby="settings-profile-heading">
             {@render sectionHead("profile", "Profile")}
             <div class="@container rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
               {#snippet nameControl()}
@@ -384,7 +342,7 @@
           </section>
 
           <!-- ── APPEARANCE ──────────────────────────────────── -->
-          <section id="settings-appearance" class="scroll-mt-6" aria-labelledby="settings-appearance-heading">
+          <section id="settings-appearance" class="outline-none" aria-labelledby="settings-appearance-heading">
             {@render sectionHead("appearance", "Appearance", "Kept in this browser.")}
             <div class="@container rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
               {#snippet themeControl()}
@@ -462,7 +420,7 @@
           </section>
 
           <!-- ── AGENTS ──────────────────────────────────────── -->
-          <section id="settings-agents" class="scroll-mt-6" aria-labelledby="settings-agents-heading">
+          <section id="settings-agents" class="outline-none" aria-labelledby="settings-agents-heading">
             <AgentAccounts
               {bots}
               userId={user.id}
@@ -475,7 +433,7 @@
           </section>
 
           <!-- ── SECURITY ────────────────────────────────────── -->
-          <section id="settings-security" class="scroll-mt-6" aria-labelledby="settings-security-heading">
+          <section id="settings-security" class="outline-none" aria-labelledby="settings-security-heading">
             {@render sectionHead("security", "Security")}
             <div class="@container rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
               {#snippet passwordControl()}
@@ -571,7 +529,7 @@
                   </div>
                 {/if}
               {/snippet}
-              {@render row("Everywhere", "For a lost device or a leaked key.", everywhereControl)}
+              {@render row("Everywhere", "For a lost device or a leaked key. Signs out every device, this one included, and revokes every API key and OAuth sign-in on your account, your agents' included.", everywhereControl)}
             </div>
           </section>
         </div>
