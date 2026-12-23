@@ -2,7 +2,6 @@ import React from "react";
 import { Composition, Still } from "remotion";
 import { Ad } from "./Ad";
 import { AdB, TOTAL_FRAMES_B } from "./AdB";
-import { Hero } from "./Hero";
 import {
   BoardLoop,
   BOARD_LOOP_W,
@@ -29,6 +28,18 @@ import {
 } from "./AgentsStill";
 import { TeamsStill, TEAMS_STILL_W, TEAMS_STILL_H } from "./TeamsStill";
 import { HumansStill, HUMANS_STILL_W, HUMANS_STILL_H } from "./HumansStill";
+import {
+  AgentCard,
+  Banner,
+  CARD_H,
+  CARD_W,
+  DockCard,
+  Emblem,
+  InsightsCard,
+  LinkPreview,
+  MilestoneCard,
+} from "./brand/Release4";
+import { Slither, SLITHER_FPS, SLITHER_FRAMES } from "./brand/Slither";
 import { TOTAL_FRAMES } from "./timing";
 import { FPS, WIDTH, HEIGHT } from "./theme";
 import "./index.css";
@@ -103,8 +114,24 @@ export const RemotionRoot: React.FC = () => {
         width={HUMANS_STILL_W}
         height={HUMANS_STILL_H}
       />
-      {/* LificHero.png and og.png: npx remotion still Hero ../LificHero.png */}
-      <Still id="Hero" component={Hero} width={1920} height={1080} />
+      {/* The 4.0 release images */}
+      <Still id="Banner4" component={Banner} width={CARD_W} height={CARD_H} defaultProps={{ dark: false }} />
+      <Composition
+        id="Loop4"
+        component={Slither}
+        durationInFrames={SLITHER_FRAMES}
+        fps={SLITHER_FPS}
+        width={CARD_W}
+        height={CARD_H}
+        defaultProps={{ width: CARD_W, height: CARD_H, span: 1290 }}
+      />
+      <Still id="Emblem4" component={Emblem} width={1024} height={1024} />
+      <Still id="Milestones4" component={MilestoneCard} width={CARD_W} height={CARD_H} />
+      <Still id="Agents4" component={AgentCard} width={CARD_W} height={CARD_H} />
+      <Still id="Insights4" component={InsightsCard} width={CARD_W} height={CARD_H} />
+      <Still id="Dock4" component={DockCard} width={CARD_W} height={CARD_H} />
+      {/* og.png, LificHero.png and GitHub's social preview */}
+      <Still id="LinkPreview" component={LinkPreview} width={1200} height={630} />
     </>
   );
 };
