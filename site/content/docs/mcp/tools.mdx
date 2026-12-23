@@ -23,11 +23,11 @@ Those names also match regardless of case, so `backend` finds `Backend`. An exac
 Error: Not found: module 'Frontend' not found in project; valid modules: 'Backend', 'Docs', 'Web UI'
 ```
 
-When MCP is reached over HTTP and the server knows its public origin, the output renders issue, project, page, plan, module, feature, milestone and comment references as Markdown links to the web UI. A comment link carries an anchor that scrolls its thread to that comment, and an acceptance check links to its milestone opened at that check. Configure [`server.public_url`](/docs/configuration) for a deployment behind a proxy; without it, a direct request's `Host` is used only when it is on the allowlist. Local stdio has no external hostname, so references stay plain identifiers.
+When MCP is reached over HTTP and the server knows its public origin, the output renders issue, project, page, plan, module, feature, milestone and comment references as Markdown links to the web UI. A comment link carries an anchor that scrolls its thread to that comment, and an acceptance check links to its milestone opened at that check. `list_issues`, `search`, `get_board`, `get_briefing` and `list_resources` for issues print issue identifiers without a link on each row. They give the pattern once instead, as in `Issue links look like https://tracker.example.com/APP/issues/APP-42`. Configure [`server.public_url`](/docs/configuration) for a deployment behind a proxy; without it, a direct request's `Host` is used only when it is on the allowlist. Local stdio has no external hostname, so references stay plain identifiers.
 
 ## Tool annotations
 
-Every tool carries MCP annotations, so a client can decide which calls to run without asking. All tools set `openWorldHint: false`: they touch only this Lific instance.
+Every tool carries MCP annotations, so a client can decide which calls to run without asking. All tools set `openWorldHint: false`: they touch only this Lific instance. A tool that leaves out `readOnlyHint` or `idempotentHint` has it `false`, the MCP default.
 
 | Annotation | Tools |
 | --- | --- |
@@ -53,7 +53,22 @@ The key is recorded in the same transaction as the write, so it exists exactly w
 
 ## Structured results
 
-`list_issues`, `search`, `list_resources` and `get_briefing` declare an `outputSchema` and return `structuredContent` alongside their text, so a client that calls tools from code can read fields instead of parsing lines. The text is the same as without it. `list_issues` returns `issues` with each row's identifier, title, status and priority. `search` returns `results` with each hit's type, id, identifier and title; a comment or attachment hit carries the identifier of the issue or page it belongs to. `list_resources` returns the `resource_type` and its `items`: projects, modules, labels and folders by `name`, issues, pages, plans, features and milestones by `title`, with ids, identifiers and status where they have them. `get_briefing` returns the `project` and its `sections` in order, each with a stable `section` key (`conventions`, `human_queue`, `changes`, `plans`, `milestones`, `due`, `blocked`, `available`, `workable`, `pages`, `active`, `stale`, `triage`), its full `total`, and the `items` its lines show. A row carries a `url` when its text renders a link, and a paged list carries `next_offset` when more results follow. Empty answers return empty arrays; a failed call returns only its `Error:` text.
+`list_issues`, `search`, `list_resources` and `get_briefing` declare an `outputSchema` and return `structuredContent` alongside their text, so a client that calls tools from code can read fields instead of parsing lines. Some clients, such as Claude Code, give the agent only this half, so it tells everything the text does. A field appears only when it has a value.
+
+- **`list_issues`** returns `issues`. Each has its `identifier`, `title`, `status` and `priority`, and where they apply `module`, `labels`, `due`, `assignees`, `claimed_by` (who, and until when), `waits` (a sentence per person or date, with its note), `checklist` (`2/5`), `duplicates`, `duplicated_by` and `blocks`. `blocked_by` is there when you list with `blocked=true`. `assignees` is `["human"]` for any person, or usernames. Without it the issue is open to agents.
+- **`search`** returns `results`: each hit's `type`, `snippet`, `identifier`, `title` and `id`. A comment or attachment has the identifier of the issue or page it belongs to. A comment has no title.
+- **`list_resources`** returns the `resource_type` and its `items`: projects, modules, labels and folders by `name`, the other types by `title`. Rows have an `id`, `identifier`, `status`, `description`, `labels`, `folder`, `color`, `pinned` or `updated` where the type has one. `detail` holds the counts, progress and roles that the text prints at the end of the line.
+- **`get_briefing`** returns the `project`, `at` (UTC) and its `sections` in order. Each has a stable `section` key (`conventions`, `human_queue`, `changes`, `plans`, `milestones`, `due`, `blocked`, `available`, `workable`, `pages`, `active`, `stale`, `triage`), its full `total`, the `items` its lines show, a `note` that explains it, and `more` with the call that lists what was left out. The item of `conventions` has the page's `text`, up to 4,000 characters. An item is an issue unless it has a `kind`: `page`, `plan`, `module`, `comment`, `milestone` or `check`. Its `detail` is the rest of the line, such as a plan's next step or who closed an issue.
+
+A `note` at the top level is what the text says above its rows, or why there are none. A paged list has `next_offset` when more results follow. A failed call returns only its `Error:` text.
+
+When the server knows its public origin, `links` gives the URL pattern for each kind of row once:
+
+```json
+"links": { "issue": "https://tracker.example.com/{project}/issues/{identifier}" }
+```
+
+Put in the row's `identifier` and `id`. `{project}` is the identifier up to its first `-`, so `APP` for `APP-42`. A row whose link needs something else, such as a comment, has its own `url`.
 
 ## Tool surface version
 
@@ -309,7 +324,7 @@ Groups a project's issues into columns.
 | `include_closed` | `boolean` | No | Include `done` and `cancelled` issues. Default `false`. |
 | `max_per_column` | `integer` | No | Cap the issues shown per column. A trailing `… +N more (use list_issues)` line reports the rest. |
 
-Grouped by status, closed columns appear as a count with no rows unless `include_closed` is set. Grouped by priority or module, closed issues are left out and a closing line reports how many. The board reads at most 500 issues and prints a warning when a project has more; page through `list_issues` instead. Rows carry the same due date and wait tokens as `list_issues` (`due:2026-11-20`, `waiting_on:@ada-lovelace`, `due_since:2026-09-28`), but no checklist marker.
+Grouped by status, closed columns appear as a count with no rows unless `include_closed` is set. Grouped by priority or module, closed issues are left out and a closing line reports how many. The board reads at most 500 issues and prints a warning when a project has more; page through `list_issues` instead. Rows carry the same due date and wait tokens as `list_issues` (`due:2026-11-20`, `waiting_on:@ada-lovelace`, `due_since:2026-09-28`), but no checklist marker. They leave out the status or priority that the column heading already gives.
 
 ### `link_issues`
 

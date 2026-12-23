@@ -3,9 +3,11 @@
 //! no stored summary to drift. The one thing stored is each caller's cursor
 //! (LIF-490), a position in the audit log that `since='last'` resumes from.
 
-use rusqlite::{Connection, params_from_iter};
+use rusqlite::Connection;
 
 use crate::error::LificError;
+
+use super::CachedQuery;
 
 /// A span of the audit log: rows with `after < id <= upto`. LIF-490: the
 /// briefing reads changes by audit position rather than by timestamp, so a
@@ -86,11 +88,14 @@ pub struct OpenBlocker {
 /// been written; a briefing reports changes up to here and stores it.
 pub fn latest_audit_id(conn: &Connection) -> Result<i64, LificError> {
     Ok(
-        conn.query_row("SELECT COALESCE(MAX(id), 0) FROM audit_log", [], |row| {
+        conn.query_row_cached("SELECT COALESCE(MAX(id), 0) FROM audit_log", [], |row| {
             row.get(0)
         })?,
     )
 }
+
+/// `+id`: a bare MIN(id) makes SQLite walk the log from its first row.
+const FIRST_AFTER: &str = "SELECT MIN(+id) FROM audit_log WHERE ts > ?1";
 
 /// The window of changes written strictly after `since` (stored UTC form),
 /// up to `upto`. Reads forward from the timestamp index, so its cost follows
@@ -100,11 +105,7 @@ pub fn window_since_timestamp(
     since: &str,
     upto: i64,
 ) -> Result<ChangeWindow, LificError> {
-    let first: Option<i64> = conn.query_row(
-        "SELECT MIN(id) FROM audit_log WHERE ts > ?1",
-        [since],
-        |row| row.get(0),
-    )?;
+    let first: Option<i64> = conn.query_row_cached(FIRST_AFTER, [since], |row| row.get(0))?;
     Ok(ChangeWindow {
         after: first.map_or(upto, |first| first - 1),
         upto,
@@ -119,7 +120,7 @@ pub fn get_cursor(
 ) -> Result<Option<BriefingCursor>, LificError> {
     use rusqlite::OptionalExtension;
     Ok(conn
-        .query_row(
+        .query_row_cached(
             "SELECT audit_id, briefed_at FROM briefing_cursors
              WHERE user_id = ?1 AND project_id = ?2",
             rusqlite::params![user_id, project_id],
@@ -339,23 +340,18 @@ pub fn open_blockers(
     if target_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = (1..=target_ids.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
+    let mut stmt = conn.prepare_cached(
         "SELECT ir.target_id, bp.identifier || '-' || b.sequence, b.status, b.project_id
          FROM issue_relations ir
          JOIN issues b ON b.id = ir.source_id
          JOIN projects bp ON bp.id = b.project_id
-         WHERE ir.target_id IN ({placeholders})
+         WHERE ir.target_id IN (SELECT value FROM json_each(?1))
            AND ir.relation_type = 'blocks'
            AND b.status != 'done'
            AND b.deleted_at IS NULL
-         ORDER BY ir.target_id, bp.identifier, b.sequence"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params_from_iter(target_ids), |row| {
+         ORDER BY ir.target_id, bp.identifier, b.sequence",
+    )?;
+    let rows = stmt.query_map([super::json_ids(target_ids)], |row| {
         Ok(OpenBlocker {
             target_id: row.get(0)?,
             identifier: row.get(1)?,
@@ -375,10 +371,10 @@ pub fn issues_with_due_waits(
     project_id: i64,
     today: &str,
 ) -> Result<Vec<i64>, LificError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT i.id
-           FROM issues i
-           JOIN issue_waits w ON w.issue_id = i.id
+           FROM issue_waits w
+           CROSS JOIN issues i ON i.id = w.issue_id
           WHERE i.project_id = ?1
             AND i.deleted_at IS NULL
             AND i.status NOT IN ('done', 'cancelled')
@@ -420,7 +416,7 @@ pub fn idle_plans(
     project_id: i64,
     cutoff: &str,
 ) -> Result<Vec<IdlePlan>, LificError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT pl.id, p.identifier || '-PLAN-' || pl.sequence, pl.title,
                 MAX(pl.updated_at,
                     COALESCE((SELECT MAX(MAX(s.created_at, COALESCE(s.edited_at, '')))
@@ -449,7 +445,7 @@ pub fn modules_without_open_work(
     conn: &Connection,
     project_id: i64,
 ) -> Result<Vec<EmptyModule>, LificError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT m.id, m.name,
                 (SELECT COUNT(*) FROM issues i
                   WHERE i.module_id = m.id AND i.deleted_at IS NULL)
@@ -469,4 +465,44 @@ pub fn modules_without_open_work(
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Imported history has old timestamps under new ids, so the window is
+    /// found by time and opens at the smallest id after it.
+    #[test]
+    fn a_window_opens_at_the_first_row_written_after_the_timestamp() {
+        let pool = crate::db::open_memory().unwrap();
+        let conn = pool.write().unwrap();
+        let start = latest_audit_id(&conn).unwrap();
+        for ts in ["2026-01-05", "2026-01-01", "2026-01-07", "2026-01-06"] {
+            conn.execute(
+                "INSERT INTO audit_log (ts, transport, entity_type, entity_id, action)
+                 VALUES (?1 || ' 00:00:00', 'system', 'issue', 1, 'update')",
+                [ts],
+            )
+            .unwrap();
+        }
+        let upto = latest_audit_id(&conn).unwrap();
+        let after = |since| window_since_timestamp(&conn, since, upto).unwrap().after - start;
+        assert_eq!(after("2025-12-31 00:00:00"), 0);
+        assert_eq!(after("2026-01-05 00:00:00"), 2);
+        assert_eq!(after("2026-01-07 00:00:00"), 4, "nothing after it: empty");
+    }
+
+    /// Reading the log from its first row costs more every day it grows.
+    #[test]
+    fn a_window_is_found_through_the_timestamp_index() {
+        let pool = crate::db::open_memory().unwrap();
+        let conn = pool.read().unwrap();
+        let plan: String = conn
+            .query_row(&format!("EXPLAIN QUERY PLAN {FIRST_AFTER}"), [""], |row| {
+                row.get(3)
+            })
+            .unwrap();
+        assert!(plan.contains("idx_audit_ts"), "{plan}");
+    }
 }

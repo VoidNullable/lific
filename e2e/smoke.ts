@@ -17,7 +17,7 @@
  *      the seed guarantees should be visible.
  *
  * Run locally:   devenv --profile e2e tasks run lific:e2e
- * Binary picked: $LIFIC_BIN, else target/debug/lific (debug rust-embed reads
+ * Binary picked: $LIFIC_BIN, else target/debug/lific (a debug build reads
  * web/dist from disk at runtime; the task graph builds it first).
  *
  * Everything is owned by this process and torn down in `finally`; nothing

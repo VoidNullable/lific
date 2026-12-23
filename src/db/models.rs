@@ -201,6 +201,15 @@ pub enum Status {
 }
 
 impl Status {
+    /// Every status, in workflow order.
+    pub const ALL: [Self; 5] = [
+        Self::Backlog,
+        Self::Todo,
+        Self::Active,
+        Self::Done,
+        Self::Cancelled,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Status::Backlog => "backlog",
@@ -676,6 +685,10 @@ pub struct ListIssuesQuery {
     /// LIF-525: last activity at or after this. Internal.
     #[serde(skip)]
     pub touched_since: Option<String>,
+    /// Leave `description` empty, for a listing that never shows it: a page of
+    /// issues is mostly descriptions. Internal: not a REST parameter.
+    #[serde(skip)]
+    pub without_description: bool,
 }
 
 /// Per-status issue counts for a project (LIF-161). `total` is the sum of
@@ -696,7 +709,7 @@ impl IssueStatusCounts {
     /// hand-edited row can hold one) still counts toward the total.
     pub fn add(&mut self, status: &str, n: i64) {
         if let Ok(status) = status.parse() {
-            *self.slot(status) = n;
+            *self.slot(status) += n;
         }
         self.total += n;
     }
@@ -1234,14 +1247,15 @@ pub struct Comment {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema,
 )]
-#[schemars(crate = "rmcp::schemars")]
+#[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "lowercase")]
 pub enum CommentKind {
     #[default]
     Comment,
-    /// Evidence recorded by update_issue on close.
-    Verification,
     Decision,
+    // Evidence recorded by update_issue on close. A doc comment here would
+    // reach every agent through the tool schema.
+    Verification,
 }
 
 impl CommentKind {
@@ -1278,12 +1292,12 @@ pub struct CreateComment {
     pub kind: CommentWriteKind,
 }
 
-/// Verification requires closing an issue.
+// Verification requires closing an issue.
 #[derive(
     Debug, Clone, Copy, Default, Serialize, Deserialize, rmcp::schemars::JsonSchema, clap::ValueEnum,
 )]
 #[serde(rename_all = "lowercase")]
-#[schemars(crate = "rmcp::schemars")]
+#[schemars(crate = "rmcp::schemars", inline)]
 pub enum CommentWriteKind {
     #[default]
     Comment,

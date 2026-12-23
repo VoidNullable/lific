@@ -29,8 +29,9 @@ The [upgrade guide](https://lific.dev/docs/upgrading#v40) has the commands.
 ### Agents and MCP
 
 - `get_briefing` separates issues an agent can pick up (Todo, unassigned and unblocked) from backlog ideas and work meant for a person. The agent queues on Home and Overview use the same rule, so backlog issues no longer appear in them.
+- Agents in Claude Code can now see who has claimed an issue, what it waits for, search snippets and your project's conventions. Claude Code passes on only the structured half of a reply, and in 3.x that half left these out of `get_briefing`, `list_issues`, `search` and `list_resources`. Scripts that read it need [small changes](https://lific.dev/docs/upgrading#v40), mostly for links.
 - `list_comments` shows each comment's ID and revision, which `edit_comment` needs. Issue and page edits report the new revision and how many matches were replaced.
-- The tool list is 34 tools and 7,673 tokens (`o200k_base`), down from 7,862 in 3.0.3, with four planning tools added and two edit tools removed. Checks on `dev.lific/toolSurface` should expect 6.
+- The tool list is 34 tools and 6,945 tokens (`o200k_base`), down from 7,862 in 3.0.3, with four planning tools added and two edit tools removed. Checks on `dev.lific/toolSurface` should expect 6.
 - An agent skill in the repository teaches claiming, handoffs and verification: `npx skills add VoidNullable/lific --skill lific`.
 - `list_resources` and `manage_resource` refuse fields that the type or action doesn't use, where they used to ignore them. So do the new feature and milestone tools. `delete` refuses a `project` the record isn't in. Nothing is written when a call is refused.
 - Listing pages with `list_resources` and no project returns every page you can read. It used to return only workspace pages.
@@ -70,6 +71,8 @@ The [upgrade guide](https://lific.dev/docs/upgrading#v40) has the commands.
 
 ### Fixes
 
+- Saving an issue, page or comment takes the same time however much the database holds. Each save used to read all its text: 22 ms on one with 3,900 issues and 1,000 pages, now under 1.5.
+- Home, Agent activity and Insights ask much less of the server on a large tracker. With 3,900 issues and 27,700 history entries, Home takes 2.5 ms of processor time instead of 23, Agent activity 1.8 instead of 10.6, and the weekly totals in Insights 1.3 instead of 2.6.
 - Editing a plan step, milestone or feature no longer replaces text someone else saved in the meantime. You see that it changed and choose which version to keep. Unsaved plan text is kept until you close the tab.
 - Text you type while a comment is posting stays in the box, and typing right after a paste no longer lands in the wrong place.
 - Inbox shortcuts and bulk actions change only the issues on screen.

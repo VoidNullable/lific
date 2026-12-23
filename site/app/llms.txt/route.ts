@@ -14,7 +14,7 @@ export function GET() {
     ["/docs/cli", "Find a CLI command"],
     ["/docs/rest-api", "Call the REST API"],
     ["/compare", "Compare issue trackers"],
-    ["/benchmarks", "Check MCP token counts, claims and local memory use"],
+    ["/benchmarks", "Compare memory, download size and MCP tokens with other trackers, and see the claim test"],
   ]);
   const entry = (path: string, title: string) =>
     `- [${title}](https://lific.dev${path}.md) ([HTML](https://lific.dev${path}))`;

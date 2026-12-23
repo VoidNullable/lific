@@ -326,29 +326,61 @@ pub fn list_for_parent_with_comments(
     Ok(rows)
 }
 
-/// Every entity an attachment is linked to, in link order. Unknown
-/// `entity_type` values (impossible under the table's CHECK, but cheap to be
-/// defensive about) are skipped rather than erroring.
-pub fn links_for(
+/// One place an attachment is used, as a listing names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkLabel {
+    /// The issue or page identifier; `PRO-1#c7` for a comment on it.
+    pub label: String,
+    /// The project it belongs to, so a caller can drop links it has no role
+    /// on. `None` for a workspace page.
+    pub project_id: Option<i64>,
+}
+
+/// Where each of `attachment_ids` is used, in link order. A link whose
+/// entity, or whose comment's issue or page, is gone (the orphan sweep has
+/// not reached it yet) is left out.
+pub fn link_labels(
     conn: &Connection,
-    attachment_id: i64,
-) -> Result<Vec<(AttachmentEntity, i64)>, LificError> {
+    attachment_ids: &[i64],
+) -> Result<std::collections::HashMap<i64, Vec<LinkLabel>>, LificError> {
     let mut stmt = conn.prepare_cached(
-        "SELECT entity_type, entity_id FROM attachment_links
-         WHERE attachment_id = ?1
-         ORDER BY created_at, entity_id",
+        "SELECT l.attachment_id, c.id,
+                ip.identifier, i.sequence, i.project_id,
+                pp.identifier, pg.sequence, pg.project_id, pg.id
+         FROM attachment_links l
+         LEFT JOIN comments c ON l.entity_type = 'comment' AND c.id = l.entity_id
+              AND c.deleted_at IS NULL
+         LEFT JOIN issues i ON i.deleted_at IS NULL
+              AND i.id = CASE l.entity_type WHEN 'issue' THEN l.entity_id ELSE c.issue_id END
+         LEFT JOIN projects ip ON ip.id = i.project_id
+         LEFT JOIN pages pg ON pg.deleted_at IS NULL
+              AND pg.id = CASE l.entity_type WHEN 'page' THEN l.entity_id ELSE c.page_id END
+         LEFT JOIN projects pp ON pp.id = pg.project_id
+         WHERE l.attachment_id IN (SELECT value FROM json_each(?1))
+         ORDER BY l.attachment_id, l.created_at, l.entity_id, l.entity_type",
     )?;
-    let rows = stmt.query_map(params![attachment_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-    })?;
-    let mut links = Vec::new();
-    for row in rows {
-        let (entity_type, entity_id) = row?;
-        if let Ok(entity) = entity_type.parse::<AttachmentEntity>() {
-            links.push((entity, entity_id));
-        }
+    let mut rows = stmt.query([super::json_ids(attachment_ids)])?;
+    let mut labels = std::collections::HashMap::<i64, Vec<LinkLabel>>::new();
+    while let Some(row) = rows.next()? {
+        let project: Option<String> = row.get(2)?;
+        let (parent, project_id) = match project {
+            Some(project) => (issue_identifier(Some(&project), row.get(3)?), row.get(4)?),
+            None if row.get::<_, Option<i64>>(8)?.is_some() => (
+                page_identifier(row.get::<_, Option<String>>(5)?.as_deref(), row.get(6)?),
+                row.get(7)?,
+            ),
+            None => continue,
+        };
+        let parent = parent.unwrap_or_default();
+        labels.entry(row.get(0)?).or_default().push(LinkLabel {
+            label: match row.get::<_, Option<i64>>(1)? {
+                Some(comment_id) => format!("{parent}#c{comment_id}"),
+                None => parent,
+            },
+            project_id,
+        });
     }
-    Ok(links)
+    Ok(labels)
 }
 
 /// Every attachment linked to any entity owned by `project_id`, deduplicated
@@ -361,21 +393,24 @@ pub fn list_for_project(conn: &Connection, project_id: i64) -> Result<Vec<Attach
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT {columns}
          FROM attachments a
-         WHERE EXISTS (
-             SELECT 1
-             FROM attachment_links l
-             LEFT JOIN issues i ON l.entity_type = 'issue' AND i.id = l.entity_id AND i.deleted_at IS NULL
-             LEFT JOIN pages p ON l.entity_type = 'page' AND p.id = l.entity_id AND p.deleted_at IS NULL
-             LEFT JOIN comments c ON l.entity_type = 'comment' AND c.id = l.entity_id AND c.deleted_at IS NULL
+         WHERE a.id IN (
+             SELECT l.attachment_id FROM attachment_links l
+             CROSS JOIN issues i ON i.id = l.entity_id
+             WHERE l.entity_type = 'issue' AND i.project_id = ?1 AND i.deleted_at IS NULL
+             UNION ALL
+             SELECT l.attachment_id FROM attachment_links l
+             CROSS JOIN pages p ON p.id = l.entity_id
+             WHERE l.entity_type = 'page' AND p.project_id = ?1 AND p.deleted_at IS NULL
+             UNION ALL
+             SELECT l.attachment_id FROM attachment_links l
+             CROSS JOIN comments c ON c.id = l.entity_id AND c.deleted_at IS NULL
              LEFT JOIN issues ci ON ci.id = c.issue_id AND ci.deleted_at IS NULL
              LEFT JOIN pages cp ON cp.id = c.page_id AND cp.deleted_at IS NULL
-             WHERE l.attachment_id = a.id
-               AND ?1 IN (i.project_id, p.project_id, ci.project_id, cp.project_id)
-         )
-         OR EXISTS (
-             SELECT 1 FROM feature_attachments fa
+             WHERE l.entity_type = 'comment' AND ?1 IN (ci.project_id, cp.project_id)
+             UNION ALL
+             SELECT fa.attachment_id FROM feature_attachments fa
              JOIN features f ON f.id = fa.feature_id
-             WHERE fa.attachment_id = a.id AND f.project_id = ?1
+             WHERE f.project_id = ?1
          )
          ORDER BY a.id"
     ))?;
@@ -1337,17 +1372,18 @@ pub fn set_extracted_text(
 /// predate migration 042, or ones whose extraction failed. Returns
 /// `(id, sha256)` so the caller can read the blob and index it.
 ///
-/// Cheap by construction: bounded by the number of `text/*` rows, and the
-/// `NOT EXISTS` short-circuits on the first indexed row per attachment.
+/// Runs at every server start. An FTS table has no index on `attachment_id`,
+/// so the subquery must not depend on the row: this way it is read once, and
+/// not once per text attachment.
 pub fn unindexed_text_attachments(conn: &Connection) -> Result<Vec<(i64, String)>, LificError> {
     let mut stmt = conn.prepare(
         "SELECT a.id, a.sha256
          FROM attachments a
          WHERE a.mime LIKE 'text/%'
            AND a.size_bytes <= ?1
-           AND NOT EXISTS (
-               SELECT 1 FROM attachments_fts f
-               WHERE f.attachment_id = a.id AND f.extracted_text <> ''
+           AND a.id NOT IN (
+               SELECT f.attachment_id FROM attachments_fts f
+               WHERE f.extracted_text <> ''
            )
          ORDER BY a.id",
     )?;
@@ -2892,5 +2928,99 @@ mod tests {
     fn parse_ids_empty_when_none() {
         assert!(parse_referenced_ids("no attachments here").is_empty());
         assert!(parse_referenced_ids("/api/attachments/ trailing slash no id").is_empty());
+    }
+
+    #[test]
+    fn link_labels_name_live_uses_in_link_order() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let user = seed_user(&conn, "labeller");
+        let project = seed_named_project(&conn, "LBL");
+        let [kept, deleted] = ["kept", "deleted"].map(|title| seed_issue_in(&conn, project, title));
+        let page = |project_id| {
+            queries::create_page(
+                &conn,
+                &crate::db::models::CreatePage {
+                    project_id,
+                    title: "Page".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let (in_project, workspace) = (page(Some(project)), page(None));
+        let comment = |issue| {
+            queries::comments::create_comment(
+                &conn,
+                queries::comments::CommentParent::Issue(issue),
+                user,
+                "note",
+            )
+            .unwrap()
+            .id
+        };
+        let (on_kept, on_deleted) = (comment(kept), comment(deleted));
+        let [used, unused] = ["used", "unused"].map(|name| {
+            create_attachment(&conn, &test_sha(name), name, "image/png", 1, Some(user))
+                .unwrap()
+                .id
+        });
+        for (minute, (entity, id)) in [
+            (AttachmentEntity::Comment, on_kept),
+            (AttachmentEntity::Page, workspace.id),
+            (AttachmentEntity::Comment, on_deleted),
+            (AttachmentEntity::Issue, deleted),
+            (AttachmentEntity::Page, in_project.id),
+            (AttachmentEntity::Issue, kept),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            conn.execute(
+                "INSERT INTO attachment_links (attachment_id, entity_type, entity_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    used,
+                    entity.as_str(),
+                    id,
+                    format!("2026-01-01 00:0{minute}:00")
+                ],
+            )
+            .unwrap();
+        }
+        queries::delete_issue(&conn, deleted).unwrap();
+
+        let labels = link_labels(&conn, &[used, unused]).unwrap();
+        let named: Vec<(&str, Option<i64>)> = labels[&used]
+            .iter()
+            .map(|link| (link.label.as_str(), link.project_id))
+            .collect();
+        let comment_label = format!("LBL-1#c{on_kept}");
+        assert_eq!(
+            named,
+            [
+                (comment_label.as_str(), Some(project)),
+                (workspace.identifier.as_str(), None),
+                ("LBL-DOC-1", Some(project)),
+                ("LBL-1", Some(project)),
+            ]
+        );
+        assert!(!labels.contains_key(&unused));
+    }
+
+    #[test]
+    fn link_labels_ignore_missing_entities_but_propagate_database_errors() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let att = create_attachment(&conn, &test_sha("a"), "a.png", "image/png", 1, None).unwrap();
+        link_attachment(&conn, att.id, AttachmentEntity::Issue, 1).unwrap();
+
+        assert!(link_labels(&conn, &[att.id]).unwrap().is_empty());
+
+        conn.execute("DROP TABLE issues", []).unwrap();
+        assert!(matches!(
+            link_labels(&conn, &[att.id]),
+            Err(LificError::Database(_))
+        ));
     }
 }

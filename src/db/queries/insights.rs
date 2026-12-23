@@ -86,7 +86,7 @@ fn bucket_weekly(
     since: &str,
     starts: &[NaiveDate],
 ) -> Result<Vec<WeekPoint>, LificError> {
-    let mut stmt = conn.prepare(sql)?;
+    let mut stmt = conn.prepare_cached(sql)?;
     let rows = stmt.query_map(params![project_id, since], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
     })?;
@@ -200,45 +200,13 @@ fn module_counts(conn: &Connection, project_id: i64) -> Result<Vec<ModuleCount>,
 const TOP_ACTORS_LIMIT: i64 = 10;
 
 /// Actor rollup scoped to `since..` (unlike `activity::actor_stats`, which
-/// is all-time). Query shape mirrors that function; kept separate rather
-/// than adding a date-filter parameter to the Activity-tab query so that
-/// surface's behavior can't shift as a side effect of this one.
+/// is all-time).
 fn top_actors(
     conn: &Connection,
     project_id: i64,
     since: &str,
 ) -> Result<Vec<ActorStat>, LificError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT a.actor_user_id, u.username, u.display_name, COALESCE(u.is_bot, 0),
-                COUNT(*) AS actions, MAX(a.ts) AS last_ts,
-                (SELECT t.transport FROM audit_log t
-                 WHERE t.project_id = a.project_id
-                   AND t.actor_user_id IS a.actor_user_id
-                   AND t.ts >= ?2
-                 GROUP BY t.transport ORDER BY COUNT(*) DESC LIMIT 1) AS top_transport,
-                o.username
-         FROM audit_log a
-         LEFT JOIN users u ON u.id = a.actor_user_id
-         LEFT JOIN users o ON o.id = u.owner_id
-         WHERE a.project_id = ?1 AND a.ts >= ?2
-         GROUP BY a.actor_user_id
-         ORDER BY actions DESC
-         LIMIT ?3",
-    )?;
-    let rows = stmt.query_map(params![project_id, since, TOP_ACTORS_LIMIT], |row| {
-        Ok(ActorStat {
-            actor_user_id: row.get(0)?,
-            username: row.get(1)?,
-            display_name: row.get(2)?,
-            is_bot: row.get::<_, i64>(3)? != 0,
-            owner_username: row.get(7)?,
-            actions: row.get(4)?,
-            last_ts: row.get(5)?,
-            top_transport: row.get(6)?,
-        })
-    })?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(LificError::Database)
+    super::activity::rank_actors(conn, project_id, since, "", Some(TOP_ACTORS_LIMIT))
 }
 
 /// Compute the full Insights payload for a project. `weeks` should already
@@ -704,6 +672,62 @@ mod tests {
         assert!(!payload.top_actors.is_empty());
         assert_eq!(payload.top_actors[0].username.as_deref(), Some("alice"));
         assert_eq!(payload.top_actors[0].actions, 2);
+    }
+
+    #[test]
+    fn top_actors_name_the_transport_used_most_and_break_ties_in_order() {
+        let (pool, pid) = seeded();
+        let conn = pool.write().unwrap();
+        conn.execute("DELETE FROM audit_log", []).unwrap();
+        for (id, name) in [(501, "ann"), (502, "bob")] {
+            conn.execute(
+                "INSERT INTO users (id, username, email, password_hash, display_name, is_admin, is_bot)
+                 VALUES (?1, ?2, ?2 || '@test.local', 'x', ?2, 0, 0)",
+                params![id, name],
+            )
+            .unwrap();
+        }
+        for (actor, transport, ts, times) in [
+            (None, "system", "2026-04-07 10:00:00", 3),
+            (Some(501), "web", "2026-04-08 10:00:00", 2),
+            (Some(501), "mcp", "2026-04-07 10:00:00", 2),
+            // Most of bob's work came over the CLI, but before the window.
+            (Some(502), "cli", "2026-04-01 10:00:00", 9),
+            (Some(502), "api", "2026-04-07 10:00:00", 1),
+            (Some(502), "web", "2026-04-09 10:00:00", 3),
+            (Some(999), "web", "2026-04-07 10:00:00", 5),
+        ] {
+            for _ in 0..times {
+                conn.execute(
+                    "INSERT INTO audit_log(ts,actor_user_id,transport,entity_type,entity_id,project_id,action)
+                     VALUES (?1,?2,?3,'page',1,?4,'update')",
+                    params![ts, actor, transport, pid],
+                )
+                .unwrap();
+            }
+        }
+        let actors = top_actors(&conn, pid, "2026-04-06").unwrap();
+        let rows: Vec<_> = actors
+            .iter()
+            .map(|a| {
+                (
+                    a.actor_user_id,
+                    a.username.as_deref(),
+                    a.actions,
+                    a.last_ts.as_str(),
+                    a.top_transport.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (Some(999), None, 5, "2026-04-07 10:00:00", "web"),
+                (Some(502), Some("bob"), 4, "2026-04-09 10:00:00", "web"),
+                (Some(501), Some("ann"), 4, "2026-04-08 10:00:00", "web"),
+                (None, None, 3, "2026-04-07 10:00:00", "system"),
+            ]
+        );
     }
 
     // ── project isolation ───────────────────────────────────────

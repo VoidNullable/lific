@@ -1138,14 +1138,22 @@ fn the_bound_project_proxy_only_injects_a_declared_parameter() {
     assert!(checked >= 5, "only {checked} injectable calls inspected");
 }
 
-#[test]
-fn every_tool_input_rejects_unknown_fields() {
-    let db = crate::db::open_memory().expect("test db");
-    for (tool, schema) in LificMcp::new(db).list_tool_schemas() {
-        assert_eq!(
-            schema["additionalProperties"],
-            json!(false),
-            "{tool} would silently ignore a misspelled parameter"
+/// Sent to every tool, because the published schemas don't mention it: an
+/// agent only needs to know once it gets a name wrong.
+#[tokio::test]
+async fn every_tool_input_rejects_unknown_fields() {
+    let (m, _guard) = mcp();
+    let tools = m.list_tool_names();
+    assert!(tools.len() > 20, "the real surface, not a stub");
+    let mut session = wire::Session::start(m).await;
+    for tool in tools {
+        let error = session
+            .call(&tool, json!({"surprise": 1}))
+            .await
+            .expect_err("an unknown parameter must be refused");
+        assert!(
+            error.contains("Unknown parameter `surprise`"),
+            "{tool} would silently ignore a misspelled parameter: {error}"
         );
     }
 }

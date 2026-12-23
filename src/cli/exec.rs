@@ -61,6 +61,22 @@ fn require_operator(conn: &rusqlite::Connection) -> Result<CommentActor, LificEr
         .ok_or_else(|| LificError::NotFound("no users exist; create a user first".into()))
 }
 
+/// [`DbPool::transaction`] for a command, which prints whatever error it gets
+/// as it is.
+fn transaction<T>(
+    pool: &DbPool,
+    operation: impl FnOnce(&rusqlite::Connection) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let mut failed = None;
+    pool.transaction(|conn| {
+        operation(conn).map_err(|error| {
+            failed = Some(error);
+            LificError::Internal("command failed".into())
+        })
+    })
+    .map_err(|error| failed.unwrap_or_else(|| error.into()))
+}
+
 /// Run a CLI CRUD command against the database.
 /// Returns Ok(()) on success, printing output to stdout.
 ///
@@ -310,36 +326,39 @@ fn issue(
             labels,
             assign,
         } => {
-            let conn = pool.write()?;
-            let project_id = queries::resolve_project_identifier(&conn, project)?;
+            let issue = transaction(pool, |conn| {
+                let project_id = queries::resolve_project_identifier(conn, project)?;
 
-            let module_id = module
-                .as_deref()
-                .map(|name| queries::resolve_module_name(&conn, project_id, name))
-                .transpose()?;
+                let module_id = module
+                    .as_deref()
+                    .map(|name| queries::resolve_module_name(conn, project_id, name))
+                    .transpose()?;
 
-            let label_list = owned_labels(labels.as_deref()).unwrap_or_default();
+                let label_list = owned_labels(labels.as_deref()).unwrap_or_default();
 
-            let issue = queries::create_issue(
-                &conn,
-                &CreateIssue {
-                    project_id,
-                    title: title.clone(),
-                    description: description.clone(),
-                    status: status.parse()?,
-                    priority: priority.parse()?,
-                    module_id,
-                    labels: label_list,
-                    assignees: local_assignment(&conn, assignment_arg(assign.as_deref(), false))?,
-                    // LIF-409: the description's attachment references are
-                    // linked by `create_issue` itself. A direct-SQL caller is
-                    // past every gate already, so every reference that names a
-                    // real attachment is honoured.
-                    attachments: AttachmentActor::TrustedLocal,
-                    ..Default::default()
-                },
-            )?;
-            drop(conn);
+                Ok(queries::create_issue(
+                    conn,
+                    &CreateIssue {
+                        project_id,
+                        title: title.clone(),
+                        description: description.clone(),
+                        status: status.parse()?,
+                        priority: priority.parse()?,
+                        module_id,
+                        labels: label_list,
+                        assignees: local_assignment(
+                            conn,
+                            assignment_arg(assign.as_deref(), false),
+                        )?,
+                        // LIF-409: the description's attachment references are
+                        // linked by `create_issue` itself. A direct-SQL caller is
+                        // past every gate already, so every reference that names a
+                        // real attachment is honoured.
+                        attachments: AttachmentActor::TrustedLocal,
+                        ..Default::default()
+                    },
+                )?)
+            })?;
 
             if json {
                 out.json_resources(&issue, ResourceKind::Issue);
@@ -359,42 +378,42 @@ fn issue(
             assign,
             unassign,
         } => {
-            let conn = pool.write()?;
-            let id = queries::resolve_identifier(&conn, identifier)?;
+            let issue = transaction(pool, |conn| {
+                let id = queries::resolve_identifier(conn, identifier)?;
 
-            let module_id = if let Some(name) = module {
-                let issue = queries::get_issue(&conn, id)?;
-                let project_id = issue.project_id;
-                Some(queries::resolve_module_name(&conn, project_id, name)?)
-            } else {
-                None
-            };
+                let module_id = if let Some(name) = module {
+                    let issue = queries::get_issue(conn, id)?;
+                    let project_id = issue.project_id;
+                    Some(queries::resolve_module_name(conn, project_id, name)?)
+                } else {
+                    None
+                };
 
-            let label_list = owned_labels(labels.as_deref());
+                let label_list = owned_labels(labels.as_deref());
 
-            let issue = queries::update_issue(
-                &conn,
-                id,
-                &UpdateIssue {
-                    title: title.clone(),
-                    description: description.clone(),
-                    status: Status::parse_opt(status.as_deref())?,
-                    priority: Priority::parse_opt(priority.as_deref())?,
-                    // LIF-145: module_id is now tristate; the CLI only sets or
-                    // skips (no clear), so map Some(id) -> Some(Some(id)).
-                    module_id: module_id.map(Some),
-                    labels: label_list,
-                    assignees: local_assignment(
-                        &conn,
-                        assignment_arg(assign.as_deref(), *unassign),
-                    )?,
-                    // LIF-409: see `issue create`. An edit that drops a
-                    // reference drops its link, same as every other backend.
-                    attachments: AttachmentActor::TrustedLocal,
-                    ..Default::default()
-                },
-            )?;
-            drop(conn);
+                Ok(queries::update_issue(
+                    conn,
+                    id,
+                    &UpdateIssue {
+                        title: title.clone(),
+                        description: description.clone(),
+                        status: Status::parse_opt(status.as_deref())?,
+                        priority: Priority::parse_opt(priority.as_deref())?,
+                        // LIF-145: module_id is now tristate; the CLI only sets or
+                        // skips (no clear), so map Some(id) -> Some(Some(id)).
+                        module_id: module_id.map(Some),
+                        labels: label_list,
+                        assignees: local_assignment(
+                            conn,
+                            assignment_arg(assign.as_deref(), *unassign),
+                        )?,
+                        // LIF-409: see `issue create`. An edit that drops a
+                        // reference drops its link, same as every other backend.
+                        attachments: AttachmentActor::TrustedLocal,
+                        ..Default::default()
+                    },
+                )?)
+            })?;
 
             if json {
                 out.json_resources(&issue, ResourceKind::Issue);
@@ -408,12 +427,12 @@ fn issue(
             target,
             relation,
         } => {
-            let conn = pool.write()?;
-            let source_id = queries::resolve_identifier(&conn, source)?;
-            let target_id = queries::resolve_identifier(&conn, target)?;
-            queries::link_issues(&conn, source_id, target_id, relation.as_str())?;
-            let issue = queries::get_issue(&conn, source_id)?;
-            drop(conn);
+            let issue = pool.transaction(|conn| {
+                let source_id = queries::resolve_identifier(conn, source)?;
+                let target_id = queries::resolve_identifier(conn, target)?;
+                queries::link_issues(conn, source_id, target_id, relation.as_str())?;
+                queries::get_issue(conn, source_id)
+            })?;
 
             if json {
                 out.json_resources(&issue, ResourceKind::Issue);
@@ -423,12 +442,12 @@ fn issue(
         }
 
         IssueAction::Unlink { source, target } => {
-            let conn = pool.write()?;
-            let source_id = queries::resolve_identifier(&conn, source)?;
-            let target_id = queries::resolve_identifier(&conn, target)?;
-            queries::unlink_issues(&conn, source_id, target_id)?;
-            let issue = queries::get_issue(&conn, source_id)?;
-            drop(conn);
+            let issue = pool.transaction(|conn| {
+                let source_id = queries::resolve_identifier(conn, source)?;
+                let target_id = queries::resolve_identifier(conn, target)?;
+                queries::unlink_issues(conn, source_id, target_id)?;
+                queries::get_issue(conn, source_id)
+            })?;
 
             if json {
                 out.json_resources(&issue, ResourceKind::Issue);
@@ -478,29 +497,29 @@ fn project(
             description,
             conventions,
         } => {
-            let conn = pool.write()?;
-            // LIF-409: match `POST /api/projects`, where the creator leads the
-            // project it just made and gets the matching `lead` membership
-            // row. Without this the CLI produced an unowned project that only
-            // an administrator could administer — the LIF-102 bug, still alive
-            // on this backend long after REST was fixed.
-            //
-            // The creator here is the effective local operator. On a database
-            // with no users at all there is nobody to name, and the project is
-            // created leaderless rather than pointing at an invented id.
-            let lead_user_id = effective_operator(&conn)?.map(|operator| operator.user_id);
-            let project = queries::create_project(
-                &conn,
-                &CreateProject {
-                    name: name.clone(),
-                    identifier: identifier.clone(),
-                    description: description.clone(),
-                    lead_user_id,
-                    conventions: Some(crate::conventions::Template::parse(conventions)?),
-                    ..Default::default()
-                },
-            )?;
-            drop(conn);
+            let project = pool.transaction(|conn| {
+                // LIF-409: match `POST /api/projects`, where the creator leads the
+                // project it just made and gets the matching `lead` membership
+                // row. Without this the CLI produced an unowned project that only
+                // an administrator could administer — the LIF-102 bug, still alive
+                // on this backend long after REST was fixed.
+                //
+                // The creator here is the effective local operator. On a database
+                // with no users at all there is nobody to name, and the project is
+                // created leaderless rather than pointing at an invented id.
+                let lead_user_id = effective_operator(conn)?.map(|operator| operator.user_id);
+                queries::create_project(
+                    conn,
+                    &CreateProject {
+                        name: name.clone(),
+                        identifier: identifier.clone(),
+                        description: description.clone(),
+                        lead_user_id,
+                        conventions: Some(crate::conventions::Template::parse(conventions)?),
+                        ..Default::default()
+                    },
+                )
+            })?;
 
             if json {
                 out.json_resources(&project, ResourceKind::Project);
@@ -514,18 +533,18 @@ fn project(
             name,
             description,
         } => {
-            let conn = pool.write()?;
-            let id = queries::resolve_project_identifier(&conn, identifier)?;
-            let project = queries::update_project(
-                &conn,
-                id,
-                &UpdateProject {
-                    name: name.clone(),
-                    description: description.clone(),
-                    ..Default::default()
-                },
-            )?;
-            drop(conn);
+            let project = pool.transaction(|conn| {
+                let id = queries::resolve_project_identifier(conn, identifier)?;
+                queries::update_project(
+                    conn,
+                    id,
+                    &UpdateProject {
+                        name: name.clone(),
+                        description: description.clone(),
+                        ..Default::default()
+                    },
+                )
+            })?;
 
             if json {
                 out.json_resources(&project, ResourceKind::Project);
@@ -600,35 +619,35 @@ fn page(
             content,
             labels,
         } => {
-            let conn = pool.write()?;
-            let project_id = project
-                .as_deref()
-                .map(|ident| queries::resolve_project_identifier(&conn, ident))
-                .transpose()?;
+            let page = pool.transaction(|conn| {
+                let project_id = project
+                    .as_deref()
+                    .map(|ident| queries::resolve_project_identifier(conn, ident))
+                    .transpose()?;
 
-            let folder_id = project_id
-                .zip(folder.as_deref())
-                .map(|(project_id, name)| queries::resolve_folder_name(&conn, project_id, name))
-                .transpose()?;
+                let folder_id = project_id
+                    .zip(folder.as_deref())
+                    .map(|(project_id, name)| queries::resolve_folder_name(conn, project_id, name))
+                    .transpose()?;
 
-            // Same comma-split shape `issue create` uses, so users get
-            // one mental model across both CLIs.
-            let label_list = owned_labels(labels.as_deref()).unwrap_or_default();
+                // Same comma-split shape `issue create` uses, so users get
+                // one mental model across both CLIs.
+                let label_list = owned_labels(labels.as_deref()).unwrap_or_default();
 
-            let page = queries::create_page(
-                &conn,
-                &CreatePage {
-                    project_id,
-                    folder_id,
-                    title: title.clone(),
-                    content: content.clone(),
-                    labels: label_list,
-                    // LIF-409: see `issue create`.
-                    attachments: AttachmentActor::TrustedLocal,
-                    ..Default::default()
-                },
-            )?;
-            drop(conn);
+                queries::create_page(
+                    conn,
+                    &CreatePage {
+                        project_id,
+                        folder_id,
+                        title: title.clone(),
+                        content: content.clone(),
+                        labels: label_list,
+                        // LIF-409: see `issue create`.
+                        attachments: AttachmentActor::TrustedLocal,
+                        ..Default::default()
+                    },
+                )
+            })?;
 
             if json {
                 out.json_resources(&page, ResourceKind::Page);
@@ -644,31 +663,31 @@ fn page(
             folder,
             labels,
         } => {
-            let conn = pool.write()?;
-            let id = queries::resolve_page_identifier(&conn, identifier)?;
+            let page = transaction(pool, |conn| {
+                let id = queries::resolve_page_identifier(conn, identifier)?;
 
-            let folder_id = folder
-                .as_deref()
-                .map(|name| page_folder_id(&conn, id, name))
-                .transpose()?
-                .map(Some);
+                let folder_id = folder
+                    .as_deref()
+                    .map(|name| page_folder_id(conn, id, name))
+                    .transpose()?
+                    .map(Some);
 
-            let label_list = owned_labels(labels.as_deref());
+                let label_list = owned_labels(labels.as_deref());
 
-            let page = queries::update_page(
-                &conn,
-                id,
-                &UpdatePage {
-                    title: title.clone(),
-                    content: content.clone(),
-                    folder_id,
-                    labels: label_list,
-                    // LIF-409: see `issue update`.
-                    attachments: AttachmentActor::TrustedLocal,
-                    ..Default::default()
-                },
-            )?;
-            drop(conn);
+                Ok(queries::update_page(
+                    conn,
+                    id,
+                    &UpdatePage {
+                        title: title.clone(),
+                        content: content.clone(),
+                        folder_id,
+                        labels: label_list,
+                        // LIF-409: see `issue update`.
+                        attachments: AttachmentActor::TrustedLocal,
+                        ..Default::default()
+                    },
+                )?)
+            })?;
 
             if json {
                 out.json_resources(&page, ResourceKind::Page);
@@ -779,43 +798,41 @@ fn comment(
             user,
             kind,
         } => {
-            let conn = pool.write()?;
-            let issue_id = queries::resolve_identifier(&conn, identifier)?;
-            let parent = queries::comments::CommentParent::Issue(issue_id);
+            let comment = pool.transaction(|conn| {
+                let issue_id = queries::resolve_identifier(conn, identifier)?;
+                let parent = queries::comments::CommentParent::Issue(issue_id);
 
-            // The comment's *author*: either explicit --user, or the effective
-            // local operator. A comment cannot exist without one, so an empty
-            // user table is an error here rather than a silent fallback.
-            let author = if let Some(username) = user {
-                let u = queries::users::get_user_by_username(&conn, username)?;
-                CommentActor {
-                    user_id: u.id,
-                    is_admin: u.is_admin,
-                }
-            } else {
-                require_operator(&conn)?
-            };
+                // The comment's *author*: either explicit --user, or the effective
+                // local operator. A comment cannot exist without one, so an empty
+                // user table is an error here rather than a silent fallback.
+                let author = if let Some(username) = user {
+                    let u = queries::users::get_user_by_username(conn, username)?;
+                    CommentActor {
+                        user_id: u.id,
+                        is_admin: u.is_admin,
+                    }
+                } else {
+                    require_operator(conn)?
+                };
 
-            // LIF-409: the shared create path, so a CLI comment resolves its
-            // @mentions and links its attachment references exactly as a
-            // comment posted through REST or MCP does. It self-transacts, so
-            // the comment, its mentions and its links land together on this
-            // connection, which has no transaction of its own.
-            //
-            // Authorization stays the trusted local operator's, not the named
-            // author's: `--user` says who wrote it, not whose permissions the
-            // body's references borrow.
-            let project_id = parent.project_id(&conn)?;
-            let comment = queries::comments::create_typed_comment_with_mentions(
-                &conn,
-                parent,
-                project_id,
-                author,
-                AttachmentActor::TrustedLocal,
-                content,
-                *kind,
-            )?;
-            drop(conn);
+                // LIF-409: the shared create path, so a CLI comment resolves its
+                // @mentions and links its attachment references exactly as a
+                // comment posted through REST or MCP does.
+                //
+                // Authorization stays the trusted local operator's, not the named
+                // author's: `--user` says who wrote it, not whose permissions the
+                // body's references borrow.
+                let project_id = parent.project_id(conn)?;
+                queries::comments::create_typed_comment_with_mentions(
+                    conn,
+                    parent,
+                    project_id,
+                    author,
+                    AttachmentActor::TrustedLocal,
+                    content,
+                    *kind,
+                )
+            })?;
 
             if json {
                 out.json_comments(&comment, identifier);
@@ -854,19 +871,19 @@ fn module(
             description,
             status,
         } => {
-            let conn = pool.write()?;
-            let project_id = queries::resolve_project_identifier(&conn, project)?;
-            let module = queries::create_module(
-                &conn,
-                &CreateModule {
-                    project_id,
-                    name: name.clone(),
-                    description: description.clone(),
-                    status: status.clone(),
-                    emoji: None,
-                },
-            )?;
-            drop(conn);
+            let module = pool.transaction(|conn| {
+                let project_id = queries::resolve_project_identifier(conn, project)?;
+                queries::create_module(
+                    conn,
+                    &CreateModule {
+                        project_id,
+                        name: name.clone(),
+                        description: description.clone(),
+                        status: status.clone(),
+                        emoji: None,
+                    },
+                )
+            })?;
 
             if json {
                 out.json_modules(&module, project);
@@ -882,20 +899,20 @@ fn module(
             description,
             status,
         } => {
-            let conn = pool.write()?;
-            let project_id = queries::resolve_project_identifier(&conn, project)?;
-            let module_id = queries::resolve_module_name(&conn, project_id, name)?;
-            let module = queries::update_module(
-                &conn,
-                module_id,
-                &UpdateModule {
-                    name: new_name.clone(),
-                    description: description.clone(),
-                    status: status.clone(),
-                    ..Default::default()
-                },
-            )?;
-            drop(conn);
+            let module = pool.transaction(|conn| {
+                let project_id = queries::resolve_project_identifier(conn, project)?;
+                let module_id = queries::resolve_module_name(conn, project_id, name)?;
+                queries::update_module(
+                    conn,
+                    module_id,
+                    &UpdateModule {
+                        name: new_name.clone(),
+                        description: description.clone(),
+                        status: status.clone(),
+                        ..Default::default()
+                    },
+                )
+            })?;
 
             if json {
                 out.json_modules(&module, project);
@@ -905,11 +922,11 @@ fn module(
         }
 
         ModuleAction::Delete { project, name } => {
-            let conn = pool.write()?;
-            let project_id = queries::resolve_project_identifier(&conn, project)?;
-            let module_id = queries::resolve_module_name(&conn, project_id, name)?;
-            queries::delete_module(&conn, module_id)?;
-            drop(conn);
+            pool.transaction(|conn| {
+                let project_id = queries::resolve_project_identifier(conn, project)?;
+                let module_id = queries::resolve_module_name(conn, project_id, name)?;
+                queries::delete_module(conn, module_id)
+            })?;
 
             if json {
                 print_json(&render::Deleted::named(name));
@@ -946,17 +963,17 @@ fn label(
             name,
             color,
         } => {
-            let conn = pool.write()?;
-            let project_id = queries::resolve_project_identifier(&conn, project)?;
-            let label = queries::create_label(
-                &conn,
-                &CreateLabel {
-                    project_id,
-                    name: name.clone(),
-                    color: color.clone(),
-                },
-            )?;
-            drop(conn);
+            let label = pool.transaction(|conn| {
+                let project_id = queries::resolve_project_identifier(conn, project)?;
+                queries::create_label(
+                    conn,
+                    &CreateLabel {
+                        project_id,
+                        name: name.clone(),
+                        color: color.clone(),
+                    },
+                )
+            })?;
 
             if json {
                 print_json(&label);
@@ -971,18 +988,18 @@ fn label(
             new_name,
             color,
         } => {
-            let conn = pool.write()?;
-            let project_id = queries::resolve_project_identifier(&conn, project)?;
-            let label_id = queries::resolve_label_name(&conn, project_id, name)?;
-            let label = queries::update_label(
-                &conn,
-                label_id,
-                &UpdateLabel {
-                    name: new_name.clone(),
-                    color: color.clone(),
-                },
-            )?;
-            drop(conn);
+            let label = pool.transaction(|conn| {
+                let project_id = queries::resolve_project_identifier(conn, project)?;
+                let label_id = queries::resolve_label_name(conn, project_id, name)?;
+                queries::update_label(
+                    conn,
+                    label_id,
+                    &UpdateLabel {
+                        name: new_name.clone(),
+                        color: color.clone(),
+                    },
+                )
+            })?;
 
             if json {
                 print_json(&label);
@@ -992,11 +1009,11 @@ fn label(
         }
 
         LabelAction::Delete { project, name } => {
-            let conn = pool.write()?;
-            let project_id = queries::resolve_project_identifier(&conn, project)?;
-            let label_id = queries::resolve_label_name(&conn, project_id, name)?;
-            queries::delete_label(&conn, label_id)?;
-            drop(conn);
+            pool.transaction(|conn| {
+                let project_id = queries::resolve_project_identifier(conn, project)?;
+                let label_id = queries::resolve_label_name(conn, project_id, name)?;
+                queries::delete_label(conn, label_id)
+            })?;
 
             if json {
                 print_json(&render::Deleted::named(name));
@@ -1029,17 +1046,17 @@ fn folder(
         }
 
         FolderAction::Create { project, name } => {
-            let conn = pool.write()?;
-            let project_id = queries::resolve_project_identifier(&conn, project)?;
-            let folder = queries::create_folder(
-                &conn,
-                &CreateFolder {
-                    project_id,
-                    parent_id: None,
-                    name: name.clone(),
-                },
-            )?;
-            drop(conn);
+            let folder = pool.transaction(|conn| {
+                let project_id = queries::resolve_project_identifier(conn, project)?;
+                queries::create_folder(
+                    conn,
+                    &CreateFolder {
+                        project_id,
+                        parent_id: None,
+                        name: name.clone(),
+                    },
+                )
+            })?;
 
             if json {
                 print_json(&folder);
@@ -1053,17 +1070,17 @@ fn folder(
             name,
             new_name,
         } => {
-            let conn = pool.write()?;
-            let project_id = queries::resolve_project_identifier(&conn, project)?;
-            let folder_id = queries::resolve_folder_name(&conn, project_id, name)?;
-            let folder = queries::update_folder(
-                &conn,
-                folder_id,
-                &UpdateFolder {
-                    name: Some(new_name.clone()),
-                },
-            )?;
-            drop(conn);
+            let folder = pool.transaction(|conn| {
+                let project_id = queries::resolve_project_identifier(conn, project)?;
+                let folder_id = queries::resolve_folder_name(conn, project_id, name)?;
+                queries::update_folder(
+                    conn,
+                    folder_id,
+                    &UpdateFolder {
+                        name: Some(new_name.clone()),
+                    },
+                )
+            })?;
 
             if json {
                 print_json(&folder);
@@ -1073,11 +1090,11 @@ fn folder(
         }
 
         FolderAction::Delete { project, name } => {
-            let conn = pool.write()?;
-            let project_id = queries::resolve_project_identifier(&conn, project)?;
-            let folder_id = queries::resolve_folder_name(&conn, project_id, name)?;
-            queries::delete_folder(&conn, folder_id)?;
-            drop(conn);
+            pool.transaction(|conn| {
+                let project_id = queries::resolve_project_identifier(conn, project)?;
+                let folder_id = queries::resolve_folder_name(conn, project_id, name)?;
+                queries::delete_folder(conn, folder_id)
+            })?;
 
             if json {
                 print_json(&render::Deleted::named(name));
@@ -1095,6 +1112,37 @@ mod tests {
     use crate::db::queries;
 
     use super::*;
+
+    #[test]
+    fn a_command_is_credited_to_the_cli_beside_another_process() {
+        let seeded = crate::actor::other_process::seeded();
+        for command in [
+            "project create --name New --identifier NEW",
+            "project update APP --name Renamed",
+            "module create --project APP --name Core",
+            "module update --project APP --name Core --status done",
+            "label create --project APP --name bug",
+            "folder create --project APP --name Notes",
+            "folder update --project APP --name Notes --new-name Docs",
+            "issue create --project APP --title Fresh --module Core --labels bug",
+            "issue update APP-1 --status active",
+            "issue link APP-1 APP-2 --type blocks",
+            "issue unlink APP-1 APP-2",
+            "page create --project APP --title Page --content Text",
+            "page update APP-DOC-1 --folder Docs",
+            "comment add APP-1 --content Noted",
+            "module delete --project APP --name Core",
+            "label delete --project APP --name bug",
+            "folder delete --project APP --name Docs",
+        ] {
+            let words = ["lific"].into_iter().chain(command.split(' '));
+            let cli = <Cli as clap::Parser>::try_parse_from(words).expect(command);
+            let other = crate::actor::other_process::OtherProcess::beside(&seeded.pool);
+            run(&seeded.pool, &cli.command, true, None).expect(command);
+            // Only `main` makes the CLI the process default.
+            other.assert_all_credited_to(None, "system");
+        }
+    }
 
     fn test_pool() -> DbPool {
         db::open_memory().expect("test db")

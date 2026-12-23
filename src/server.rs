@@ -15,7 +15,7 @@ use axum::{
     Router,
     body::Body,
     extract::Request,
-    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
+    http::{Extensions, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version, header},
     middleware,
     response::{IntoResponse, Response},
     routing::any,
@@ -24,20 +24,13 @@ use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager,
     tower::{StreamableHttpServerConfig, StreamableHttpService},
 };
-use rust_embed::Embed;
-use tower_http::compression::Compression;
+use tower_http::CompressionLevel;
+use tower_http::compression::{Compression, DefaultPredicate, Predicate as _};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tracing::{info, warn};
 
 use crate::config::{self, Config};
-use crate::{api, auth, backup, db, links, mcp, oauth, ratelimit, realtime, storage};
-
-/// Embedded frontend assets compiled from web/dist/.
-/// Falls back gracefully if dist/ doesn't exist (e.g. dev builds without frontend).
-#[derive(Embed)]
-#[folder = "$LIFIC_WEB_DIST/"]
-#[allow(dead_code)]
-struct WebAssets;
+use crate::{api, auth, backup, db, links, mcp, oauth, ratelimit, realtime, storage, web_assets};
 
 #[cfg(test)]
 mod inline_attachment_tests {
@@ -98,8 +91,8 @@ fn legacy_public_location(path: &str, query: Option<&str>) -> Option<String> {
     })
 }
 
-/// Serve an embedded static file, or fall back to index.html for SPA routing.
-fn serve_frontend(uri: axum::http::Uri) -> Response {
+/// Serve a file of the web UI, or fall back to index.html for SPA routing.
+fn serve_frontend(uri: &axum::http::Uri, headers: &HeaderMap) -> Response {
     if let Some(location) = legacy_public_location(uri.path(), uri.query()) {
         return (
             StatusCode::MOVED_PERMANENTLY,
@@ -113,52 +106,17 @@ fn serve_frontend(uri: axum::http::Uri) -> Response {
     }
     let path = uri.path().trim_start_matches('/');
 
-    // Try the exact path first (e.g. assets/index-abc.js)
-    if let Some(file) = WebAssets::get(path) {
-        let mime = mime_guess::from_path(path)
-            .first_or_octet_stream()
-            .to_string();
-        // Vite emits content-hashed filenames under assets/ (e.g.
-        // index-xkSiPCqs.js), so those are safe to cache forever — a new
-        // build changes the hash and thus the URL. Everything else
-        // (index.html, favicon) stays uncached so a redeploy is picked up
-        // immediately.
-        let cache_control = if path.starts_with("assets/") {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-cache"
-        };
-        return (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, mime),
-                (header::CACHE_CONTROL, cache_control.to_string()),
-            ],
-            file.data.to_vec(),
-        )
-            .into_response();
-    }
-
-    // SPA fallback: serve index.html for all unmatched routes. Same
-    // no-cache as the exact-file branch above: this IS index.html, so a
-    // cached copy pins the browser to the previous build's asset URLs and a
-    // redeploy is invisible until a hard refresh.
-    match WebAssets::get("index.html") {
-        Some(file) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "text/html".to_string()),
-                (header::CACHE_CONTROL, "no-cache".to_string()),
-            ],
-            file.data.to_vec(),
-        )
-            .into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            "Frontend not built. Run: cd web && bun run build",
-        )
-            .into_response(),
-    }
+    // The exact path first (e.g. assets/index-abc.js), then index.html for
+    // every other route.
+    web_assets::respond(path, headers)
+        .or_else(|| web_assets::respond("index.html", headers))
+        .unwrap_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                "Frontend not built. Run: cd web && bun run build",
+            )
+                .into_response()
+        })
 }
 
 /// Apply browser security policy to every response, including OAuth consent
@@ -518,7 +476,7 @@ pub(crate) fn build_app_with_store(
             // equivalent policy boundary instead of wrapping every API route.
             .layer(build_global_cors(cfg))
             .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)) // 2 MB
-            // Gzip/brotli compression for text responses. The embedded
+            // Gzip compression for text responses. The embedded
             // frontend ships a ~1 MB JS bundle that was previously served
             // raw — uncompressed it took ~6-9s to transfer over the
             // tailnet, blocking first paint (and everything behind it).
@@ -537,7 +495,7 @@ async fn frontend_fallback(request: Request<Body>) -> Response {
     match *request.method() {
         Method::GET | Method::HEAD => {
             let head = request.method() == Method::HEAD;
-            let mut response = serve_frontend(request.uri().clone());
+            let mut response = serve_frontend(request.uri(), request.headers());
             if head {
                 *response.body_mut() = Body::empty();
             }
@@ -552,9 +510,22 @@ async fn frontend_fallback(request: Request<Body>) -> Response {
 }
 
 /// Apply compression once around the completed router instead of asking
-/// `Router::layer` to clone and install a wrapper on every route.
-fn with_compression(app: Router) -> Router {
-    Router::new().fallback_service(Compression::new(app))
+/// `Router::layer` to clone and install a wrapper on every route. The web UI
+/// is compressed at build time and passes through as it is.
+///
+/// Replies get gzip only. A brotli encoder allocates up to 13 MB for one long
+/// issue list where gzip needs 0.3 MB, and the reply is only 4% smaller.
+pub(crate) fn with_compression(app: Router) -> Router {
+    Router::new().fallback_service(
+        Compression::new(app)
+            .no_br()
+            .quality(CompressionLevel::Precise(4))
+            .compress_when(DefaultPredicate::new().and(
+                |_: StatusCode, _: Version, _: &HeaderMap, extensions: &Extensions| {
+                    extensions.get::<web_assets::EncodingSettled>().is_none()
+                },
+            )),
+    )
 }
 
 /// `lific start`: bring up the HTTP server for `cfg` and serve until a
@@ -618,22 +589,30 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
     // signup policy from TOML. Once seeded, the DB row is authoritative
     // and admins edit it live via the UI/CLI (LIF-210).
     {
-        let conn = pool.write()?;
-        db::queries::settings::ensure(&conn, cfg.auth.allow_signup)?;
+        // Both writes happen once in an instance's life. Looking first lets an
+        // ordinary start get by without a write connection.
+        let conn = pool.read()?;
+        let first_start = !db::queries::settings::is_seeded(&conn)?
+            || db::queries::access_losses::any_unlogged(&conn)?;
+        drop(conn);
+        if first_start {
+            let conn = pool.write()?;
+            db::queries::settings::ensure(&conn, cfg.auth.allow_signup)?;
 
-        // LIF-518: name, once, everyone the 3.0 upgrade left without a role
-        // in a project they could reach before.
-        let losses = db::queries::access_losses::take_unlogged(&conn)?;
-        if !losses.is_empty() {
-            warn!(
-                users_projects = losses.len(),
-                "project roles are now enforced on every instance. These users could reach \
-                 these projects before and hold no role in them now. Restore anyone who \
-                 needs access with `lific member add --project <PROJECT> --user <name> --role \
-                 maintainer`; `lific doctor` lists whoever is still left out."
-            );
-            for line in db::queries::access_losses::summarize(&losses) {
-                warn!("lost project access: {line}");
+            // LIF-518: name, once, everyone the 3.0 upgrade left without a role
+            // in a project they could reach before.
+            let losses = db::queries::access_losses::take_unlogged(&conn)?;
+            if !losses.is_empty() {
+                warn!(
+                    users_projects = losses.len(),
+                    "project roles are now enforced on every instance. These users could reach \
+                     these projects before and hold no role in them now. Restore anyone who \
+                     needs access with `lific member add --project <PROJECT> --user <name> --role \
+                     maintainer`; `lific doctor` lists whoever is still left out."
+                );
+                for line in db::queries::access_losses::summarize(&losses) {
+                    warn!("lost project access: {line}");
+                }
             }
         }
 
@@ -645,8 +624,7 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
         // stale or toggled flag must not turn a reachable instance into
         // passwordless admin. On a genuinely local instance with an https
         // public_url on a private network, keep the loud warning.
-        let auto_login = db::queries::settings::get(&conn)?.web_auto_login;
-        drop(conn);
+        let auto_login = db::queries::settings::get(&*pool.read()?)?.web_auto_login;
         if auto_login && let Some(exposure) = reachability.public_exposure() {
             return Err(format!(
                 "refusing to start: single-user web auto-login is enabled while \
@@ -705,9 +683,12 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
     crate::retention::start_retention_task(pool.clone(), cfg.retention.trash_days);
     crate::webhooks::start(pool.clone(), crate::webhooks::Policy::from_config(cfg));
 
-    // LIF-541: MCP reads are buffered in memory; write them out every few
-    // seconds.
+    // LIF-541: MCP reads are buffered in memory; write them out a few seconds
+    // later.
     db::agent_reads::start_flush_task(pool.clone());
+
+    // Give back what a burst of requests left in memory once it is over.
+    db::quiet::start_task(pool.clone());
 
     // Return long-idle active issues to todo once a day (LIF-494). The
     // threshold is an instance setting read on each run; 0 turns it off.
@@ -1409,17 +1390,23 @@ mod compression_tests {
     }
 
     #[tokio::test]
-    async fn shared_boundary_negotiates_gzip_and_brotli() {
+    async fn shared_boundary_negotiates_gzip() {
         let app = app();
 
-        for encoding in ["gzip", "br"] {
-            let response = get_response(&app, "/text", encoding).await;
+        // The second is what a browser sends.
+        for (accepted, encoding) in [
+            ("gzip", Some("gzip")),
+            ("gzip, deflate, br, zstd", Some("gzip")),
+            ("br", None),
+        ] {
+            let response = get_response(&app, "/text", accepted).await;
             assert_eq!(
                 response
                     .headers()
                     .get(CONTENT_ENCODING)
                     .and_then(|value| value.to_str().ok()),
-                Some(encoding)
+                encoding,
+                "{accepted}"
             );
             assert_eq!(
                 response
@@ -1429,6 +1416,43 @@ mod compression_tests {
                 Some("accept-encoding")
             );
         }
+    }
+
+    /// Every reply being sent holds its own encoder, so what one costs decides
+    /// what a busy server costs.
+    #[test]
+    fn compressing_a_long_reply_needs_little_memory() {
+        use http_body_util::BodyExt;
+        use std::fmt::Write;
+
+        let mut body = String::new();
+        for n in 0..20_000 {
+            write!(body, "{{\"id\":{n},\"title\":\"issue {}\"}},", n * 7919).unwrap();
+        }
+        let app = with_compression(Router::new().route(
+            "/list",
+            get(move || {
+                let body = body.clone();
+                async move { ([(CONTENT_TYPE, "application/json")], body) }
+            }),
+        ));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut response = runtime.block_on(get_response(&app, "/list", "gzip, deflate, br, zstd"));
+        assert!(response.headers().contains_key(CONTENT_ENCODING));
+
+        let used = crate::storage::test_alloc::measure(|| {
+            runtime.block_on(async {
+                while let Some(frame) = response.body_mut().frame().await {
+                    frame.unwrap();
+                }
+            });
+        });
+        assert!(
+            used.allocated_bytes < 2 * 1024 * 1024,
+            "one compressed reply allocated {used:?}"
+        );
     }
 
     #[tokio::test]

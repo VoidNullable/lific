@@ -17,7 +17,7 @@
  *   - the picker works at 390px, as a bottom sheet over the details drawer.
  *
  * Run:  cd e2e && bun issue-assignees.ts
- * Binary: $LIFIC_BIN, else target/debug/lific (debug rust-embed reads
+ * Binary: $LIFIC_BIN, else target/debug/lific (a debug build reads
  * web/dist from disk, so build the web UI first).
  */
 import { strict as assert } from "node:assert";

@@ -1,4 +1,5 @@
 /* eslint-disable @next/next/no-img-element */
+import { mcp, number } from "@/lib/weight";
 import { Reveal } from "../Reveal";
 import { SectionTitle, Body, Cmd, Window } from "../landing";
 
@@ -77,11 +78,11 @@ export function ForAgents() {
           ))}
         </ul>
         <Body className="mt-8">
-          The full catalog of 34 tools took{" "}
+          A model reads the definitions of all {mcp.lific.tools} tools in{" "}
           <a className="text-text underline decoration-accent underline-offset-4 hover:text-success" href="/benchmarks#tools">
-            7,673 tokens
-          </a>{" "}
-          as compact JSON. <Cmd>lific connect</Cmd> supports 11 clients over HTTP.
+            {number(mcp.lific.model_tokens)} tokens
+          </a>
+          . <Cmd>lific connect</Cmd> supports 11 clients over HTTP.
           Claude Code, Codex and OpenCode can also connect locally over stdio.
         </Body>
       </Reveal>

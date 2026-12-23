@@ -2,10 +2,9 @@
 //! through which door.
 //!
 //! The audit log's capture triggers (migration 018) read actor identity
-//! from the one-row `_actor_state` table, which `DbPool::write()` stamps
-//! from this module just before handing out the exclusive write
-//! connection. Identity flows in via a tokio task-local that each entry
-//! surface sets at its boundary:
+//! from the one-row `_actor_state` table, which `DbPool::transaction` stamps
+//! from this module as the first statement of each write. Identity flows in
+//! via a tokio task-local that each entry surface sets at its boundary:
 //!
 //! - REST middleware (`auth::require_api_key`) — transport `web` for
 //!   session tokens, `api` for API keys / OAuth tokens
@@ -13,8 +12,15 @@
 //! - CLI (`main`) — no task-local; sets the process-wide default to `cli`
 //!
 //! Resolution order in [`current`]: task-local → process default →
-//! `system`. The single-writer architecture (one Mutex-guarded write
-//! connection) is what makes stamping a plain table race-free.
+//! `system`.
+//!
+//! Every process that has the database open overwrites that one row: the
+//! server, each agent's own `lific mcp`, the CLI. The write connection's
+//! Mutex only keeps out other threads of the same process. What makes the
+//! stamp safe is that it commits together with the write it describes, under
+//! SQLite's write lock. So a write the audit log records belongs in
+//! `DbPool::transaction`. `DbPool::write()` stamps in a commit of its own,
+//! and another process can replace that before the caller's write.
 
 use std::sync::OnceLock;
 
@@ -90,6 +96,9 @@ pub fn stamp(conn: &rusqlite::Connection, ctx: &ActorCtx) {
         rusqlite::params![ctx.user_id, ctx.transport.as_str()],
     );
 }
+
+#[cfg(test)]
+pub(crate) mod other_process;
 
 #[cfg(test)]
 mod tests {

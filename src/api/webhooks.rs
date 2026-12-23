@@ -84,9 +84,11 @@ pub(super) async fn put(
     headers: HeaderMap,
     Json(input): Json<webhooks::Settings>,
 ) -> Result<Json<Value>, LificError> {
-    scope.change(&db, &identity, &headers, |conn, project| {
+    let saved = scope.change(&db, &identity, &headers, |conn, project| {
         webhooks::save(conn, project, input, config.allow_private_targets)
-    })
+    })?;
+    webhooks::wake();
+    Ok(saved)
 }
 
 pub(super) async fn test(

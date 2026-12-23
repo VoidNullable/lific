@@ -1,5 +1,5 @@
-// LIF-430: `WebAssets` in src/server.rs embeds web/dist/ via rust-embed, but
-// without a build script cargo has no idea the crate depends on those files.
+// LIF-430: release builds embed web/dist/ (src/web_assets.rs), but without a
+// build script cargo has no idea the crate depends on those files.
 // Rebuild the frontend, run `cargo build --release`, and cargo could declare
 // the crate fresh and ship the *previous* bundle embedded in the binary —
 // silently. That happened mid-incident during LIF-428 and sent the diagnosis
@@ -9,7 +9,11 @@
 // `rerun-if-changed` on a directory watches it recursively, so any change to
 // the built bundle invalidates the crate and forces a re-embed.
 
+use std::collections::hash_map::DefaultHasher;
+use std::fmt::Write as _;
 use std::fs;
+use std::hash::Hasher as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -76,6 +80,7 @@ fn main() {
     // check below gets a chance to point out that web/dist no longer matches.
     println!("cargo:rerun-if-changed=web/src");
 
+    let release = matches!(std::env::var("PROFILE").as_deref(), Ok("release" | "dist"));
     let dist = if has_frontend_entry(&source_dist) {
         source_dist
     } else if std::env::var_os("CARGO_FEATURE_BUILD_WEB").is_some() {
@@ -88,7 +93,7 @@ fn main() {
         }
         build_frontend(&manifest_dir, &out_dir)
     } else {
-        if matches!(std::env::var("PROFILE").as_deref(), Ok("release" | "dist")) {
+        if release {
             panic!(
                 "web/dist/index.html is missing or empty; build the frontend first with `devenv tasks run lific:web:build`, or enable the `build-web` feature to build it with Bun during the Cargo build (for example `cargo install --git https://github.com/VoidNullable/lific --locked --features build-web`)"
             );
@@ -96,9 +101,15 @@ fn main() {
         source_dist
     };
 
-    // rust-embed resolves this at compile time, letting generated assets stay
-    // under Cargo's build directory instead of mutating a Git checkout.
-    println!("cargo:rustc-env=LIFIC_WEB_DIST={}", dist.display());
+    println!("cargo:rustc-check-cfg=cfg(embedded_web_ui)");
+    if release {
+        embed_frontend(&dist, &out_dir);
+        println!("cargo:rustc-cfg=embedded_web_ui");
+    } else {
+        // Development builds read the bundle from here on every request, so a
+        // rebuilt frontend shows up without recompiling the server.
+        println!("cargo:rustc-env=LIFIC_WEB_DIST={}", dist.display());
+    }
 
     let src = manifest_dir.join("web/src");
 
@@ -115,6 +126,128 @@ fn main() {
         }
         _ => {}
     }
+}
+
+/// Compress every file of the built frontend into `out_dir` and write the
+/// table src/web_assets.rs includes, sorted by path for its binary search.
+///
+/// Text is stored as brotli and as gzip, never plain: browsers only ask for
+/// brotli over https and on localhost, so a server on a home network needs
+/// both, and the rare client that accepts neither gets the gzip copy unpacked.
+fn embed_frontend(dist: &Path, out_dir: &Path) {
+    let mut files = Vec::new();
+    list_files(dist, "", &mut files).expect("list the built frontend");
+    files.sort();
+
+    let store = out_dir.join("web-assets");
+    if store.exists() {
+        fs::remove_dir_all(&store).expect("reset the compressed frontend");
+    }
+    fs::create_dir_all(&store).expect("create the compressed frontend directory");
+
+    // The largest script takes most of the time, so give each file its own
+    // turn on whichever thread is free.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut entries = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads.min(files.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(path) = files.get(index) else {
+                            return done;
+                        };
+                        done.push((index, embed_file(dist, path, &store, index)));
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("compress the frontend"))
+            .collect::<Vec<_>>()
+    });
+    entries.sort_by_key(|(index, _)| *index);
+
+    let mut table = String::from("&[\n");
+    for (_, entry) in entries {
+        table.push_str(&entry);
+    }
+    table.push_str("]\n");
+    fs::write(out_dir.join("web_assets.rs"), table).expect("write the frontend table");
+}
+
+/// Store one file and return its `EmbeddedAsset` expression.
+fn embed_file(dist: &Path, path: &str, store: &Path, index: usize) -> String {
+    let content = fs::read(dist.join(path)).expect("read a frontend file");
+    let mut hasher = DefaultHasher::new();
+    hasher.write(&content);
+    let hash = hasher.finish();
+
+    let gzip = gzip(&content);
+    let mut entry = format!("EmbeddedAsset {{ path: {path:?}, hash: \"{hash:016x}\", body: ");
+    // Pictures and fonts are compressed already; a second pass only costs the
+    // browser time.
+    if gzip.len() < content.len() / 10 * 9 {
+        let brotli = brotli(&content);
+        let (br, gz) = (
+            store.join(format!("{index}.br")),
+            store.join(format!("{index}.gz")),
+        );
+        fs::write(&br, brotli).expect("store a brotli frontend file");
+        fs::write(&gz, gzip).expect("store a gzip frontend file");
+        let _ = write!(
+            entry,
+            "EmbeddedBody::Compressed {{ brotli: include_bytes!({br:?}), gzip: include_bytes!({gz:?}) }}"
+        );
+    } else {
+        let plain = store.join(index.to_string());
+        fs::write(&plain, content).expect("store a frontend file");
+        let _ = write!(entry, "EmbeddedBody::Plain(include_bytes!({plain:?}))");
+    }
+    entry.push_str(" },\n");
+    entry
+}
+
+fn brotli(content: &[u8]) -> Vec<u8> {
+    let params = brotli::enc::BrotliEncoderParams {
+        quality: 11,
+        lgwin: 24,
+        size_hint: content.len(),
+        ..Default::default()
+    };
+    let mut compressed = Vec::new();
+    brotli::BrotliCompress(&mut &content[..], &mut compressed, &params)
+        .expect("compress to memory");
+    compressed
+}
+
+fn gzip(content: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(content).expect("compress to memory");
+    encoder.finish().expect("compress to memory")
+}
+
+/// Every file under `dir` as a `/`-separated path, dotfiles left out.
+fn list_files(dir: &Path, prefix: &str, files: &mut Vec<String>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .expect("frontend file names are UTF-8");
+        if name.starts_with('.') {
+            continue;
+        }
+        if entry.path().is_dir() {
+            list_files(&entry.path(), &format!("{prefix}{name}/"), files)?;
+        } else {
+            files.push(format!("{prefix}{name}"));
+        }
+    }
+    Ok(())
 }
 
 /// Files outside web/src that change what `bun run build` produces. Only
@@ -229,7 +362,50 @@ fn newest_mtime(dir: &Path) -> Option<SystemTime> {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_tree, has_frontend_entry, newest_mtime};
+    use super::{copy_tree, embed_frontend, has_frontend_entry, newest_mtime};
+    use std::io::Read as _;
+
+    #[test]
+    fn frontend_text_is_embedded_as_brotli_and_gzip_and_pictures_as_they_are() {
+        let dist = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let script = "export const label = 'issue';\n".repeat(500);
+        let mut noise = 1u32;
+        let picture: Vec<u8> = std::iter::repeat_with(|| {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            noise.to_le_bytes()[0]
+        })
+        .take(2000)
+        .collect();
+        std::fs::create_dir(dist.path().join("assets")).unwrap();
+        std::fs::write(dist.path().join("assets/index-1.js"), &script).unwrap();
+        std::fs::write(dist.path().join("logo.webp"), &picture).unwrap();
+        std::fs::write(dist.path().join(".gitkeep"), "").unwrap();
+
+        embed_frontend(dist.path(), out.path());
+
+        let table = std::fs::read_to_string(out.path().join("web_assets.rs")).unwrap();
+        let script_at = table.find("path: \"assets/index-1.js\"").unwrap();
+        let picture_at = table.find("path: \"logo.webp\"").unwrap();
+        assert!(script_at < picture_at, "sorted by path: {table}");
+        assert!(!table.contains(".gitkeep"));
+        assert!(table[picture_at..].contains("EmbeddedBody::Plain"));
+
+        let store = out.path().join("web-assets");
+        let mut unpacked = String::new();
+        brotli::Decompressor::new(std::fs::File::open(store.join("0.br")).unwrap(), 4096)
+            .read_to_string(&mut unpacked)
+            .unwrap();
+        assert_eq!(unpacked, script);
+        unpacked.clear();
+        flate2::read::GzDecoder::new(std::fs::File::open(store.join("0.gz")).unwrap())
+            .read_to_string(&mut unpacked)
+            .unwrap();
+        assert_eq!(unpacked, script);
+        assert_eq!(std::fs::read(store.join("1")).unwrap(), picture);
+    }
 
     #[test]
     fn staged_frontend_sources_leave_out_build_outputs_and_dependencies() {

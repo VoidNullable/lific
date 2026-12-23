@@ -416,6 +416,16 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "per-user dock pins",
         include_str!("../../migrations/085_dock_pins.sql"),
     ),
+    (
+        86,
+        "search row lookup",
+        include_str!("../../migrations/086_search_row_lookup.sql"),
+    ),
+    (
+        87,
+        "status history index",
+        include_str!("../../migrations/087_status_history_index.sql"),
+    ),
 ];
 
 /// The migration whose data step runs in Rust: it rewrites stored page
@@ -469,7 +479,13 @@ pub fn latest_version() -> i64 {
 /// binary. This is an integrity check against accidentally edited history, not
 /// a defense against an attacker who already controls the database file.
 fn checksum(sql: &str) -> String {
-    let normalized = sql.replace("\r\n", "\n");
+    // Every open hashes every migration, and looking for the pair costs more
+    // than the hash. No file that needs folding is without a `\r`.
+    let normalized = if sql.contains('\r') {
+        std::borrow::Cow::Owned(sql.replace("\r\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(sql)
+    };
     format!("{:x}", Sha256::digest(normalized.as_bytes()))
 }
 
@@ -479,8 +495,32 @@ fn short(digest: &str) -> &str {
     &digest[..digest.len().min(12)]
 }
 
+/// Whether this database carries exactly the migrations compiled into this
+/// binary, unedited. Only reads, so opening an up-to-date database neither
+/// takes the write lock nor waits for it. Every other answer, an error
+/// included, is `false` and leaves the verdict to the full run.
+fn is_current(conn: &Connection) -> bool {
+    let applied = || -> rusqlite::Result<Vec<(i64, Option<String>)>> {
+        conn.prepare("SELECT version, checksum FROM _migrations ORDER BY version")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    };
+    applied().is_ok_and(|applied| {
+        applied.len() == MIGRATIONS.len()
+            && applied
+                .iter()
+                .zip(MIGRATIONS)
+                .all(|((version, stored), (known, _, sql))| {
+                    version == known && stored.as_deref() == Some(checksum(sql).as_str())
+                })
+    })
+}
+
 /// Ensure the migrations table exists and apply any pending migrations.
 pub fn run(conn: &Connection) -> Result<(), crate::error::LificError> {
+    if is_current(conn) {
+        return Ok(());
+    }
     let current_version: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM _migrations",
@@ -1629,6 +1669,27 @@ mod tests {
             .query_row("SELECT MAX(version) FROM _migrations", [], |row| row.get(0))
             .unwrap();
         assert_eq!(max, latest_version());
+    }
+
+    /// The read-only shortcut may only vouch for an exact match. Anything
+    /// else has to reach the guards and the backfill in the full run.
+    #[test]
+    fn only_an_exact_match_skips_the_full_run() {
+        assert!(!is_current(&Connection::open_in_memory().unwrap()));
+        assert!(is_current(&fully_migrated()));
+        for edit in [
+            "INSERT INTO _migrations (version, name, checksum) VALUES (9999, 'later', 'x')",
+            "UPDATE _migrations SET checksum = 'x' WHERE version = 17",
+            "UPDATE _migrations SET checksum = NULL WHERE version = 17",
+            "UPDATE _migrations SET version = 9999 WHERE version = 17",
+            "DELETE FROM _migrations WHERE version = 17",
+            "ALTER TABLE _migrations DROP COLUMN checksum",
+            "DROP TABLE _migrations",
+        ] {
+            let conn = fully_migrated();
+            conn.execute_batch(edit).unwrap();
+            assert!(!is_current(&conn), "{edit}");
+        }
     }
 
     // ── LIF-415: migration checksums ──────────────────────────────────────

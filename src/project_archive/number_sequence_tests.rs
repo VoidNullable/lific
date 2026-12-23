@@ -228,3 +228,20 @@ fn project_archive_bounds_each_number_mark_with_room_for_future_allocations() {
         }
     }
 }
+
+/// An import writes the search index itself, with the triggers off.
+#[test]
+fn imported_records_are_replaced_in_the_search_index_when_edited() {
+    let (source, dir, store) = tests::fixture();
+    seed_numbers(&source);
+    let archive = dir.path().join("indexed.tar.gz");
+    export(&source, &store, "NUM", &archive).unwrap();
+    let (dest, _dir, dest_store) = tests::fixture();
+    import(&dest, &dest_store, &archive, "owner").unwrap();
+    let conn = dest.write().unwrap();
+    let matches = || queries::search_index_tests::assert_index_matches(&conn);
+    matches();
+    conn.execute_batch("UPDATE issues SET title = title || ' new'; UPDATE pages SET title = title || ' new'; DELETE FROM pages WHERE sequence = 1;")
+        .unwrap();
+    matches();
+}

@@ -502,6 +502,8 @@ pub struct LificMcp {
     /// and for `lific tool` ([`Self::for_cli`]), whose claims are the
     /// account's.
     stdio_worker: Option<Arc<std::sync::Mutex<String>>>,
+    /// See [`Self::with_early_reader`]. `None` opens readers when asked for.
+    early_reader: Option<Arc<std::sync::Once>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -529,6 +531,7 @@ impl LificMcp {
             stdio_auth: None,
             bound_project: None,
             stdio_worker: None,
+            early_reader: None,
         }
     }
 
@@ -538,6 +541,15 @@ impl LificMcp {
     /// pre-binding behavior exactly.
     pub fn with_bound_project(mut self, project: Option<String>) -> Self {
         self.bound_project = project;
+        self
+    }
+
+    /// The first write of a stdio session, usually its first briefing, turns
+    /// the session's only connection into the writer. With this, the reader
+    /// the next call needs opens then, beside the reply, and not when that
+    /// call arrives. For `lific mcp`; a single `lific tool` call has no next.
+    pub fn with_early_reader(mut self) -> Self {
+        self.early_reader = Some(Arc::default());
         self
     }
 
@@ -692,9 +704,10 @@ impl LificMcp {
     }
 
     /// LIF-387: one borrowed read connection for a tool's whole pre-flight
-    /// (resolve the project, then its module or folder), instead of a fresh
-    /// checkout per resolver. Reads never block each other, so holding it
-    /// across the authz gates that follow costs nothing.
+    /// (resolve a module, then the relations), instead of a fresh checkout per
+    /// resolver. Give it back before an authz gate or another read: holding
+    /// two makes the pool open a connection, and parse the schema, that the
+    /// session has no other use for.
     pub(crate) fn read_conn(&self) -> Result<crate::db::ReadConn, String> {
         self.db.read().map_err(sanitize_error)
     }
@@ -721,13 +734,26 @@ impl LificMcp {
         );
     }
 
+    /// See [`Self::with_early_reader`].
+    fn open_next_reader(&self) {
+        let Some(once) = &self.early_reader else {
+            return;
+        };
+        once.call_once(|| {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let db = self.db.clone();
+                runtime.spawn_blocking(move || {
+                    let _ = db.read_for_upkeep(crate::db::queries::any_project);
+                });
+            }
+        });
+    }
+
     fn write<F, T>(&self, f: F) -> Result<T, String>
     where
         F: FnOnce(&rusqlite::Connection) -> Result<T, crate::error::LificError>,
     {
-        let conn = self.db.write().map_err(sanitize_error)?;
-        Self::stamp_request_actor(&conn);
-        f(&conn).map_err(sanitize_error)
+        self.transaction(f)
     }
 
     fn transaction<F, T>(&self, f: F) -> Result<T, String>
@@ -736,6 +762,7 @@ impl LificMcp {
     {
         self.db
             .transaction(|conn| {
+                self.open_next_reader();
                 Self::stamp_request_actor(conn);
                 f(conn)
             })
@@ -2005,8 +2032,7 @@ mod surface_tests {
     /// read.
     #[test]
     fn every_tool_declares_its_annotations() {
-        let db = crate::db::open_memory().expect("test db");
-        let tools = LificMcp::new(db).tool_router.list_all();
+        let tools = LificMcp::declared_tools().list_all();
         assert!(tools.len() > 15);
         for tool in tools {
             let name = tool.name.as_ref();
@@ -2041,6 +2067,44 @@ mod surface_tests {
             .and_then(|tool| tool.annotations.clone())
             .expect("delete is annotated");
         assert_eq!(delete.destructive_hint, Some(true));
+    }
+
+    /// `tools/list` may leave out a hint only when MCP gives a missing one
+    /// the declared value, so every host still reads what the source says.
+    #[test]
+    fn published_annotations_mean_what_the_tools_declare() {
+        let db = crate::db::open_memory().expect("test db");
+        let published = LificMcp::new(db).tool_router;
+        for tool in LificMcp::declared_tools().list_all() {
+            let name = tool.name.as_ref();
+            let declared = tool.annotations.expect("annotated");
+            let hints = published
+                .get(name)
+                .and_then(|tool| tool.annotations.clone())
+                .unwrap_or_else(|| panic!("{name} publishes no annotations"));
+            assert_eq!(
+                hints.read_only_hint.unwrap_or(false),
+                declared.read_only_hint.unwrap_or(false),
+                "{name}"
+            );
+            assert_eq!(
+                hints.idempotent_hint.unwrap_or(false),
+                declared.idempotent_hint.unwrap_or(false),
+                "{name}"
+            );
+            assert_eq!(hints.destructive_hint, declared.destructive_hint, "{name}");
+            assert_eq!(hints.open_world_hint, declared.open_world_hint, "{name}");
+            assert_ne!(
+                hints.read_only_hint,
+                Some(false),
+                "{name} repeats a default"
+            );
+            assert_ne!(
+                hints.idempotent_hint,
+                Some(false),
+                "{name} repeats a default"
+            );
+        }
     }
 
     /// Agents read `upload_attachment`'s description to decide whether a file

@@ -145,14 +145,15 @@ async fn upload_with_ticket(
     let upload = NewAttachment {
         filename: &ticket.filename,
         mime: &mime,
-        bytes: &bytes,
+        bytes,
         uploader: user.id,
         alt_text: ticket.alt_text.as_deref(),
         link: ticket.link,
     };
-    let (attachment, event) = crate::actor::scope(actor, async {
-        store_upload(&state.db, &state.store, &identity, &upload)
-    })
+    let (attachment, event) = crate::actor::scope(
+        actor,
+        store_upload(&state.db, &state.store, &identity, &upload),
+    )
     .await?;
     if let Some(event) = event {
         state.realtime.send(event);

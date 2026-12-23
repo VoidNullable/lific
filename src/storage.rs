@@ -16,7 +16,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use fs2::FileExt;
@@ -110,6 +110,14 @@ const BRIEF_WAIT: Duration = Duration::from_millis(100);
 /// Directory name for archived projects' files, in the data dir.
 pub(crate) const ARCHIVED_PROJECTS_DIR: &str = "archived-projects";
 
+fn read_error(error: std::io::Error) -> LificError {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        LificError::NotFound("attachment bytes not found on disk".into())
+    } else {
+        LificError::Internal(format!("read attachment: {error}"))
+    }
+}
+
 fn lock_is_busy(error: &std::io::Error) -> bool {
     if error.kind() == std::io::ErrorKind::WouldBlock {
         return true;
@@ -145,6 +153,7 @@ struct StorePaths {
 pub struct AttachmentStore {
     paths: Arc<StorePaths>,
     operation_lock: Arc<Mutex<()>>,
+    uploads: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn existing_regular_file(path: &Path, label: &str) -> Result<bool, LificError> {
@@ -219,6 +228,7 @@ impl AttachmentStore {
                 archived_dir: data_dir.join(ARCHIVED_PROJECTS_DIR),
             }),
             operation_lock: Arc::new(Mutex::new(())),
+            uploads: Arc::default(),
         }
     }
 
@@ -241,6 +251,7 @@ impl AttachmentStore {
                 dir,
             }),
             operation_lock: Arc::new(Mutex::new(())),
+            uploads: Arc::default(),
         }
     }
 
@@ -444,9 +455,8 @@ impl AttachmentStore {
     /// Whether some other open handle currently holds the store lock.
     ///
     /// A probe, not an acquisition: it takes and immediately releases the lock
-    /// when it is free. Used by tests to observe serialization without risking
-    /// a hang, and safe to call from any thread or process.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// when it is free. It never waits, so an async caller can ask before it
+    /// calls [`Self::try_with_lock`], and it is safe from any thread or process.
     pub(crate) fn lock_is_held(&self) -> bool {
         let Ok(file) = self.open_lock_file() else {
             return true;
@@ -458,6 +468,13 @@ impl AttachmentStore {
             }
             Err(_) => true,
         }
+    }
+
+    /// Wait for this server's earlier uploads to be stored, first come first
+    /// served, without holding a thread. Goes around the store lock, which a
+    /// request can only try.
+    pub(crate) async fn upload_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.uploads.lock().await
     }
 
     /// Serialize filesystem operations with the metadata changes that callers
@@ -630,14 +647,15 @@ impl AttachmentStore {
     /// Read the bytes for a content hash. `NotFound` when the sidecar file is
     /// missing (e.g. the DB row survived but the blob was manually removed).
     pub fn read(&self, sha256: &str) -> Result<Vec<u8>, LificError> {
-        let path = self.path_for(sha256)?;
-        std::fs::read(&path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                LificError::NotFound("attachment bytes not found on disk".into())
-            } else {
-                LificError::Internal(format!("read attachment: {e}"))
-            }
-        })
+        std::fs::read(self.path_for(sha256)?).map_err(read_error)
+    }
+
+    /// Open the file for a content hash, for a caller that sends it on without
+    /// holding all of it. Same errors as [`read`](Self::read).
+    pub fn open(&self, sha256: &str) -> Result<(File, u64), LificError> {
+        let file = File::open(self.path_for(sha256)?).map_err(read_error)?;
+        let len = file.metadata().map_err(read_error)?.len();
+        Ok((file, len))
     }
 
     /// Open a regular blob without following links. Unix reads are anchored to
@@ -807,10 +825,7 @@ pub fn backfill_attachment_text(
 ) -> Result<usize, LificError> {
     use crate::db::queries::attachments as q;
 
-    let pending = {
-        let conn = pool.read()?;
-        q::unindexed_text_attachments(&conn)?
-    };
+    let pending = pool.read_for_upkeep(q::unindexed_text_attachments)?;
 
     let mut indexed = 0;
     for (id, sha256) in pending {
@@ -1312,6 +1327,57 @@ pub const THUMBNAIL_MAX_EDGE: u32 = 480;
 /// decoded RGBA buffer at roughly 200 MB.
 const MAX_DECODE_PIXELS: u64 = 50_000_000;
 
+/// Pixels being decoded right now. Decoding holds the whole picture in memory,
+/// so without a shared limit a page of photos uploaded together, or a gallery
+/// of old ones getting their first thumbnails, takes that much for each.
+static DECODING: DecodeBudget = DecodeBudget {
+    pixels: Mutex::new(0),
+    freed: Condvar::new(),
+};
+
+/// Lets pictures decode side by side while they add up to no more than
+/// [`MAX_DECODE_PIXELS`]: 4 phone photos or 20 screenshots. The rest wait.
+struct DecodeBudget {
+    pixels: Mutex<u64>,
+    freed: Condvar,
+}
+
+impl DecodeBudget {
+    /// Wait for room for `pixels`, held until the returned guard drops. A
+    /// caller has checked that one picture fits, so this always ends.
+    fn take(&self, pixels: u64) -> DecodePermit<'_> {
+        let pixels = pixels.min(MAX_DECODE_PIXELS);
+        let used = self.pixels.lock().unwrap_or_else(|e| e.into_inner());
+        let mut used = self
+            .freed
+            .wait_while(used, |used| *used + pixels > MAX_DECODE_PIXELS)
+            .unwrap_or_else(|e| e.into_inner());
+        *used += pixels;
+        DecodePermit {
+            budget: self,
+            pixels,
+        }
+    }
+}
+
+struct DecodePermit<'a> {
+    budget: &'a DecodeBudget,
+    pixels: u64,
+}
+
+impl Drop for DecodePermit<'_> {
+    fn drop(&mut self) {
+        *self.budget.pixels.lock().unwrap_or_else(|e| e.into_inner()) -= self.pixels;
+        self.budget.freed.notify_all();
+    }
+}
+
+/// Take the whole decode budget, so every picture waits until this drops.
+#[cfg(test)]
+pub(crate) fn pause_decoding() -> impl Send {
+    DECODING.take(MAX_DECODE_PIXELS)
+}
+
 /// Build a limited `ImageReader` over an in-memory buffer, with the format
 /// guessed from the bytes rather than taken from any header.
 fn reader_for(
@@ -1357,6 +1423,7 @@ pub fn generate_thumbnail(bytes: &[u8]) -> Result<Option<Vec<u8>>, LificError> {
         ));
     }
 
+    let _room = DECODING.take(u64::from(w) * u64::from(h));
     let image = reader_for(bytes)
         .and_then(|r| r.decode())
         .map_err(|e| LificError::BadRequest(format!("undecodable image: {e}")))?;
@@ -1439,6 +1506,7 @@ pub fn model_rendition(bytes: &[u8]) -> Result<Option<Rendition>, LificError> {
             "image is too large to downscale".into(),
         ));
     }
+    let _room = DECODING.take(u64::from(w) * u64::from(h));
     let image = reader_for(bytes)
         .and_then(|r| r.decode())
         .map_err(undecodable)?;
@@ -1564,6 +1632,41 @@ mod tests {
             (cached.width, cached.height),
             (rendition.width, rendition.height)
         );
+    }
+
+    #[test]
+    fn pictures_decoded_together_stay_within_one_pixel_budget() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let budget = DecodeBudget {
+            pixels: Mutex::new(0),
+            freed: Condvar::new(),
+        };
+        let (now, most) = (AtomicU64::new(0), AtomicU64::new(0));
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|threads| {
+            for n in 0..8 {
+                let (budget, now, most, start) = (&budget, &now, &most, &start);
+                threads.spawn(move || {
+                    // The last is as large as a picture may be.
+                    let pixels = if n == 7 {
+                        MAX_DECODE_PIXELS
+                    } else {
+                        20_000_000
+                    };
+                    start.wait();
+                    let _room = budget.take(pixels);
+                    most.fetch_max(
+                        now.fetch_add(pixels, Ordering::SeqCst) + pixels,
+                        Ordering::SeqCst,
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    now.fetch_sub(pixels, Ordering::SeqCst);
+                });
+            }
+        });
+        assert!(most.load(Ordering::SeqCst) <= MAX_DECODE_PIXELS);
+        assert_eq!(*budget.pixels.lock().unwrap(), 0, "every permit came back");
     }
 
     #[test]
