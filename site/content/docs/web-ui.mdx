@@ -81,7 +81,7 @@ On wide screens a reading pane shows the selected issue's description and latest
 
 **Hide blocked** leaves out issues you can't act on yet because another issue [blocks](/docs/concepts/issues#ready-and-blocked-work) them, and shows how many it hid. An issue comes back when its last blocker is done. Issues waiting on you always stay. The setting is off until you turn it on, is remembered for your account in this browser, and applies to the Inbox count too. **Home** and **Assigned to me** still show everything.
 
-Search the inbox, filter it by project, sort it by priority, newest or oldest, and group it by project, priority, reason or last update. Tick rows to mark them read, put them off until tomorrow or mark them done together. The keys are shown in a hint bar along the bottom: `J`/`K` move, `Enter` or `O` opens, `U` marks read or unread, `E` marks done, `L` puts off until tomorrow, `X` selects, `Shift+A` marks everything shown as read, `1` to `6` switch tabs and `/` searches.
+Search the inbox, filter it by project, sort it by priority, newest or oldest, and group it by project, priority, reason or last update. On a phone, open **Filter** for all of these, **Hide blocked** and a switch for urgent or high issues. Tap an active filter above the list to change it, or its **×** to clear it. Tick rows to mark them read, put them off until tomorrow or mark them done together. The keys are shown in a hint bar along the bottom: `J`/`K` move, `Enter` or `O` opens, `U` marks read or unread, `E` marks done, `L` puts off until tomorrow, `X` selects, `Shift+A` marks everything shown as read, `1` to `6` switch tabs and `/` searches.
 
 **Assigned to me** (`/assigned`) lists the open issues that name you across projects, grouped by status and sorted by priority, then by recent change.
 
@@ -103,6 +103,8 @@ To keep an arrangement, save it as a named view. A view stores the layout (list 
 
 On the board, split the columns into swimlanes by module or by priority, collapse columns you are not using, and hide statuses you do not want to see. Drag a card to another column to change its status, or to another lane to change its module or priority; a toast offers **Undo**. The `+` on a column header opens the new-issue form with that status filled in, and `C` opens the same form from the board.
 
+On a phone, the board shows one column at a time. Swipe to the next one, or tap a status above the board to jump to it. To hide a column, open **⋯** and use **Show columns**. Hold a card briefly before you drag it. Keep holding without moving to preview the issue instead.
+
 ### Create issues from the list
 
 In the list, **New issue** (`+` on a phone) or `C` opens a composer above the rows. Pick a starting status, type a title and press `Enter`. The composer stays open for the next issue and counts how many you made. `Cmd/Ctrl+Enter` creates the issue and opens it. `Esc` closes the composer. Hover over a group heading and click `+` to start with that group's status, priority or module. To write a description before creating an issue, choose **Open full editor** from **View**.
@@ -117,7 +119,7 @@ The bar at the bottom sets the status, priority or module of every selected issu
 
 ### Open, peek and delete
 
-Click an issue's title to open it. For a preview, tap **⋯** beside the title or press and hold the row. On desktop, hover over the row and choose **Preview**, or press `Space` on the focused issue. On the board, `Cmd/Ctrl`-click a card. You can change status, priority and module in the preview if you have permission to edit the issue.
+Click an issue's title to open it. For a preview, tap **⋯** beside the title or press and hold the row. On desktop, hover over the row and choose **Preview**, or press `Space` on the focused issue. On the board, `Cmd/Ctrl`-click a card. The preview shows who the issue is assigned to, its due date, what it waits on and any unfinished blockers. If you can edit the issue, you can change its status, priority and module there. Choose a linked issue to preview it in the same panel, then use the arrow at the top to go back.
 
 Deleting an issue removes it from the list straight away and shows a toast with **Undo**. The delete is sent only when that toast closes, so Undo never has to recover anything. If the request then fails, the issue comes back and the toast says why. A deleted issue stays in the server's trash for the retention period (30 days by default), but the web UI has no trash view. A maintainer restores it with `POST /api/issues/{id}/restore`; see [Issues](/docs/concepts/issues).
 
@@ -172,7 +174,7 @@ To add a relation, drag from the dot on a card's right edge onto another card, t
 
 On an issue, **Comments** follows the description. On a page, click the speech bubble in the top bar. The discussion opens beside the document on wide screens and from the bottom on smaller screens. You can close it and return to your draft while the page stays open.
 
-The latest comment comes first. Choose **Oldest first** to read the loaded comments in order. On a page, use the sort icon beside **Activity**. Switch to **Activity** to see what changed and who changed it. Your draft stays in the comment box when you switch back.
+The latest comment comes first. Choose **Oldest first** to read the loaded comments in order. With the latest first on a touch screen, an issue's comment box is above the thread. On a page, use the sort icon beside **Activity**. Switch to **Activity** to see what changed and who changed it. Your draft stays in the comment box when you switch back.
 
 Comments are Markdown and can carry attachments. Type `@` to mention someone. Press `C` to jump to the comment box. If you're editing the page or issue description, press `Esc` first to leave the editor.
 
@@ -196,7 +198,7 @@ Click a folder heading to see its pages and subfolders. The arrow beside the hea
 
 **New page** (`C`, or **+** on a phone) creates a draft or an active page in the current folder. A dot marks pages edited by someone else since your last visit. Choose the update count to step through them.
 
-Search (`/`, or **Filter → Search pages** on a phone) looks at titles, identifiers, labels and the opening text. **Filter** (`F`) narrows the list by status, label, last editor or pages with no incoming links. **View** (**⋯** on a phone) lets you show excerpts, group by folder, day edited, label or status and change the sort order. To compare incoming link counts across folders, choose **No grouping** and **Most linked**.
+Search (`/`) looks at titles, identifiers, labels and the opening text. On a phone, it is at the top of **Filter**. In a narrow window beside the sidebar, use the search icon. **Filter** (`F`) narrows the list by status, label, last editor or pages with no incoming links. **View** (**⋯** on a phone) lets you show excerpts, group by folder, day edited, label or status and change the sort order. To compare incoming link counts across folders, choose **No grouping** and **Most linked**.
 
 Pinned pages sit beside [Conventions](#conventions) above the unfiltered **All pages** list. When you search, filter or sort by **Most linked**, pinned pages appear among the results. Pinning also puts a page on Home and the project overview.
 
@@ -218,11 +220,19 @@ Until the page has text, the tab shows the four templates at full length. A main
 
 ## Work with plans
 
-A [plan](/docs/concepts/plans) is a checklist of steps, nested as deeply as you like, for work that spans several sessions. Open a plan to add steps and sub-steps, tick them off, write a note on a step, or delete a step (which deletes its sub-steps too). Set the plan's status to active, done or archived in its details, beside the steps on a wide screen and behind the progress line under the title on a phone.
+A [plan](/docs/concepts/plans) is a checklist of steps, nested as deeply as you like, for work that spans several sessions. Open a plan and choose **Add step**. Type a title and press `Enter`; the field stays open for the next step. Tick steps off as they finish. Hover over a step for its actions, or tap **⋯** beside it on a phone: add a note or sub-step, or use **Move up** and **Move down** to reorder it among its neighbors.
+
+**Delete step…** says how many sub-steps go with it and asks before deleting anything. If a change can't be saved, your text stays on the step with **Try again**.
+
+Set the plan's status to active, done or archived in its details, beside the steps on a wide screen and behind the progress line under the title on a phone.
 
 Use **link** on a step to attach an issue. The two stay in step: ticking the step marks the issue `done`, marking the issue `done` or `cancelled` ticks the step, and reopening the issue unticks it. A plan whose last step is ticked moves to done on its own, and moves back to active when a step is unticked. **Anchor issue** in the details names the issue the plan breaks down; when that issue is marked `done`, the plan is archived.
 
-Plans keep an activity history but have no comments. The web UI cannot reorder or move steps; use the CLI, API or MCP for that.
+Plans keep an activity history but have no comments. To move a step under another one, use the CLI, API or MCP.
+
+## Work with modules
+
+A [module](/docs/concepts/modules-and-labels) groups issues by area. Open **Planning → Modules** and choose one. Its **Active** issues come first, then **Todo** and **Backlog**, each with the most urgent at the top. Done and cancelled issues are folded under **Closed**.
 
 ## Features and milestones
 
@@ -266,7 +276,7 @@ When project members have uploads that were never attached to anything, **Pendin
 
 ## Keyboard and command palette
 
-Press `?` to see every shortcut, grouped into Global, Issue list, Board, Pages, Inbox, Issue and page view, Peek panel, Command palette and Markdown editor. The most useful:
+Press `?` to see every shortcut, grouped into Global, Issue list, Board, Pages, Files, Inbox, Issue and page view, Peek panel, Command palette and Markdown editor. The most useful:
 
 | Keys | Action |
 | --- | --- |
@@ -295,7 +305,8 @@ The command palette finds things by identifier or by text:
 - `app doc 3` or `APP-DOC-3` opens that page, and `doc 3` opens page 3 of the project you are in.
 - A bare number such as `156` (or `#156`) looks for that issue number in every project. The current project's issue always comes first, so `Enter` opens it. If you press `Enter` before the number has resolved, the palette waits for it rather than opening something else.
 - With nothing typed, the palette lists the items you opened recently and the next likely actions: **New issue**, **New page**, **Switch project** and **New project**. Projects show up when you type their name.
-- Anything else searches the current project's issues and pages as you type, along with project, module and folder names, and adds full-text results from the server when there are few local matches. When no server result contains every word, that group is labelled "partial matches" and shows results containing any of them.
+- A view's name opens it: `board`, `files`, `inbox`, `settings`. Add a project's name or identifier for a view in another project, such as `ops board`.
+- Anything else searches the current project's issues and pages as you type, along with project, module and folder names, and adds full-text results from the server when there are few local matches. Those include comments and file names, which open the issue or page they belong to. When no server result contains every word, that group is labelled "partial matches" and shows results containing any of them.
 
 The scope chip beside the input narrows results to issues, pages, plans, projects or actions; `Tab` and `Shift+Tab` cycle it. On wide screens a preview column shows the selected issue or page: its status, priority, project, who it is for, labels and the first lines of its text. Reopening the palette within a minute brings back your last query and selection.
 
@@ -320,9 +331,9 @@ Members, Danger zone and the GitHub import appear for the project's lead or an i
 
 Signed-out visitors to a published project see the same app, read-only, with a **Sign in** button where a member would see an edit control. A signed-in account without a role sees the project read-only too.
 
-**New project** opens a form laid out like a project's overview header: pick the icon, type the name and a description, then the identifier, the lead and your folder, and a conventions template. The identifier is suggested from the name, never starts with a digit, and steps around ones already in use; one the server would refuse is named before you submit. `Cmd/Ctrl+Enter` creates the project. On wide screens a preview shows its sidebar row and links as you type. Administrators also get a link to import a project archive.
+**New project** opens a form laid out like a project's overview header: pick the icon, type the name and a description, then the identifier, the lead and your folder, and a conventions template. The identifier is suggested from the name, never starts with a digit, and steps around ones already in use; one the server would refuse is named before you submit. You lead the project unless you pick someone else. `Cmd/Ctrl+Enter` creates it. **Back** keeps what you typed for as long as the browser tab is open; **Cancel** discards it and offers **Undo**. On wide screens a preview shows its sidebar row and links as you type. Administrators also get a link to import a project archive.
 
-**Library → Activity** is the project's full change history. Each entry shows who made the change and whether it came from the web, API, MCP or CLI. Click a person or tool in the side panel to show only their changes, and expand an entry for exact local and UTC times and the old and new values.
+**Library → Activity** is the project's full change history. Each entry shows who made the change and whether it came from the web, API, MCP or CLI. Choose a person or agent under **Actors** to see only their changes, back to the start of the project. Expand an entry for exact local and UTC times and the old and new values.
 
 ### Insights
 
@@ -359,17 +370,15 @@ Settings has an **Account** tab for everyone and an **Instance** tab for adminis
 - **Agents**: the agent accounts you own; see [Connect an AI tool](#connect-an-ai-tool).
 - **Security**: change your password, sign this browser out, or sign out everywhere.
 
-**Instance** holds:
+**Instance** has five sections, with the same kind of index:
 
-- the instance name shown on the sign-in screen;
-- **Sign-ups**: **Open** lets anyone create an account, **Closed** means only an administrator can;
-- which email domains may sign up (blank allows any);
-- how long sessions last, and a message for the sign-in screen;
-- **Single-user mode**, which can skip web sign-in and sign every visitor in as the administrator. Only use it on a private instance; see [Self-hosting](/docs/self-hosting#authentication).
+- **General**: the instance's name and a message, both shown on the sign-in screen.
+- **Sign-in**: whether anyone can create an account, which email domains may sign up (blank allows any), how long sessions last, and **Single-user mode**. With **Skip web sign-in**, every visitor becomes an administrator without a password, so use it only on a private instance; see [Self-hosting](/docs/self-hosting#authentication).
+- **Members**: every account. Create one here, or use the **⋯** menu beside a person to make them an administrator, remove that, or deactivate or restore the account.
+- **Webhooks**: [events for another service](#send-changes-to-another-service).
+- **Archived projects**: every [archived project](/docs/archiving-projects), with **Unarchive** to bring one back.
 
-The same tab lists every account. From there an administrator creates accounts, makes or removes administrators, and deactivates or restores accounts.
-
-Below the accounts, **Archived projects** lists every [archived project](/docs/archiving-projects), with **Unarchive** to bring one back.
+Opening sign-ups or skipping web sign-in first says who gains access. Tick the box and confirm, or nothing changes. Making someone an administrator asks for confirmation too.
 
 ### Connect an AI tool
 
@@ -403,7 +412,7 @@ Actions that only take access away never ask: signing out, removing an administr
 A browser that supports installing web apps can add Lific to your home screen and open it in its own window. It still needs a connection to your server; there is no offline mode.
 
 - The [bar along the bottom](#the-bottom-bar-on-a-phone) opens every view. The phone's back button closes an open menu, or steps back through Projects, before it leaves the page.
-- The board shows one column at a time; swipe between them.
+- The board shows one column at a time; swipe, or tap a status to [jump to it](#triage-issues).
 - Less-used list controls (saved views, sort and display) move into one menu.
 - Move pages with **Move to folder…** in a page's menu (press and hold the row) instead of dragging, and move projects and folders through their **⋯** menus in **Projects**.
 - **Details** opens an issue's fields from the bottom of the screen.
