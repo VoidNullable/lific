@@ -157,7 +157,49 @@ async function dragCard(page: Page, identifier: string, toStatus: string) {
   await page.mouse.move(from.x + from.width / 2 + 10, from.y + from.height / 2 + 10, { steps: 5 });
   await page.mouse.move(to.x + to.width / 2, to.y + 30, { steps: 20 });
   await page.waitForTimeout(150);
+  await assertDropIndicators(page, toStatus);
   await page.mouse.up();
+}
+
+/** During a drag every board column gets the dashed, outline-only drop-target
+ *  highlight, and neither the zones nor the dragged clone draw an outline. */
+async function assertDropIndicators(page: Page, expectedStatus: string) {
+  const state = await page.evaluate(() => {
+    const columns = [...document.querySelectorAll("[data-board-column]")].map(
+      (el) => el.getAttribute("data-board-column") ?? "",
+    );
+    const indicators = [...document.querySelectorAll("[data-board-drop-indicator]")].map((el) => {
+      const cs = getComputedStyle(el);
+      return {
+        column: el.closest("[data-board-column]")?.getAttribute("data-board-column") ?? "",
+        borderStyle: cs.borderTopStyle,
+        background: cs.backgroundColor,
+      };
+    });
+    const zoneOutlines = [...document.querySelectorAll("[data-board-cell]")]
+      .map((el) => (el as HTMLElement).style.outline)
+      .filter(Boolean);
+    const dragged = document.getElementById("dnd-action-dragged-el");
+    return {
+      columns,
+      indicators,
+      zoneOutlines,
+      draggedOutline: dragged ? getComputedStyle(dragged).outlineStyle : null,
+    };
+  });
+  assert.ok(state.columns.length > 1, "the board renders several drop zones");
+  assert.ok(state.columns.includes(`__all__::${expectedStatus}`), "target column is on the board");
+  assert.deepEqual(
+    state.indicators.map((i) => i.column),
+    state.columns,
+    "every drop zone is highlighted while dragging",
+  );
+  for (const indicator of state.indicators) {
+    assert.equal(indicator.borderStyle, "dashed", "the drop-zone highlight is dashed");
+    assert.equal(indicator.background, "rgba(0, 0, 0, 0)", "the drop-zone highlight has no fill");
+  }
+  assert.deepEqual(state.zoneOutlines, [], "the library does not outline zones directly");
+  assert.equal(state.draggedOutline, "none", "the dragged card clone has no focus ring outline");
 }
 
 async function scenario(browser: Browser, base: string, projectId: number, realtime: boolean, errors: string[]) {

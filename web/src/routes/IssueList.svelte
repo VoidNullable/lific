@@ -19,7 +19,7 @@
   import Mascot from "../lib/Mascot.svelte";
   import ErrorState from "../lib/ErrorState.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
-  import { dndzone, type DndEvent } from "svelte-dnd-action";
+  import { dndzone, TRIGGERS, type DndEvent } from "svelte-dnd-action";
   import { flip } from "svelte/animate";
   import { slide } from "svelte/transition";
   import { motionReduced } from "../lib/theme";
@@ -475,6 +475,13 @@
   // refresh cycle.
   let mutationsInFlight = $state(0);
   let dragActive = $state(false);
+  // True while a drag is active so every board column shows the dashed
+  // drop-target outline. svelte-dnd-action's own dropTargetStyle also
+  // outlines every zone at drag start, but its zone box is the visible
+  // scroller rather than the column, so those outlines clip and jump while
+  // scrolling. Drawing the highlight on the column wrapper keeps the
+  // original all-zones behavior with stable bounds.
+  let dropTargetsVisible = $state(false);
 
   async function trackMutation<T>(p: Promise<T>): Promise<T> {
     mutationsInFlight++;
@@ -657,6 +664,13 @@
   ) {
     // A drag is in progress — veto auto-refresh until finalize.
     dragActive = true;
+    const trigger = e.detail.info.trigger;
+    if (trigger === TRIGGERS.DRAG_STARTED) {
+      dropTargetsVisible = true;
+    } else if (trigger === TRIGGERS.DRAG_STOPPED) {
+      // Keyboard drag cancelled without a move.
+      dropTargetsVisible = false;
+    }
     boardItems[cellKey(laneKey, status)] = e.detail.items as Issue[];
   }
 
@@ -667,6 +681,7 @@
   ) {
     const newItems = e.detail.items as Issue[];
     boardItems[cellKey(laneKey, status)] = newItems;
+    dropTargetsVisible = false;
 
     // Find the issue that landed in this cell with a stale status and/or
     // lane value — that's a cross-column and/or cross-lane drop. The
@@ -1923,7 +1938,8 @@
            with a subtle edge-fade hint on the scroller; at sm+ they're a
            fixed 300px in a plain horizontally-scrolling row. -->
       {#snippet column(laneKey: string, status: string)}
-        {@const colIssues = boardItems[cellKey(laneKey, status)] ?? []}
+        {@const cell = cellKey(laneKey, status)}
+        {@const colIssues = boardItems[cell] ?? []}
         {@const excluded = outOfScope(status)}
         {@const collapsed = excluded || view.isColumnCollapsed(status)}
         <div
@@ -1931,14 +1947,15 @@
                  border-r border-[var(--border)] last:border-r-0
                  {collapsed ? 'w-10' : 'w-[85vw] md:w-[300px]'}
                  {boardLanes ? 'h-[380px]' : 'h-full'}"
+          data-board-column={cell}
         >
           {#if collapsed}
             <!-- Collapsed rail: slim drop target. The dndzone IS the
-                 visible-sized element (so svelte-dnd-action's dashed-outline
-                 drop-target style shows on the real rail the user sees, not
-                 an invisible helper); its items render at ~0 size so they
+                 visible-sized element; its items render at ~0 size so they
                  don't visually leak, while the chrome overlay on top is
-                 pointer-events-none so drags pass through to the zone. -->
+                 pointer-events-none so drags pass through to the zone. The
+                 drop highlight is drawn on the column wrapper below, the
+                 same way as an expanded column. -->
             <div
               class="h-full w-full overflow-hidden"
               use:dndzone={{
@@ -1946,11 +1963,7 @@
                 flipDurationMs: flipMs(),
                 type: "lific-issues",
                 dragDisabled: !canEdit,
-                dropTargetStyle: {
-                  outline: "2px dashed var(--accent)",
-                  outlineOffset: "-4px",
-                  borderRadius: "8px",
-                },
+                dropTargetStyle: {},
               }}
               onconsider={(e) => handleConsider(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
               onfinalize={(e) => handleFinalize(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
@@ -1959,6 +1972,13 @@
                 <div animate:flip={{ duration: flipMs() }} class="h-px opacity-0"></div>
               {/each}
             </div>
+            {#if dropTargetsVisible}
+              <div
+                class="pointer-events-none absolute inset-1 z-20 rounded-md border-2 border-dashed border-[var(--accent)]"
+                data-board-drop-indicator
+                aria-hidden="true"
+              ></div>
+            {/if}
             <div
               class="pointer-events-none absolute inset-0 flex flex-col items-center pt-2.5 pb-3 gap-2"
               data-scope-rail={excluded ? status : undefined}
@@ -2054,58 +2074,73 @@
             <!-- Cards container wraps the dndzone so we can render the
                  empty-state placeholder as a sibling (svelte-dnd-action
                  treats every direct child of a dndzone as an item, so
-                 non-item children would break drag accounting). -->
-            <div class="flex-1 overflow-y-auto p-2 min-h-0 flex flex-col">
-              {#if colIssues.length === 0}
-                <!-- Visual-only empty placeholder, pinned to the top of the
-                     column. pointer-events-none so it never intercepts drop
-                     hits on the zone below. Kept as a sibling of the dndzone
-                     (svelte-dnd-action treats every direct child of a zone
-                     as an item). -->
+                 non-item children would break drag accounting). The drop
+                 highlight sits on this non-scrolling wrapper, above the
+                 cards, so it keeps the same bounds as the column body while
+                 the list scrolls and whether or not the column is empty. -->
+            <div class="relative flex-1 min-h-0">
+              {#if dropTargetsVisible}
+                <!-- Dashed outline marks every column as a drop target while
+                     a drag is active. Drawn on this non-scrolling wrapper
+                     above the cards, outline only, so it keeps the column
+                     body's bounds while the list scrolls. -->
                 <div
-                  class="pointer-events-none flex flex-col items-center
-                         gap-1.5 pt-4 pb-2"
-                >
-                  <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.1} />
-                  <span class="text-caption text-[var(--text-faint)]">
-                    All quiet
-                  </span>
-                </div>
+                  class="pointer-events-none absolute inset-1 z-20 rounded-lg border-2 border-dashed border-[var(--accent)]"
+                  data-board-drop-indicator
+                  aria-hidden="true"
+                ></div>
               {/if}
-              <!-- Drop zone. All zones share `type: "lific-issues"` so an
-                   item dragged from any (lane, status) cell drops into any
-                   other — cross-column, cross-lane, or both at once. -->
-              <div
-                class="flex flex-col gap-2 flex-1 min-h-[40px]"
-                data-board-cell={cellKey(laneKey, status)}
-                use:dndzone={{
-                  items: colIssues,
-                  flipDurationMs: flipMs(),
-                  type: "lific-issues",
-                  dragDisabled: !canEdit,
-                  dropTargetStyle: {
-                    outline: "2px dashed var(--accent)",
-                    outlineOffset: "-4px",
-                    borderRadius: "8px",
-                  },
-                }}
-                onconsider={(e) => handleConsider(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
-                onfinalize={(e) => handleFinalize(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
-              >
-              {#each colIssues as issue (issue.id)}
-                <!-- Wrapper carries animate:flip (svelte-dnd-action animates
-                     each direct zone child) and is the draggable item; the
-                     visual card lives in IssueCard. -->
-                <div animate:flip={{ duration: flipMs() }}>
-                  <IssueCard
-                    {issue}
-                    {labels}
-                    onOpen={(i) =>
-                      navigate(`/${projectIdentifier}/issues/${i.identifier}`)}
-                    onPeek={peekIssue}
-                  />
+              <div class="relative z-10 h-full overflow-y-auto p-2 min-h-0 flex flex-col">
+                {#if colIssues.length === 0}
+                  <!-- Visual-only empty placeholder, pinned to the top of the
+                       column. pointer-events-none so it never intercepts drop
+                       hits on the zone below. Kept as a sibling of the dndzone
+                       (svelte-dnd-action treats every direct child of a zone
+                       as an item). -->
+                  <div
+                    class="pointer-events-none flex flex-col items-center
+                           gap-1.5 pt-4 pb-2"
+                  >
+                    <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.1} />
+                    <span class="text-caption text-[var(--text-faint)]">
+                      All quiet
+                    </span>
+                  </div>
+                {/if}
+                <!-- Drop zone. All zones share `type: "lific-issues"` so an
+                     item dragged from any (lane, status) cell drops into any
+                     other — cross-column, cross-lane, or both at once.
+                     dropTargetStyle is emptied because the library draws its
+                     outline on the scroller-sized zone; the all-columns
+                     highlight is drawn on the column wrappers instead. -->
+                <div
+                  class="flex flex-col gap-2 flex-1 min-h-[40px]"
+                  data-board-cell={cell}
+                  use:dndzone={{
+                    items: colIssues,
+                    flipDurationMs: flipMs(),
+                    type: "lific-issues",
+                    dragDisabled: !canEdit,
+                    dropTargetStyle: {},
+                  }}
+                  onconsider={(e) => handleConsider(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
+                  onfinalize={(e) => handleFinalize(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
+                >
+                  {#each colIssues as issue (issue.id)}
+                    <!-- Wrapper carries animate:flip (svelte-dnd-action animates
+                         each direct zone child) and is the draggable item; the
+                         visual card lives in IssueCard. -->
+                    <div animate:flip={{ duration: flipMs() }}>
+                      <IssueCard
+                        {issue}
+                        {labels}
+                        onOpen={(i) =>
+                          navigate(`/${projectIdentifier}/issues/${i.identifier}`)}
+                        onPeek={peekIssue}
+                      />
+                    </div>
+                  {/each}
                 </div>
-              {/each}
               </div>
             </div>
           {/if}
@@ -2610,6 +2645,13 @@
 {/snippet}
 
 <style>
+  /* svelte-dnd-action focuses its cloned dragged element, so the browser
+     paints its default focus ring around the card while it is dragged.
+     Suppress that outline on the clone only. */
+  :global(#dnd-action-dragged-el) {
+    outline: none;
+  }
+
   /* Sticky group headers: opaque (rows scroll under them) but a step off
      the list floor, so they read as dividers rather than as rows. */
   .group-head {
