@@ -1,6 +1,5 @@
-import data from "@/public/benchmarks/weight.json";
+import { trackers } from "@/lib/weight";
 
-export const { trackers, work } = data;
 type Tracker = (typeof trackers)[keyof typeof trackers];
 
 const all: Tracker[] = Object.values(trackers);

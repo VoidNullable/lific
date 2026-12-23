@@ -1,12 +1,13 @@
 import results from "@/public/benchmarks/results.json";
 import { GuideFrame, guideMetadata } from "../guides/shared";
 import { Section } from "../guides/[slug]/article";
-import { mebibytes, trackers, variation, WeightChart, WeightTable } from "./weight";
+import { mcp, number, trackers } from "@/lib/weight";
+import { mebibytes, variation, WeightChart, WeightTable } from "./weight";
 
 const { meta, summary, runs } = results;
 const { claims, pairs } = summary;
+const released = meta.version.startsWith("lific 4.");
 const rounds = runs.flatMap((run) => run.rounds);
-const number = (n: number) => n.toLocaleString("en-US");
 const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(1);
 const { lific, beads, vikunja, gitea, plane } = trackers;
 const title = "Lific benchmarks: memory, MCP tokens and concurrent claims";
@@ -119,9 +120,8 @@ export default function Benchmarks() {
           <p>
             <strong>Beads uses no memory between commands</strong> because it has no server to keep
             running. Its MCP server describes{" "}
-            {beads.summary.mcp.servers[0].tools} tools to a model in{" "}
-            {number(beads.summary.mcp.servers[0].model_tokens)} tokens. Lific’s{" "}
-            {lific.summary.mcp.servers[0].tools} take {number(lific.summary.mcp.servers[0].model_tokens)}.
+            {mcp.beads.tools} tools to a model in {number(mcp.beads.model_tokens)} tokens.
+            Lific’s {mcp.lific.tools} take {number(mcp.lific.model_tokens)}.
           </p>
         </Section>
         <Section id="heavier" title="What the others do that Lific doesn’t">
@@ -136,8 +136,8 @@ export default function Benchmarks() {
           <p>
             Four MCP workers tried to claim the same issue at once.
             In all {claims.rounds} rounds, <strong>one worker got the claim</strong>.
-            The other three received a conflict naming the holder. We ran this on a
-            Lific 4.0 development build on <time dateTime={meta.date}>{meta.date}</time>.
+            The other three received a conflict naming the holder. We ran this on{" "}
+            {released ? "Lific 4.0" : "a Lific 4.0 development build"} on <time dateTime={meta.date}>{meta.date}</time>.
           </p>
           <ClaimResults />
         </Section>
@@ -156,9 +156,12 @@ export default function Benchmarks() {
         </Section>
         <Section id="tools" title="MCP tool definitions">
           <p>
-            The {summary.tools} definitions in <code>tools/list</code> took{" "}
-            <strong>{number(summary.catalog.tokens)} tokens</strong> as compact JSON, including the
-            annotations and input and output schemas. The raw results include a count for each tool.
+            A model reads Lific’s {mcp.lific.tools} definitions
+            in <strong>{number(mcp.lific.model_tokens)} tokens</strong>: names, descriptions and
+            input schemas. The whole <code>tools/list</code> reply, with output schemas and
+            annotations, takes {number(mcp.lific.list_tokens)}. You can{" "}
+            <a href="/compare#context-bill">compare the other trackers</a> or{" "}
+            <a href="/benchmarks/weight-tools.json">read every list</a>.
           </p>
           <p>
             We used <code>{meta.encoding}</code> for every count. A client that loads tools on
@@ -234,8 +237,8 @@ export default function Benchmarks() {
         <Section id="reproduce" title="Repeat the tests">
           <p>
             For the claim, briefing and reply tests we used revision <code>{meta.revision.slice(0, 8)}</code> on {meta.os} {meta.machine}.
-            This development build still printed <code>{meta.version}</code>. The published 3.1.1
-            binary has a different tool catalog.
+            {!released && <>This development build still printed <code>{meta.version}</code>. The
+            published 3.1.1 binary has a different tool catalog.</>}
           </p>
           <p>
             Follow the <a href="/benchmarks/method.md">build and measurement instructions</a>.{" "}
