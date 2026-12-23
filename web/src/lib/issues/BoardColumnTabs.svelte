@@ -3,6 +3,7 @@
   // underlined like every other set of section tabs. A tap scrolls the board
   // there. Showing and hiding columns is in View.
   import { statusLabel } from "./grouping";
+  import { motionReduced } from "../theme";
 
   let {
     columns,
@@ -16,14 +17,20 @@
 
   let nav = $state<HTMLElement | null>(null);
 
-  // The strip pans inside the toolbar, so bring the current label with it.
+  // The strip pans inside the toolbar, so bring the current label with it,
+  // gliding like the board does. Its first position isn't a move.
+  let placed = false;
   $effect(() => {
     const strip = nav?.closest<HTMLElement>("[data-board-columns]");
     const label = nav?.querySelector<HTMLElement>(`[data-column-tab="${current}"]`);
     if (!strip || !label) return;
     const box = label.getBoundingClientRect();
     const start = box.left - strip.getBoundingClientRect().left + strip.scrollLeft;
-    strip.scrollTo({ left: start - (strip.clientWidth - box.width) / 2 });
+    strip.scrollTo({
+      left: start - (strip.clientWidth - box.width) / 2,
+      behavior: placed && !motionReduced() ? "smooth" : "instant",
+    });
+    placed = true;
   });
 </script>
 

@@ -19,7 +19,7 @@
   import Mascot from "../lib/Mascot.svelte";
   import ErrorState from "../lib/ErrorState.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
-  import { dndzone, SOURCES, TRIGGERS, type DndEvent } from "svelte-dnd-action";
+  import { dndzone, SHADOW_ITEM_MARKER_PROPERTY_NAME, SOURCES, TRIGGERS, type DndEvent } from "svelte-dnd-action";
   import { flip } from "svelte/animate";
   import { slide } from "svelte/transition";
   import { motionReduced } from "../lib/theme";
@@ -65,7 +65,7 @@
   import IssueRow from "../lib/issues/IssueRow.svelte";
   import { idColumnWidth } from "../lib/issues/idColumn";
   import Topbar from "../lib/issues/Topbar.svelte";
-  import { openPeek, registerPeekSync, registerPeekSelect } from "../lib/issues/peek.svelte"; // LIF-244 / LIF-248
+  import { openPeek, peekState, registerPeekSync, registerPeekSelect } from "../lib/issues/peek.svelte"; // LIF-244 / LIF-248
   import { MediaQuery } from "svelte/reactivity";
   import {
     IssueListState,
@@ -484,6 +484,12 @@
   // scrolling. Drawing the highlight on the column wrapper keeps the
   // original all-zones behavior with stable bounds.
   let dropTargetsVisible = $state(false);
+  /** The cell the card lands in if it is let go now. Its outline is the
+   *  strong one, so this must follow every move the library reports. */
+  let dropCell = $state<string | null>(null);
+  /** A pointer is holding a card. Replacing the cells now would throw away
+   *  the library's placeholder and with it the drop. */
+  let pointerDrag = $state(false);
 
   async function trackMutation<T>(p: Promise<T>): Promise<T> {
     mutationsInFlight++;
@@ -643,7 +649,8 @@
   // ── Phone board: jump between columns ────────────────
   // The same breakpoint as the columns' snap panels.
   const phone = new MediaQuery("(width < 48rem)");
-  const pager = new ColumnPager(() => phone.current);
+  const pager = new ColumnPager(untrack(() => projectIdentifier), () => phone.current);
+  $effect(() => pager.open(projectIdentifier));
   /** The columns a phone can jump to. Hidden, filtered and out-of-scope
    *  ones have nothing to show; View brings a hidden column back. */
   let jumpColumns = $derived(
@@ -669,8 +676,18 @@
 
   let boardItems = $state<Record<string, Issue[]>>({});
 
+  // Set when the issues change under a held card, to catch up on the drop.
+  let cellsStale = false;
+  let cellsVersion = $state(0);
+
   $effect(() => {
     if (layout !== "board") return;
+    void cellsVersion;
+    void [subTabIssues, boardLanes];
+    if (untrack(() => pointerDrag)) {
+      cellsStale = true;
+      return;
+    }
     const next: Record<string, Issue[]> = {};
     if (boardLanes) {
       for (const lane of boardLanes) {
@@ -695,9 +712,33 @@
     // DRAG_STOPPED ends a keyboard drag, whose last finalize came earlier.
     const trigger = e.detail.info.trigger;
     dragActive = trigger !== TRIGGERS.DRAG_STOPPED;
-    if (trigger === TRIGGERS.DRAG_STARTED) dropTargetsVisible = true;
-    else if (!dragActive) dropTargetsVisible = false;
-    boardItems[cellKey(laneKey, status)] = e.detail.items as Issue[];
+    const cell = cellKey(laneKey, status);
+    const items = e.detail.items as (Issue & { [SHADOW_ITEM_MARKER_PROPERTY_NAME]?: boolean })[];
+    if (trigger === TRIGGERS.DRAG_STARTED) {
+      dropTargetsVisible = true;
+      dropCell = cell;
+      pointerDrag = e.detail.info.source === SOURCES.POINTER;
+      dragCancelled = false;
+    } else if (!dragActive) dropTargetsVisible = false;
+    if (items.some((i) => i[SHADOW_ITEM_MARKER_PROPERTY_NAME])) dropCell = cell;
+    boardItems[cell] = items;
+  }
+
+  // The system can take a touch away mid-drag (a call, a gesture, a lost
+  // window). The library only ends a drag on mouseup or touchend, so tell it
+  // the card left every column, which puts its placeholder back where it
+  // started, and then let go. Nothing is stored either way.
+  let dragCancelled = false;
+  async function cancelDrag() {
+    if (!pointerDrag || dragCancelled) return;
+    dragCancelled = true;
+    document
+      .querySelector("[data-drop-target]")
+      ?.closest("[data-board-column]")
+      ?.querySelector("[data-board-zone]")
+      ?.dispatchEvent(new CustomEvent("draggedLeft", { detail: { type: "outsideOfAny" } }));
+    await tick();
+    window.dispatchEvent(new MouseEvent("mouseup"));
   }
 
   async function handleFinalize(
@@ -708,7 +749,21 @@
     const newItems = e.detail.items as Issue[];
     boardItems[cellKey(laneKey, status)] = newItems;
     // A keyboard drag finalizes on every step and stays picked up.
-    if (e.detail.info.source === SOURCES.POINTER) dropTargetsVisible = false;
+    if (e.detail.info.source === SOURCES.POINTER) {
+      dropTargetsVisible = false;
+      pointerDrag = false;
+      if (cellsStale || dragCancelled) {
+        cellsStale = false;
+        cellsVersion++;
+      }
+    } else if (e.detail.info.trigger === TRIGGERS.DROPPED_INTO_ZONE) {
+      dropCell = cellKey(laneKey, status);
+    }
+
+    if (dragCancelled) {
+      dragActive = false;
+      return;
+    }
 
     // Find the issue that landed in this cell with a stale status and/or
     // lane value — that's a cross-column and/or cross-lane drop. The
@@ -717,6 +772,7 @@
     // "what changed" trick for both dimensions at once. There can only
     // ever be one such item per finalize (a single drag op).
     const moved = newItems.find((i) => {
+      if (String(i.id) !== String(e.detail.info.id)) return false;
       if (i.status !== status) return true;
       if (view.laneBy !== "none" && laneKeyForIssue(i, view.laneBy) !== laneKey) return true;
       return false;
@@ -779,7 +835,8 @@
         },
       }),
     );
-    dragActive = false;
+    // Another card may have been picked up while this one was saving.
+    if (!pointerDrag) dragActive = false;
     if (!ok) {
       // Rollback by re-fetching. Simpler than trying to undo the local
       // mutation surgically — drop failures should be rare. This also
@@ -1684,9 +1741,33 @@
   // LIF-244: peek panel. openPeek() is the module-level singleton entry
   // point (lib/issues/peek.svelte.ts) — PeekPanel itself is mounted once
   // below and reads that same store.
+  function boardCard(identifier: string) {
+    return document.querySelector<HTMLElement>(`[data-board-card="${CSS.escape(identifier)}"]`);
+  }
   function peekIssue(issue: Issue) {
+    if (layout === "board") {
+      // The panel returns focus to whatever had it, and a press or a click
+      // doesn't give it to the card: the drag library cancels that.
+      peekedCard = issue.identifier;
+      const card = boardCard(issue.identifier);
+      if (!card?.contains(document.activeElement)) card?.focus({ preventScroll: true });
+    }
     openPeek(issue.identifier);
   }
+
+  // An edit in the preview can move the card to another column, where it is
+  // a new element, so look it up again.
+  let peekedCard: string | null = null;
+  $effect(() => {
+    if (peekState.open || !peekedCard) return;
+    const id = peekedCard;
+    peekedCard = null;
+    tick().then(() => {
+      const now = document.activeElement;
+      if (now && now !== document.body && !now.closest('[role="dialog"]')) return;
+      boardCard(id)?.focus({ preventScroll: true });
+    });
+  });
   // Mirrors every other row/keyboard/board handler's onApplied: stamp the
   // patch onto the master `issues` array so sortedIssues/groups/boardLanes
   // (and thus the row/card behind the peek's scrim) reflect a mutation
@@ -1803,6 +1884,7 @@
 <svelte:window
   onkeydown={handleKeydown}
   onmousemove={handleMouseMove}
+  ontouchcancel={cancelDrag}
   onclick={() => {
     view.statusDropdownId = null;
     view.priorityDropdownId = null;
@@ -1999,6 +2081,7 @@
                  same way as an expanded column. -->
             <div
               class="h-full w-full overflow-hidden"
+              data-board-zone
               use:dndzone={{
                 items: colIssues,
                 flipDurationMs: flipMs(),
@@ -2015,8 +2098,10 @@
             </div>
             {#if dropTargetsVisible}
               <div
-                class="pointer-events-none absolute inset-1 z-[1] rounded-md border-2 border-dashed border-[var(--accent)]"
+                class="pointer-events-none absolute inset-1 z-[1] rounded-md border-2 border-dashed border-[var(--accent)]
+                       {dropCell === cell ? '' : 'opacity-35'}"
                 data-board-drop-indicator
+                data-drop-target={dropCell === cell || undefined}
                 aria-hidden="true"
               ></div>
             {/if}
@@ -2127,8 +2212,10 @@
                      body's bounds while the list scrolls. It stays below
                      the swimlanes' sticky headers (z-10). -->
                 <div
-                  class="pointer-events-none absolute inset-1 z-[1] rounded-lg border-2 border-dashed border-[var(--accent)]"
+                  class="pointer-events-none absolute inset-1 z-[1] rounded-lg border-2 border-dashed border-[var(--accent)]
+                         {dropCell === cell ? '' : 'opacity-35'}"
                   data-board-drop-indicator
+                  data-drop-target={dropCell === cell || undefined}
                   aria-hidden="true"
                 ></div>
               {/if}
@@ -2158,6 +2245,7 @@
                 <div
                   class="flex flex-col gap-2 flex-1 min-h-[40px]"
                   data-board-cell={cell}
+                  data-board-zone
                   use:dndzone={{
                     items: colIssues,
                     flipDurationMs: flipMs(),

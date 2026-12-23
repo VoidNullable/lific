@@ -80,6 +80,7 @@
          hover:border-[var(--text-faint)]
          transition-colors group"
   tabindex="0"
+  data-board-card={issue.identifier}
   use:holdToDrag={draggable}
   use:longpress={{
     onLongPress: () => {
@@ -140,6 +141,7 @@
                [@media(hover:hover)]:group-hover:opacity-100
                focus-visible:opacity-100
                pointer-coarse:flex pointer-coarse:opacity-100 pointer-coarse:size-7"
+        aria-label={`Preview ${issue.identifier}`}
         onclick={(e) => {
           e.stopPropagation();
           onPeek(issue);
