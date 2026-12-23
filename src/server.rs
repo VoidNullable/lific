@@ -25,6 +25,7 @@ use rmcp::transport::streamable_http_server::{
     tower::{StreamableHttpServerConfig, StreamableHttpService},
 };
 use rust_embed::Embed;
+use tower_http::CompressionLevel;
 use tower_http::compression::Compression;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tracing::{info, warn};
@@ -518,7 +519,7 @@ pub(crate) fn build_app_with_store(
             // equivalent policy boundary instead of wrapping every API route.
             .layer(build_global_cors(cfg))
             .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)) // 2 MB
-            // Gzip/brotli compression for text responses. The embedded
+            // Gzip compression for text responses. The embedded
             // frontend ships a ~1 MB JS bundle that was previously served
             // raw — uncompressed it took ~6-9s to transfer over the
             // tailnet, blocking first paint (and everything behind it).
@@ -553,8 +554,16 @@ async fn frontend_fallback(request: Request<Body>) -> Response {
 
 /// Apply compression once around the completed router instead of asking
 /// `Router::layer` to clone and install a wrapper on every route.
+///
+/// Gzip only. A brotli encoder allocates up to 13 MB for one long issue list
+/// where gzip needs 0.3 MB, and the reply comes out 4% smaller for it. A
+/// response that already carries a `Content-Encoding` passes through as is.
 fn with_compression(app: Router) -> Router {
-    Router::new().fallback_service(Compression::new(app))
+    Router::new().fallback_service(
+        Compression::new(app)
+            .no_br()
+            .quality(CompressionLevel::Precise(4)),
+    )
 }
 
 /// `lific start`: bring up the HTTP server for `cfg` and serve until a
@@ -1409,17 +1418,23 @@ mod compression_tests {
     }
 
     #[tokio::test]
-    async fn shared_boundary_negotiates_gzip_and_brotli() {
+    async fn shared_boundary_negotiates_gzip() {
         let app = app();
 
-        for encoding in ["gzip", "br"] {
-            let response = get_response(&app, "/text", encoding).await;
+        // The second is what a browser sends.
+        for (accepted, encoding) in [
+            ("gzip", Some("gzip")),
+            ("gzip, deflate, br, zstd", Some("gzip")),
+            ("br", None),
+        ] {
+            let response = get_response(&app, "/text", accepted).await;
             assert_eq!(
                 response
                     .headers()
                     .get(CONTENT_ENCODING)
                     .and_then(|value| value.to_str().ok()),
-                Some(encoding)
+                encoding,
+                "{accepted}"
             );
             assert_eq!(
                 response
@@ -1429,6 +1444,41 @@ mod compression_tests {
                 Some("accept-encoding")
             );
         }
+    }
+
+    /// Every reply being sent holds its own encoder, so what one costs decides
+    /// what a busy server costs.
+    #[test]
+    fn compressing_a_long_reply_needs_little_memory() {
+        use http_body_util::BodyExt;
+
+        let body = (0..20_000)
+            .map(|n| format!("{{\"id\":{n},\"title\":\"issue {}\"}},", n * 7919))
+            .collect::<String>();
+        let app = with_compression(Router::new().route(
+            "/list",
+            get(move || {
+                let body = body.clone();
+                async move { ([(CONTENT_TYPE, "application/json")], body) }
+            }),
+        ));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut response = runtime.block_on(get_response(&app, "/list", "gzip, deflate, br, zstd"));
+        assert!(response.headers().contains_key(CONTENT_ENCODING));
+
+        let used = crate::storage::test_alloc::measure(|| {
+            runtime.block_on(async {
+                while let Some(frame) = response.body_mut().frame().await {
+                    frame.unwrap();
+                }
+            });
+        });
+        assert!(
+            used.allocated_bytes < 2 * 1024 * 1024,
+            "one compressed reply allocated {used:?}"
+        );
     }
 
     #[tokio::test]
