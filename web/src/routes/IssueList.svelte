@@ -1983,7 +1983,7 @@
         {@const excluded = outOfScope(status)}
         {@const collapsed = excluded || view.isColumnCollapsed(status)}
         <div
-          class="relative shrink-0 snap-start flex flex-col
+          class="relative shrink-0 snap-start snap-always flex flex-col
                  border-r border-[var(--border)] last:border-r-0
                  {collapsed ? 'w-10' : 'w-[85vw] md:w-[300px]'}
                  {boardLanes ? 'h-[380px]' : 'h-full'}"
