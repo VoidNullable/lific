@@ -201,6 +201,15 @@ pub enum Status {
 }
 
 impl Status {
+    /// Every status, in workflow order.
+    pub const ALL: [Self; 5] = [
+        Self::Backlog,
+        Self::Todo,
+        Self::Active,
+        Self::Done,
+        Self::Cancelled,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Status::Backlog => "backlog",

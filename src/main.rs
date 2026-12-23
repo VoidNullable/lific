@@ -1007,6 +1007,9 @@ async fn run(
                 .init();
 
             let repository = RepositoryLookup::start();
+            // Every session lists the tools next, and building their schemas
+            // needs nothing from the database.
+            std::thread::spawn(mcp::LificMcp::shared_tool_router);
             let pool = db::open(&cfg.database.path)?;
             info!(path = %cfg.database.path.display(), "database ready");
 
