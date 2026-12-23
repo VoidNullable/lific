@@ -16,7 +16,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use fs2::FileExt;
 use sha2::{Digest, Sha256};
@@ -1318,6 +1318,51 @@ pub const THUMBNAIL_MAX_EDGE: u32 = 480;
 /// decoded RGBA buffer at roughly 200 MB.
 const MAX_DECODE_PIXELS: u64 = 50_000_000;
 
+/// Pixels being decoded right now. Decoding holds the whole picture in memory,
+/// so without a shared limit a page of photos uploaded together, or a gallery
+/// of old ones getting their first thumbnails, takes that much for each.
+static DECODING: DecodeBudget = DecodeBudget {
+    pixels: Mutex::new(0),
+    freed: Condvar::new(),
+};
+
+/// Lets pictures decode side by side while they add up to no more than
+/// [`MAX_DECODE_PIXELS`]: 4 phone photos or 20 screenshots. The rest wait.
+struct DecodeBudget {
+    pixels: Mutex<u64>,
+    freed: Condvar,
+}
+
+impl DecodeBudget {
+    /// Wait for room for `pixels`, held until the returned guard drops. A
+    /// caller has checked that one picture fits, so this always ends.
+    fn take(&self, pixels: u64) -> DecodePermit<'_> {
+        let pixels = pixels.min(MAX_DECODE_PIXELS);
+        let used = self.pixels.lock().unwrap_or_else(|e| e.into_inner());
+        let mut used = self
+            .freed
+            .wait_while(used, |used| *used + pixels > MAX_DECODE_PIXELS)
+            .unwrap_or_else(|e| e.into_inner());
+        *used += pixels;
+        DecodePermit {
+            budget: self,
+            pixels,
+        }
+    }
+}
+
+struct DecodePermit<'a> {
+    budget: &'a DecodeBudget,
+    pixels: u64,
+}
+
+impl Drop for DecodePermit<'_> {
+    fn drop(&mut self) {
+        *self.budget.pixels.lock().unwrap_or_else(|e| e.into_inner()) -= self.pixels;
+        self.budget.freed.notify_all();
+    }
+}
+
 /// Build a limited `ImageReader` over an in-memory buffer, with the format
 /// guessed from the bytes rather than taken from any header.
 fn reader_for(
@@ -1363,6 +1408,7 @@ pub fn generate_thumbnail(bytes: &[u8]) -> Result<Option<Vec<u8>>, LificError> {
         ));
     }
 
+    let _room = DECODING.take(u64::from(w) * u64::from(h));
     let image = reader_for(bytes)
         .and_then(|r| r.decode())
         .map_err(|e| LificError::BadRequest(format!("undecodable image: {e}")))?;
@@ -1445,6 +1491,7 @@ pub fn model_rendition(bytes: &[u8]) -> Result<Option<Rendition>, LificError> {
             "image is too large to downscale".into(),
         ));
     }
+    let _room = DECODING.take(u64::from(w) * u64::from(h));
     let image = reader_for(bytes)
         .and_then(|r| r.decode())
         .map_err(undecodable)?;
@@ -1570,6 +1617,41 @@ mod tests {
             (cached.width, cached.height),
             (rendition.width, rendition.height)
         );
+    }
+
+    #[test]
+    fn pictures_decoded_together_stay_within_one_pixel_budget() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let budget = DecodeBudget {
+            pixels: Mutex::new(0),
+            freed: Condvar::new(),
+        };
+        let (now, most) = (AtomicU64::new(0), AtomicU64::new(0));
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|threads| {
+            for n in 0..8 {
+                let (budget, now, most, start) = (&budget, &now, &most, &start);
+                threads.spawn(move || {
+                    // The last is as large as a picture may be.
+                    let pixels = if n == 7 {
+                        MAX_DECODE_PIXELS
+                    } else {
+                        20_000_000
+                    };
+                    start.wait();
+                    let _room = budget.take(pixels);
+                    most.fetch_max(
+                        now.fetch_add(pixels, Ordering::SeqCst) + pixels,
+                        Ordering::SeqCst,
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    now.fetch_sub(pixels, Ordering::SeqCst);
+                });
+            }
+        });
+        assert!(most.load(Ordering::SeqCst) <= MAX_DECODE_PIXELS);
+        assert_eq!(*budget.pixels.lock().unwrap(), 0, "every permit came back");
     }
 
     #[test]
