@@ -33,6 +33,7 @@ mod stale_active;
 mod storage;
 #[cfg(test)]
 mod test_env;
+mod web_assets;
 mod webhooks;
 
 #[cfg(test)]

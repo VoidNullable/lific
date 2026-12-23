@@ -15,7 +15,7 @@ use axum::{
     Router,
     body::Body,
     extract::Request,
-    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
+    http::{Extensions, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version, header},
     middleware,
     response::{IntoResponse, Response},
     routing::any,
@@ -24,20 +24,12 @@ use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager,
     tower::{StreamableHttpServerConfig, StreamableHttpService},
 };
-use rust_embed::Embed;
-use tower_http::compression::Compression;
+use tower_http::compression::{Compression, DefaultPredicate, Predicate as _};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tracing::{info, warn};
 
 use crate::config::{self, Config};
-use crate::{api, auth, backup, db, links, mcp, oauth, ratelimit, realtime, storage};
-
-/// Embedded frontend assets compiled from web/dist/.
-/// Falls back gracefully if dist/ doesn't exist (e.g. dev builds without frontend).
-#[derive(Embed)]
-#[folder = "$LIFIC_WEB_DIST/"]
-#[allow(dead_code)]
-struct WebAssets;
+use crate::{api, auth, backup, db, links, mcp, oauth, ratelimit, realtime, storage, web_assets};
 
 #[cfg(test)]
 mod inline_attachment_tests {
@@ -98,8 +90,8 @@ fn legacy_public_location(path: &str, query: Option<&str>) -> Option<String> {
     })
 }
 
-/// Serve an embedded static file, or fall back to index.html for SPA routing.
-fn serve_frontend(uri: axum::http::Uri) -> Response {
+/// Serve a file of the web UI, or fall back to index.html for SPA routing.
+fn serve_frontend(uri: &axum::http::Uri, headers: &HeaderMap) -> Response {
     if let Some(location) = legacy_public_location(uri.path(), uri.query()) {
         return (
             StatusCode::MOVED_PERMANENTLY,
@@ -113,52 +105,17 @@ fn serve_frontend(uri: axum::http::Uri) -> Response {
     }
     let path = uri.path().trim_start_matches('/');
 
-    // Try the exact path first (e.g. assets/index-abc.js)
-    if let Some(file) = WebAssets::get(path) {
-        let mime = mime_guess::from_path(path)
-            .first_or_octet_stream()
-            .to_string();
-        // Vite emits content-hashed filenames under assets/ (e.g.
-        // index-xkSiPCqs.js), so those are safe to cache forever — a new
-        // build changes the hash and thus the URL. Everything else
-        // (index.html, favicon) stays uncached so a redeploy is picked up
-        // immediately.
-        let cache_control = if path.starts_with("assets/") {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-cache"
-        };
-        return (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, mime),
-                (header::CACHE_CONTROL, cache_control.to_string()),
-            ],
-            file.data.to_vec(),
-        )
-            .into_response();
-    }
-
-    // SPA fallback: serve index.html for all unmatched routes. Same
-    // no-cache as the exact-file branch above: this IS index.html, so a
-    // cached copy pins the browser to the previous build's asset URLs and a
-    // redeploy is invisible until a hard refresh.
-    match WebAssets::get("index.html") {
-        Some(file) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "text/html".to_string()),
-                (header::CACHE_CONTROL, "no-cache".to_string()),
-            ],
-            file.data.to_vec(),
-        )
-            .into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            "Frontend not built. Run: cd web && bun run build",
-        )
-            .into_response(),
-    }
+    // The exact path first (e.g. assets/index-abc.js), then index.html for
+    // every other route.
+    web_assets::respond(path, headers)
+        .or_else(|| web_assets::respond("index.html", headers))
+        .unwrap_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                "Frontend not built. Run: cd web && bun run build",
+            )
+                .into_response()
+        })
 }
 
 /// Apply browser security policy to every response, including OAuth consent
@@ -537,7 +494,7 @@ async fn frontend_fallback(request: Request<Body>) -> Response {
     match *request.method() {
         Method::GET | Method::HEAD => {
             let head = request.method() == Method::HEAD;
-            let mut response = serve_frontend(request.uri().clone());
+            let mut response = serve_frontend(request.uri(), request.headers());
             if head {
                 *response.body_mut() = Body::empty();
             }
@@ -552,9 +509,16 @@ async fn frontend_fallback(request: Request<Body>) -> Response {
 }
 
 /// Apply compression once around the completed router instead of asking
-/// `Router::layer` to clone and install a wrapper on every route.
-fn with_compression(app: Router) -> Router {
-    Router::new().fallback_service(Compression::new(app))
+/// `Router::layer` to clone and install a wrapper on every route. The web UI
+/// is compressed at build time and passes through as it is.
+pub(crate) fn with_compression(app: Router) -> Router {
+    Router::new().fallback_service(Compression::new(app).compress_when(
+        DefaultPredicate::new().and(
+            |_: StatusCode, _: Version, _: &HeaderMap, extensions: &Extensions| {
+                extensions.get::<web_assets::EncodingSettled>().is_none()
+            },
+        ),
+    ))
 }
 
 /// `lific start`: bring up the HTTP server for `cfg` and serve until a
