@@ -645,7 +645,7 @@
   {missing}
   deleteNounLabel="issue"
   onRetry={() => loadIssue(issueIdentifier, false, ++loadGen)}
-  identifier={issue?.identifier ?? issueIdentifier}
+  identifier={loading || error ? issueIdentifier : (issue?.identifier ?? issueIdentifier)}
   attachEntity={issue ? { entity_type: "issue", entity_id: issue.id } : null}
   backRoute={parentView.path}
   backLabel={parentView.label}
@@ -653,7 +653,8 @@
     { label: projectIdentifier, href: `#/${projectIdentifier}/overview`, mono: true, hideBelowSm: true, copy: projectIdentifier },
     // Collapsed below sm: the app header already names the section.
     { label: parentView.label, href: `#${parentView.path}`, hideBelowSm: true },
-    { label: issue?.identifier ?? issueIdentifier, mono: true, copy: issue?.identifier ?? issueIdentifier },
+    // While another issue loads, `issue` is still the last one.
+    { label: loading || error ? issueIdentifier : (issue?.identifier ?? issueIdentifier), mono: true, copy: loading ? issueIdentifier : (issue?.identifier ?? issueIdentifier) },
   ]}
   {editable}
   {canComment}

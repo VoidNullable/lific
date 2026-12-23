@@ -640,7 +640,7 @@
   {missing}
   deleteNounLabel="plan"
   onRetry={() => load(planId)}
-  identifier={plan?.identifier ?? ""}
+  identifier={plan?.id === planId ? plan.identifier : ""}
   backRoute={`/${projectIdentifier}/plans`}
   backLabel="Plans"
   breadcrumbSegments={[
@@ -650,7 +650,7 @@
     // pages: the title already reads as the heading directly below, while the
     // identifier had nowhere else to surface. `copy` stays unset until the
     // plan loads so nobody copies the `PLAN-3` placeholder.
-    { label: plan?.identifier ?? "Plan", mono: true, copy: plan?.identifier },
+    { label: plan?.id === planId ? plan.identifier : "Plan", mono: true, copy: plan?.id === planId ? plan.identifier : undefined },
   ]}
   editable={canEdit}
   title={plan?.title ?? ""}

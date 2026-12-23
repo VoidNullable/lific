@@ -380,16 +380,17 @@
     </div>
     <div class="ml-auto flex items-center gap-1 sm:gap-2 shrink-0">
       {#if signedOut}<SignInButton />{/if}
-      {#if milestone}
+      <!-- Holds its place until the record arrives. -->
+      <div class:invisible={!milestone}>
         <DeleteMenu
           noun="milestone"
-          label={milestone.identifier}
+          label={milestoneIdentifier}
           confirmBody="Its scope links, starting scope and check history go with it. The Issues, Plans and Features stay."
           onDelete={canEdit ? remove : undefined}
           items={menuItems}
           align="right"
         />
-      {/if}
+      </div>
     </div>
   </div>
 {/snippet}
