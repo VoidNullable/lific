@@ -343,6 +343,95 @@ async function main(): Promise<number> {
     assert.equal((await api("GET", `/milestones/${cut.id}`)).figures.baseline, 2);
     ok("the activation preview counts a cancelled Issue, as the recorded starting scope does");
 
+    // ── Two people on one Milestone ──
+    const shared = await api("POST", "/milestones", {
+      project_id: pilotProject.id, title: "Shared", goal: "First goal.", target_date: "2027-03-01", issue_ids: [cutA.id],
+    });
+    const stored = () => api("GET", `/milestones/${shared.id}`);
+    const elsewhere = (body: unknown) => api("PUT", `/milestones/${shared.id}`, body);
+    const notice = page.locator("[data-edit-notice]");
+    await page.goto(`${base}/#/PILOT/milestones/${shared.identifier}`);
+    const goal = page.getByLabel("Goal", { exact: true });
+    await page.getByText("First goal.").click();
+    await goal.fill("My goal.");
+    await elsewhere({ goal: "Their goal." });
+    await page.keyboard.press("Tab");
+    await notice.getByText("Their goal.").waitFor();
+    assert.equal(await goal.inputValue(), "My goal.", "the draft stays");
+    assert.equal((await stored()).goal, "Their goal.", "nothing is replaced unseen");
+    // A third version is caught too.
+    await elsewhere({ goal: "Their second goal." });
+    await notice.getByRole("button", { name: "Save mine" }).click();
+    await notice.getByText("Their second goal.").waitFor();
+    await notice.getByRole("button", { name: "Save mine" }).click();
+    await goal.waitFor({ state: "detached" });
+    assert.equal((await stored()).goal, "My goal.");
+    const title = page.getByLabel("Milestone name");
+    await page.getByRole("button", { name: "Shared", exact: true }).click();
+    await title.fill("Mine");
+    await elsewhere({ title: "Theirs" });
+    await page.keyboard.press("Enter");
+    await notice.getByText("Theirs", { exact: true }).waitFor();
+    await notice.getByRole("button", { name: "Use the current one" }).click();
+    await page.getByRole("heading", { level: 1, name: "Theirs" }).waitFor();
+    assert.equal((await stored()).title, "Theirs");
+    await page.locator('[data-date-trigger="target_date"]').click();
+    const date = page.locator('[data-date-input="target_date"]');
+    await elsewhere({ target_date: "2027-04-02" });
+    await date.fill("2027-05-03");
+    await notice.getByText("Apr 2, 2027").waitFor();
+    assert.equal(await date.inputValue(), "2027-05-03", "the picked date stays");
+    await notice.getByRole("button", { name: "Save mine" }).click();
+    await date.waitFor({ state: "detached" });
+    assert.equal((await stored()).target_date, "2027-05-03");
+    ok("a goal, name or date changed elsewhere mid-edit is shown, never replaced unseen");
+
+    await page.getByText("My goal.").click();
+    await goal.fill("Typed offline.");
+    await page.route("**/api/milestones/**", (route) => route.abort());
+    await page.keyboard.press("Enter");
+    await notice.getByRole("button", { name: "Try again" }).waitFor();
+    assert.equal(await goal.inputValue(), "Typed offline.");
+    await page.unroute("**/api/milestones/**");
+    await notice.getByRole("button", { name: "Try again" }).click();
+    await goal.waitFor({ state: "detached" });
+    assert.equal((await stored()).goal, "Typed offline.");
+    ok("a failed save keeps the draft in its field and can be tried again");
+
+    // ── One-way moves: fast input and a second session ──
+    const panel = page.locator("[data-milestone-confirm]");
+    await page.locator('[data-primary="activate"]').dblclick();
+    await panel.waitFor();
+    assert.equal(await panel.count(), 1, "a double click leaves the confirmation open");
+    await api("POST", `/milestones/${shared.id}/issues`, { issue_id: cutB.id });
+    await panel.getByRole("button", { name: "Activate" }).dblclick();
+    await panel.getByText(/changed while this was open/).waitFor();
+    await panel.getByText(/starting scope: 2 Issues/).waitFor();
+    assert.equal((await stored()).status, "planned", "a double click never accepts figures it hasn't shown");
+    await page.waitForTimeout(450);
+    await panel.getByRole("button", { name: "Activate" }).click();
+    await page.locator('[data-milestone-status="active"]').waitFor();
+    await page.locator('[data-primary="complete"]').focus();
+    await page.keyboard.press("Enter");
+    await panel.waitFor();
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(500);
+    assert.equal((await stored()).status, "active", "the Enter that opens the confirmation can't also complete");
+    await api("POST", `/milestones/${shared.id}/checks`, { title: "Support signs off" });
+    await page.keyboard.press("Enter");
+    await panel.getByText(/Locked while this was open: C1 pending/).waitFor();
+    assert.equal((await stored()).status, "active");
+    const late = (await stored()).checks[0];
+    await api("POST", `/milestones/${shared.id}/checks/${late.id}/results`, { result: "passed" });
+    await api("POST", `/milestones/${shared.id}/complete`);
+    await page.waitForTimeout(450);
+    await panel.getByRole("button", { name: "Complete milestone" }).click();
+    await page.getByText(`${shared.identifier} is already completed`).waitFor();
+    await panel.waitFor({ state: "detached" });
+    await page.locator('[data-milestone-status="completed"]').waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "ms-verdict", "focus lands on the outcome");
+    ok("fast input never completes unread, and a check, scope or status changed elsewhere stops the confirmation");
+
     // ── A Milestone made from Plan detail takes only the chosen Issues ──
     const stepA = await issue("Alert on refunds stuck in pending");
     const stepB = await issue("Document the refund retry runbook");

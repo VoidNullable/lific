@@ -28,6 +28,20 @@
 
   let confirmEl = $state<HTMLButtonElement | null>(null);
 
+  // Completing can't be undone. The Enter that opened this panel, repeated or
+  // held, must not also confirm it, and neither may a double click confirm
+  // figures that changed under its first click.
+  let shownAt = 0;
+  $effect(() => {
+    void error;
+    shownAt = performance.now();
+  });
+  function confirm(e: MouseEvent) {
+    const early = performance.now() - shownAt < 400;
+    if (e.detail > 1 || (early && (e.detail === 0 || error))) return;
+    onConfirm();
+  }
+
   $effect(() => {
     void tick().then(() => confirmEl?.focus());
   });
@@ -41,6 +55,7 @@
   aria-describedby="ms-confirm-body"
   tabindex="-1"
   onkeydown={(e) => {
+    if (e.repeat && e.key === "Enter") e.preventDefault();
     if (e.key === "Escape") {
       e.stopPropagation();
       onCancel();
@@ -67,7 +82,7 @@
              {tone === 'destructive'
         ? 'text-[var(--error-text)] bg-[var(--error)] hover:opacity-90'
         : 'text-[var(--btn-success-text)] bg-[var(--btn-success)] hover:bg-[var(--btn-success-hover)]'}"
-      onclick={onConfirm}
+      onclick={confirm}
       disabled={busy}
     >
       {busy ? "Working…" : confirmLabel}
