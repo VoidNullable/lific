@@ -1,4 +1,4 @@
-import { guidePath, guideSlugs, guides } from "@/lib/guides";
+import { guidePath, guideSlugs, guides, guideTopics } from "@/lib/guides";
 import { source } from "@/lib/source";
 
 // Static export: rendered once at build time, served as /llms.txt.
@@ -32,7 +32,13 @@ export function GET() {
     "## Guides",
     "",
     entry("/guides", "Browse guides"),
-    ...guideSlugs.map((slug) => entry(guidePath(slug), guides[slug].title)),
+    ...guideTopics.flatMap((topic) => [
+      "",
+      `### ${topic}`,
+      "",
+      ...guideSlugs.filter((slug) => guides[slug].topic === topic)
+        .map((slug) => entry(guidePath(slug), guides[slug].title)),
+    ]),
     "",
     "## Documentation",
     "",

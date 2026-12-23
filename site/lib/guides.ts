@@ -1,14 +1,21 @@
-// The directory, search previews and static routes use the same titles and URLs.
+// Keep task discovery in the same order in HTML, structured data and Markdown.
+export const guideTopics = [
+  "Parallel coding agents",
+  "Session handoffs",
+  "Running Lific",
+  "Switching trackers",
+] as const;
+
 export const guides = {
   "free-issue-tracker": {
     topic: "Running Lific",
     title: "Free issue tracker with unlimited projects and issues",
     description:
-      "Run Lific on your own machine. Give each project a private board, invite teammates and keep your full issue history without paying per seat.",
+      "Run a free, open source issue tracker without Docker. Lific includes a web UI, CLI and MCP server in a single binary with SQLite.",
   },
   "cli-issue-tracker": {
     topic: "Running Lific",
-    title: "A CLI issue tracker that works without MCP",
+    title: "A local issue tracker with a CLI and web UI",
     description:
       "File a bug from the terminal and query the next unblocked task. Lific reads SQLite locally or talks to your server over HTTPS.",
   },
@@ -34,76 +41,89 @@ export const guides = {
     topic: "Switching trackers",
     title: "A self-hosted Linear alternative for coding agents",
     description:
-      "Try one Linear team in Lific. Check how custom statuses map to the board and compare Linear’s hosted MCP server with a local SQLite setup.",
+      "Try a self-hosted Linear alternative with MCP. Preview a team import and use Lific’s Inbox to see when an agent needs human approval.",
   },
   "beads-alternative": {
     topic: "Switching trackers",
-    title: "Lific as a Beads alternative for coding agents",
+    title: "Beads vs Lific for parallel coding agents",
     description:
-      "Compare how Beads and Lific handle ready work and claims. Try the same blocked task in each before choosing Dolt sync or a shared Lific server.",
+      "Compare how Beads and Lific claim unblocked tasks. See how to share a backlog across repos and review issues from your phone.",
   },
   "track-multiple-ai-coding-projects": {
-    topic: "Working with agents",
+    topic: "Running Lific",
     title: "How to keep track of multiple AI coding projects",
     description:
       "Bind each Git repository to a Lific project. See which agent has the next fix and which decisions across your projects are waiting on you.",
   },
   "mcp-issue-tracker": {
-    topic: "Working with agents",
+    topic: "Session handoffs",
     title: "An MCP issue tracker for long threads",
     description:
       "One Lific issue, 100 comments. The full MCP reply took 4,131 tokens and the default took 163. See the test and how to fetch only the latest decisions.",
   },
   "claude-code-codex-handoff": {
-    topic: "Working with agents",
+    topic: "Session handoffs",
     title: "Hand off a Claude Code change to Codex for review",
     description:
       "Use one Lific issue to give Codex a commit to review. Copy the prompts for both sessions and keep the review findings next to the fix.",
   },
   "kanban-for-ai-agents": {
-    topic: "Working with agents",
-    title: "A Kanban board for AI coding agents",
+    topic: "Running Lific",
+    title: "A self-hosted Kanban board with a built-in MCP server",
     description:
-      "Have an agent file refactoring ideas in Backlog. Move the ones you approve to Todo and use a claim to keep two workers off the same issue.",
+      "Lific ships a browser board and MCP server in one binary with SQLite. Give Claude Code a queue of approved tasks and watch the cards move.",
   },
   "prevent-duplicate-agent-work": {
-    topic: "Working with agents",
-    title: "How to stop two coding agents taking the same issue",
+    topic: "Parallel coding agents",
+    title: "Atomic task claims for parallel coding agents",
     description:
-      "Race two Lific workers for a spare issue. Check who holds the claim and diagnose a second session that renews it instead of getting a conflict.",
+      "Prevent duplicate work when two agents pick the same ticket. List unblocked issues, claim one by ID and check the result of a four-worker race.",
+  },
+  "expired-task-claims": {
+    topic: "Parallel coding agents",
+    title: "Task lease expiry after a coding agent crashes",
+    description:
+      "A Lific claim expires after 15 minutes by default. Find unfinished tasks in Active and reclaim one without a cleanup job or manual release.",
   },
   "coding-agent-project-memory": {
-    topic: "Working with agents",
-    title: "Project memory for coding agents",
+    topic: "Session handoffs",
+    title: "Persistent project memory for Claude Code and Codex",
     description:
-      "Put standing rules in Lific conventions and keep the reasons on a project page. Check what a fresh session can recover about a decision.",
+      "Keep decisions and test evidence with the issue. Give a fresh Claude Code or Codex session access to the rules and results from earlier work.",
   },
   "resume-after-context-compaction": {
-    topic: "Working with agents",
-    title: "Resume coding after context compaction",
+    topic: "Session handoffs",
+    title: "Resume a coding session after context compaction",
     description:
-      "Recover your issue and the latest decisions with a bounded MCP briefing. Compare the handoff with the working tree before editing again.",
+      "See what changed since the last session with one MCP briefing. Check the agent’s handoff against your worktree before editing again.",
   },
   "parallel-agents-git-worktrees": {
-    topic: "Working with agents",
-    title: "How to split work across Git worktrees for parallel agents",
+    topic: "Parallel coding agents",
+    title: "Share a task queue across Git worktrees",
     description:
-      "Give each coding agent a branch and a set of files. Catch overlapping changes before you merge, including edits to shared lockfiles.",
+      "Use Claude Code and Codex in separate worktrees with a shared Lific backlog. Keep dependencies and task ownership visible across branches.",
   },
   "audit-ai-coding-agents": {
-    topic: "Working with agents",
+    topic: "Session handoffs",
     title: "How to audit a coding agent’s work",
     description:
       "Trace a closed issue to the agent account that changed it. Check the owner and compare the agent’s test report with CI for the same commit.",
   },
   "human-approval-for-ai-agents": {
-    topic: "Working with agents",
+    topic: "Parallel coding agents",
     title: "Human approval for AI coding agents",
     description:
       "Keep a release out of the agent queue until a reviewer answers. Record the decision in Lific and enforce deployment permissions separately.",
   },
-};
+} satisfies Record<string, {
+  topic: (typeof guideTopics)[number];
+  title: string;
+  description: string;
+}>;
 
 export type GuideSlug = keyof typeof guides;
-export const guideSlugs = Object.keys(guides) as GuideSlug[];
+export const guideSlugs = (Object.keys(guides) as GuideSlug[]).sort(
+  (a, b) => guideTopics.indexOf(guides[a].topic) - guideTopics.indexOf(guides[b].topic),
+);
 export const guidePath = (slug: GuideSlug) => `/guides/${slug}`;
+export const topicId = (topic: (typeof guideTopics)[number]) => topic.toLowerCase().replaceAll(" ", "-");

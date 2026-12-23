@@ -12,7 +12,7 @@ const ISSUES = "https://github.com/VoidNullable/lific/issues";
 const STAMP = "July 14, 2026";
 const STAMP_ISO = "2026-07-14";
 const LIFIC_MEASURED = "December 19, 2026";
-const LIFIC_MEASURED_ISO = "2026-12-19";
+const UPDATED_ISO = "2026-12-22";
 
 export const metadata: Metadata = {
   title: "Issue trackers with MCP support, compared · Lific",
@@ -27,7 +27,7 @@ export const metadata: Metadata = {
     siteName: "Lific",
     type: "article",
     publishedTime: STAMP_ISO,
-    modifiedTime: LIFIC_MEASURED_ISO,
+    modifiedTime: UPDATED_ISO,
     images: [
       {
         url: "/og.png",
@@ -52,11 +52,11 @@ export const metadata: Metadata = {
 const FAQS: { q: string; a: string }[] = [
   {
     q: "How is Lific different from beads?",
-    a: "Beads uses Dolt to version and sync task data. Lific keeps multiple projects in one SQLite database. Its local CLI and stdio MCP server can use that file directly. A running Lific web server lets remote agents and people work on the same issues.",
+    a: "Beads uses Dolt to version and sync task data. Lific keeps multiple projects in one SQLite database. Its web UI includes a board for each project and one Inbox across projects. You can review issues on a phone in the browser while connected to your server.",
   },
   {
     q: "Which issue trackers have first-party MCP servers?",
-    a: "As of July 14, 2026: Lific (built into the tracker binary), beads (beads-mcp), Gitea (gitea-mcp), Plane (plane-mcp-server, also hosted at mcp.plane.so), and Linear (hosted at mcp.linear.app). Vikunja has no first-party server; several community MCP servers exist.",
+    a: "Lific, Beads, Gitea, Plane and Linear have first-party MCP servers. Vikunja includes MCP from version 2.7.0. The older Vikunja token measurement below covers a community server.",
   },
   {
     q: "How many context tokens does an issue tracker's MCP server cost?",
@@ -72,7 +72,7 @@ const JSONLD = JSON.stringify([
     description:
       "A comparison of issue trackers usable by coding agents over the Model Context Protocol: Lific, beads, Vikunja, Gitea, Plane, and Linear.",
     datePublished: STAMP_ISO,
-    dateModified: LIFIC_MEASURED_ISO,
+    dateModified: UPDATED_ISO,
     url: "https://lific.dev/compare",
     author: {
       "@type": "Organization",
@@ -226,8 +226,8 @@ const TRACKERS = ["Lific", "beads", "Vikunja", "Gitea", "Plane", "Linear"];
 // A cell is boolean, or [boolean, footnoteNumber].
 type GlanceCell = boolean | [boolean, number];
 const GLANCE_ROWS: [string, ...GlanceCell[]][] = [
-  ["First-party MCP server", true, true, [false, 1], true, true, true],
-  ["Tracker and MCP server are one process", true, false, false, false, false, false],
+  ["First-party MCP server", true, true, [true, 1], true, true, true],
+  ["Tracker and MCP server are one process", true, false, [true, 1], false, false, false],
   ["Built for coding agents first", true, true, false, false, false, false],
   ["Ready-work query (unblocked issues, one call)", true, true, false, false, false, false],
   ["Web UI for humans included", true, false, true, true, true, true],
@@ -238,7 +238,7 @@ const GLANCE_ROWS: [string, ...GlanceCell[]][] = [
 ];
 
 const GLANCE_NOTES = [
-  "Community-maintained MCP servers for Vikunja exist; none are first-party.",
+  "Vikunja 2.7.0 adds MCP to its own API. The July token counts cover the community server listed below.",
   "Beads supports embedded Dolt for a single writer and server mode for concurrent writers.",
 ];
 
@@ -422,7 +422,7 @@ export default function Compare() {
             <span aria-hidden className="hidden text-text-faint sm:inline">
               ·
             </span>
-            <span>Updated {LIFIC_MEASURED}</span>
+            <span>Updated December 22, 2026</span>
           </p>
           <Body>
             If you want your coding agent to work against an issue tracker
@@ -509,14 +509,12 @@ export default function Compare() {
                 name: "Vikunja",
                 cells: [
                   <>
-                    None first-party. Several community servers of varying
-                    scope and upkeep.
+                    Built in from <Ext href="https://vikunja.io/help/mcp/">Vikunja 2.7.0</Ext>.
                   </>,
-                  <>Varies by server (stdio or HTTP)</>,
+                  <>HTTP at <Cmd>/api/v2/mcp</Cmd> with an API token</>,
                   <>
-                    Tasks, projects, labels, and kanban, through whichever
-                    community server you pick and vet yourself. The one we
-                    measured exposes 53 tools; another documents 180.
+                    Read or edit tasks and projects with the permissions granted to the token.
+                    A read-only preset is available.
                   </>,
                 ],
               },
@@ -828,12 +826,14 @@ export default function Compare() {
                 ),
               },
               {
-                head: "Two workers can compete for the same task.",
+                head: "Atomic task claims for parallel agents.",
                 body: (
                   <>
                     <Cmd>workable=true</Cmd> skips work claimed by another worker.
                     If both agents read the queue at once, each must wait for a
-                    successful claim before editing.{" "}
+                    successful claim before editing. If a worker stops renewing,
+                    its <Ext href="/guides/expired-task-claims">task lease expires</Ext>{" "}
+                    without a cleanup job.{" "}
                     <Ext href="/benchmarks#claims">See all 33 rounds of the four-worker test</Ext>.
                   </>
                 ),
@@ -848,12 +848,14 @@ export default function Compare() {
                 ),
               },
               {
-                head: "Humans get a real UI in the same binary.",
+                head: "A shared Inbox on desktop and phone.",
                 body: (
                   <>
-                    Issue list, kanban board, documents, and comment threads
-                    where you and your agents talk to each other, at{" "}
-                    <Cmd>localhost:3456</Cmd>, no extra deployment.
+                    Each project has its own Kanban board. Open Inbox to see
+                    questions from all your projects. You can{" "}
+                    <Ext href="/guides/mobile-issue-tracker">answer from your phone</Ext>{" "}
+                    in the browser or install the web app on your home screen.
+                    Both need a connection to your server.
                   </>
                 ),
               },
@@ -970,7 +972,8 @@ export default function Compare() {
           >
             Beads can branch and sync task data with Dolt. Lific keeps a
             shared queue across checkouts. Both support claims and finding
-            unblocked tasks. <Ext href={guidePath("beads-alternative")}>Try the same dependency in each tracker</Ext>.
+            unblocked tasks. <Ext href={guidePath("beads-alternative")}>Compare Beads and Lific</Ext>,
+            including <Ext href="/guides/beads-alternative#mobile-review">how to review multiple repos on a phone</Ext>.
           </AltSection>
 
           <AltSection
@@ -999,12 +1002,10 @@ export default function Compare() {
               </>
             }
           >
-            Vikunja is a mature, polished to-do and project app (lists,
-            kanban, Gantt, calendars) that happens to self-host beautifully.
-            If you&apos;re organizing life and work rather than pointing
-            coding agents at a backlog, it&apos;s the better tool. MCP access
-            is community-maintained rather than first-party, so vet the server
-            you pick.
+            Vikunja displays tasks in lists, Kanban boards, calendars and Gantt
+            charts. Starting with 2.7.0, its{" "}
+            <Ext href="https://vikunja.io/help/mcp/">built-in MCP endpoint</Ext>{" "}
+            lets you choose which actions an assistant can perform.
           </AltSection>
 
           <AltSection

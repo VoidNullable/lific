@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { guidePath, guides, guideSlugs, type GuideSlug } from "@/lib/guides";
+import { guidePath, guides, guideSlugs, topicId, type GuideSlug } from "@/lib/guides";
 import { GuideFrame, GuideLinks, guideMetadata } from "../shared";
 import { running } from "./running";
 import { switching } from "./switching";
@@ -54,7 +54,7 @@ export default async function Guide(props: Props) {
             <p className="flex items-center gap-3 text-body-sm font-medium text-text-muted">
               <a className="text-success hover:underline" href="/guides">Guides</a>
               <span aria-hidden className="text-text-faint">/</span>
-              {topic}
+              <a className="hover:underline" href={`/guides#${topicId(topic)}`}>{topic}</a>
             </p>
             <h1 className="mt-5 max-w-[22ch] text-balance text-[clamp(2.125rem,5vw,3.125rem)] leading-[1.08] tracking-tight">
               {title}
