@@ -7,6 +7,7 @@
 //! `limit` and `offset` are documented as ignored where they do nothing.
 
 use super::ListResourcesInput;
+use crate::mcp::arguments::{sent, sent_entries};
 
 const TYPES: [&str; 9] = [
     "project",
@@ -22,33 +23,42 @@ const TYPES: [&str; 9] = [
 const PAGE_STATUSES: [&str; 4] = ["draft", "active", "complete", "archived"];
 const PLAN_STATUSES: [&str; 3] = ["active", "done", "archived"];
 
-/// The input with blank strings read as omitted, or why its filters cannot
-/// be applied to its `resource_type`.
-pub(super) fn checked(mut input: ListResourcesInput) -> Result<ListResourcesInput, String> {
-    for value in [
-        &mut input.project,
-        &mut input.folder,
-        &mut input.label,
-        &mut input.status,
-        &mut input.order_by,
-        &mut input.order,
-    ] {
-        if value.as_deref().is_some_and(|text| text.trim().is_empty()) {
-            *value = None;
-        }
+/// Read blank values as omitted. An empty `statuses` or `show_members` stays:
+/// it is documented to print no counts, or no names.
+fn without_blanks(input: ListResourcesInput) -> ListResourcesInput {
+    let kept_empty = |values: Option<Vec<String>>| match values {
+        Some(values) if values.is_empty() => Some(values),
+        values => sent_entries(values),
+    };
+    ListResourcesInput {
+        resource_type: input.resource_type,
+        project: sent(input.project),
+        folder: sent(input.folder),
+        label: sent(input.label),
+        status: sent(input.status),
+        order_by: sent(input.order_by),
+        order: sent(input.order),
+        limit: input.limit.filter(|limit| *limit != 0),
+        offset: input.offset,
+        members: sent_entries(input.members),
+        roles: sent_entries(input.roles),
+        statuses: kept_empty(input.statuses),
+        show_members: kept_empty(input.show_members),
+        verbose: input.verbose,
     }
+}
+
+/// The input with blank values read as omitted, or why its filters cannot be
+/// applied to its `resource_type`.
+pub(super) fn checked(input: ListResourcesInput) -> Result<ListResourcesInput, String> {
+    let input = without_blanks(input);
 
     let kind = input.resource_type.as_str();
     if !TYPES.contains(&kind) {
         return Err(unknown_type(kind));
     }
 
-    let sent = |values: &Option<Vec<String>>| {
-        values
-            .iter()
-            .flatten()
-            .any(|value| !value.trim().is_empty())
-    };
+    let any = |values: &Option<Vec<String>>| values.iter().flatten().next().is_some();
     let filters: [(&str, bool, &[&str]); 6] = [
         ("folder", input.folder.is_some(), &["page"]),
         ("label", input.label.is_some(), &["page"]),
@@ -57,9 +67,9 @@ pub(super) fn checked(mut input: ListResourcesInput) -> Result<ListResourcesInpu
             input.status.is_some(),
             &["page", "plan", "feature", "milestone"],
         ),
-        ("members", sent(&input.members), &["project"]),
-        ("roles", sent(&input.roles), &["project"]),
-        ("statuses", sent(&input.statuses), &["project"]),
+        ("members", any(&input.members), &["project"]),
+        ("roles", any(&input.roles), &["project"]),
+        ("statuses", any(&input.statuses), &["project"]),
     ];
     for (name, is_sent, applies_to) in filters {
         if is_sent && !applies_to.contains(&kind) {

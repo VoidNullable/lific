@@ -615,6 +615,57 @@ async function desktop(browser: Browser, base: string, errors: string[]): Promis
   return s;
 }
 
+/** The list is the only thing that scrolls, however long it gets: hidden text
+ *  in it must not leave the pane around it an empty screen to scroll into. */
+async function longList(browser: Browser, base: string, errors: string[]) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await signIn(context, base);
+  page.setDefaultTimeout(10_000);
+  page.on("pageerror", (err) => errors.push(`long list: ${err}`));
+  const project = await api(page, "POST", "/projects", { name: "Long list", identifier: "LONG" });
+  const conventions = (await api(page, "GET", `/pages?project_id=${project.id}`)).find((p: ApiPage) => p.conventions);
+  await api(page, "PUT", `/pages/${conventions.id}`, { content: "Keep it short." });
+  for (let i = 1; i <= 60; i++) await api(page, "POST", "/pages", { project_id: project.id, title: `Page ${i}`, status: "active" });
+  await page.route("**/api/projects/*/pages/meta", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const m of body.pages) m.updated_by = null;
+    await route.fulfill({ response, json: body });
+  });
+  await page.evaluate(() => localStorage.setItem("lific:seen:pages:LONG", "{}"));
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto(`${base}/#/LONG/pages`);
+    await page.reload();
+    await waitFor(page, () => rowIds(page), (ids) => ids.length === 60, "the long list is loaded");
+    await page.getByTestId("page-changed").last().waitFor({ state: "attached" });
+    await page.locator('[data-testid="conventions-entry"][data-state="on"]').waitFor();
+    const at = await page.getByTestId("pages-list").evaluate((el) => {
+      const main = el.closest("main")!;
+      // An absolute label low in the list reaches past a pane that isn't its
+      // containing block. A bare one, since Chromium ignores a clipped 1px box.
+      const note = document.createElement("span");
+      note.style.position = "absolute";
+      note.textContent = "note";
+      el.append(note);
+      const pane = main.scrollHeight - main.clientHeight;
+      el.scrollTop = el.scrollHeight;
+      const out = {
+        list: el.scrollTop, pane,
+        loose: [...el.querySelectorAll<HTMLElement>(".sr-only")].filter((s) => !el.contains(s.offsetParent)).map((s) => s.textContent || "note"),
+      };
+      note.remove();
+      return out;
+    });
+    assert.ok(at.list > 500, `the list scrolls at ${width}`);
+    assert.equal(at.pane, 0, `nothing scrolls behind the list at ${width}: ${JSON.stringify(at)}`);
+    assert.deepEqual(at.loose, [], `hidden text is laid out inside the list at ${width}`);
+  }
+  await shot(page, "15-long-list");
+  await context.close();
+  console.log("ok   a long list scrolls on its own, with nothing to scroll behind it");
+}
+
 async function phone(browser: Browser, base: string, s: Seed, errors: string[]) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -764,6 +815,7 @@ async function main(): Promise<number> {
 
     const s = await desktop(browser, base, errors);
     await phone(browser, base, s, errors);
+    await longList(browser, base, errors);
 
     assert.deepEqual(errors, [], "no page errors");
     console.log(`pages-list: all checks passed (screenshots in ${SHOTS})`);

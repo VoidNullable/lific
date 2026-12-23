@@ -129,7 +129,7 @@ Ask your agent to call `get_briefing(project="SYNC", since="last")`. The briefin
 When OpenCode closed `APP-42` on the board above, Lific checked off the linked [plan step](https://lific.dev/docs/concepts/plans). OpenCode included its test results as `evidence`, so Lific saved them in a verification comment on the issue.
 
 <p align="center">
-  <img src="docs/assets/readme-activity.webp" width="650" alt="APP-42 activity: OpenCode moved the issue to Done over MCP, completing a plan step. Its verification comment reports 412 tests passed and none failed.">
+  <img src="docs/assets/readme-activity.webp" width="650" alt="APP-42, Conflict resolution, marked Done. A verification comment from OpenCode reports 412 tests passed and none failed.">
 </p>
 
 Put project rules on the [Conventions page](https://lific.dev/docs/concepts/pages#conventions-page) to include them at the top of each briefing. Run [`lific bind SYNC`](https://lific.dev/docs/repository-bindings) in a Git checkout so agents that start `lific mcp` there can infer the project.

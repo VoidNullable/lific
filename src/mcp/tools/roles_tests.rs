@@ -316,7 +316,7 @@ fn roles_narrow_members_and_alone_mean_your_own_roles() {
 }
 
 #[test]
-fn members_rejects_unknown_users_empty_lists_all_and_bad_roles() {
+fn members_rejects_unknown_users_all_and_bad_roles_and_an_empty_list_filters_nothing() {
     let (m, _admin, lead, .., _guard) = setup_membership_mcp();
     let call = |args: Value| projects(&m, Some(&lead), args);
 
@@ -324,10 +324,7 @@ fn members_rejects_unknown_users_empty_lists_all_and_bad_roles() {
         &call(json!({"members": ["ghost"]})),
         "no active user named 'ghost'",
     );
-    assert_has(
-        &call(json!({"members": []})),
-        "members must name at least one user",
-    );
+    assert_eq!(call(json!({"members": []})), call(json!({})));
     assert_has(
         &call(json!({"members": ["all"]})),
         "'all' is not allowed in members",

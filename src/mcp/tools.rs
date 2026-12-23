@@ -4651,6 +4651,7 @@ No issues found."
     }
 
     fn delete_inner(&self, input: DeleteInput) -> Result<String, String> {
+        let input = resource_fields::delete_without_blanks(input);
         match input.resource_type.as_str() {
             "issue" => {
                 let issue = self.read(|conn| {
@@ -7415,6 +7416,9 @@ mod roles_tests;
 
 #[cfg(test)]
 mod tests_resource_filters;
+
+#[cfg(test)]
+mod tests_blank_values;
 
 #[cfg(test)]
 mod tests_page_scope;

@@ -551,8 +551,10 @@ pub(crate) fn keyed_for_retry(
     match arguments.get("op_key") {
         // The client chose its own key, so it already knows the server takes
         // one; a retry with it is as safe as with ours.
-        Some(Value::String(_)) => Some(message.clone()),
-        None | Some(Value::Null) if keyable.contains(name) => {
+        Some(Value::String(key)) if !crate::mcp::arguments::is_blank(key) => Some(message.clone()),
+        // A blank key is no key: the server may read it as not sent, and a
+        // retry would then write twice.
+        None | Some(Value::Null | Value::String(_)) if keyable.contains(name) => {
             let mut patched = message.clone();
             patched["params"]["arguments"]["op_key"] = Value::String(new_op_key());
             Some(patched)
@@ -1796,6 +1798,31 @@ mod tests {
         let calls = forwarded_calls(&forwarder);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[1]["params"]["arguments"]["op_key"], "mine");
+    }
+
+    /// The server reads a blank key as not sent, so a retry carrying one
+    /// would write a second record.
+    #[tokio::test]
+    async fn a_blank_op_key_is_replaced_before_a_create_may_be_retried() {
+        for blank in ["", "  ", "\"\""] {
+            let forwarder = losing_first_call();
+            let create = call(
+                "create_issue",
+                serde_json::json!({"title": "Once", "op_key": blank}),
+            );
+
+            run_pump(&format!("{}\n{create}\n", list_tools()), &forwarder).await;
+            let calls = forwarded_calls(&forwarder);
+            assert_eq!(calls.len(), 2);
+            let key = calls[0]["params"]["arguments"]["op_key"].as_str().unwrap();
+            assert!(key.starts_with("lific-proxy-"), "{blank:?}: {key}");
+            assert_eq!(calls[0], calls[1]);
+
+            // Without a tool list the proxy cannot add a key, so no retry.
+            let forwarder = losing_first_call();
+            run_pump(&format!("{create}\n"), &forwarder).await;
+            assert_eq!(forwarded_calls(&forwarder).len(), 1, "{blank:?}");
+        }
     }
 
     #[tokio::test]

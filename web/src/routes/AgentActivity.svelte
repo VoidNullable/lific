@@ -127,7 +127,7 @@
   <ActivityChart buckets={d.buckets} win={d.window} bucketSeconds={d.bucket_seconds} />
 {/snippet}
 
-<div class="agent-activity h-full overflow-y-auto">
+<div class="agent-activity relative h-full overflow-y-auto">
   <div class="max-w-[1320px] mx-auto px-6 md:px-10 pt-7 pb-12">
     <!-- ── HEADER + WINDOW ──────────────────────────────── -->
     <!-- The summary changes length with the window, so it never shares a row

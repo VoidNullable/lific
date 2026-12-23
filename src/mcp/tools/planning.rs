@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::db::queries::{features, milestones};
 use crate::error::LificError;
+use crate::mcp::arguments::{is_blank, sent, sent_entries, sent_or_clear};
 
 #[cfg(test)]
 mod tests;
@@ -157,17 +158,57 @@ fn action_field(name: &'static str, sent: bool, actions: &'static [&'static str]
     }
 }
 
-// Some clients fill every optional parameter they have no value for with its
-// type's empty value: "", [], false or 0. Those count as not sent.
+impl ManageFeatureInput {
+    /// Read blank values as omitted, except where an empty string clears the
+    /// field on `update`.
+    fn without_blanks(self) -> Self {
+        Self {
+            action: self.action,
+            identifier: sent(self.identifier),
+            project: sent(self.project),
+            title: sent(self.title),
+            emoji: sent_or_clear(self.emoji),
+            description: sent_or_clear(self.description),
+            module: sent_or_clear(self.module),
+            status: sent(self.status),
+            issues: sent_entries(self.issues),
+            plans: sent_entries(self.plans),
+            op_key: sent(self.op_key),
+        }
+    }
+}
+
+impl ManageMilestoneInput {
+    /// Read blank values as omitted, except where an empty string clears the
+    /// field on `update` or `update_check`. `required=false` is a real answer
+    /// on a check and ignored elsewhere, so it stays.
+    fn without_blanks(self) -> Self {
+        Self {
+            action: self.action,
+            identifier: sent(self.identifier),
+            project: sent(self.project),
+            title: sent(self.title),
+            goal: sent_or_clear(self.goal),
+            description: sent_or_clear(self.description),
+            start_date: sent_or_clear(self.start_date),
+            target_date: sent_or_clear(self.target_date),
+            issues: sent_entries(self.issues),
+            plans: sent_entries(self.plans),
+            features: sent_entries(self.features),
+            choose: sent_entries(self.choose),
+            check: sent(self.check),
+            required: self.required,
+            result: sent(self.result),
+            note: sent(self.note),
+            url: sent(self.url),
+            attachment_id: self.attachment_id.filter(|id| *id != 0),
+            op_key: sent(self.op_key),
+        }
+    }
+}
 
 fn sent_text(value: &Option<String>) -> bool {
-    value.as_deref().is_some_and(|value| {
-        let value = value.trim();
-        !super::super::arguments::unquote_if_wrapped(value)
-            .unwrap_or(value)
-            .trim()
-            .is_empty()
-    })
+    value.as_deref().is_some_and(|value| !is_blank(value))
 }
 
 fn sent_list(values: &Option<Vec<String>>) -> bool {
@@ -1094,7 +1135,10 @@ impl LificMcp {
         ),
         description = "Create or update a feature. Link or unlink same-project issues and plans without moving them. One-off fixes need only an issue."
     )]
-    fn manage_feature(&self, Parameters(input): Parameters<ManageFeatureInput>) -> String {
+    pub(super) fn manage_feature(
+        &self,
+        Parameters(input): Parameters<ManageFeatureInput>,
+    ) -> String {
         self.manage_feature_inner(input)
             .unwrap_or_else(error_response)
     }
@@ -1118,7 +1162,10 @@ impl LificMcp {
         ),
         description = "Manage an agreed milestone, its project scope and checks. Only create goals set by the user or project. activate records starting scope; complete is explicit and requires an active milestone and passing required checks."
     )]
-    fn manage_milestone(&self, Parameters(input): Parameters<ManageMilestoneInput>) -> String {
+    pub(super) fn manage_milestone(
+        &self,
+        Parameters(input): Parameters<ManageMilestoneInput>,
+    ) -> String {
         self.manage_milestone_inner(input)
             .unwrap_or_else(error_response)
     }
@@ -1160,6 +1207,7 @@ impl LificMcp {
 
     fn manage_feature_inner(&self, input: ManageFeatureInput) -> Result<String, String> {
         let action = input.action.trim().to_ascii_lowercase();
+        let input = input.without_blanks();
         check_action(&action, FEATURE_ACTIONS, &feature_fields(&action, &input))?;
         let context = current_issue_link_context();
         let issues = list_or_empty(&input.issues);
@@ -1403,6 +1451,7 @@ impl LificMcp {
 
     fn manage_milestone_inner(&self, input: ManageMilestoneInput) -> Result<String, String> {
         let action = input.action.trim().to_ascii_lowercase();
+        let input = input.without_blanks();
         check_action(&action, MILESTONE_ACTIONS, &milestone_fields(&input)).map_err(|error| {
             // Only checks have a description, so say where a milestone's goes.
             if matches!(action.as_str(), "create" | "update") && sent_text(&input.description) {

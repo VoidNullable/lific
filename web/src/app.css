@@ -1117,11 +1117,17 @@ html[data-motion="reduced"] *::after {
   overflow-wrap: normal;
 }
 
-/* tableCells.ts marks these two. Wide code would otherwise squeeze a
-   sentence beside it to one word per line, and a page-long command would
-   push the next column out of reach. */
-.prose table:has(td code) .cell-text {
+/* tableCells.ts marks these. The columns beside it would otherwise squeeze
+   a sentence to one word per line, on any phone or only on a small one, and
+   a page-long command would push the next column out of reach. */
+.prose .cell-text {
   min-width: 10rem;
+}
+
+@media (width < 23rem) {
+  .prose .cell-text-small {
+    min-width: 10rem;
+  }
 }
 
 .prose.prose table :is(th, td) code.code-long {

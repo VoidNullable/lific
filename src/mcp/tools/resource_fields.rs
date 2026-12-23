@@ -4,7 +4,7 @@
 //! success and dropping it.
 
 use super::*;
-use crate::mcp::arguments::unquote_if_wrapped;
+use crate::mcp::arguments::{self, is_blank, sent_or_clear, unquote_if_wrapped};
 
 /// The fields each `manage_resource` call applies. `None` for a type or action
 /// the tool does not have, which the tool reports itself.
@@ -39,11 +39,6 @@ fn applied(resource_type: &str, action: &str) -> Option<&'static [&'static str]>
     })
 }
 
-/// Some clients fill every parameter they don't use with an empty string.
-fn is_blank(value: &str) -> bool {
-    unquote_if_wrapped(value).unwrap_or(value).trim().is_empty()
-}
-
 fn sent(value: &Option<String>) -> Option<&str> {
     value.as_deref().filter(|value| !is_blank(value))
 }
@@ -56,15 +51,25 @@ fn same(a: Option<&str>, b: Option<&str>) -> bool {
 /// cannot rename a record to nothing. An empty `description` or `emoji` stays:
 /// that is how an update clears one.
 pub(super) fn without_blanks(input: ManageResourceInput) -> ManageResourceInput {
-    let kept = |value: Option<String>| value.filter(|value| !is_blank(value));
     ManageResourceInput {
-        current_name: kept(input.current_name),
-        project: kept(input.project),
-        name: kept(input.name),
-        identifier: kept(input.identifier),
-        status: kept(input.status),
-        color: kept(input.color),
-        conventions: kept(input.conventions),
+        resource_type: input.resource_type,
+        action: input.action,
+        current_name: arguments::sent(input.current_name),
+        project: arguments::sent(input.project),
+        name: arguments::sent(input.name),
+        identifier: arguments::sent(input.identifier),
+        description: sent_or_clear(input.description),
+        status: arguments::sent(input.status),
+        color: arguments::sent(input.color),
+        emoji: sent_or_clear(input.emoji),
+        conventions: arguments::sent(input.conventions),
+    }
+}
+
+/// The same for `delete`, whose only optional field is `project`.
+pub(super) fn delete_without_blanks(input: DeleteInput) -> DeleteInput {
+    DeleteInput {
+        project: arguments::sent(input.project),
         ..input
     }
 }
