@@ -569,7 +569,7 @@
                           agent
                         </span>
                       {/if}
-                      <ActivitySentence {words} onOpen={dest ? () => navigate(dest) : undefined} />
+                      <ActivitySentence {words} href={dest ? `#${dest}` : undefined} />
                       {#if a.entity_type === "comment" && a.action === "create"}
                         <span class="text-[var(--text-faint)] italic">“{shortValue(a.new_value, 48)}”</span>
                       {:else if words.title}

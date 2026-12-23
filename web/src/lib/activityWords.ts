@@ -25,9 +25,25 @@ export interface ActivityWords {
   title: string | null;
   /** A check that failed. */
   failed: boolean;
+  /** The values in `verb` and `detail` that read faster as more than text. */
+  parts: ActivityPart[];
 }
 
-type Sentence = Omit<ActivityWords, "title" | "failed"> & { title?: string | null };
+/** A stretch of a sentence with a look of its own: a status or priority with
+ *  its icon, a label pill, a link to another record, or a plain value. */
+export interface ActivityPart {
+  in: "verb" | "detail";
+  /** Where `text` starts in it. */
+  at: number;
+  text: string;
+  kind: "status" | "priority" | "label" | "record" | "failed" | "value";
+  /** The status or priority itself. */
+  value?: string;
+  /** Where a record opens. */
+  route?: string;
+}
+
+type Sentence = Pick<ActivityWords, "verb" | "target" | "detail"> & { title?: string | null };
 
 const CHECK_RESULT = /^check (C\d+)$/;
 
@@ -68,7 +84,67 @@ function entryTitle(a: Activity): string | null {
 export function activityWords(a: Activity): ActivityWords {
   const s = sentence(a);
   const title = s.title !== undefined ? s.title : (a.part_title ?? entryTitle(a) ?? a.entity_title);
-  return { verb: s.verb, target: s.target, detail: s.detail, title: title || null, failed: failedCheck(a) !== null };
+  return {
+    verb: s.verb,
+    target: s.target,
+    detail: s.detail,
+    title: title || null,
+    failed: failedCheck(a) !== null,
+    parts: sentenceParts(a, s),
+  };
+}
+
+/** Rows whose value is the identifier of another record. A moved issue's old
+ *  identifier is left out: it names the issue itself. */
+function namesRecord(a: Activity): boolean {
+  if (a.action === "link" || a.action === "unlink") return true;
+  if (a.action === "attach" || a.action === "detach") return ["issue", "plan", "feature"].includes(a.field ?? "");
+  return a.action === "update" && (a.field === "anchor_issue" || (a.entity_type === "plan_step" && a.field === "issue"));
+}
+
+/** Where an identifier in a row's values opens. A plan's page goes by its id,
+ *  which the server sends while the plan exists. "a private issue" and
+ *  anything else that is not an identifier has none. */
+function recordRoute(a: Activity, identifier: string): string | null {
+  const planning = parsePlanningIdentifier(identifier);
+  if (planning) return `/${planning.project}/${planning.kind}s/${identifier}`;
+  const match = identifier.match(/^([A-Za-z][A-Za-z0-9_]*)-(PLAN-)?\d+$/);
+  if (!match) return null;
+  if (match[2]) return a.plan_id ? `/${match[1]}/plans/${a.plan_id}` : null;
+  return `/${match[1]}/issues/${identifier}`;
+}
+
+function sentenceParts(a: Activity, { verb, detail }: Sentence): ActivityPart[] {
+  const parts: ActivityPart[] = [];
+  /** `lead` pins the text to its place: a label can be called "label". */
+  const mark = (where: "verb" | "detail", lead: string, text: string | null | undefined, rest: Pick<ActivityPart, "kind" | "value" | "route">) => {
+    const at = text ? ((where === "verb" ? verb : detail) ?? "").indexOf(lead + text) : -1;
+    if (text && at >= 0) parts.push({ in: where, at: at + lead.length, text, ...rest });
+  };
+  const value = a.new_value ?? a.old_value;
+
+  if (namesRecord(a) && value) {
+    const route = recordRoute(a, value);
+    if (route) for (const where of ["verb", "detail"] as const) mark(where, " ", value, { kind: "record", route });
+  }
+  if (a.field === "label") mark("verb", "the label ", value, { kind: "label" });
+  if (a.action === "update" && a.new_value) {
+    if (a.field === "status" && (a.entity_type === "issue" || a.entity_type === "page")) {
+      const shown = a.entity_type === "issue" ? statusLabel(a.new_value) : spaced(a.new_value);
+      const status = { kind: "status", value: a.new_value } as const;
+      // "closed", "cancelled" and "reopened" say the status themselves.
+      if (detail) for (const lead of ["to ", "as "]) mark("detail", lead, shown, status);
+      else mark("verb", "", verb, status);
+    }
+    if (a.field === "priority") mark("detail", "to ", a.new_value, { kind: "priority", value: a.new_value });
+  }
+  if (isCheckResult(a) && failedCheck(a) === null) mark("verb", "marked ", `${a.field!.slice(6)} ${a.new_value}`, { kind: "value" });
+  if (a.field?.endsWith(" required")) mark("verb", "made ", verb.match(/^made (C\d+ \w+)/)?.[1], { kind: "value" });
+  if (failedCheck(a)) mark("verb", " ", "failed", { kind: "failed" });
+  if (a.action === "unassign") mark("verb", "unassigned ", a.old_value, { kind: "value" });
+  if (a.action === "unwait") mark("verb", "wait ", verb.match(/wait ((?:on|until) .*) (?:from|on)$/)?.[1], { kind: "value" });
+  if (a.action === "mention") mark("verb", "mentioned ", a.new_value && `@${a.new_value}`, { kind: "value" });
+  return parts;
 }
 
 function sentence(a: Activity): Sentence {
@@ -362,6 +438,17 @@ export function previousValue(a: Activity): string | null {
   return clip(old);
 }
 
+/** How the replaced value looks, for the text {@link previousValue} gives. */
+export function previousParts(a: Activity, text: string): ActivityPart[] {
+  const part = (rest: Pick<ActivityPart, "kind" | "value" | "route">): ActivityPart[] => [{ in: "detail", at: 0, text, ...rest }];
+  if (a.field === "status" && (a.entity_type === "issue" || a.entity_type === "page")) {
+    return part({ kind: "status", value: a.old_value ?? "" });
+  }
+  if (a.field === "priority") return part({ kind: "priority", value: a.old_value ?? "" });
+  const route = namesRecord(a) ? recordRoute(a, text) : null;
+  return route ? part({ kind: "record", route }) : [];
+}
+
 /** The record a page's own history belongs to. */
 export interface PageRecord {
   types: Set<string>;
@@ -391,10 +478,13 @@ export function wordsOnPage(a: Activity, page: PageRecord): ActivityWords {
     // Another record's row names this one as its value.
     const named = [a.old_value, a.new_value].find((v) => v !== null && page.labels.has(v));
     const here = (text: string) => text.split(" ").map((word) => (word === named ? "this" : word)).join(" ");
-    return named ? { ...words, verb: here(words.verb), detail: words.detail && here(words.detail) } : words;
+    return named
+      ? { ...words, verb: here(words.verb), detail: words.detail && here(words.detail), parts: words.parts.filter((p) => p.text !== named) }
+      : words;
   }
-  // The page shows the record's title; only a step or check needs naming.
-  const part = a.entity_type === "plan_step" || a.field === "check" || a.field?.startsWith("check ");
+  // The page shows the record's title; a step, a check and the name a plan
+  // started with are not on it.
+  const part = a.entity_type === "plan_step" || (a.entity_type === "plan" && a.action === "create") || a.field === "check" || a.field?.startsWith("check ");
   const own = { ...words, target: null, title: part ? words.title : null };
   if (a.action === "create" && a.entity_type !== "comment" && a.entity_type !== "plan_step") {
     return { ...own, verb: `${words.verb.split(" ")[0]} this ${spaced(a.entity_type)}` };

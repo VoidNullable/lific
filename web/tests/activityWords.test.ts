@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Activity } from "../src/lib/api";
-import { activityRoute, activityWords, pageRecord, previousValue, wordsOnPage } from "../src/lib/activityWords";
+import { activityRoute, activityWords, pageRecord, previousParts, previousValue, wordsOnPage, type ActivityPart } from "../src/lib/activityWords";
 import { parse, read, row, ROWS, triggerRows, type Fields } from "./activityRows";
 
 const say = (a: Activity) => read(activityWords(a));
@@ -21,6 +21,67 @@ describe("activity words", () => {
       expect(`${entry[0]}: ${text}`).toBe(`${entry[0]}: ${entry[4]}`);
       expect(text).not.toContain(a.entity_label!);
     }
+  });
+
+  /** A sentence with its parts marked: "moved this to [status:Active]". */
+  const drawn = (w: ReturnType<typeof activityWords>) => {
+    const side = (text: string | null, where: ActivityPart["in"]) => {
+      let out = text ?? "";
+      for (const p of w.parts.filter((x) => x.in === where).sort((a, b) => b.at - a.at)) {
+        expect(out.slice(p.at, p.at + p.text.length)).toBe(p.text);
+        out = `${out.slice(0, p.at)}[${p.kind}:${p.route ?? p.text}]${out.slice(p.at + p.text.length)}`;
+      }
+      return out;
+    };
+    return [side(w.verb, "verb"), w.target, side(w.detail, "detail")].filter(Boolean).join(" ");
+  };
+  const own = (a: Activity) => drawn(wordsOnPage(a, pageRecord([a], /-(FEAT|MS)-/.test(a.entity_label!) ? a.entity_label! : undefined)));
+
+  test("values keep their icon, pill or link", () => {
+    const issue = (over: Fields) => own(row(over));
+    expect(issue({ field: "status", new_value: "active" })).toBe("moved this to [status:Active]");
+    expect(issue({ field: "status", new_value: "done" })).toBe("[status:closed] this");
+    expect(issue({ field: "status", old_value: "done", new_value: "todo" })).toBe("[status:reopened] this");
+    expect(issue({ field: "status", old_value: "done", new_value: "active" })).toBe("reopened this as [status:Active]");
+    expect(issue({ field: "priority", new_value: "urgent" })).toBe("set this to [priority:urgent] priority");
+    expect(issue({ entity_type: "page", field: "status", new_value: "active" })).toBe("marked this as [status:active]");
+    // Pinned to its place, whatever the label is called.
+    expect(issue({ action: "attach", field: "label", new_value: "label" })).toBe("added the label [label:label]");
+    expect(issue({ action: "detach", field: "label", old_value: "the" })).toBe("removed the label [label:the]");
+    expect(issue({ action: "link", field: "blocks", new_value: "OPS-7" })).toBe("marked this as a blocker of [record:/OPS/issues/OPS-7]");
+    expect(issue({ action: "unassign", field: "assignee", old_value: "@max" })).toBe("unassigned [value:@max]");
+    expect(issue({ action: "unwait", field: "user", old_value: "@max: Pick" })).toBe("cleared the wait [value:on @max]");
+    expect(issue({ entity_type: "comment", action: "mention", new_value: "max" })).toBe("mentioned [value:@max]");
+    expect(issue({ entity_type: "milestone", field: "check C1", new_value: "failed" })).toBe("marked C1 [failed:failed]");
+    expect(issue({ entity_type: "milestone", field: "check C1", new_value: "passed" })).toBe("marked [value:C1 passed]");
+  });
+
+  test("every other record a row names is a link, and only when it can be opened", () => {
+    for (const entry of ROWS) {
+      const a = { ...parse(entry), plan_id: 3 };
+      const w = activityWords(a);
+      // A moved issue's old identifier is the issue itself.
+      if (a.field === "project" || a.field === "identifier") continue;
+      const named = `${w.verb} ${w.detail ?? ""}`.match(/\bPAY-(?:[A-Z]+-)?\d+\b/g) ?? [];
+      expect(`${entry[0]}: ${w.parts.filter((p) => p.kind === "record").map((p) => p.text)}`).toBe(`${entry[0]}: ${named}`);
+    }
+    const linked = (over: Fields) => own(row({ entity_type: "milestone", action: "attach", field: "plan", new_value: "PAY-PLAN-1", ...over }));
+    expect(linked({ plan_id: 3 })).toBe("added [record:/PAY/plans/3]");
+    expect(linked({})).toBe("added PAY-PLAN-1");
+    expect(linked({ field: "feature", new_value: "PAY-FEAT-2" })).toBe("added [record:/PAY/features/PAY-FEAT-2]");
+    expect(own(row({ action: "link", field: "blocks", new_value: "a private issue" }))).toBe("marked this as a blocker of a private issue");
+  });
+
+  test("the replaced value is drawn like the new one", () => {
+    const was = (over: Fields) => {
+      const a = row(over);
+      const [part] = previousParts(a, previousValue(a)!);
+      return part && [part.kind, part.value ?? part.route, part.text];
+    };
+    expect(was({ field: "status", old_value: "todo", new_value: "done" })).toEqual(["status", "todo", "Todo"]);
+    expect(was({ field: "priority", old_value: "high", new_value: "none" })).toEqual(["priority", "high", "high"]);
+    expect(was({ entity_type: "plan", field: "anchor_issue", old_value: "PAY-3", new_value: "PAY-4" })).toEqual(["record", "/PAY/issues/PAY-3", "PAY-3"]);
+    expect(was({ field: "module", old_value: "Billing", new_value: "Checkout" })).toBeUndefined();
   });
 
   test("another record's row on an issue's page keeps its name and calls the issue this", () => {

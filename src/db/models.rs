@@ -1390,7 +1390,7 @@ pub struct Activity {
     /// Current title of the plan step or milestone check the row changed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part_title: Option<String>,
-    /// The plan a step row belongs to.
+    /// The plan a step row belongs to, or a feature or milestone row links.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_id: Option<i64>,
 }

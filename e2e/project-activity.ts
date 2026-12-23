@@ -120,6 +120,8 @@ try {
   await call(f.token, "DELETE", `/issues/${ledger.id}`, undefined);
   await call(f.token, "POST", `/issues/${ledger.id}/restore`, undefined);
   await call(f.token, "PUT", `/issues/${ledger.id}`, { target_date: "2031-12-28", status: "active" });
+  await call(f.token, "PUT", `/issues/${ledger.id}`, { labels: ["tax"] });
+  await call(f.token, "POST", "/issues/link", { source: issue.coupon.identifier, target: issue.vat.identifier, relation_type: "relates_to" });
   const history = await open(`/${P}/issues/${ledger.identifier}`);
   await history.getByRole("region", { name: "Discussion" }).getByRole("button", { name: /^Activity/ }).click();
   const timeline = history.getByRole("region", { name: "Activity", exact: true });
@@ -136,7 +138,41 @@ try {
     "ada opened this issue",
   ]) assert.ok(lines.includes(line), `the issue's history says "${line}": ${lines.join(" | ")}`);
   assert.ok(!lines.some((l) => l.includes(ledger.identifier)), "the issue's own identifier goes unsaid");
+  // Values are drawn as themselves, and a related issue opens or previews.
+  const line = (text: string) => timeline.locator("li").filter({ hasText: text });
+  assert.equal(await line("moved this to").locator("svg").count(), 2, "both statuses keep their icon");
+  assert.equal(await line("added the label").first().locator("span.rounded-full.border", { hasText: "tax" }).count(), 1, "a label is a pill");
+  const related = line("as a blocker of").getByRole("link", { name: "PAY-7" });
+  await related.click({ modifiers: ["Shift"] });
+  await history.getByRole("dialog", { name: /PAY-7/ }).waitFor();
+  assert.match(history.url(), new RegExp(`${ledger.identifier}$`), "a preview stays on the page");
+  await history.keyboard.press("Escape");
+  await history.getByRole("dialog", { name: /PAY-7/ }).waitFor({ state: "hidden" });
+  await related.click();
+  await history.waitForURL(/issues\/PAY-7$/);
   await history.close();
+
+  // On the Overview the row opens its record and the other one stays a link.
+  const digest = await open(`/${P}/overview`);
+  const relation = digest.getByTestId("overview-activity").locator("li").filter({ hasText: `linked ${issue.coupon.identifier} to` });
+  await relation.getByRole("link", { name: issue.vat.identifier }).click();
+  await digest.waitForURL(new RegExp(`issues/${issue.vat.identifier}$`));
+  await digest.goBack();
+  // Its link covers the row, so aim at a far corner rather than an element.
+  await relation.waitFor();
+  await relation.scrollIntoViewIfNeeded();
+  const box = (await relation.boundingBox())!;
+  await digest.mouse.click(box.x + box.width - 8, box.y + 8);
+  await digest.waitForURL(new RegExp(`issues/${issue.coupon.identifier}$`));
+  await digest.close();
+
+  // In the log neither link opens the row it sits in.
+  const log = await open(`/${P}/activity`);
+  const logged = rows(log).filter({ hasText: `linked ${issue.coupon.identifier} to` });
+  await logged.getByRole("link", { name: issue.vat.identifier }).click({ modifiers: ["Shift"] });
+  await log.getByRole("dialog", { name: new RegExp(issue.vat.identifier) }).waitFor();
+  assert.equal(await logged.getAttribute("aria-expanded"), "false");
+  await log.close();
 
   const projects = await (await fetch(`${f.base}/api/projects`, { headers: { Authorization: `Bearer ${f.token}` } })).json();
   const pay = projects.find((p: { identifier: string }) => p.identifier === P);

@@ -1,35 +1,30 @@
 <script lang="ts">
   // One audit row's words, after the actor's name.
   import type { ActivityWords } from "./activityWords";
+  import ActivityText, { openRecord } from "./ActivityText.svelte";
 
   let {
     words,
-    linked = false,
     href,
-    onOpen,
+    stretched = false,
   }: {
-    words: Pick<ActivityWords, "verb" | "target" | "detail" | "failed">;
-    /** The whole row is a link, so its target looks like one. */
-    linked?: boolean;
-    /** Makes the target a link of its own, for a row that does nothing else. */
+    words: Pick<ActivityWords, "verb" | "target" | "detail" | "parts">;
+    /** Where the target opens. */
     href?: string;
-    /** The same, for a row that already answers a click. */
-    onOpen?: () => void;
+    /** The target's link covers its nearest positioned ancestor, so the whole
+     *  row opens it while the other links in the row stay their own. */
+    stretched?: boolean;
   } = $props();
-
-  // "marked C1 failed on": only the result itself takes the error color.
-  const verb = $derived(words.failed ? words.verb.split(/\b(failed)\b/) : [words.verb]);
 </script>
 
-{#each verb as part, i (i)}{#if i === 1}<span class="font-medium text-[var(--error)]">{part}</span>{:else}{part}{/if}{/each}
+<ActivityText text={words.verb} parts={words.parts.filter((p) => p.in === "verb")} />
 {#if words.target && href}
-  <a {href} class="font-mono text-caption text-[var(--accent)] hover:underline">{words.target}</a>
-{:else if words.target && onOpen}
-  <button
-    class="font-mono text-caption text-[var(--accent)] hover:underline"
-    onclick={(e) => { e.stopPropagation(); onOpen(); }}
-  >{words.target}</button>
+  <a
+    {href}
+    class="font-mono text-caption text-[var(--accent)]
+           {stretched ? "after:absolute after:inset-0 after:content-['']" : 'hover:underline'}"
+    onclick={(e) => openRecord(e, words.target!)}>{words.target}</a>
 {:else if words.target}
-  <span class="font-mono text-caption {linked ? 'text-[var(--accent)]' : 'text-[var(--text)]'}">{words.target}</span>
+  <span class="font-mono text-caption text-[var(--text)]">{words.target}</span>
 {/if}
-{#if words.detail}<span class="text-[var(--text)]">{words.detail}</span>{/if}
+{#if words.detail}<span class="text-[var(--text)]"><ActivityText text={words.detail} parts={words.parts.filter((p) => p.in === "detail")} /></span>{/if}

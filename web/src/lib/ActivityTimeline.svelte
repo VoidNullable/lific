@@ -14,7 +14,8 @@
   import { ownedName } from "./agentName";
   import TimeAgo from "./TimeAgo.svelte";
   import ActivitySentence from "./ActivitySentence.svelte";
-  import { activityRoute, isLongText, pageRecord, previousValue, wordsOnPage } from "./activityWords";
+  import ActivityText from "./ActivityText.svelte";
+  import { activityRoute, isLongText, pageRecord, previousParts, previousValue, wordsOnPage } from "./activityWords";
   import { History, ChevronDown } from "lucide-svelte";
   import { parseStoredDiff, STORED_DIFF_FIELD } from "./linediff";
 
@@ -118,7 +119,7 @@
             {:else if words.title}
               <span class="text-[var(--text-faint)]">{words.title}</span>
             {/if}
-            {#if was}<span class="text-[var(--text-faint)]">(was {was})</span>{/if}
+            {#if was}<span class="text-[var(--text-faint)]">(was <ActivityText text={was} parts={previousParts(a, was)} quiet />)</span>{/if}
             {#if isLongText(a)}
               <button
                 class="text-caption text-[var(--accent)] hover:underline
