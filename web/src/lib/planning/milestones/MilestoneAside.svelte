@@ -9,7 +9,7 @@
   import { navLink } from "../../navLink";
   import { milestoneIsClosed } from "../shared/marks";
   import { parseServerTime, shortDay, targetIsDraft } from "../shared/milestoneModel";
-  import { baselineRows } from "./model";
+  import { baselineRows, scopeIds } from "./model";
   import { ChevronDown, X } from "lucide-svelte";
   import { tick } from "svelte";
 
@@ -34,6 +34,7 @@
   let baselineOpen = $state(false);
   let baselineTrigger = $state<HTMLButtonElement | null>(null);
 
+  let scope = $derived(scopeIds(milestone));
   let blockers = $derived(
     milestone.issues
       .filter((i) => i.status !== "done" && i.status !== "cancelled" && i.blocked_by.length > 0)
@@ -286,6 +287,9 @@
             is blocked by
             <a href="#/{project}/issues/{blocker.identifier}" use:navLink={navigate} class="font-mono text-caption text-[var(--text)] hover:text-[var(--accent)]">{blocker.identifier}</a>
             <span class="block text-[var(--text-muted)] truncate" title={blocker.title}>{blocker.title}</span>
+            {#if !scope.has(blocker.id)}
+              <span class="block text-caption text-[var(--text-faint)]" data-blocker-outside>Not in this milestone</span>
+            {/if}
           </li>
         {/each}
       </ul>

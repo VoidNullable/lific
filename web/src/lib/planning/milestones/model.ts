@@ -59,6 +59,12 @@ export function isStarted(m: Pick<Milestone, "activated_at" | "figures">): boole
   return m.activated_at !== null || m.figures.baseline !== null;
 }
 
+/** The Issues in scope now. A blocker outside them holds the Milestone
+ *  without appearing in its scope list. */
+export function scopeIds(m: Pick<Milestone, "issues">): Set<number> {
+  return new Set(m.issues.map((issue) => issue.id));
+}
+
 /**
  * Scope rows in the order someone deciding "what is left?" reads them:
  * work in progress, then open, then delivered, then cancelled. Server order
@@ -66,6 +72,7 @@ export function isStarted(m: Pick<Milestone, "activated_at" | "figures">): boole
  */
 export function scopeRows(m: Milestone, now: Date = new Date()): ScopeIssueRow[] {
   const started = isStarted(m);
+  const scope = scopeIds(m);
   return m.issues
     .map((issue, index) => ({ issue, index }))
     .sort(
@@ -76,8 +83,11 @@ export function scopeRows(m: Milestone, now: Date = new Date()): ScopeIssueRow[]
       const notes: string[] = [];
       if (issue.status === "cancelled") notes.push("Cancelled, not counted");
       const open = issue.status !== "done" && issue.status !== "cancelled";
-      if (open && issue.blocked_by.length > 0) {
-        notes.push(`Blocked by ${listJoin(issue.blocked_by.map((b) => b.identifier))}`);
+      if (open) {
+        const inside = issue.blocked_by.filter((b) => scope.has(b.id)).map((b) => b.identifier);
+        const outside = issue.blocked_by.filter((b) => !scope.has(b.id)).map((b) => b.identifier);
+        if (inside.length > 0) notes.push(`Blocked by ${listJoin(inside)}`);
+        if (outside.length > 0) notes.push(`Blocked by ${listJoin(outside)}, not in this milestone`);
       }
       const reach = reachNote(issue);
       if (reach) notes.push(reach);
