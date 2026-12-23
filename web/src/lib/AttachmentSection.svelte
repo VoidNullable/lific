@@ -25,7 +25,6 @@
     formatBytes,
     me,
     type AttachmentLinks,
-    type LinkedEntity,
     type ParentAttachment,
   } from "./api";
   import { isSignedOut } from "./signedOut"; // LIF-583
@@ -33,7 +32,7 @@
     canDeleteAttachment,
     deleteConfirmMessage,
     entityChipLabel,
-    entityHref,
+    usedInHref,
   } from "./files/files";
   import {
     fileBadge,
@@ -44,7 +43,6 @@
     otherFilesSummary,
     type FileGroup,
   } from "./attachments/fileIndex";
-  import { projectCodeOf } from "./references";
   import { projectRole } from "./projectRole.svelte";
   import { ArrowUpRight, Download, FileText, Info, Paperclip, TextCursorInput, Trash2, X } from "lucide-svelte";
   import { markdownFor } from "./attachments/compose";
@@ -384,13 +382,6 @@
     }
   }
 
-  /** Hash route for a referencing entity, in whichever project it lives. */
-  function linkedHref(entity: LinkedEntity): string | null {
-    if (!entity.identifier) return null;
-    const href = entityHref(projectCodeOf(entity.identifier), entity);
-    return href ? `#${href}` : null;
-  }
-
   // ── Delete ─────────────────────────────────────────────────────
   let confirmingId = $state<number | null>(null);
   let confirmingRefs = $state<number | null>(null);
@@ -633,7 +624,7 @@
                       {:else}
                         <ul class="files__detail-uses">
                           {#each detailLinks.entities as entity (entity.entity_type + entity.entity_id)}
-                            {@const href = linkedHref(entity)}
+                            {@const href = usedInHref(entity)}
                             <li>
                               {#if href}
                                 <a {href} class="files__detail-link" onclick={(e) => {

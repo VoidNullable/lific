@@ -96,8 +96,10 @@
   const isAdmin = $derived(projectRole.isAdmin);
 
   // ── Loading ────────────────────────────────────────────────────
-  // Only the newest list request may land; an older answer is dropped.
+  // Only the newest list request may land; an older answer is dropped. Load
+  // more adds to the list on screen, so it never outdates a list request.
   let seq = 0;
+  let latest: Promise<void> = Promise.resolve();
   let asked = "";
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -178,22 +180,36 @@
 
   /** Load the first page of the current query. A `refresh` keeps every row
    *  already loaded, and keeps them on screen if it fails. */
-  async function load(refresh = false) {
+  function load(refresh = false): Promise<void> {
+    return (latest = loadList(refresh));
+  }
+
+  /** Wait until no list request is on its way. */
+  async function settled() {
+    let seen;
+    do await (seen = latest);
+    while (seen !== latest);
+  }
+
+  async function loadList(refresh: boolean) {
     if (!project) return;
     if (searchTimer) clearTimeout(searchTimer);
     searchTimer = null;
     const mine = ++seq;
     const q = wanted();
     asked = keyOf(q);
+    const same = shown !== null && keyOf(shown.query) === asked;
+    // A refresh takes over a Load more it interrupts.
+    const rowsWanted = items.length + (loadingMore ? PAGE_SIZE : 0);
+    const limit = refresh && same ? Math.min(MAX_PAGE, Math.max(PAGE_SIZE, rowsWanted)) : PAGE_SIZE;
     loadingMore = false;
-    const limit = refresh ? Math.min(MAX_PAGE, Math.max(PAGE_SIZE, items.length)) : PAGE_SIZE;
     const res = await fetchPage(project.id, q, limit, 0);
     if (mine !== seq) return;
     if (!res.ok) {
-      if (!refresh || !shown) error = res.error;
+      if (!refresh || !same) error = res.error;
       return;
     }
-    const moved = shown !== null && keyOf(shown.query) !== asked;
+    const moved = shown !== null && !same;
     const { items: rows, ...page } = res.data;
     items = rows;
     shown = { query: q, page };
@@ -205,8 +221,13 @@
   }
 
   async function loadMore() {
-    if (!project || !shown || loadingMore) return;
-    const mine = ++seq;
+    // With a new query pending, the rows this button belongs to are leaving.
+    const leaving = () => !shown || keyOf(wanted()) !== keyOf(shown.query);
+    if (leaving()) return;
+    // A refresh on its way may change which rows come next.
+    await settled();
+    if (!project || !shown || loadingMore || leaving()) return;
+    const mine = seq;
     loadingMore = true;
     const res = await fetchPage(project.id, shown.query, PAGE_SIZE, items.length);
     if (mine !== seq) return;
@@ -266,7 +287,8 @@
    *  typed, not for the answer still on screen. */
   async function toFirstRow() {
     const from = document.activeElement;
-    if (keyOf(wanted()) !== asked) await load();
+    if (keyOf(wanted()) !== asked) void load();
+    await settled();
     await tick();
     if (document.activeElement !== from) return;
     listEl?.querySelector<HTMLElement>("[data-file-open]")?.focus();

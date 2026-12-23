@@ -1924,6 +1924,8 @@ export interface LinkedEntity {
   entity_id: number;
   identifier: string | null;
   title: string;
+  /** In a where-used answer, the issue or page a comment is on. */
+  parent_identifier?: string | null;
   /** Set when the link lands on a page (a page, or a comment on one). Pages
    *  are routed by numeric id, so the identifier alone can't build the link. */
   page_id: number | null;

@@ -9,6 +9,7 @@ import {
   emptyResult,
   rowPreview,
   sourceHref,
+  usedInHref,
   type FileQuery,
 } from "../src/lib/files/files";
 import type { LinkedEntity, ProjectAttachment } from "../src/lib/api";
@@ -139,6 +140,15 @@ describe("filter options", () => {
 });
 
 describe("source links", () => {
+  test("a where-used answer links pages and comments in their own project", () => {
+    const comment = entity({ entity_type: "comment", entity_id: 5, identifier: null, parent_identifier: "OPS-3" });
+    expect(usedInHref(comment)).toBe("#/OPS/issues/OPS-3?comment=5");
+    expect(entityChipLabel(comment)).toBe("OPS-3 (comment)");
+    expect(usedInHref({ ...comment, parent_identifier: "OPS-DOC-1", page_id: 9 })).toBe("#/OPS/pages/9?comment=5");
+    expect(usedInHref(entity({ entity_type: "page", identifier: "OPS-DOC-1", page_id: 9 }))).toBe("#/OPS/pages/9");
+    expect(usedInHref(entity({ entity_type: "comment", identifier: null }))).toBeNull();
+  });
+
   test("a comment's file opens at that comment", () => {
     expect(sourceHref("LIF", entity())).toBe("#/LIF/issues/LIF-1");
     expect(sourceHref("LIF", entity({ entity_type: "comment", entity_id: 5 }))).toBe("#/LIF/issues/LIF-1?comment=5");
