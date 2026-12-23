@@ -425,37 +425,6 @@ fn a_briefing_is_gated_like_list_issues_and_never_names_invisible_records() {
     assert!(pages.contains("- FGN-DOC-404: not found"), "{pages}");
 }
 
-/// Clients that hand the agent the structured result get a URL per issue that
-/// the text doesn't repeat, so those count against the budget too.
-#[test]
-fn the_budget_pass_counts_the_urls_of_the_structured_result() {
-    let url = format!("https://tracker.example/{}", "p".repeat(100));
-    let issue = outputs::BriefingItem {
-        kind: "issue".into(),
-        url: Some(url.clone()),
-        ..Default::default()
-    };
-    let mut sections = vec![Section {
-        key: "test",
-        items: vec![issue; 60],
-        heading: "linked".into(),
-        summary: None,
-        lines: vec!["y".repeat(80); 60],
-        total: 60,
-        total_is_floor: false,
-        more: "more()".into(),
-    }];
-    let out = fit_to_budget("header\n", "", &mut sections).unwrap();
-
-    let shown = sections[0].items.len();
-    assert!(shown > 20, "{shown}");
-    assert!(
-        out.chars().count() + shown * url.len() <= BUDGET_CHARS,
-        "{shown} rows, {} characters",
-        out.chars().count()
-    );
-}
-
 #[test]
 fn the_budget_pass_trims_the_longest_sections_and_notes_each_cut() {
     let make = |heading: &str, lines: usize| Section {
@@ -917,7 +886,8 @@ fn create_for(m: &LificMcp, title: &str, status: &str, priority: &str, assignees
     assert!(created.starts_with("Created"), "got: {created}");
 }
 
-/// Identifiers in the structured section `key`, with each item's assignees.
+/// Identifiers in the structured section `key`, with each item's assignees,
+/// `null` when it has none.
 fn structured_items(reply: &StructuredReply, key: &str) -> Vec<(String, serde_json::Value)> {
     reply.structured.as_ref().unwrap()["sections"]
         .as_array()
@@ -1032,14 +1002,14 @@ fn available_work_is_unassigned_unblocked_unclaimed_todo_and_the_rest_says_who_i
     outputs::validate(&schema, reply.structured.as_ref().unwrap(), "briefing");
     assert_eq!(
         structured_items(&reply, "available"),
-        [("MEM-3".to_string(), serde_json::json!([]))]
+        [("MEM-3".to_string(), serde_json::Value::Null)]
     );
     assert_eq!(
         structured_items(&reply, "workable"),
         [
             ("MEM-1".to_string(), serde_json::json!(["human"])),
             ("MEM-2".to_string(), serde_json::json!([lead.username])),
-            ("MEM-4".to_string(), serde_json::json!([])),
+            ("MEM-4".to_string(), serde_json::Value::Null),
             ("MEM-5".to_string(), serde_json::json!(["human"])),
         ]
     );
@@ -1102,7 +1072,7 @@ fn available_work_is_unassigned_unblocked_unclaimed_todo_and_the_rest_says_who_i
     );
     assert_eq!(
         structured_items(&reply, "available"),
-        [("MEM-3".to_string(), serde_json::json!([]))]
+        [("MEM-3".to_string(), serde_json::Value::Null)]
     );
     assert_eq!(
         run_as(&lead, || identifiers(&available_query(&m))),

@@ -584,14 +584,61 @@ fn conventions_label(page: &models::Page) -> &'static str {
     }
 }
 
-/// One `search` hit's structured row, linked as its text line links it.
+/// One `search` hit's structured row. `url` is for a hit whose link the
+/// reply's patterns can't give.
 fn search_hit(result: &models::SearchResult, url: Option<String>) -> outputs::SearchHit {
     outputs::SearchHit {
         kind: result.result_type.clone(),
-        id: result.id,
+        id: (result.result_type != "issue").then_some(result.id),
         identifier: result.identifier.clone(),
         title: result.title.clone(),
+        snippet: result.snippet.clone(),
         url,
+    }
+}
+
+/// Who must do an issue, as `update_issue` takes it: `["human"]` for any
+/// person, usernames, or empty when it is open to agents.
+fn assignee_names(issue: &models::Issue) -> Vec<String> {
+    match (issue.needs_human, issue.assignees.is_empty()) {
+        (false, _) => Vec::new(),
+        (true, true) => vec![queries::assignees::HUMAN.to_string()],
+        (true, false) => issue
+            .assignees
+            .iter()
+            .map(|person| person.username.clone())
+            .collect(),
+    }
+}
+
+/// `list_issues`' structured row: every fact [`IssueLine`] prints, and each
+/// wait's note, which the line leaves to `get_issue`.
+fn issue_row(
+    issue: &models::Issue,
+    module: Option<&str>,
+    checklist: Option<String>,
+) -> outputs::IssueRow {
+    outputs::IssueRow {
+        identifier: issue.identifier.clone(),
+        title: issue.title.clone(),
+        status: issue.status.to_string(),
+        priority: issue.priority.to_string(),
+        module: module.map(str::to_string),
+        labels: issue.labels.clone(),
+        due: issue
+            .target_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|date| !date.is_empty())
+            .map(str::to_string),
+        assignees: assignee_names(issue),
+        claimed_by: issue.claim.as_ref().map(models::IssueClaim::describe),
+        waits: super::waits::sentences(&issue.waits, |_| true),
+        blocked_by: issue.blocked_by.clone(),
+        blocks: issue.blocks.clone(),
+        duplicates: issue.duplicates.clone(),
+        duplicated_by: issue.duplicated_by.clone(),
+        checklist,
     }
 }
 
@@ -2103,7 +2150,13 @@ impl LificMcp {
         input: SearchInput,
         log: &mut ReadLog,
     ) -> Result<(String, outputs::SearchResults), String> {
-        let empty = |text: String| (text, outputs::SearchResults::default());
+        let empty = |text: String| {
+            let structured = outputs::SearchResults {
+                note: Some(text.clone()),
+                ..Default::default()
+            };
+            (text, structured)
+        };
         let visible = readable_project_ids_mcp(&self.db)?;
         let project_id = match &input.project {
             Some(p) => {
@@ -2165,17 +2218,20 @@ impl LificMcp {
             return Ok(empty(self.empty_search_result()));
         }
         let link_context = current_issue_link_context().map(|links| links.for_issue_rows());
+        let partial = results[0]
+            .partial_match
+            .then(|| queries::partial_match_notice(input.sort.as_deref()));
         let mut structured = outputs::SearchResults {
             results: Vec::with_capacity(results.len()),
+            note: partial.map(str::to_string),
+            links: link_context.as_ref().map(|links| {
+                links.row_patterns(results.iter().map(|result| result.result_type.as_str()))
+            }),
             next_offset: has_more.then(|| offset.saturating_add(limit)),
         };
         let text = render_response(|output| {
-            if results[0].partial_match {
-                writeln!(
-                    output,
-                    "{}",
-                    queries::partial_match_notice(input.sort.as_deref())
-                )?;
+            if let Some(notice) = partial {
+                writeln!(output, "{notice}")?;
             }
             writeln!(output, "{} results:", results.len())?;
             if let Some(links) = &link_context {
@@ -2235,7 +2291,7 @@ impl LificMcp {
                         _ => ReferenceKind::Issue(identifier),
                     };
                     let reference = reference_with_context(link_context.as_ref(), kind);
-                    structured.results.push(search_hit(result, reference.url()));
+                    structured.results.push(search_hit(result, None));
                     writeln!(
                         output,
                         "- [{}] {} {} — {}",
@@ -2457,7 +2513,13 @@ impl LificMcp {
         input: ListIssuesInput,
         log: &mut ReadLog,
     ) -> Result<(String, outputs::IssueList), String> {
-        let empty = |text: String| (text, outputs::IssueList::default());
+        let empty = |text: String| {
+            let structured = outputs::IssueList {
+                note: Some(text.clone()),
+                ..Default::default()
+            };
+            (text, structured)
+        };
         if let Some(nudge) = self.no_projects_nudge() {
             return Ok(empty(nudge));
         }
@@ -2631,17 +2693,23 @@ No issues found."
             Ok(names)
         })?;
         let context = current_issue_link_context().map(|links| links.for_issue_rows());
+        let module_of = |issue: &models::Issue| {
+            issue
+                .module_id
+                .and_then(|id| module_names.get(&id).map(String::as_str))
+        };
+        // LIF-487: only issues that carry a task list pay for this.
+        let checklist_of = |issue: &models::Issue| {
+            crate::checklist::checklist(&issue.description)
+                .map(|list| format!("{}/{}", list.done, list.total))
+        };
         let structured = outputs::IssueList {
             issues: issues
                 .iter()
-                .map(|issue| outputs::IssueRow {
-                    identifier: issue.identifier.clone(),
-                    title: issue.title.clone(),
-                    status: issue.status.to_string(),
-                    priority: issue.priority.to_string(),
-                    url: issue_reference(context.as_ref(), &issue.identifier).url(),
-                })
+                .map(|issue| issue_row(issue, module_of(issue), checklist_of(issue)))
                 .collect(),
+            note: header.clone(),
+            links: context.as_ref().map(|links| links.row_patterns(["issue"])),
             next_offset: has_more.then_some(offset + limit),
         };
         let text = render_response(|output| {
@@ -2658,17 +2726,12 @@ No issues found."
                     "- {}",
                     IssueLine {
                         issue,
-                        module: issue
-                            .module_id
-                            .and_then(|id| module_names.get(&id).map(String::as_str)),
+                        module: module_of(issue),
                         context: context.as_ref(),
                         grouped_by: None,
                     }
                 )?;
-                // LIF-487: only issues that carry a task list pay for this.
-                crate::checklist::checklist(&issue.description).map_or(Ok(()), |list| {
-                    write!(output, " checklist: {}/{}", list.done, list.total)
-                })?;
+                checklist_of(issue).map_or(Ok(()), |done| write!(output, " checklist: {done}"))?;
                 writeln!(output)
             })?;
             append_pagination_hint(output, has_more, offset + limit)
@@ -4854,10 +4917,22 @@ No issues found."
         let listed =
             |items: Vec<outputs::ResourceRow>, next_offset: Option<i64>| outputs::ResourceList {
                 resource_type: input.resource_type.clone(),
+                links: context
+                    .as_ref()
+                    .filter(|_| !items.is_empty())
+                    .map(|links| links.row_patterns([input.resource_type.as_str()]))
+                    .filter(|links| !links.is_empty()),
                 items,
+                note: None,
                 next_offset,
             };
-        let empty = |text: String| (text, listed(Vec::new(), None));
+        let empty = |text: String| {
+            let structured = outputs::ResourceList {
+                note: Some(text.clone()),
+                ..listed(Vec::new(), None)
+            };
+            (text, structured)
+        };
         match input.resource_type.as_str() {
             "plan" => {
                 let proj = self.project_or_bound(input.project.as_deref())?;
@@ -4884,6 +4959,8 @@ No issues found."
                 if plans.is_empty() {
                     return Ok(empty("No plans found.".into()));
                 }
+                let progress =
+                    |plan: &models::Plan| format!("{}/{} done", plan.done_count, plan.step_count);
                 let items = plans
                     .iter()
                     .map(|plan| outputs::ResourceRow {
@@ -4891,7 +4968,10 @@ No issues found."
                         identifier: Some(plan.identifier.clone()),
                         title: Some(plan.title.clone()),
                         status: Some(plan.status.clone()),
-                        url: plan_reference(context.as_deref(), plan).url(),
+                        detail: Some(match &plan.anchor_identifier {
+                            Some(anchor) => format!("{}, anchor {anchor}", progress(plan)),
+                            None => progress(plan),
+                        }),
                         ..Default::default()
                     })
                     .collect();
@@ -4900,12 +4980,11 @@ No issues found."
                     plans.iter().try_for_each(|plan| {
                         write!(
                             output,
-                            "- {} | {} | {} ({}/{} done)",
+                            "- {} | {} | {} ({})",
                             plan_reference(context.as_deref(), plan),
                             plan.status,
                             plan.title,
-                            plan.done_count,
-                            plan.step_count
+                            progress(plan)
                         )?;
                         plan.anchor_identifier.as_deref().map_or(Ok(()), |anchor| {
                             write!(
@@ -4996,54 +5075,62 @@ No issues found."
                 ps.sort_by(|left, right| cmp_projects_by_activity(left, right, &stats));
                 let verbose = input.verbose.unwrap_or(false);
                 let now = Utc::now();
+                let rows: Vec<(Option<String>, String)> = ps
+                    .iter()
+                    .map(|project| {
+                        let description = match project.description.trim() {
+                            "" => None,
+                            full if verbose => Some(full.to_string()),
+                            summary => Some(first_line_summary(summary).to_string()),
+                        };
+                        let mut detail = stats
+                            .get(&project.id)
+                            .map(|stats| ProjectAgentStats { stats, now }.to_string())
+                            .unwrap_or_default();
+                        if show_roster {
+                            detail += &roles::ProjectRoster {
+                                members: rosters.get(&project.id).map_or(&[], Vec::as_slice),
+                                caller: caller.as_ref(),
+                                show: show_members.as_deref(),
+                            }
+                            .to_string();
+                        }
+                        detail += &roles::ProjectStatusCounts {
+                            counts: counts.get(&project.id),
+                            statuses: &statuses,
+                        }
+                        .to_string();
+                        (description, detail)
+                    })
+                    .collect();
                 let items = ps
                     .iter()
-                    .map(|project| outputs::ResourceRow {
-                        id: Some(project.id),
+                    .zip(&rows)
+                    .map(|(project, (description, detail))| outputs::ResourceRow {
                         identifier: Some(project.identifier.clone()),
                         name: Some(project.name.clone()),
-                        url: project_reference(context.as_deref(), &project.identifier).url(),
+                        description: description.clone(),
+                        detail: Some(detail.trim_start_matches([' ', '|']).to_string())
+                            .filter(|detail| !detail.is_empty()),
                         ..Default::default()
                     })
                     .collect();
                 let text = render_response(|output| {
                     writeln!(output, "{} projects:", ps.len())?;
-                    ps.iter().try_for_each(|project| {
-                        write!(
-                            output,
-                            "- {} | {}",
-                            project_reference(context.as_deref(), &project.identifier,),
-                            project.name
-                        )?;
-                        match project.description.trim() {
-                            "" => Ok(()),
-                            full if verbose => write!(output, " — {full}"),
-                            summary => write!(output, " — {}", first_line_summary(summary)),
-                        }?;
-                        stats.get(&project.id).map_or(Ok(()), |stats| {
-                            write!(output, "{}", ProjectAgentStats { stats, now })
-                        })?;
-                        if show_roster {
+                    ps.iter()
+                        .zip(&rows)
+                        .try_for_each(|(project, (description, detail))| {
                             write!(
                                 output,
-                                "{}",
-                                roles::ProjectRoster {
-                                    members: rosters.get(&project.id).map_or(&[], Vec::as_slice),
-                                    caller: caller.as_ref(),
-                                    show: show_members.as_deref(),
-                                }
+                                "- {} | {}",
+                                project_reference(context.as_deref(), &project.identifier),
+                                project.name
                             )?;
-                        }
-                        write!(
-                            output,
-                            "{}",
-                            roles::ProjectStatusCounts {
-                                counts: counts.get(&project.id),
-                                statuses: &statuses,
+                            if let Some(description) = description {
+                                write!(output, " — {description}")?;
                             }
-                        )?;
-                        output.write_char('\n')
-                    })
+                            writeln!(output, "{detail}")
+                        })
                 });
                 Ok((text, listed(items, None)))
             }
@@ -5076,11 +5163,9 @@ No issues found."
                 let items = issues
                     .iter()
                     .map(|issue| outputs::ResourceRow {
-                        id: Some(issue.id),
                         identifier: Some(issue.identifier.clone()),
                         title: Some(issue.title.clone()),
                         status: Some(issue.status.to_string()),
-                        url: issue_reference(context.as_deref(), &issue.identifier).url(),
                         ..Default::default()
                     })
                     .collect();
@@ -5189,6 +5274,16 @@ No issues found."
                 if pages.is_empty() {
                     return Ok(empty("No pages found.".into()));
                 }
+                // Timestamps are "YYYY-MM-DD HH:MM:SS"; the date part keeps
+                // list lines scannable. Full stamps live on get_page.
+                let updated = |page: &models::Page| {
+                    let date = page.updated_at.split(' ').next();
+                    date.unwrap_or(&page.updated_at).to_string()
+                };
+                let folder = |page: &models::Page| {
+                    page.folder_id
+                        .and_then(|folder_id| folder_names.get(&folder_id))
+                };
                 let items = pages
                     .iter()
                     .map(|page| outputs::ResourceRow {
@@ -5196,22 +5291,19 @@ No issues found."
                         identifier: Some(page.identifier.clone()),
                         title: Some(page.title.clone()),
                         status: Some(page.status.clone()),
-                        url: page_reference(context.as_deref(), page).url(),
                         conventions: page.conventions.then_some(true),
+                        detail: (page.conventions && !page.conventions_enabled)
+                            .then(|| "conventions turned off".into()),
+                        pinned: page.pinned.then_some(true),
+                        labels: page.labels.clone(),
+                        folder: folder(page).cloned(),
+                        updated: Some(updated(page)),
                         ..Default::default()
                     })
                     .collect();
                 let text = render_response(|output| {
                     writeln!(output, "{} pages:", pages.len())?;
                     pages.iter().try_for_each(|page| {
-                        // Timestamps are "YYYY-MM-DD HH:MM:SS"; the date
-                        // part keeps list lines scannable. Full stamps
-                        // live on get_page.
-                        let updated = page
-                            .updated_at
-                            .split(' ')
-                            .next()
-                            .unwrap_or(&page.updated_at);
                         let pin = if page.pinned { "📌 " } else { "" };
                         write!(
                             output,
@@ -5237,10 +5329,9 @@ No issues found."
                                 }
                             )
                         })?;
-                        page.folder_id
-                            .and_then(|folder_id| folder_names.get(&folder_id))
+                        folder(page)
                             .map_or(Ok(()), |folder| write!(output, " (folder: {folder})"))?;
-                        writeln!(output, " — updated {updated}")
+                        writeln!(output, " — updated {}", updated(page))
                     })?;
                     append_pagination_hint(output, has_more, offset + limit)
                 });
@@ -5260,10 +5351,16 @@ No issues found."
                         id: Some(module.id),
                         name: Some(module.name.clone()),
                         status: Some(module.status.to_string()),
-                        url: module_reference(context.as_deref(), &canonical_project, module).url(),
+                        description: (!module.description.is_empty())
+                            .then(|| module.description.clone()),
                         ..Default::default()
                     })
                     .collect();
+                let mut structured = listed(items, None);
+                // A module row has no identifier to take the project from.
+                if let Some(links) = &mut structured.links {
+                    crate::links::name_project(links, &canonical_project);
+                }
                 let text = render_response(|output| {
                     writeln!(output, "{} modules:", modules.len())?;
                     modules.iter().try_for_each(|module| {
@@ -5279,7 +5376,7 @@ No issues found."
                         output.write_char('\n')
                     })
                 });
-                Ok((text, listed(items, None)))
+                Ok((text, structured))
             }
             "label" => {
                 let proj = self.project_or_bound(input.project.as_deref())?;
@@ -5292,6 +5389,7 @@ No issues found."
                     .map(|label| outputs::ResourceRow {
                         id: Some(label.id),
                         name: Some(label.name.clone()),
+                        color: Some(label.color.clone()),
                         ..Default::default()
                     })
                     .collect();
@@ -5327,6 +5425,9 @@ No issues found."
             }
             kind @ ("feature" | "milestone") => {
                 let (text, items) = self.list_features_or_milestones(kind, &input, log)?;
+                if items.is_empty() {
+                    return Ok(empty(text));
+                }
                 Ok((text, listed(items, None)))
             }
             other => Err(resource_filters::unknown_type(other)),
@@ -7469,6 +7570,9 @@ mod tests_stale;
 
 #[cfg(test)]
 mod tests_structured;
+
+#[cfg(test)]
+mod tests_same_facts;
 
 #[cfg(test)]
 mod tests_agent_reads;

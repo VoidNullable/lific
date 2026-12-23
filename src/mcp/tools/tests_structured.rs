@@ -1,7 +1,7 @@
 //! LIF-563: `list_issues`, `search`, `list_resources` and `get_briefing`
 //! return `structuredContent` that matches the `outputSchema` they declare,
-//! next to their unchanged text. The text itself is held by every existing
-//! test of these tools; these check the structure and its schema.
+//! next to their text. These check its shape, links and paging;
+//! `tests_same_facts` checks that it tells what the text tells.
 
 use super::tests::{mcp, seed_issue, seed_project};
 use super::*;
@@ -116,7 +116,7 @@ fn board_rows_leave_out_what_the_board_already_says() {
 }
 
 #[test]
-fn list_issues_rows_carry_identifier_title_status_priority_and_link() {
+fn list_issues_rows_carry_identifier_title_status_and_priority_and_one_link_pattern() {
     let (m, _guard) = mcp();
     seed_project(&m, "Structured", "STR");
     for title in ["First", "Second", "Third"] {
@@ -136,18 +136,16 @@ fn list_issues_rows_carry_identifier_title_status_priority_and_link() {
         value,
         json!({
             "issues": [
-                {"identifier": "STR-1", "title": "First", "status": "backlog", "priority": "none",
-                 "url": "https://tracker.example/STR/issues/STR-1"},
-                {"identifier": "STR-2", "title": "Second", "status": "backlog", "priority": "none",
-                 "url": "https://tracker.example/STR/issues/STR-2"},
+                {"identifier": "STR-1", "title": "First", "status": "backlog", "priority": "none"},
+                {"identifier": "STR-2", "title": "Second", "status": "backlog", "priority": "none"},
             ],
+            "links": {"issue": "https://tracker.example/{project}/issues/{identifier}"},
             "next_offset": 2,
         }),
         "{}",
         reply.text
     );
-    // Every row of the structure has its link. The text gives the pattern
-    // once, and pages where the structure pages.
+    // Both give the link pattern once, and page at the same row.
     assert!(
         reply.text.starts_with(
             "2 issues:\nIssue links look like https://tracker.example/STR/issues/STR-1\n- STR-1 | "
@@ -158,14 +156,14 @@ fn list_issues_rows_carry_identifier_title_status_priority_and_link() {
     assert_eq!(reply.text.matches("https://").count(), 1, "{}", reply.text);
     assert!(reply.text.contains("offset=2"));
 
-    // Without a link context the text has no links, so neither do the rows.
+    // Without a link context neither has any links.
     let plain = m.list_issues(Parameters(ListIssuesInput {
         project: Some("STR".into()),
         ..Default::default()
     }));
     let value = checked(&m, "list_issues", &plain);
     assert_eq!(value["issues"].as_array().unwrap().len(), 3);
-    assert!(value["issues"][0].get("url").is_none(), "{value}");
+    assert!(value.get("links").is_none(), "{value}");
     assert!(value.get("next_offset").is_none(), "{value}");
 }
 
@@ -175,7 +173,10 @@ fn list_issues_empty_replies_and_errors() {
     // No projects at all: the onboarding nudge, still a valid empty list.
     let nudge = m.list_issues(Parameters(ListIssuesInput::default()));
     assert_eq!(nudge, NO_PROJECTS_NUDGE);
-    assert_eq!(checked(&m, "list_issues", &nudge), json!({"issues": []}));
+    assert_eq!(
+        checked(&m, "list_issues", &nudge),
+        json!({"issues": [], "note": NO_PROJECTS_NUDGE})
+    );
 
     seed_project(&m, "Structured", "STR");
     let empty = m.list_issues(Parameters(ListIssuesInput {
@@ -183,7 +184,10 @@ fn list_issues_empty_replies_and_errors() {
         ..Default::default()
     }));
     assert_eq!(empty, "No issues found.");
-    assert_eq!(checked(&m, "list_issues", &empty), json!({"issues": []}));
+    assert_eq!(
+        checked(&m, "list_issues", &empty),
+        json!({"issues": [], "note": "No issues found."})
+    );
 
     // A failure is error text alone, with nothing to validate.
     let failed = m.list_issues(Parameters(ListIssuesInput {
@@ -232,15 +236,14 @@ fn search_hits_carry_type_id_identifier_title_and_link() {
     let issue = of("issue");
     assert_eq!(issue["identifier"], "STR-1");
     assert_eq!(issue["title"], "Searchable issue");
-    assert_eq!(issue["url"], "https://tracker.example/STR/issues/STR-1");
     let page = of("page");
     assert_eq!(page["title"], "Searchable page");
-    assert!(
-        page["url"]
-            .as_str()
-            .unwrap()
-            .starts_with("https://tracker.example/STR/pages/"),
-        "{page}"
+    assert_eq!(
+        value["links"],
+        json!({
+            "issue": "https://tracker.example/{project}/issues/{identifier}",
+            "page": "https://tracker.example/{project}/pages/{id}",
+        })
     );
     // A comment names the issue it is on, and links to itself there.
     let comment = of("comment");
@@ -252,13 +255,13 @@ fn search_hits_carry_type_id_identifier_title_and_link() {
             comment["id"]
         )
     );
-    for hit in results {
-        let url = hit["url"].as_str().unwrap();
-        let shown = match hit["type"].as_str() {
-            Some("issue") => format!("Issue links look like {url}\n"),
-            _ => format!("({url})"),
-        };
-        assert!(reply.text.contains(&shown), "{url} not in text");
+    let linked = [
+        "Issue links look like https://tracker.example/STR/issues/STR-1\n".to_owned(),
+        format!("(https://tracker.example/STR/pages/{})", page["id"]),
+        format!("({})", comment["url"].as_str().unwrap()),
+    ];
+    for link in linked {
+        assert!(reply.text.contains(&link), "{link}: {}", reply.text);
     }
 }
 
@@ -270,7 +273,10 @@ fn search_empty_replies_and_paging() {
         ..Default::default()
     }));
     assert_eq!(nudge, NO_PROJECTS_NUDGE);
-    assert_eq!(checked(&m, "search", &nudge), json!({"results": []}));
+    assert_eq!(
+        checked(&m, "search", &nudge),
+        json!({"results": [], "note": NO_PROJECTS_NUDGE})
+    );
 
     seed_project(&m, "Structured", "STR");
     let none = m.search(Parameters(SearchInput {
@@ -278,7 +284,10 @@ fn search_empty_replies_and_paging() {
         ..Default::default()
     }));
     assert_eq!(none, "No results found.");
-    assert_eq!(checked(&m, "search", &none), json!({"results": []}));
+    assert_eq!(
+        checked(&m, "search", &none),
+        json!({"results": [], "note": "No results found."})
+    );
 
     for title in ["Paged one", "Paged two", "Paged three"] {
         seed_issue(&m, "STR", title);
@@ -328,14 +337,22 @@ fn list_resources_rows_per_resource_type() {
         assert_eq!(value["resource_type"], resource_type);
         let items = value["items"].as_array().unwrap().clone();
         assert_eq!(items.len(), 1, "{resource_type}: {value}");
-        // Every link in the structure is one the text shows, an issue's as
-        // the pattern above the rows.
-        if let Some(url) = items[0]["url"].as_str() {
+        // The pattern filled in from the row is the link the text shows, an
+        // issue's as the line above the rows.
+        assert!(items[0].get("url").is_none(), "{value}");
+        if let Some(pattern) = value["links"][resource_type].as_str() {
+            let named = items[0]["identifier"].as_str().unwrap_or_default();
+            let url = pattern
+                .replace("{project}", named.split('-').next().unwrap())
+                .replace("{identifier}", named)
+                .replace("{id}", &items[0]["id"].to_string());
             let shown = match resource_type {
                 "issue" => format!("Issue links look like {url}\n- STR-1 | "),
                 _ => format!("({url})"),
             };
             assert!(reply.text.contains(&shown), "{url}: {}", reply.text);
+        } else {
+            assert!(["label", "folder"].contains(&resource_type), "{value}");
         }
         items[0].clone()
     };
@@ -343,28 +360,22 @@ fn list_resources_rows_per_resource_type() {
     let project = listed("project");
     assert_eq!(project["identifier"], "STR");
     assert_eq!(project["name"], "Structured");
-    assert_eq!(project["url"], "https://tracker.example/STR/overview");
     let issue = listed("issue");
     assert_eq!(issue["identifier"], "STR-1");
     assert_eq!(issue["title"], "Listed issue");
     assert_eq!(issue["status"], "backlog");
-    assert_eq!(issue["url"], "https://tracker.example/STR/issues/STR-1");
     let page = listed("page");
     assert_eq!(page["title"], "Listed page");
     assert!(page["identifier"].as_str().unwrap().starts_with("STR-DOC-"));
     let plan = listed("plan");
     assert_eq!(plan["title"], "Listed plan");
     assert_eq!(plan["identifier"], "STR-PLAN-1");
-    assert!(plan["url"].is_string(), "{plan}");
     let module = listed("module");
     assert_eq!(module["name"], "Core");
-    assert!(
-        module["id"].is_i64() && module["url"].is_string(),
-        "{module}"
-    );
+    assert!(module["id"].is_i64(), "{module}");
     let label = listed("label");
     assert_eq!(label["name"], "bug");
-    assert!(label.get("url").is_none(), "{label}");
+    assert!(label["color"].is_string(), "{label}");
     let folder = listed("folder");
     assert_eq!(folder["name"], "Notes");
     assert!(folder["id"].is_i64(), "{folder}");
@@ -377,7 +388,7 @@ fn list_resources_empty_replies_and_errors() {
     assert_eq!(nudge, NO_PROJECTS_NUDGE);
     assert_eq!(
         checked(&m, "list_resources", &nudge),
-        json!({"resource_type": "project", "items": []})
+        json!({"resource_type": "project", "items": [], "note": NO_PROJECTS_NUDGE})
     );
 
     seed_project(&m, "Structured", "STR");
@@ -391,10 +402,11 @@ fn list_resources_empty_replies_and_errors() {
     ] {
         let reply = resources(&m, resource_type, Some("STR"));
         assert_eq!(reply, text);
-        assert_eq!(
-            checked(&m, "list_resources", &reply),
-            json!({"resource_type": resource_type, "items": []})
-        );
+        let mut expected = json!({"resource_type": resource_type, "items": []});
+        if text.starts_with("No ") {
+            expected["note"] = json!(text);
+        }
+        assert_eq!(checked(&m, "list_resources", &reply), expected);
     }
     // LIF-588: an unknown type is a failed call, so it carries no list.
     let unknown = resources(&m, "widget", Some("STR"));
@@ -447,7 +459,7 @@ fn get_briefing_sections_list_the_items_their_lines_show() {
         .unwrap()
         .iter()
         .map(|item| {
-            assert_eq!(item["kind"], "issue");
+            assert!(item.get("kind").is_none(), "an issue is the default");
             assert_eq!(item["status"], "backlog");
             item["title"].as_str().unwrap()
         })
@@ -460,17 +472,19 @@ fn get_briefing_sections_list_the_items_their_lines_show() {
     // Each link is in the text, or follows from its row and the one pattern.
     let pattern = "Issue links look like https://tracker.example/STR/issues/STR-1\n";
     assert_eq!(reply.text.matches(pattern).count(), 1, "{}", reply.text);
+    assert_eq!(
+        value["links"],
+        json!({"issue": "https://tracker.example/{project}/issues/{identifier}"})
+    );
     for section in value["sections"].as_array().unwrap() {
         for item in section["items"].as_array().unwrap() {
-            if item["kind"] == "issue" {
-                let identifier = item["identifier"].as_str().unwrap();
-                let row = format!("\n- {identifier} | ");
-                assert!(reply.text.contains(&row), "{identifier}: {}", reply.text);
-                assert_eq!(
-                    item["url"],
-                    format!("https://tracker.example/STR/issues/{identifier}")
-                );
-            } else if let Some(url) = item["url"].as_str() {
+            if item.get("kind").is_none() {
+                let named = item["identifier"].as_str().unwrap();
+                let row = format!("\n- {named} | ");
+                assert!(reply.text.contains(&row), "{named}: {}", reply.text);
+                assert!(item.get("url").is_none(), "{item}");
+            } else {
+                let url = item["url"].as_str().unwrap();
                 assert!(reply.text.contains(&format!("({url})")), "{url}");
             }
         }
@@ -491,7 +505,7 @@ fn get_briefing_sections_list_the_items_their_lines_show() {
         .unwrap();
     assert_eq!(
         pages["items"],
-        json!([{"kind": "page", "identifier": "STR-DOC-404"}])
+        json!([{"kind": "page", "identifier": "STR-DOC-404", "detail": "not found"}])
     );
 }
 
@@ -500,7 +514,10 @@ fn get_briefing_empty_replies_and_errors() {
     let (m, _guard) = mcp();
     let nudge = m.get_briefing(Parameters(GetBriefingInput::default()));
     assert_eq!(nudge, NO_PROJECTS_NUDGE);
-    assert_eq!(checked(&m, "get_briefing", &nudge), json!({"sections": []}));
+    assert_eq!(
+        checked(&m, "get_briefing", &nudge),
+        json!({"sections": [], "note": NO_PROJECTS_NUDGE})
+    );
 
     seed_project(&m, "Structured", "STR");
     let quiet = m.get_briefing(Parameters(GetBriefingInput {
@@ -511,9 +528,13 @@ fn get_briefing_empty_replies_and_errors() {
         quiet.contains("Nothing is planned, active, blocked or workable."),
         "{quiet}"
     );
-    assert_eq!(
-        checked(&m, "get_briefing", &quiet),
-        json!({"project": "STR", "sections": []})
+    let value = checked(&m, "get_briefing", &quiet);
+    assert_eq!(value["project"], "STR");
+    assert_eq!(value["sections"], json!([]));
+    let note = value["note"].as_str().unwrap();
+    assert!(
+        note.ends_with("Nothing is planned, active, blocked or workable."),
+        "{note}"
     );
 
     let failed = m.get_briefing(Parameters(GetBriefingInput {

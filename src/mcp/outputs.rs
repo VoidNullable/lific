@@ -1,18 +1,18 @@
-//! LIF-563: structured results for the tools scripts compose calls from.
+//! LIF-563: the structured half of `list_issues`, `search`, `list_resources`
+//! and `get_briefing`, returned as `structuredContent` next to their text and
+//! declared by an `outputSchema`.
 //!
-//! `list_issues`, `search`, `list_resources` and `get_briefing` keep their
-//! text exactly as it was and also return `structuredContent`, declared by an
-//! `outputSchema`, so a host calling tools from code reads fields instead of
-//! parsing lines. Each tool builds its structure from the same rows its text
-//! renders, in the same function.
+//! LIF-682: some clients (Claude Code, Codex) hand the agent only this half,
+//! so it carries every fact the text does, as fields that appear only when
+//! they have a value. `tests_same_facts.rs` holds the two halves together.
+//! Prose facts are the very strings the text prints.
 //!
-//! Every connected agent pays for these schemas on each `tools/list`, so the
-//! shapes hold only what a script needs to make the next call (identifiers,
-//! ids, titles, status, links) and carry no field descriptions. The types use
-//! plain comments, not doc comments: schemars would publish a doc comment as
-//! a `description`.
+//! Every connected agent pays for these schemas on each `tools/list`, and for
+//! the values on each call. So the shapes carry no field descriptions, and a
+//! link is given once as a pattern. The types use plain comments, not doc
+//! comments: schemars would publish a doc comment as a `description`.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use rmcp::{
     handler::server::tool::IntoCallToolResult,
@@ -110,16 +110,37 @@ impl PartialEq<String> for StructuredReply {
     }
 }
 
+// The URL pattern for each kind of row in a reply, such as
+// `{"issue": "https://tracker.example/{project}/issues/{identifier}"}`.
+// `{identifier}` and `{id}` are the row's fields, `{project}` is its
+// identifier up to the first `-`. A row whose link needs anything else has
+// its own `url`. Absent when the server doesn't know its public origin.
+pub(crate) type Links = BTreeMap<String, String>;
+
+fn absent<T>(values: &[T]) -> bool {
+    values.is_empty()
+}
+
 // `list_issues`: one row per issue line, and the offset of the next page when
-// the text ends with a paging hint.
+// the text ends with a paging hint. `note`, here and below, is what the text
+// says outside its rows: the roles a `members` list goes by, or why the list
+// is empty.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct IssueList {
     pub(crate) issues: Vec<IssueRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) links: Option<Links>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) next_offset: Option<i64>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+// `assignees` is as update_issue takes it: `["human"]` for any person, or
+// usernames. Without it the issue is open to agents. `claimed_by` names the
+// holder and when the claim ends, and `waits` has one sentence per person or
+// date the issue waits for.
+#[derive(Debug, Default, Serialize, JsonSchema)]
 #[schemars(inline)]
 pub(crate) struct IssueRow {
     pub(crate) identifier: String,
@@ -127,15 +148,42 @@ pub(crate) struct IssueRow {
     pub(crate) status: String,
     pub(crate) priority: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) url: Option<String>,
+    pub(crate) module: Option<String>,
+    #[serde(skip_serializing_if = "absent")]
+    pub(crate) labels: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) due: Option<String>,
+    #[serde(skip_serializing_if = "absent")]
+    pub(crate) assignees: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) claimed_by: Option<String>,
+    #[serde(skip_serializing_if = "absent")]
+    pub(crate) waits: Vec<String>,
+    #[serde(skip_serializing_if = "absent")]
+    pub(crate) blocked_by: Vec<String>,
+    #[serde(skip_serializing_if = "absent")]
+    pub(crate) blocks: Vec<String>,
+    #[serde(skip_serializing_if = "absent")]
+    pub(crate) duplicates: Vec<String>,
+    #[serde(skip_serializing_if = "absent")]
+    pub(crate) duplicated_by: Vec<String>,
+    // Done and total, as `2/5`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) checklist: Option<String>,
 }
 
-// `search`: `type` is issue, page, plan, comment or attachment; `id` is that
-// entity's own id; `identifier` is the hit's, or for a comment or attachment
-// the issue or page it belongs to.
+// `search`: `type` is issue, page, plan, comment or attachment; `identifier`
+// is the hit's, or for a comment or attachment the issue or page it belongs
+// to. `id` is the hit's own number, here and in `list_resources` left out for
+// issues and projects, which every tool and link takes by identifier. A
+// comment has no title.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct SearchResults {
     pub(crate) results: Vec<SearchHit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) links: Option<Links>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) next_offset: Option<i64>,
 }
@@ -145,20 +193,28 @@ pub(crate) struct SearchResults {
 pub(crate) struct SearchHit {
     #[serde(rename = "type")]
     pub(crate) kind: String,
-    pub(crate) id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) identifier: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) title: String,
+    pub(crate) snippet: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) url: Option<String>,
 }
 
 // `list_resources`: projects, modules, labels and folders have a `name`;
-// issues, pages and plans a `title`.
+// issues, pages and plans a `title`. `detail` is the counts and roles the
+// row's line ends with.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct ResourceList {
     pub(crate) resource_type: String,
     pub(crate) items: Vec<ResourceRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) links: Option<Links>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) next_offset: Option<i64>,
 }
@@ -177,7 +233,19 @@ pub(crate) struct ResourceRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) url: Option<String>,
+    pub(crate) description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) detail: Option<String>,
+    #[serde(skip_serializing_if = "absent")]
+    pub(crate) labels: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) folder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pinned: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) updated: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) color: Option<String>,
     // Set on the project's conventions page only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) conventions: Option<bool>,
@@ -190,30 +258,46 @@ pub(crate) struct ResourceRow {
 // milestones section. LIF-534: `available` is To Do, unassigned, unblocked
 // work no other worker holds; `workable` is the rest of the workable,
 // non-active issues (backlog, or assigned to a person), so each appears once.
+// `at` is when it was taken, in UTC.
 #[derive(Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct Briefing {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) links: Option<Links>,
     pub(crate) sections: Vec<BriefingSection>,
 }
 
+// `note` explains the section. `more` says how many items were left out and
+// which call lists them.
 #[derive(Debug, Serialize, JsonSchema)]
 #[schemars(inline)]
 pub(crate) struct BriefingSection {
     pub(crate) section: String,
     pub(crate) total: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) note: Option<String>,
     pub(crate) items: Vec<BriefingItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) more: Option<String>,
 }
 
-// `kind` is issue, page, plan, module, comment, milestone or check. A
-// comment names the issue or page it is on; a check is a milestone's
-// acceptance check (PRO-MS-1-C1) with its current result as `status`. An
-// issue read from its record carries `assignees` as update_issue takes them:
-// [] unassigned, ["human"] for any person, or usernames.
+// An item is an issue unless `kind` says page, plan, module, comment,
+// milestone or check. A comment names the issue or page it is on; a check is
+// a milestone's acceptance check (PRO-MS-1-C1) with its current result as
+// `status`. The issue fields mean what they do in `IssueRow`, except that
+// `blocked_by` gives each blocker's status too. `detail` is the rest of the
+// item's line: a plan's next step, who changed an issue, how long it's idle.
+// `text` is the conventions page's own text.
 #[derive(Debug, Clone, Default, Serialize, JsonSchema)]
 #[schemars(inline)]
 pub(crate) struct BriefingItem {
-    pub(crate) kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) identifier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -221,13 +305,26 @@ pub(crate) struct BriefingItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) url: Option<String>,
+    pub(crate) priority: Option<String>,
+    #[serde(skip_serializing_if = "absent")]
+    pub(crate) assignees: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) assignees: Option<Vec<String>>,
+    pub(crate) claimed_by: Option<String>,
+    #[serde(skip_serializing_if = "absent")]
+    pub(crate) waits: Vec<String>,
+    #[serde(skip_serializing_if = "absent")]
+    pub(crate) blocked_by: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) url: Option<String>,
 }
 
 /// A JSON Schema check for the keywords these output schemas use (`type`,
-/// `properties`, `required`, `items`). Any other keyword fails the check
+/// `properties`, `additionalProperties`, `required`, `items`). Any other
+/// keyword fails the check
 /// rather than being skipped, so a schema that grows one (a `$ref`, an
 /// `anyOf`) cannot pass untested.
 #[cfg(test)]
@@ -238,7 +335,7 @@ pub(crate) fn validate(schema: &serde_json::Value, value: &serde_json::Value, pa
         assert!(
             matches!(
                 keyword.as_str(),
-                "type" | "properties" | "required" | "items"
+                "type" | "properties" | "additionalProperties" | "required" | "items"
             ),
             "{path}: the test validator does not know schema keyword '{keyword}'"
         );
@@ -267,7 +364,10 @@ pub(crate) fn validate(schema: &serde_json::Value, value: &serde_json::Value, pa
             }
         }
         for (name, field) in object {
-            match properties.and_then(|properties| properties.get(name)) {
+            match properties
+                .and_then(|properties| properties.get(name))
+                .or_else(|| schema.get("additionalProperties"))
+            {
                 Some(field_schema) => validate(field_schema, field, &format!("{path}.{name}")),
                 // Stricter than JSON Schema, which allows undeclared fields:
                 // a field the schema does not name means the two drifted.
