@@ -74,6 +74,9 @@ The [upgrade guide](https://lific.dev/docs/upgrading#v40) has the commands.
 - The command palette could break after you left an issue, page or plan before it had loaded.
 - Issues, Board, Pages and Modules show an error with **Try again** when a project can't load. They used to keep loading, or looked empty.
 - Every view of a published project has a **Sign in** button.
+- Agent activity no longer shows the new title of an issue that moved to a project you can't open. Found through PR #135 by [@ssalentin](https://github.com/ssalentin).
+- Sign-in refuses an address that hides its real host behind an `@`, such as `http://localhost:3000@example.com/`.
+- In the editor, the text cursor stays on its line when a picture loads, and pictures no longer blink as the cursor passes them.
 
 ## v3.1.1 (2026-12-17)
 
