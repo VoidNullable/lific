@@ -205,6 +205,43 @@ async function switchAccount(page: Page, origin: string, token: string) {
   release();
 }
 
+/** What tells similar projects and bare icons apart: identifiers under the
+ *  names in the browser, and a title on menus opened from the narrow rail. */
+async function checkNames(page: Page, origin: string, project: Project) {
+  await page.goto(`${origin}/#/${project.identifier}/issues`);
+  await page.locator("[data-dock-switch]").getByText(project.name).waitFor();
+  const panel = await browse(page);
+  for (const p of (await panel.locator("a[data-sidebar-project]").evaluateAll((els) => els.map((el) => {
+    const [name, identifier] = [el.querySelector(".truncate")!, el.querySelector(".project-identifier")!];
+    return {
+      id: Number(el.getAttribute("data-sidebar-project")),
+      identifier: identifier?.textContent,
+      below: name.getBoundingClientRect().bottom <= identifier?.getBoundingClientRect().top + 1,
+    };
+  })))) assert.deepEqual(p, { id: p.id, identifier: tags.get(p.id), below: true });
+  await closeBrowser(page);
+
+  const dock = page.locator("[data-dock]");
+  const title = page.locator("[data-dock-menu-title]");
+  const sections = { issues: "Issues", planning: "Planning", library: "Library" };
+  for (const rail of [false, true]) {
+    if (rail) await dock.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
+    for (const [section, label] of Object.entries(sections)) {
+      const trigger = dock.locator(`[data-dock-menu-trigger="${section}"]`);
+      await trigger.click();
+      const menu = page.locator(`[data-dock-menu="${section}"].is-placed`);
+      await menu.waitFor();
+      assert.deepEqual(await title.allInnerTexts(), rail ? [label] : [], `${section} menu title, rail ${rail}`);
+      const [t, row] = [(await trigger.boundingBox())!, (await menu.locator("[data-dock-leaf]").first().boundingBox())!];
+      assert.ok(Math.abs(t.y + t.height / 2 - row.y - row.height / 2) <= 0.5, `the first ${section} choice lines up with its trigger`);
+      await page.keyboard.press("Escape");
+      await page.locator(".dock-flyout").waitFor({ state: "detached" });
+    }
+  }
+  await dock.getByRole("button", { name: "Expand sidebar", exact: true }).click();
+  console.log("ok   the browser shows each identifier under its name, and only rail menus carry a title");
+}
+
 async function exercise(browser: Browser, f: Fixture) {
   const ada = client(f.base, f.token);
   for (const [name, identifier] of [["Atlas", "ATL"], ["Beacon", "BEA"], ["Cobalt", "COB"], ["Dune", "DUN"]])
@@ -296,6 +333,7 @@ async function exercise(browser: Browser, f: Fixture) {
   await expectAccount(ada, [], "max's edit leaves ada's dock alone");
   await refocus(a.page);
   await expectEmptyDock(a.page, projects.length, "ada's dock is unchanged by max's edit");
+  await checkNames(a.page, one, PAY);
   console.log("ok   another account starts from its own first four projects and edits only its own dock");
 
   const gone = rest.find((id) => id !== PAY.id)!;

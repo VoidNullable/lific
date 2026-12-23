@@ -8,6 +8,7 @@
   //                                        the current project's pinned first
   //   "doc 3"                            → page 3 of the current project
   //   (empty)                            → recently viewed, then projects
+  //   "board" / "omni board"             → that view, here or in Omni
   //   anything else                      → local search over the selected
   //                                        project's warm read model, merged
   //                                        with client fuzzy over projects,
@@ -41,20 +42,23 @@
     type Folder,
     type Plan,
     type IssueAssignee,
+    type SearchResult,
   } from "./api";
   import { fuzzyMatch } from "./fuzzy";
   import { mobileNavState } from "./mobileNavState.svelte";
   // 4.0: Features and Milestones, found by name and made on demand.
-  import { featureRoute, featuresRoute, milestoneRoute, milestonesRoute } from "./planning/shared/routes";
+  import { featureRoute, milestoneRoute } from "./planning/shared/routes";
   import { createFeatureNamed, createMilestoneNamed } from "./planning/shared/create";
   import { FeatureMark, MilestoneMark } from "./planning/shared/marks";
   import { planningInUse } from "./planning/shared/presence.svelte";
   import { projectRole } from "./projectRole.svelte";
+  import { currentUser } from "./userState";
+  import { projectViews, settingsViews, workspaceViews, type NamedView } from "./dock/views";
+  import { projectViewHits, viewScore } from "./dock/destinations";
   import {
     CURRENT_PROJECT_REF_SCORE,
     EXACT_REF_SCORE,
     LOCAL_HIT_SERVER_THRESHOLD,
-    dedupeByIdentifier,
     dedupeByKey,
     highlightSegments,
     isStaleSearch,
@@ -65,6 +69,7 @@
     refIdentifier,
     projectCatalogChanged,
     searchLocalDocsPerKind,
+    serverHitsToShow,
     type RefQuery,
   } from "./paletteSearch";
   import {
@@ -78,12 +83,11 @@
   import { commandPaletteState } from "./commandPaletteState.svelte";
   import { shortcutHelpState } from "./shortcutHelpState.svelte";
   import ProjectIcon from "./ProjectIcon.svelte";
-  import { ScrollText } from "lucide-svelte";
-  import { conventionsRoute, pageRoute } from "./pages/conventions"; // LIF-524
+  import { CONVENTIONS_TITLE, pageRoute } from "./pages/conventions"; // LIF-524
   import {
     Search, CircleDot, FileText, Layers, FolderClosed, Box,
     Zap, ChevronRight, X, ListChecks, SquarePen, FilePlus, ArrowLeftRight, FolderPlus, ChevronsUpDown,
-    CornerDownLeft, ExternalLink, Link, Hash, SignalHigh,
+    CornerDownLeft, ExternalLink, Link, Hash, SignalHigh, Paperclip, MessageSquare,
   } from "lucide-svelte";
   import { tick, untrack } from "svelte";
   import StatusIcon from "./StatusIcon.svelte";
@@ -469,9 +473,14 @@
   // ── Results ──────────────────────────────────────────
 
   type PaletteResult = {
-    kind: "issue" | "page" | "plan" | "feature" | "milestone" | "project" | "module" | "folder";
+    kind:
+      | "issue" | "page" | "plan" | "feature" | "milestone" | "project" | "module" | "folder"
+      | "comment" | "attachment";
     title: string;
+    /** For a comment or file, the issue or page it belongs to. */
     identifier?: string;
+    /** Several files can share a name and an issue, so their id tells them apart. */
+    fileId?: number;
     /** Owning project's name, shown as the row's muted right column. */
     project?: string;
     /** Server FTS snippet with `**match**` markers: why a server hit matched. */
@@ -535,6 +544,7 @@
 
   const GROUP_ORDER: PaletteResult["kind"][] = [
     "issue", "page", "plan", "feature", "milestone", "project", "module", "folder",
+    "comment", "attachment",
   ];
   const GROUP_LABEL: Record<PaletteResult["kind"], string> = {
     issue: "Issues",
@@ -545,6 +555,8 @@
     project: "Projects",
     module: "Modules",
     folder: "Folders",
+    comment: "Comments",
+    attachment: "Files",
   };
   const GROUP_CAP = 8;
 
@@ -563,6 +575,34 @@
         hint: p.identifier,
         run: () => go(p),
       }));
+    // Pages are found by typing. Conventions, and Features and Milestones
+    // where a project uses them, are also listed before anything is typed.
+    const listed = (slug: string) =>
+      slug === "conventions" ||
+      ((slug === "features" || slug === "milestones") && !!here && planningInUse(here.id));
+    const pages = projectViews.map((view): PaletteAction & { view: NamedView } => ({
+      ...(here
+        ? openView(view, here)
+        : {
+            id: viewCommand(view).id,
+            title: `${viewCommand(view).title}…`,
+            children: projectChildren((p) => navigate(`/${p.identifier}/${view.slug}`)),
+          }),
+      view,
+      onlyWhenTyped: !listed(view.slug),
+    }));
+    const placed = ["features", "milestones", "conventions"];
+    const pagesIn = (slugs: string[]) => pages.filter((a) => slugs.includes(a.view.slug));
+    const otherPages = pages.filter((a) => !placed.includes(a.view.slug));
+    const workspace = [...workspaceViews, ...settingsViews($currentUser?.is_admin === true)].map(
+      (view): PaletteAction => ({
+        ...viewCommand(view),
+        view,
+        path: view.path,
+        onlyWhenTyped: true,
+        run: () => navigate(view.path),
+      }),
+    );
     return [
       here
         ? {
@@ -602,73 +642,59 @@
           run: () => navigate(`/${p.identifier}/overview`),
         })),
       },
-      ...planningActions(here, projectChildren),
+      ...planningActions(here),
+      ...pagesIn(["features", "milestones"]),
       {
         id: "new-project",
         title: "New project",
         run: () => navigate("/projects/new"),
       },
-      here
-        ? {
-            id: "open-conventions",
-            title: "Open conventions",
-            hint: here.name,
-            run: () => navigate(conventionsRoute(here.identifier)),
-          }
-        : {
-            id: "open-conventions",
-            title: "Open conventions…",
-            children: projectChildren((p) => navigate(conventionsRoute(p.identifier))),
-          },
+      ...pagesIn(["conventions"]),
+      ...(here ? [...otherPages, ...workspace] : [...workspace, ...otherPages]),
     ];
   });
 
-  /** Features and Milestones on demand (4.0): always reachable here, even
-   *  in a project that has neither, without adding to its navigation. New
-   *  ones start from a name; the rest is set on the record's page. */
-  function planningActions(
-    here: Project | null,
-    projectChildren: (go: (p: Project) => void) => () => PaletteActionChild[],
-  ): PaletteAction[] {
-    if (!here) {
-      return [
-        { id: "go-features", title: "Go to Features…", onlyWhenTyped: true, children: projectChildren((p) => navigate(featuresRoute(p.identifier))) },
-        { id: "go-milestones", title: "Go to Milestones…", onlyWhenTyped: true, children: projectChildren((p) => navigate(milestonesRoute(p.identifier))) },
-      ];
-    }
-    // A project that uses neither keeps today's empty palette: the actions
-    // appear once you type "feature" or "milestone".
-    const quiet = !planningInUse(here.id);
+  /** Opens one of a project's pages. */
+  function openView(view: NamedView, project: Project): PaletteAction {
+    const path = `/${project.identifier}/${view.slug}`;
+    const { id, title } = viewCommand(view);
+    return { id, title, hint: project.name, view, path, run: () => navigate(path) };
+  }
+
+  function viewCommand(view: NamedView): { id: string; title: string } {
+    return view.slug === "conventions"
+      ? { id: "open-conventions", title: "Open conventions" }
+      : { id: `go-${view.slug}`, title: `Go to ${view.label}` };
+  }
+
+  /** New Features and Milestones on demand (4.0): reachable even in a
+   *  project that has neither, once you type for them. They start from a
+   *  name; the rest is set on the record's page. */
+  function planningActions(here: Project | null): PaletteAction[] {
     // The role store describes the active project once loaded; until then
     // it fails open like every other gate, and the server still decides.
-    const canEdit = projectRole.projectId !== here.id || projectRole.canEdit;
+    if (!here || (projectRole.projectId === here.id && !projectRole.canEdit)) return [];
     return [
-      ...(canEdit
-        ? [
-            {
-              id: "new-feature",
-              title: "New feature…",
-              hint: here.name,
-              onlyWhenTyped: true,
-              prompt: {
-                placeholder: `Name a feature in ${here.name}, e.g. Refunds`,
-                submit: (title: string) => void createPlanningIn("feature", here, title),
-              },
-            },
-            {
-              id: "new-milestone",
-              title: "New milestone…",
-              hint: here.name,
-              onlyWhenTyped: true,
-              prompt: {
-                placeholder: `Name a milestone in ${here.name}, e.g. Refunds pilot`,
-                submit: (title: string) => void createPlanningIn("milestone", here, title),
-              },
-            },
-          ]
-        : []),
-      { id: "go-features", title: "Go to Features", hint: here.name, onlyWhenTyped: quiet, run: () => navigate(featuresRoute(here.identifier)) },
-      { id: "go-milestones", title: "Go to Milestones", hint: here.name, onlyWhenTyped: quiet, run: () => navigate(milestonesRoute(here.identifier)) },
+      {
+        id: "new-feature",
+        title: "New feature…",
+        hint: here.name,
+        onlyWhenTyped: true,
+        prompt: {
+          placeholder: `Name a feature in ${here.name}, e.g. Refunds`,
+          submit: (title: string) => void createPlanningIn("feature", here, title),
+        },
+      },
+      {
+        id: "new-milestone",
+        title: "New milestone…",
+        hint: here.name,
+        onlyWhenTyped: true,
+        prompt: {
+          placeholder: `Name a milestone in ${here.name}, e.g. Refunds pilot`,
+          submit: (title: string) => void createPlanningIn("milestone", here, title),
+        },
+      },
     ];
   }
 
@@ -700,11 +726,8 @@
     "new-page": FilePlus,
     "switch-project": ArrowLeftRight,
     "new-project": FolderPlus,
-    "open-conventions": ScrollText,
     "new-feature": FeatureMark,
     "new-milestone": MilestoneMark,
-    "go-features": FeatureMark,
-    "go-milestones": MilestoneMark,
     "item-open": CornerDownLeft,
     "item-new-tab": ExternalLink,
     "item-copy-link": Link,
@@ -728,12 +751,38 @@
     // A reference is navigation. Actions list above results, so letting
     // one fuzzy-match "34" would bury the issue it names.
     if (parseRefQuery(q)) return [] as PaletteAction[];
-    return allActions
-      .map((a) => ({ a, m: fuzzyMatch(q, a.title) }))
-      .filter((x) => x.m !== null && x.m.score >= 0.3)
-      .sort((x, y) => y.m!.score - x.m!.score)
-      .map((x) => x.a);
+    const scored = allActions.map((a) => ({
+      a,
+      score: a.view ? viewScore(q, a.view) : (fuzzyMatch(q, a.title)?.score ?? 0),
+    }));
+    const here = activeProject()?.id;
+    for (const { project, view, score } of projectViewHits(q, catalog.projects, projectViews)) {
+      const a = openView(view, project);
+      scored.push({ a: project.id === here ? a : { ...a, id: `${a.id}:${project.id}` }, score });
+    }
+    return dedupeByKey(
+      scored.filter((x) => x.score >= 0.3).sort((x, y) => y.score - x.score).map((x) => x.a),
+      (a) => a.id,
+    );
   });
+
+  /** Results that outrank the pages a query names: a record of the current
+   *  project (of any, outside one) titled exactly that, or such a project. */
+  let exactHits = $derived.by(() => {
+    if (scope !== "all" || !actionHits.some((a) => a.view)) return [] as PaletteResult[];
+    const q = query.trim().toLowerCase();
+    const here = activeProject()?.identifier;
+    return results.filter((r) => {
+      if (r.recent || !EXACT_KINDS.has(r.kind)) return false;
+      if (r.title.trim().toLowerCase() !== q && r.identifier?.toLowerCase() !== q) return false;
+      // Every project has a page by this name, and the command opens it.
+      if (r.kind === "page" && r.title === CONVENTIONS_TITLE) return false;
+      return r.kind === "project" || !here || r.route.startsWith(`/${here}/`);
+    });
+  });
+  const EXACT_KINDS = new Set<PaletteResult["kind"]>([
+    "issue", "page", "plan", "feature", "milestone", "project",
+  ]);
 
   // Submenu children filtered by the query.
   let childHits = $derived.by(() => {
@@ -744,6 +793,9 @@
     return all.filter((c) => (fuzzyMatch(q, c.title)?.score ?? 0) >= 0.3);
   });
 
+  // A page already offered as a command is not listed a second time.
+  let commandPaths = $derived(new Set(actionHits.map((a) => a.path)));
+
   // Groups order by their strongest hit, not a fixed sequence — typing
   // a project name must surface Projects above a pile of FTS issue
   // matches (especially on detail pages, where Actions already sit on
@@ -752,7 +804,9 @@
     const groups = [false, true].flatMap((remote) => {
       const section = GROUP_ORDER.map((kind, gi) => {
         const rs = results.filter(
-          (r) => !r.recent && r.kind === kind && Boolean(r.remote) === remote,
+          (r) =>
+            !r.recent && r.kind === kind && Boolean(r.remote) === remote &&
+            !exactHits.includes(r) && !(scope === "all" && commandPaths.has(r.route)),
         );
         return { kind, gi, rs, remote, best: rs.reduce((m, r) => Math.max(m, r.score), 0) };
       }).filter((g) => g.rs.length > 0);
@@ -784,10 +838,19 @@
         label: "Actions",
         items: actionHits.map((a) => ({ t: "action" as const, a })),
       };
-      const inScope = (r: PaletteResult) => scope === "all" || r.kind === scope;
+      // A comment is part of its issue or page.
+      const inScope = (r: PaletteResult) =>
+        scope === "all" || r.kind === scope ||
+        (r.kind === "comment" && r.route.split("/")[2] === `${scope}s`);
       const recent = results.filter((r) => r.recent && inScope(r));
       if (!query.trim()) {
         raw.push({ label: "Recent", items: recent.map((r) => ({ t: "nav" as const, r })) });
+      }
+      for (const kind of GROUP_ORDER) {
+        raw.push({
+          label: GROUP_LABEL[kind],
+          items: exactHits.filter((r) => r.kind === kind).map((r) => ({ t: "nav" as const, r })),
+        });
       }
       raw.push(actionSection);
       for (const g of grouped) {
@@ -1033,6 +1096,10 @@
     return projectByIdent(ident) ?? cachedProject(ident);
   }
 
+  /** The example reference names a project you know: the one you are in,
+   *  or outside one, the first you can open. */
+  let hintPrefix = $derived((activeProject() ?? catalog.projects[0])?.identifier);
+
   /** Issue + page hits from the selected project's read model, but only when
    *  it is `ready`. A loading or cold model has nothing to say, and guessing
    *  from a half-filled replica would rank worse than the server. */
@@ -1062,7 +1129,7 @@
 
   /** Stable identity for a result row, matching the `{#each}` key. */
   function resultKey(r: PaletteResult): string {
-    return r.route + (r.identifier ?? r.title);
+    return r.fileId ? `file:${r.fileId}` : r.route + (r.identifier ?? r.title);
   }
 
   function flatKey(it: FlatItem): string {
@@ -1268,6 +1335,37 @@
     publish([...remote, ...pendingLocal, ...pendingCatalog], true);
   }
 
+  /** A server hit as a row, or null when it has nowhere to open. Files and
+   *  comments open the issue or page they belong to. */
+  function serverResult(r: SearchResult, project: Project): PaletteResult | null {
+    const base = `/${project.identifier}`;
+    const host = r.parent_page_id
+      ? `${base}/pages/${r.parent_page_id}`
+      : r.identifier ? `${base}/issues/${r.identifier}` : null;
+    const row = {
+      title: r.title,
+      identifier: r.identifier ?? undefined,
+      project: project.name,
+      snippet: r.snippet || undefined,
+      score: 0,
+      remote: true,
+      partial: r.partial_match === true,
+    };
+    if (r.result_type === "page") return { ...row, kind: "page", route: `${base}/pages/${r.id}` };
+    if (!host) return null;
+    if (r.result_type === "comment") {
+      // A comment has no title of its own; what it says is the row.
+      const said = snippetSegments(r.snippet).map((seg) => seg.text).join("");
+      return { ...row, kind: "comment", title: said, snippet: undefined, route: `${host}?comment=${r.id}` };
+    }
+    if (r.result_type === "attachment") {
+      // A name match only repeats the name.
+      const repeats = snippetSegments(r.snippet).map((seg) => seg.text).join("") === r.title;
+      return { ...row, kind: "attachment", fileId: r.id, snippet: repeats ? undefined : row.snippet, route: host };
+    }
+    return r.result_type === "issue" ? { ...row, kind: "issue", route: host } : null;
+  }
+
   /** The network half: identifier fast paths always, server FTS only when
    *  the local answer was thin. Both are guarded by `gen` and by the project
    *  they were issued against. */
@@ -1307,32 +1405,14 @@
       // FTS rank is positional — decay the score with position so identifier
       // hits, local hits and strong catalog matches outrank weak FTS tails.
       // A failed request is simply not merged: the local results stand.
-      const fresh = dedupeByIdentifier(fts.data, [
+      const fresh = serverHitsToShow(fts.data, [
         ...idHits.map((h) => h.identifier),
         ...pendingLocal.map((h) => h.identifier),
       ]);
       fresh.forEach((r, i) => {
         const project = catalog.projects.find((p) => p.id === r.project_id);
-        const route =
-          r.result_type === "page"
-            ? project
-              ? `/${project.identifier}/pages/${r.id}`
-              : null
-            : project && r.identifier
-              ? `/${project.identifier}/issues/${r.identifier}`
-              : null;
-        if (!route) return;
-        remoteResults.push({
-          kind: r.result_type === "page" ? "page" : "issue",
-          title: r.title,
-          identifier: r.identifier ?? undefined,
-          project: project?.name,
-          snippet: r.snippet || undefined,
-          route,
-          score: 1 - i * 0.03,
-          remote: true,
-          partial: r.partial_match === true,
-        });
+        const hit = project ? serverResult(r, project) : null;
+        if (hit) remoteResults.push({ ...hit, score: 1 - i * 0.03 });
       });
     }
 
@@ -1498,7 +1578,7 @@
         run: () => void copyToClipboard(absoluteLink(r.route), `link to ${r.identifier ?? noun}`),
       },
     ];
-    if (r.identifier) {
+    if (r.identifier && r.kind !== "attachment" && r.kind !== "comment") {
       list.push({
         id: "item-copy-id",
         title: "Copy identifier",
@@ -1710,6 +1790,8 @@
     project: "Project",
     module: "Module",
     folder: "Folder",
+    comment: "Comment",
+    attachment: "File",
   };
 
   // ⌘ on Mac, Ctrl elsewhere, for the footer keycaps.
@@ -1722,11 +1804,19 @@
     window.open(`${location.pathname}${location.search}#${path}`, "_blank", "noopener");
   }
 
+  /** Rows that open a page, so a new-tab gesture means something. */
+  function opensPage(it: FlatItem): boolean {
+    return it.t === "nav" || (it.t === "action" && !!it.a.path);
+  }
+
   function pickItem(it: FlatItem, newTab = false) {
     if (it.t === "nav") {
       hide();
       if (newTab) openInNewTab(it.r.route);
       else navigate(it.r.route);
+    } else if (it.t === "action" && it.a.path && newTab) {
+      hide();
+      openInNewTab(it.a.path);
     } else if (it.t === "action") {
       enterAction(it.a);
     } else {
@@ -1891,7 +1981,7 @@
             data-palette-hint
             class="px-4 pt-1.5 pb-1 text-caption text-[var(--text-faint)] truncate"
           >
-            <code class="palette-code">34</code>{#if !narrow} or <code class="palette-code">OMN-156</code>{/if}
+            <code class="palette-code">34</code>{#if !narrow && hintPrefix} or <code class="palette-code">{hintPrefix}-156</code>{/if}
             jumps to an issue, <code class="palette-code">doc 3</code> to a page{#if !narrow},
               <kbd class="palette-code">Tab</kbd> changes scope{/if}
           </p>
@@ -1973,10 +2063,10 @@
     aria-selected={flatIdx === selectedIdx}
     data-flat-idx={flatIdx}
     data-kind={it.t === "nav" ? it.r.kind : it.t}
-    onclick={(e) => pickItem(it, it.t === "nav" && (e.metaKey || e.ctrlKey))}
-    onmousedown={(e) => { if (e.button === 1 && it.t === "nav") e.preventDefault(); }}
+    onclick={(e) => pickItem(it, opensPage(it) && (e.metaKey || e.ctrlKey))}
+    onmousedown={(e) => { if (e.button === 1 && opensPage(it)) e.preventDefault(); }}
     onauxclick={(e) => {
-      if (e.button !== 1 || it.t !== "nav") return;
+      if (e.button !== 1 || !opensPage(it)) return;
       e.preventDefault();
       pickItem(it, true);
     }}
@@ -2008,7 +2098,7 @@
       {/if}
     {:else if it.t === "action"}
       {@const a = it.a}
-      {@const Icon = ACTION_ICONS[a.id] ?? Zap}
+      {@const Icon = a.view?.icon ?? ACTION_ICONS[a.id] ?? Zap}
       <span class="size-4 grid place-items-center shrink-0 text-[var(--text-faint)]">
         <Icon size={14} />
       </span>
@@ -2050,6 +2140,10 @@
           <Layers size={14} />
         {:else if r.kind === "folder"}
           <FolderClosed size={14} />
+        {:else if r.kind === "comment"}
+          <MessageSquare size={14} />
+        {:else if r.kind === "attachment"}
+          <Paperclip size={14} />
         {:else}
           <Box size={14} />
         {/if}
@@ -2111,8 +2205,13 @@
         {#if r.kind === "project" && r.emoji}
           <ProjectIcon value={r.emoji} size={14} />
         {/if}
-        <span class="font-mono">{r.identifier ?? KIND_NOUN[r.kind]}</span>
-        {#if r.identifier}<span>· {KIND_NOUN[r.kind]}</span>{/if}
+        {#if r.kind === "comment" || r.kind === "attachment"}
+          <span>{KIND_NOUN[r.kind]}{r.identifier ? " in" : ""}</span>
+          {#if r.identifier}<span class="font-mono">{r.identifier}</span>{/if}
+        {:else}
+          <span class="font-mono">{r.identifier ?? KIND_NOUN[r.kind]}</span>
+          {#if r.identifier}<span>· {KIND_NOUN[r.kind]}</span>{/if}
+        {/if}
       </div>
       <h2 class="font-display text-heading font-semibold leading-snug text-[var(--text)] break-words line-clamp-4">
         {r.title}

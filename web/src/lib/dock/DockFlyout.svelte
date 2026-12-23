@@ -61,6 +61,8 @@
 
   // The instance is keyed per section and project, so these never change.
   const phoneDock = untrack(() => trigger.closest<HTMLElement>("[data-mobile-dock]"));
+  // The collapsed rail shows icons only, so its menus say which one opened.
+  const titled = untrack(() => !!trigger.closest("[data-dock][data-collapsed]"));
   const planning = untrack(() => (section === "planning" ? new DockPlanning(project, signedOut) : null));
   const uid = $props.id();
 
@@ -191,7 +193,7 @@
       left = nextSide === "right" ? t.right + GAP : t.left - GAP - w;
       // Align the first choice or form heading with the trigger. Measure
       // the panel's own inset, independent of the form's entrance transform.
-      const first = panel.firstElementChild as HTMLElement;
+      const first = panel.querySelector<HTMLElement>(":scope > .dock-leaf, :scope > [role=dialog]")!;
       const heading = first.querySelector<HTMLElement>(".form-head") ?? first;
       top = t.top + (t.height - heading.offsetHeight) / 2 - first.offsetTop - panel.clientTop;
     } else {
@@ -576,6 +578,10 @@
       </form>
     </div>
   {:else}
+    {#if titled}
+      <!-- The menu's own label already says this to a screen reader. -->
+      <div class="menu-title" data-dock-menu-title aria-hidden="true">{SECTION_LABEL[section]}</div>
+    {/if}
     {#each items as item (item.slug)}
       {@const Icon = item.icon}
       {@const kind = rowKind(item.slug)}
@@ -721,6 +727,14 @@
     from { opacity: 0.55; transform: translateY(5px); }
   }
 
+  .menu-title {
+    padding: 5px 10px 4px;
+    font-size: var(--text-caption);
+    font-weight: 600;
+    /* Whole pixels, so the first choice still lines up with its icon. */
+    line-height: round(1.3em, 1px);
+    color: var(--text-muted);
+  }
   .dock-leaf {
     position: relative;
     isolation: isolate;

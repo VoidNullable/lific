@@ -359,6 +359,27 @@ export function dedupeByIdentifier<T extends { identifier?: string | null }>(
 }
 
 /**
+ * The server hits worth a row, in their original order. A comment carries
+ * its issue's or page's identifier, so it shows only when that record is not
+ * listed itself, and once per record. A file is always its own result.
+ */
+export function serverHitsToShow<T extends { result_type: string; identifier?: string | null }>(
+  server: T[],
+  taken: Iterable<string | null | undefined>,
+): T[] {
+  const listed = [...taken];
+  const files = server.filter((hit) => hit.result_type === "attachment");
+  const comments = server.filter((hit) => hit.result_type === "comment");
+  const records = server.filter((hit) => !files.includes(hit) && !comments.includes(hit));
+  const shown = new Set([
+    ...files,
+    ...dedupeByIdentifier(records, listed),
+    ...dedupeByIdentifier(comments, [...listed, ...records.map((hit) => hit.identifier)]),
+  ]);
+  return server.filter((hit) => shown.has(hit));
+}
+
+/**
  * First occurrence of each key wins. Run this on the *whole* merged result
  * set, after sorting: the identifier fast path and the local read model
  * genuinely produce the same row for a query like "LIF-445", and two rows
