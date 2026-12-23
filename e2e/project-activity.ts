@@ -1,0 +1,172 @@
+#!/usr/bin/env bun
+/**
+ * Project activity across its whole history (LIF-630).
+ *
+ *   * An actor whose work is entirely past the first page: choosing them
+ *     shows their entries, the count is their total, and Load more reaches
+ *     the last one without repeating any.
+ *   * New work arriving while the filter is on: the chosen actor's appears on
+ *     top, other people's does not, and Load more still loses nothing.
+ *   * System changes (no user) can be chosen too.
+ *   * A signed-out reader's counts match the entries they can page through.
+ *   * Both feeds name a failed check, and nothing prints a raw action.
+ *
+ * Run:  cd e2e && bun project-activity.ts   ($LIFIC_BIN, else target/debug/lific)
+ * Screenshots: $SHOTS, else a folder in the temp dir.
+ */
+import { strict as assert } from "node:assert";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium, type Page } from "playwright";
+import { PASSWORD, POPULATED as P, startFixture } from "./dock-fixture";
+
+const BIN = process.env.LIFIC_BIN ?? join(resolve(import.meta.dir, ".."), "target", "debug", "lific");
+const SHOTS = process.env.SHOTS ?? join(tmpdir(), "project-activity-e2e");
+const OLD = 57;
+const RECENT = 60;
+
+mkdirSync(SHOTS, { recursive: true });
+const scratch = mkdtempSync(join(tmpdir(), "pa-"));
+const f = await startFixture(BIN, scratch);
+const browser = await chromium.launch();
+
+const feed = (page: Page) => page.getByTestId("activity-feed");
+const rows = (page: Page) => feed(page).locator("[role=button][aria-expanded]");
+const more = (page: Page) => feed(page).getByRole("button", { name: "Load more" });
+const actor = (page: Page, name: string) => page.locator("#activity-actors button").filter({ hasText: name });
+const shown = async (page: Page) => Number((await page.locator("#activity-actors button[aria-pressed=true] .tabular-nums").innerText()).replace(/\D/g, ""));
+
+async function loadAll(page: Page) {
+  while (await more(page).isVisible()) {
+    const before = await rows(page).count();
+    await more(page).click();
+    await page.waitForFunction(
+      (n) => document.querySelectorAll("[data-testid=activity-feed] [role=button][aria-expanded]").length > n,
+      before,
+    );
+  }
+}
+
+/** The comment quotes on the page, so a repeat or a gap is visible. */
+async function quotes(page: Page): Promise<string[]> {
+  return (await rows(page).allInnerTexts()).map((t) => t.match(/“(old|new) \d+”/)?.[0] ?? t);
+}
+
+try {
+  const login = async (identity: string) => {
+    const res = await fetch(`${f.base}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ identity, password: PASSWORD }),
+    });
+    assert.ok(res.ok, `login ${identity}: ${res.status}`);
+    return res.headers.getSetCookie().map((c) => c.match(/^lific_token=([^;]+)/)?.[1]).find(Boolean)!;
+  };
+  const call = async (token: string, method: string, path: string, body: unknown) => {
+    const res = await fetch(`${f.base}/api${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    assert.ok(res.ok, `${method} ${path}: ${res.status} ${await res.clone().text()}`);
+  };
+  const max = await login("max");
+  const issue = f.ids.issues;
+
+  const open = async (path: string, signedIn = true, viewport = { width: 1440, height: 900 }) => {
+    const context = await browser.newContext({ viewport, reducedMotion: "reduce", serviceWorkers: "block" });
+    if (signedIn) await context.addCookies([{ name: "lific_token", value: f.token, url: f.base, httpOnly: true, sameSite: "Lax" }]);
+    const page = await context.newPage();
+    page.on("pageerror", (e) => { throw e; });
+    await page.goto(`${f.base}/#${path}`);
+    return page;
+  };
+
+  // The words, before anything buries the seeded history.
+  const overview = await open(`/${P}/overview`);
+  const recent = overview.getByTestId("overview-activity");
+  const failedLine = recent.locator("li").filter({ hasText: "marked C1 failed on PAY-MS-1" });
+  await failedLine.waitFor();
+  assert.match(await failedLine.innerText(), /Replay each accepted refund 100 times/);
+  assert.equal(await failedLine.locator("a").getAttribute("href"), `#/${P}/milestones/PAY-MS-1?check=1`);
+  assert.doesNotMatch(await recent.innerText(), /labeled|plan_step/);
+  await recent.scrollIntoViewIfNeeded();
+  await overview.screenshot({ path: join(SHOTS, "overview.png") });
+  await overview.close();
+
+  const words = await open(`/${P}/activity`);
+  await rows(words).first().waitFor();
+  await loadAll(words);
+  const text = (await rows(words).allInnerTexts()).join("\n").replace(/\s+/g, " ");
+  for (const phrase of [
+    "assigned PAY-1 to @max",
+    "set PAY-7 to wait on @max",
+    "marked PAY-6 as a blocker of PAY-7",
+    "added a step to PAY-PLAN-1 Look up the ID on retry",
+    "added PAY-7 to PAY-MS-1",
+    "marked C1 failed on PAY-MS-1 Replay each accepted refund",
+    "mentioned @max on PAY-1",
+    "set the target date of PAY-1 to",
+  ]) assert.ok(text.includes(phrase), `the log says "${phrase}"`);
+  assert.doesNotMatch(text, /plan_step|target_date|relates_to|\bmention PAY|\bassign PAY|\bwait PAY/);
+  await words.close();
+
+  for (let i = 1; i <= OLD; i++) await call(max, "POST", `/issues/${issue.vat.id}/comments`, { content: `old ${i}` });
+  for (let i = 1; i <= RECENT; i++) await call(f.token, "PUT", `/issues/${issue.vat.id}`, { priority: i % 2 ? "high" : "low" });
+
+  const page = await open(`/${P}/activity`);
+  await rows(page).first().waitFor();
+  assert.equal(await rows(page).count(), 50);
+  assert.equal(await rows(page).filter({ hasText: "max" }).filter({ hasText: "commented" }).count(), 0, "max has nothing on the first page");
+
+  const top = async () => (await rows(page).first().boundingBox())!.y;
+  const unfiltered = await top();
+  await actor(page, "max").click();
+  await rows(page).filter({ hasText: `“old ${OLD}”` }).waitFor();
+  assert.equal(await rows(page).count(), 50, "a full page of max's entries");
+  assert.equal(await shown(page), OLD);
+  assert.ok(await more(page).isVisible(), "Load more stays while filtered");
+  assert.equal(await top(), unfiltered, "the feed stays where it was");
+  await page.screenshot({ path: join(SHOTS, "filtered.png") });
+
+  // Work arrives while the filter is on and only one page is loaded.
+  for (let i = 1; i <= 3; i++) await call(f.token, "PUT", `/issues/${issue.vat.id}`, { priority: i % 2 ? "high" : "low" });
+  for (let i = 1; i <= 2; i++) await call(max, "POST", `/issues/${issue.vat.id}/comments`, { content: `new ${i}` });
+  await rows(page).filter({ hasText: "“new 2”" }).waitFor({ timeout: 15_000 });
+  await loadAll(page);
+  const expected = [
+    ...[2, 1].map((i) => `“new ${i}”`),
+    ...Array.from({ length: OLD }, (_, i) => `“old ${OLD - i}”`),
+  ];
+  assert.deepEqual(await quotes(page), expected, "every entry once, in order");
+  assert.equal(await shown(page), expected.length);
+  assert.equal(await more(page).count(), 0);
+
+  await actor(page, "system").click();
+  await page.locator("#activity-actors button[aria-pressed=true]").filter({ hasText: "system" }).waitFor();
+  await rows(page).filter({ hasText: "created the project" }).waitFor();
+  assert.equal(await rows(page).count(), await shown(page), "system entries match their count");
+
+  await page.getByRole("button", { name: "Clear actor filter" }).click();
+  await more(page).waitFor();
+  assert.equal(await rows(page).count(), 50, "everyone's first page again");
+  await page.close();
+
+  // Signed out, on a phone: the counts leave out what the reader cannot see.
+  const visitor = await open(`/${P}/activity`, false, { width: 390, height: 844 });
+  await rows(visitor).first().waitFor();
+  await visitor.getByRole("button", { name: /^Actors/ }).click();
+  await actor(visitor, "system").click();
+  await rows(visitor).filter({ hasText: "created the project" }).waitFor();
+  await visitor.getByRole("button", { name: /^Actors/ }).click();
+  assert.equal(await rows(visitor).count(), await shown(visitor), "the visitor's count matches their rows");
+  assert.equal(await rows(visitor).filter({ hasText: "to the project as" }).count(), 0, "membership stays with members");
+  await visitor.close();
+
+  console.log("project-activity: ok");
+} finally {
+  await browser.close();
+  await f.stop();
+  rmSync(scratch, { recursive: true, force: true });
+}
