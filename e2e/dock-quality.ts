@@ -14,6 +14,8 @@
  *   sideways   nothing scrolls sideways unless it declares overflow-x itself
  *              (a board, a table, a tab strip); a vertical pane that scrolls
  *              sideways as a side effect is a leak
+ *   scroll     a page with its own scroller leaves `main` nothing to scroll,
+ *              so the last swipe cannot push the page off screen
  *   controls   every visible control sits inside the viewport, is not cut off
  *              by a clipping ancestor, can be reached by scrolling and is not
  *              covered by another element; reached again with a declared
@@ -336,6 +338,26 @@ function audit(o: AuditOptions): AuditResult {
         if (!contained) { worst = d; right = r.right; }
       }
       fail("sideways", `${name(el)} scrolls sideways by ${by}px without declaring overflow-x${worst ? `; widest child: ${name(worst)}` : "; no child sticks out (padding, margin or a pseudo-element)"}`, worst?.getBoundingClientRect() ?? el.getBoundingClientRect());
+    }
+  }
+
+  // ── One vertical scroller ──
+  // Absolutely positioned text (sr-only) in a pane that isn't positioned is
+  // laid out against `main`, which then scrolls past the end of the pane.
+  if (main && o.phase !== "scroll-x" && main.scrollHeight > main.clientHeight + 1) {
+    const pane = Array.from(main.querySelectorAll("*")).find((el) =>
+      scrolls(style(el).overflowY) && el.clientHeight >= main.clientHeight * 0.5 && el.clientHeight <= main.clientHeight + 1 &&
+      // A sideways scroller (a wide table) computes overflow-y: auto too.
+      (!declaresX(el) || el.scrollHeight > el.clientHeight + 1));
+    if (pane) {
+      let worst: Element | null = null, bottom = main.getBoundingClientRect().bottom;
+      for (const el of Array.from(pane.querySelectorAll("*"))) {
+        if (style(el).position !== "absolute") continue;
+        const held = (el as HTMLElement).offsetParent;
+        const b = el.getBoundingClientRect().bottom;
+        if (b > bottom && !(held && pane.contains(held))) { worst = el; bottom = b; }
+      }
+      fail("scroll", `main scrolls ${main.scrollHeight - main.clientHeight}px past ${name(pane)}, the page's own scroller${worst ? `; furthest down: ${name(worst)}` : ""}`, pane.getBoundingClientRect());
     }
   }
 

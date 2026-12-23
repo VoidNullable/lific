@@ -394,7 +394,7 @@
   </div>
 {/snippet}
 
-<div class="milestone h-full overflow-y-auto" data-milestone-detail>
+<div class="milestone relative h-full overflow-y-auto" data-milestone-detail>
   <div class="page max-w-[1320px] mx-auto pt-7 pb-14">
     {#if loading && !milestone}
       <div class="pb-5 border-b border-[var(--border)] flex flex-col gap-2.5" aria-busy="true">
