@@ -65,6 +65,15 @@ The [upgrade guide](https://lific.dev/docs/upgrading#v40) has the commands.
 - Instance settings is one page with a section index. Opening sign-ups, skipping web sign-in or making someone an administrator asks you to confirm first.
 - Home puts urgent issues first in **Needs you**. Home, Assigned and the issue preview show what an issue is waiting on. The preview also shows assignees and the due date, and lists only unfinished blockers.
 
+### Fixes
+
+- Editing a plan step, milestone or feature no longer replaces text someone else saved in the meantime. You see that it changed and choose which version to keep. Unsaved plan text is kept until you close the tab.
+- Text you type while a comment is posting stays in the box.
+- Inbox shortcuts and bulk actions change only the issues on screen.
+- The command palette could break after you left an issue, page or plan before it had loaded.
+- Issues, Board, Pages and Modules show an error with **Try again** when a project can't load. They used to keep loading, or looked empty.
+- Every view of a published project has a **Sign in** button.
+
 ## v3.1.1 (2026-12-17)
 
 On macOS, `lific service restart` could report success and leave Lific stopped. If that happened after an upgrade, run `lific service restart` again with 3.1.1.
