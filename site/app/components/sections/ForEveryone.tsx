@@ -48,7 +48,7 @@ export function ForEveryone() {
           <div className="overflow-x-auto">
             <img
               src="/everyone-activity.webp"
-              width={2476}
+              width={2424}
               height={308}
               loading="lazy"
               alt="Today's activity, newest first: Blake closed APP-51 Pick the launch date and edited its description, both just now; Blake's OpenCode, an agent, moved APP-43 Retry with exponential backoff to Active 3 minutes ago. Beside it, the busiest actors: Blake's OpenCode, via mcp, and Blake, via web."

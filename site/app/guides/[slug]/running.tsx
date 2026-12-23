@@ -10,8 +10,8 @@ export const running = {
         <img
           className="w-full rounded-xl border border-border"
           src="/teams-plan.webp"
-          width={1244}
-          height={936}
+          width={1192}
+          height={760}
           alt="Ship offline sync plan with five of seven steps checked. APP-43, retry with exponential backoff, is active."
         />
         <figcaption className="mt-3 text-body-sm text-text-muted">
@@ -154,7 +154,7 @@ lific --backend http --url https://tracker.example.com issue list --project APP`
         src="/humans-phone.webp"
         width={696}
         height={1388}
-        alt="Lific on a phone. On APP-51, Pick the launch date, Dec 15 is checked and the activity shows who changed it."
+        alt="Lific on a phone. On APP-51, Pick the launch date, Jan 19 is checked and the activity shows who changed it."
       />
     ),
     body: (

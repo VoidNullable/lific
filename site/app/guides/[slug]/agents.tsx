@@ -44,8 +44,8 @@ export const agents = {
         <img
           className="w-full rounded-xl border border-border"
           src="/humans-home.webp"
-          width={2100}
-          height={1906}
+          width={2048}
+          height={1768}
           alt="Lific Home with an agent queue, a live claim on APP-43 and three items in Needs you, including a decision about retries."
         />
         <figcaption className="mt-3 text-body-sm text-text-muted">

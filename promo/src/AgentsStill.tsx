@@ -5,7 +5,7 @@ import { TUI, ToolLine, Typed, SessionChip } from "./PlanSync";
 
 /*
  * AgentsStill: the landing page's "For agents" window. A fresh OpenCode
- * session on Thursday morning makes one get_briefing call and knows what
+ * session in the morning makes one get_briefing call and knows what
  * happened since its last session, what the plan wants next, and what
  * waits on a person. It runs a minute before the For everyone scene,
  * where the same agent moves APP-43 to Active.
@@ -15,7 +15,7 @@ import { TUI, ToolLine, Typed, SessionChip } from "./PlanSync";
  * APP-48 moved since the cursor, APP-44 waiting on @blake).
  *
  * The landing page uses a still with no pane chrome (the site's Window
- * draws it):
+ * draws it). e2e/shots/all.sh runs this with the other product images:
  *   bunx remotion still AgentsStill /tmp/opencode/agents-still.png --frame=150 --props='{"freeze":true}'
  *   magick /tmp/opencode/agents-still.png -crop 1400x270+36+30 +repage -quality 90 ../site/public/agents-session.webp
  */
@@ -69,9 +69,9 @@ export const AgentsStill: React.FC<{ freeze?: boolean }> = ({ freeze = false }) 
           transform: `translateY(${(1 - panelIn) * 20}px)`,
         }}
       >
-        <SessionChip at={2}>agent session &middot; thursday, 9:01 am</SessionChip>
+        <SessionChip at={2}>agent session &middot; 9:01 am</SessionChip>
         <ToolLine at={T0} size={22}>
-          lific_get_briefing [project=APP, since=2026-10-07T06:52:00Z]
+          lific_get_briefing [project=APP, since=last]
         </ToolLine>
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           {REPLY.map((line) => (

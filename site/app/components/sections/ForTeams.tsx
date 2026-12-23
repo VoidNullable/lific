@@ -32,22 +32,22 @@ export function ForTeams() {
             APP-42 and how, beside the plan that closing it advanced. Both
             are the running app, taken by e2e/shots/landing.ts at one
             height, so the column ratio keeps the windows level. */}
-        <div className="grid min-w-0 gap-4 md:grid-cols-[1404fr_1244fr]">
+        <div className="grid min-w-0 gap-4 md:grid-cols-[1472fr_1192fr]">
           <Window title="APP-42 · Conflict resolution" className="min-w-0">
             <img
               src="/teams-activity.webp"
-              width={1404}
-              height={936}
+              width={1472}
+              height={760}
               loading="lazy"
-              alt="The Activity tab of APP-42, newest first: Blake's OpenCode (agent) changed status from Active to Done and auto-completed a step (issue closed), both via mcp; Ada's Cursor (agent) changed the description via mcp; Ada changed priority from Medium to High via web; Blake's OpenCode changed status from Todo to Active via mcp; Blake added the plan step via web."
+              alt="The Activity tab of APP-42, newest first: Blake's OpenCode (agent) closed it, which checked off its step in APP-PLAN-2, both via mcp; Ada's Cursor (agent) edited the description via mcp; Ada raised the priority from medium to high via web; Blake's OpenCode moved it from Todo to Active via mcp; Blake added the plan step via web."
               className="block h-auto w-full"
             />
           </Window>
           <Window title="APP-PLAN-2 · Ship offline sync" className="min-w-0">
             <img
               src="/teams-plan.webp"
-              width={1244}
-              height={936}
+              width={1192}
+              height={760}
               loading="lazy"
               alt="Plan APP-PLAN-2, Ship offline sync, 5 of 7 steps done: schema migration (via APP-39), write-ahead op queue (via APP-40) and conflict resolution (via APP-42) with both its sub-steps are checked off; retry with exponential backoff, linked to APP-43 which is active, and feature flag and rollout notes are still open"
               className="block h-auto w-full"
