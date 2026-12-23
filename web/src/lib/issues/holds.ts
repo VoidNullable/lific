@@ -9,10 +9,12 @@ import type { Issue, IssueWait, WaitState } from "../api";
 import { TERMINAL_STATUSES } from "./grouping";
 import { describeWait, formatDay, localDay } from "./waits";
 
+export type BlockerIssue = Pick<Issue, "id" | "identifier" | "title" | "status">;
+
 export interface Blocker {
   id: string;
   /** Missing when its status could not be read: it may still hold. */
-  other: Issue | undefined;
+  other: BlockerIssue | undefined;
 }
 
 export interface HeldWait {
@@ -38,7 +40,7 @@ const PROMINENCE: Record<WaitState, number> = { overdue: 0, holding: 1, due: 2 }
  *  every read has settled, and `today` is the server's day. */
 export function holdsOf(
   issue: Issue,
-  related: Map<string, Issue>,
+  related: Map<string, BlockerIssue>,
   ready: boolean,
   today: string | null,
 ): Holds {
