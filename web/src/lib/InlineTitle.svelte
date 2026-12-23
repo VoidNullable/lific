@@ -16,7 +16,8 @@
     value: string;
     editable?: boolean;
     size?: "md" | "lg" | "document" | "page";
-    onSave: (next: string) => Promise<void> | void;
+    /** `opened` is the title the edit started from. */
+    onSave: (next: string, opened: string) => Promise<void> | void;
     onContinue?: () => void;
   } = $props();
 
@@ -29,11 +30,12 @@
 
   let editing = $state(false);
   let draft = $state("");
+  let opened = "";
   let field = $state<HTMLTextAreaElement | null>(null);
 
   function start() {
     if (!editable) return;
-    draft = value;
+    draft = opened = value;
     editing = true;
   }
 
@@ -62,8 +64,9 @@
     if (!editing) return;
     editing = false;
     const trimmed = draft.trim();
-    if (trimmed && trimmed !== value) {
-      await onSave(trimmed);
+    // An untouched draft never replaces a title that changed meanwhile.
+    if (trimmed && trimmed !== opened.trim() && trimmed !== value) {
+      await onSave(trimmed, opened);
     }
   }
 

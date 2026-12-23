@@ -283,6 +283,40 @@ async function desktop(browser: Browser, base: string, errors: string[]): Promis
   await waitFor(page, async () => (await feature(page, "PAY-FEAT-1")).emoji, (icon) => icon === "🔥", "emoji saves");
   console.log("ok   C opens the name row, Enter creates Refunds and opens it with the caret in its statement");
 
+  // ── 2b. Someone else edits the same Feature ──────────────────────────
+  const refunds = await feature(page, "PAY-FEAT-1");
+  await page.route("**/api/events/**", (route) => route.abort());
+  await page.getByRole("button", { name: "Refunds", exact: true }).click();
+  await page.getByRole("textbox", { name: "Title" }).fill("Refunds, mine");
+  await api(page, "PUT", `/features/${refunds.id}`, { title: "Refunds, theirs" });
+  await page.keyboard.press("Enter");
+  const notice = page.locator("[data-edit-notice]");
+  await notice.getByText("Refunds, theirs").waitFor();
+  assert.equal((await feature(page, "PAY-FEAT-1")).title, "Refunds, theirs", "their name is not replaced unseen");
+  await notice.getByRole("button", { name: "Save mine" }).click();
+  await notice.waitFor({ state: "detached" });
+  await waitFor(page, async () => (await feature(page, "PAY-FEAT-1")).title, (v) => v === "Refunds, mine", "the chosen name saves");
+  await api(page, "PUT", `/features/${refunds.id}`, { title: "Refunds" });
+  await page.reload();
+  const body = page.locator(".cm-content").first();
+  await body.click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(" Mine.");
+  await api(page, "PUT", `/features/${refunds.id}`, { description: `${statement} Theirs.` });
+  const clash = page.locator(".em-conflict");
+  await clash.waitFor();
+  assert.ok((await body.innerText()).includes("Mine."), "the typed statement stays");
+  assert.equal((await feature(page, "PAY-FEAT-1")).description, `${statement} Theirs.`);
+  await clash.getByRole("button", { name: "Use the other version" }).click();
+  await clash.waitFor({ state: "detached" });
+  await body.click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(" Theirs again.");
+  await page.mouse.click(700, 860);
+  await waitFor(page, async () => (await feature(page, "PAY-FEAT-1")).description, (d) => d.endsWith("Theirs. Theirs again."), "typing goes on from the chosen text");
+  await api(page, "PUT", `/features/${refunds.id}`, { description: statement });
+  console.log("ok   a name or statement changed elsewhere mid-edit is shown, never replaced unseen");
+
   // ── 3. Home module ───────────────────────────────────────────────────
   const home = page.getByTestId("feature-home-module");
   await home.getByRole("button", { name: /Choose a module/ }).click();
