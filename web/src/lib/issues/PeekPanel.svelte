@@ -36,7 +36,9 @@
     type Label,
   } from "../api";
   import { safeLabelColor } from "../labelColors";
-  import { deriveCanEdit } from "../projectRole.svelte";
+  import { deriveCanEdit, projectRole } from "../projectRole.svelte";
+  import { isSignedOut } from "../signedOut";
+  import { cachedProject, peekProjectModel } from "../sync/readModel.svelte";
   import { peekState, closePeek, notifyPeekSync, openPeek, peekBack, peekSelection } from "./peek.svelte";
   import { sheetDrag } from "../actions/sheetdrag"; // swipe-down dismiss (mobile sheet)
   import { updateIssueWithUndo } from "./state.svelte";
@@ -50,7 +52,7 @@
   import CopyIdButton from "../CopyIdButton.svelte";
   import ClaimChip from "./ClaimChip.svelte"; // LIF-525
   import { liveClaim } from "./claims";
-  import { describeDue, holdsOf } from "./holds";
+  import { describeDue, holdsOf, type BlockerIssue } from "./holds";
   import WaitIcon from "./WaitIcon.svelte";
   import PersonAvatar from "./PersonAvatar.svelte";
   import { assignmentKind, describeAssignment } from "./assignees";
@@ -65,7 +67,7 @@
   import { motionReduced } from "../theme";
   import { fly, fade } from "svelte/transition";
   import { tick, untrack } from "svelte";
-  import { X, ArrowLeft, ArrowUpRight, CalendarDays, MessageSquare, Layers, SquareCheckBig, User } from "lucide-svelte";
+  import { X, ArrowLeft, ArrowUpRight, CalendarDays, ChevronRight, MessageSquare, Layers, SquareCheckBig, User } from "lucide-svelte";
 
   let {
     navigate,
@@ -88,6 +90,15 @@
   let selectIssue = $derived(peekState.open && editable && issue ? peekSelection(issue.id) : undefined);
   let permissionsChecked = $state(false);
   let permissionsFailed = $state(false);
+  /** The role came after the first frame, so the fields keep the width of
+   *  their chevrons whatever it turned out to be. */
+  let roleLate = $state(false);
+  /** Whose `modules` and `labels` these are; null while they are read. */
+  let detailsProject = $state<number | null>(null);
+  /** False until everything around the issue has been read once. */
+  let settled = false;
+  /** Issues read since the panel opened, for an instant way back. */
+  const seen = new Map<string, Issue>();
   /** May the reader edit, by project, so following a relation and coming
    *  back doesn't take the controls away while the role is read again. */
   const roles = new Map<number, boolean>();
@@ -102,11 +113,17 @@
     const ident = peekState.identifier;
     if (!peekState.open || !ident) return;
     untrack(() => {
-      const reopened = issue?.identifier === ident && permissionsChecked;
-      if (peekState.trail.length === 0 && !returning) roles.clear();
-      // What was read last time may have finished since.
-      if (reopened) resetBlockers();
-      void loadIssue(ident, reopened);
+      if (peekState.trail.length === 0 && !returning) {
+        roles.clear();
+        seen.clear();
+        if (issue && issue.identifier !== ident) issue = null;
+      }
+      // A way back is drawn from memory at once and read again behind it.
+      const known = seen.get(ident);
+      if (known && issue?.identifier !== ident) show(known);
+      else if (issue?.identifier === ident) seedBlockers(issue);
+      const onScreen = issue?.identifier === ident;
+      void loadIssue(ident, onScreen && permissionsChecked);
     });
   });
 
@@ -133,6 +150,7 @@
   async function loadIssue(identifier: string, background = false) {
     const token = ++loadToken;
     if (!background) {
+      settled = false;
       loading = true;
       error = "";
     }
@@ -148,22 +166,15 @@
       loading = false;
       return;
     }
-    if (!background) {
-      resetBlockers();
-      allBlockers = false;
-      commentCount = null;
-      commentCountIsPartial = false;
-      // Until this read answers, only what was already learned about this
-      // same project counts.
-      const known = roles.get(res.data.project_id);
-      permissionsChecked = known !== undefined;
-      permissionsFailed = false;
-      editable = known ?? false;
+    if (issue?.id === res.data.id) {
+      issue = res.data;
+      addBlockers(res.data);
+    } else {
+      show(res.data);
     }
-    issue = res.data;
+    seen.set(identifier, res.data);
     loading = false;
-    const blockersRead = loadBlockers(res.data);
-    if (!background) void settlePlace(blockersRead);
+    void loadBlockers(res.data);
 
     // Peek can open an issue from another project without changing the route.
     // Its capability must not borrow the background page's singleton role.
@@ -183,35 +194,99 @@
     }
     if (modRes.ok) modules = modRes.data;
     if (lblRes.ok) labels = lblRes.data;
+    detailsProject = res.data.project_id;
+    settled = true;
     if (cmtRes.ok) {
       commentCount = cmtRes.data.items.length;
       commentCountIsPartial = cmtRes.data.hasMore;
     }
   }
 
+  /** Put another issue on screen. Everything drawn here keeps its place:
+   *  what is still being read fills in or is added, and never pushes. */
+  function show(next: Issue) {
+    if (detailsProject !== next.project_id) {
+      modules = [];
+      labels = [];
+      detailsProject = null;
+    }
+    allBlockers = false;
+    commentCount = null;
+    commentCountIsPartial = false;
+    const known = knownRole(next.project_id);
+    permissionsChecked = known !== undefined;
+    permissionsFailed = false;
+    roleLate = known === undefined;
+    editable = known ?? false;
+    seedBlockers(next);
+    issue = next;
+    backTo = peekState.trail.at(-1)?.identifier ?? null;
+    void settlePlace();
+  }
+
+  /** May the reader edit in this project, if that was already learned. */
+  function knownRole(projectId: number): boolean | undefined {
+    if (isSignedOut()) return false;
+    const known = roles.get(projectId);
+    if (known !== undefined) return known;
+    return projectRole.known && projectRole.projectId === projectId ? projectRole.canEdit : undefined;
+  }
+
+  /** The list's own copy of an issue, when its project has been opened. */
+  function listed(identifier: string) {
+    const project = cachedProject(projectCodeOf(identifier));
+    return project ? peekProjectModel(project.id)?.issueList.find((row) => row.identifier === identifier) : undefined;
+  }
+
+  /** What the header can say before the issue is read. */
+  const heading = $derived.by(() => {
+    if (issue) return { identifier: issue.identifier, title: issue.title };
+    const identifier = peekState.identifier;
+    return identifier && !error ? { identifier, title: untrack(() => listed(identifier)?.title) } : null;
+  });
+
   // ── What holds it ────────────────────────────────────
-  // An issue names its blockers but not their status, so each is read after
-  // the preview is already on screen.
+  // An issue names its blockers but not their status. The project's list
+  // usually knows it, so the answer is there in the first frame, and each
+  // blocker is then read to confirm it. One the list doesn't know gets a row
+  // that says so and keeps it, even if it turns out to be done.
 
   const MAX_BLOCKERS = 3;
-  let blockerIssues = $state<Map<string, Issue>>(new Map());
+  let blockerIssues = $state<Map<string, BlockerIssue>>(new Map());
   let blockersReady = $state(false);
+  let unknownAtFirst = $state<Set<string>>(new Set());
   let allBlockers = $state(false);
   let blockerRead = 0;
 
-  function resetBlockers() {
+  function seedBlockers(source: Issue) {
     blockerRead++;
     blockerIssues = new Map();
-    blockersReady = false;
+    unknownAtFirst = new Set();
+    addBlockers(source);
+  }
+
+  function addBlockers(source: Issue) {
+    const next = new Map(blockerIssues);
+    const unknown = new Set(unknownAtFirst);
+    for (const id of source.blocked_by ?? []) {
+      if (next.has(id)) continue;
+      const row = listed(id);
+      const read = seen.get(id);
+      const known = read && (read.seq ?? 0) >= (row?.seq ?? 0) ? read : row;
+      if (known) next.set(id, known);
+      else unknown.add(id);
+    }
+    blockerIssues = next;
+    unknownAtFirst = unknown;
+    blockersReady = (source.blocked_by ?? []).every((id) => next.has(id));
   }
 
   async function loadBlockers(source: Issue) {
     const read = ++blockerRead;
     const ids = [...new Set(source.blocked_by ?? [])];
-    if (!ids.every((id) => blockerIssues.has(id))) blockersReady = false;
     const found = await Promise.all(ids.map((id) => resolveIssue(id)));
     if (read !== blockerRead) return;
-    const next = new Map<string, Issue>();
+    const next = new Map<string, BlockerIssue>();
     found.forEach((res, i) => {
       const other = res.ok ? res.data : blockerIssues.get(ids[i]);
       if (other) next.set(ids[i], other);
@@ -225,10 +300,14 @@
     if (peekState.open && (issue?.claim || issue?.waits?.length)) ensureServerClock(clock);
   });
   const holds = $derived(issue ? holdsOf(issue, blockerIssues, blockersReady, serverDay(clock)) : null);
-  const shownBlockers = $derived(
-    allBlockers ? (holds?.blockers ?? []) : (holds?.blockers.slice(0, MAX_BLOCKERS) ?? []),
-  );
-  const moreBlockers = $derived((holds?.blockers.length ?? 0) - shownBlockers.length);
+  const blockerRows = $derived.by(() => {
+    const open = new Set(holds?.blockers.map((b) => b.id));
+    return [...new Set(issue?.blocked_by ?? [])]
+      .filter((id) => open.has(id) || unknownAtFirst.has(id))
+      .map((id) => ({ id, other: blockerIssues.get(id) }));
+  });
+  const shownBlockers = $derived(allBlockers ? blockerRows : blockerRows.slice(0, MAX_BLOCKERS));
+  const moreBlockers = $derived(blockerRows.length - shownBlockers.length);
   const due = $derived(issue ? describeDue(issue, clock) : null);
   // Blockers are listed above with their status.
   const otherRelations = $derived.by(() => {
@@ -251,17 +330,20 @@
 
   let bodyEl = $state<HTMLElement | null>(null);
   let backEl = $state<HTMLButtonElement | null>(null);
+  /** The way back from the issue on screen, which stays until the next one
+   *  is ready to replace it. */
+  let backTo = $state<string | null>(null);
   let returning: { from: string; scrollTop: number } | null = null;
 
   function openRelation(e: MouseEvent, id: string) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
-    openPeek(id);
+    if (!loading) openPeek(id);
   }
 
   /** The button goes away with the click, so focus moves to what it added. */
   async function showAllBlockers() {
-    const next = holds?.blockers[MAX_BLOCKERS]?.id;
+    const next = blockerRows[MAX_BLOCKERS]?.id;
     allBlockers = true;
     await tick();
     if (next) sheetEl?.querySelector<HTMLElement>(`[data-peek-relation="${CSS.escape(next)}"]`)?.focus({ preventScroll: true });
@@ -274,28 +356,17 @@
   }
 
   /** Put scroll and focus where they belong once another issue is shown. */
-  async function settlePlace(blockersRead: Promise<void>) {
+  async function settlePlace() {
     const back = returning;
     returning = null;
-    const token = loadToken;
+    const shown = issue?.id;
     await tick();
-    if (!bodyEl || token !== loadToken) return;
+    if (!bodyEl || shown !== issue?.id) return;
     bodyEl.scrollTop = back?.scrollTop ?? 0;
-    const landed = bodyEl.scrollTop;
-    const origin = () =>
-      back ? sheetEl?.querySelector<HTMLElement>(`[data-peek-relation="${CSS.escape(back.from)}"]`) : null;
-    const lostFocus = () => {
-      const active = document.activeElement;
-      return !active || active === document.body || active === sheetEl || active === backEl;
-    };
-    if (lostFocus()) (origin() ?? backEl ?? sheetEl)?.focus({ preventScroll: true });
-    if (!back) return;
-    // The link back may be a blocker, listed only once its status is read.
-    await blockersRead;
-    await tick();
-    if (!bodyEl || token !== loadToken) return;
-    if (bodyEl.scrollTop === landed) bodyEl.scrollTop = back.scrollTop;
-    if (lostFocus()) origin()?.focus({ preventScroll: true });
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== sheetEl && active !== backEl) return;
+    const origin = back && sheetEl?.querySelector<HTMLElement>(`[data-peek-relation="${CSS.escape(back.from)}"]`);
+    (origin || backEl || sheetEl)?.focus({ preventScroll: true });
   }
 
   // ── Mutations ─────────────────────────────────────────
@@ -333,12 +404,14 @@
         if (issue && issue.id === id) {
           if (permissionsChecked) loadToken++;
           issue = { ...issue, ...(applied as Partial<Issue>) };
+          seen.set(issue.identifier, issue);
         }
         notifyPeekSync(id, applied);
       },
     });
     saving--;
     resyncTick++;
+    finishReading(id);
   }
 
   function setStatus(value: string) {
@@ -361,16 +434,26 @@
     const res = await updateIssue(id, { title: next });
     saving--;
     if (res.ok) {
-      if (issue && issue.id === id) issue = res.data;
+      if (issue && issue.id === id) {
+        issue = res.data;
+        seen.set(issue.identifier, issue);
+      }
       notifyPeekSync(id, { title: next });
     } else {
       toast(`Couldn't save ${issue.identifier}: ${res.error}`, { kind: "error" });
     }
+    finishReading(id);
+  }
+
+  /** A write made while the preview was still filling in dropped that read. */
+  function finishReading(id: number) {
+    if (!settled && issue?.id === id) void loadIssue(issue.identifier, true);
   }
 
   function openFullView() {
-    if (!issue) return;
-    const path = `/${projectCodeOf(issue.identifier)}/issues/${issue.identifier}`;
+    const identifier = heading?.identifier;
+    if (!identifier) return;
+    const path = `/${projectCodeOf(identifier)}/issues/${identifier}`;
     closePeek();
     navigate(path);
   }
@@ -510,10 +593,10 @@
 
   <div
     class="fixed z-[95] flex flex-col bg-[var(--surface)] shadow-2xl outline-none
-           inset-x-0 bottom-0 max-h-[85dvh] rounded-t-[1.25rem] border-t border-[var(--border)]
+           inset-x-0 bottom-0 h-[85dvh] rounded-t-[1.25rem] border-t border-[var(--border)]
            pb-[env(safe-area-inset-bottom)]
            md:inset-y-0 md:right-0 md:left-auto md:bottom-auto
-           md:h-full md:max-h-none md:w-[480px] md:max-w-[92vw]
+           md:h-full md:w-[480px] md:max-w-[92vw]
            md:rounded-none md:border-t-0 md:border-l"
     bind:this={sheetEl}
     in:fly={panelInParams()}
@@ -521,7 +604,7 @@
     tabindex="-1"
     role="dialog"
     aria-modal="true"
-    aria-label={issue ? `${issue.identifier} preview` : "Issue preview"}
+    aria-label={heading ? `${heading.identifier} preview` : "Issue preview"}
   >
     <!-- Grab zone: pill + header. On mobile, dragging anywhere here slides
          the sheet down to dismiss (sheetdrag.ts); the pill is the visual
@@ -538,11 +621,11 @@
     <!-- Header: identifier + copy + close. Stays put while the body below
          scrolls. -->
     <div class="flex items-center gap-2 px-[1.125rem] md:px-5 pt-1 pb-1 md:pt-4">
-      {#if peekState.trail.length > 0}
-        {@const label = `Back to ${peekState.trail[peekState.trail.length - 1].identifier}`}
+      {#if backTo}
+        {@const label = `Back to ${backTo}`}
         <button
           bind:this={backEl}
-          class="size-7 -ml-1.5 pointer-coarse:size-11 pointer-coarse:-ml-3 shrink-0
+          class="size-7 -ml-1.5 pointer-coarse:size-11 pointer-coarse:-ml-3 pointer-coarse:-my-0.5 shrink-0
                  flex items-center justify-center rounded-md
                  text-[var(--text-muted)] hover:text-[var(--text)]
                  hover:bg-[var(--bg-subtle)] transition-colors"
@@ -554,18 +637,18 @@
           <ArrowLeft size={16} />
         </button>
       {/if}
-      {#if issue}
+      {#if heading}
         <!-- `label` echoes the visible identifier so the accessible name is
              "Copy LIF-42", keeping the pill's visible text inside its name
              (WCAG 2.5.3) rather than the generic "Copy identifier". -->
         <CopyIdButton
-          value={issue.identifier}
-          label={issue.identifier}
+          value={heading.identifier}
+          label={heading.identifier}
           iconSize={14}
           class="group inline-flex items-center gap-2 h-8 -ml-1 px-1 rounded-md text-caption font-mono
                  text-[var(--text-muted)] hover:text-[var(--accent)] hover:bg-[var(--bg-subtle)] transition-colors"
         >
-          {issue.identifier}
+          {heading.identifier}
         </CopyIdButton>
         {#if commentCount !== null && commentCount > 0}
           <span
@@ -601,30 +684,21 @@
       onscroll={() => (peekState.scrollTop = bodyEl?.scrollTop ?? 0)}
     >
       {#if loading && !issue}
-        <!-- LIF-281: body skeleton mirroring the loaded layout below so the
-             panel doesn't reflow when the issue lands — the header/footer
-             chrome is already outside this branch. Order + spacing match:
-             the InlineTitle bar (text-title mb-4), the status/priority/
-             module meta row (flex flex-wrap gap-2 mb-4), the full-bleed
-             divider (border-t -mx-4 mb-4), then description lines. -->
-        <div>
-          <!-- Title (InlineTitle md → text-title mb-4, py-1). -->
-          <Skeleton variant="bar" class="h-6 w-3/4 mt-1 mb-5" />
-          <!-- Meta row: status / priority / module Selects. -->
-          <div class="flex flex-wrap items-center gap-2 mb-4">
-            <Skeleton variant="bar" class="h-7 w-24 rounded-md" />
-            <Skeleton variant="bar" class="h-7 w-24 rounded-md" />
-            <Skeleton variant="bar" class="h-7 w-28 rounded-md" />
-          </div>
-          <!-- Full-bleed divider, same as the loaded body. -->
-          <div class="border-t border-[var(--border)] -mx-4 mb-4"></div>
-          <!-- Description lines. -->
-          <div class="flex flex-col gap-2.5">
-            <Skeleton variant="bar" class="h-3.5 w-full" />
-            <Skeleton variant="bar" class="h-3.5 w-full" />
-            <Skeleton variant="bar" class="h-3.5 w-5/6" />
-            <Skeleton variant="bar" class="h-3.5 w-2/3" />
-          </div>
+        <!-- The title sits where it will stay. The rest is a placeholder: the
+             description's height isn't known until the issue is read. -->
+        <div class="peek-title">
+          {#if heading?.title}
+            <InlineTitle value={heading.title} editable={false} size="md" onSave={() => {}} />
+          {:else}
+            <Skeleton variant="bar" class="h-6 w-3/4 mt-2.5 mb-6" />
+          {/if}
+        </div>
+        <div class="flex flex-col gap-2.5" data-peek-skeleton>
+          <Skeleton variant="bar" class="h-3.5 w-full" />
+          <Skeleton variant="bar" class="h-3.5 w-2/3" />
+          <Skeleton variant="bar" class="h-7 w-full mt-4" />
+          <Skeleton variant="bar" class="h-7 w-full" />
+          <Skeleton variant="bar" class="h-7 w-full" />
         </div>
       {:else if error}
         <div class="flex flex-col items-center gap-2 py-16 text-center">
@@ -641,13 +715,7 @@
           {/if}
         </div>
       {:else if issue}
-        <InlineTitle value={issue.title} {editable} size="md" onSave={saveTitle} />
-        {#if !editable}
-          <p class="text-caption text-[var(--text-faint)] mb-3">
-            {permissionsFailed ? "Editing permissions could not be checked." : permissionsChecked ? "Read-only access" : "Checking editing permissions..."}
-          </p>
-        {/if}
-
+        <div class="peek-title"><InlineTitle value={issue.title} {editable} size="md" onSave={saveTitle} /></div>
         <!-- Description, clamped until asked for. Rendered read-only (hover
              cards on auto-linked identifiers come free from Markdown). -->
         {#if issue.description}
@@ -670,7 +738,7 @@
           {/if}
         {:else}
           <p class="text-body-sm text-[var(--text-faint)] italic">
-            {editable ? "No description yet. Open the issue to write one." : "No description"}
+            No description
           </p>
         {/if}
 
@@ -685,6 +753,16 @@
             <span class="flex-1"></span>
             {@render value()}
           </div>
+        {/snippet}
+        <!-- A value that can't be changed, or not yet: the chevron holds its
+             space so the control lands exactly on top. -->
+        {#snippet fixedValue(value: import("svelte").Snippet, pending: boolean)}
+          <span class="flex items-center gap-1.5 min-w-0">
+            {@render value()}
+            {#if roleLate || editable}
+              <ChevronRight size={14} class="shrink-0 mr-px text-[var(--text-faint)] {pending ? '' : 'invisible'}" />
+            {/if}
+          </span>
         {/snippet}
         {#snippet statusValue(opt: { value: string | number | null; label: string })}
           <span class="flex items-center gap-2 text-body-sm font-medium text-[var(--text)]">
@@ -731,7 +809,8 @@
                 </Select>
               {/key}
             {:else}
-              {@render statusValue(statusOptions.find((o) => o.value === issue?.status) ?? { value: issue!.status, label: issue!.status })}
+              {#snippet value()}{@render statusValue(statusOptions.find((o) => o.value === issue?.status) ?? { value: issue!.status, label: issue!.status })}{/snippet}
+              {@render fixedValue(value, !permissionsChecked)}
             {/if}
           {/snippet}
           {@render property("Status", statusField)}
@@ -757,7 +836,8 @@
                 </Select>
               {/key}
             {:else}
-              {@render priorityValue(priorityOptions.find((o) => o.value === issue?.priority) ?? { value: issue!.priority, label: issue!.priority })}
+              {#snippet value()}{@render priorityValue(priorityOptions.find((o) => o.value === issue?.priority) ?? { value: issue!.priority, label: issue!.priority })}{/snippet}
+              {@render fixedValue(value, !permissionsChecked)}
             {/if}
           {/snippet}
           {@render property("Priority", priorityField)}
@@ -787,10 +867,17 @@
                 </Select>
               {/key}
             {:else}
-              {@render moduleValue({
-                value: issue!.module_id,
-                label: issue!.module_id == null ? "No module" : modules.find((m) => m.id === issue?.module_id)?.name ?? `Module #${issue!.module_id}`,
-              })}
+              {#snippet value()}
+                {#if issue!.module_id != null && detailsProject !== issue!.project_id}
+                  <Skeleton variant="bar" class="h-3.5 w-20" />
+                {:else}
+                  {@render moduleValue({
+                    value: issue!.module_id,
+                    label: issue!.module_id == null ? "No module" : modules.find((m) => m.id === issue?.module_id)?.name ?? `Module #${issue!.module_id}`,
+                  })}
+                {/if}
+              {/snippet}
+              {@render fixedValue(value, !permissionsChecked || detailsProject !== issue!.project_id)}
             {/if}
           {/snippet}
           {@render property("Module", moduleField)}
@@ -838,10 +925,10 @@
             </div>
           {/each}
 
-          {#if holds && (shownBlockers.length > 0 || holds.hidden || holds.checking)}
+          {#if holds && (shownBlockers.length > 0 || holds.hidden)}
             <div class="relation-row" data-peek-blockers>
               <span class="relation-label">Blocked by</span>
-              <ul class="min-w-0 flex flex-col items-start m-0 p-0 list-none">
+              <ul class="min-w-0 flex-1 flex flex-col items-start m-0 p-0 list-none">
                 {#each shownBlockers as { id, other } (id)}
                   <li class="max-w-full">
                     <a
@@ -851,9 +938,15 @@
                       data-peek-relation={id}
                       onclick={(e) => openRelation(e, id)}
                     >
-                      {#if other}<span class="shrink-0"><StatusIcon status={other.status} size={14} /></span>{/if}
+                      <span class="shrink-0 size-3.5">{#if other}<StatusIcon status={other.status} size={14} />{/if}</span>
                       <span class="shrink-0 font-mono text-caption">{id}</span>
-                      {#if other}<span class="truncate text-[var(--text-muted)]">{other.title}</span>{/if}
+                      {#if other?.status === "done"}
+                        <span class="text-[var(--text-muted)]" data-peek-finished>Done</span>
+                      {:else if other}
+                        <span class="truncate text-[var(--text-muted)]">{other.title}</span>
+                      {:else if !blockersReady}
+                        <span class="text-[var(--text-faint)]" data-peek-checking>Checking status</span>
+                      {/if}
                     </a>
                   </li>
                 {/each}
@@ -865,7 +958,6 @@
                     </button>
                   </li>
                 {/if}
-                {#if holds.checking}<li class="relation-text text-[var(--text-faint)]" data-peek-checking>Checking status</li>{/if}
               </ul>
             </div>
           {/if}
@@ -916,12 +1008,17 @@
         <p class="text-caption text-[var(--text-faint)]">
           Updated {formatDate(issue.updated_at)}
         </p>
+        {#if permissionsChecked && !editable}
+          <p class="mt-1 text-caption text-[var(--text-faint)]">
+            {permissionsFailed ? "Editing permissions could not be checked." : "Read-only access"}
+          </p>
+        {/if}
       {/if}
     </div>
 
     <!-- Footer: start a selection here (the list's way in on a phone), or
          hand off to the real editor for everything peek doesn't cover. -->
-    {#if issue}
+    {#if heading}
       <div class="shrink-0 px-[1.125rem] md:px-5 pt-2 pb-3 flex items-center justify-between gap-2">
         {#if selectIssue}
           <button
@@ -952,6 +1049,16 @@
 {/if}
 
 <style>
+  /* The title is a button for an editor and a heading for a reader. Both
+     are drawn alike, so learning which one it is moves nothing. */
+  .peek-title {
+    display: flex;
+    flex-direction: column;
+  }
+  .peek-title :global(h1) {
+    font-weight: 400;
+    line-height: inherit;
+  }
   .relation-row {
     display: flex;
     align-items: flex-start;
