@@ -149,6 +149,15 @@ try {
       if (layout === 'board') {
         await view.click();
         await page.getByText('Swimlanes', { exact: true }).waitFor();
+        // The phone's strip jumps, so View hides columns there. Wider
+        // boards keep the pills and don't repeat them.
+        const columns = page.getByRole('group', { name: 'Show columns' });
+        assert.equal(await columns.isVisible(), width < 768);
+        if (width < 768) {
+          await columns.getByRole('checkbox', { name: 'Active', checked: true }).click();
+          await columns.getByRole('checkbox', { name: 'Active', checked: false }).click();
+          await columns.getByRole('checkbox', { name: 'Active', checked: true }).waitFor();
+        }
         await page.keyboard.press('Escape');
       }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
@@ -168,7 +177,7 @@ try {
       assert.equal(await page.evaluate(() => (window as any).navigated.at(-1)), other === 'List' ? '/TST/issues' : '/TST/graph');
     }
   }
-  // The column pills still pan on a phone, with a fade at either end.
+  // A strip wider than the phone pans, with a fade at either end.
   const touch = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce' });
   const phone = await touch.newPage();
   phone.setDefaultTimeout(8_000);

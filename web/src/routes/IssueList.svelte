@@ -19,7 +19,7 @@
   import Mascot from "../lib/Mascot.svelte";
   import ErrorState from "../lib/ErrorState.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
-  import { dndzone, type DndEvent } from "svelte-dnd-action";
+  import { dndzone, SOURCES, TRIGGERS, type DndEvent } from "svelte-dnd-action";
   import { flip } from "svelte/animate";
   import { slide } from "svelte/transition";
   import { motionReduced } from "../lib/theme";
@@ -57,6 +57,8 @@
     type SeenIssue,
   } from "../lib/seenStore"; // LIF-153
   import IssueCard from "../lib/issues/IssueCard.svelte";
+  import BoardColumnTabs from "../lib/issues/BoardColumnTabs.svelte";
+  import { ColumnPager } from "../lib/issues/columnPager.svelte";
   import BulkActionBar, {
     type BulkMenu,
   } from "../lib/issues/BulkActionBar.svelte";
@@ -475,6 +477,13 @@
   // refresh cycle.
   let mutationsInFlight = $state(0);
   let dragActive = $state(false);
+  // True while a drag is active so every board column shows the dashed
+  // drop-target outline. svelte-dnd-action's own dropTargetStyle also
+  // outlines every zone at drag start, but its zone box is the visible
+  // scroller rather than the column, so those outlines clip and jump while
+  // scrolling. Drawing the highlight on the column wrapper keeps the
+  // original all-zones behavior with stable bounds.
+  let dropTargetsVisible = $state(false);
 
   async function trackMutation<T>(p: Promise<T>): Promise<T> {
     mutationsInFlight++;
@@ -631,6 +640,33 @@
     return !scopeAdmitsStatus(view.issueSubTab, status);
   }
 
+  // ── Phone board: jump between columns ────────────────
+  // The same breakpoint as the columns' snap panels.
+  const phone = new MediaQuery("(width < 48rem)");
+  const pager = new ColumnPager(() => phone.current);
+  /** The columns a phone can jump to. Hidden, filtered and out-of-scope
+   *  ones have nothing to show; View brings a hidden column back. */
+  let jumpColumns = $derived(
+    visibleStatuses
+      .filter((s) => !outOfScope(s))
+      .map((status) => ({ status, count: subTabIssues.filter((i) => i.status === status).length })),
+  );
+
+  function jumpToColumn(status: string) {
+    // The label promises the column, so a collapsed one opens.
+    if (view.isColumnCollapsed(status)) view.toggleColumnCollapsed(projectIdentifier, status);
+    pager.jump(status);
+  }
+
+  $effect(() => {
+    void [phone.current, visibleStatuses, view.issueSubTab, view.collapsedColumns];
+    tick().then(() => pager.settle());
+  });
+
+  function showHiddenColumns() {
+    for (const status of view.hiddenStatuses) view.toggleStatusVisibility(projectIdentifier, status);
+  }
+
   let boardItems = $state<Record<string, Issue[]>>({});
 
   $effect(() => {
@@ -656,7 +692,11 @@
     e: CustomEvent<DndEvent<Issue>>,
   ) {
     // A drag is in progress — veto auto-refresh until finalize.
-    dragActive = true;
+    // DRAG_STOPPED ends a keyboard drag, whose last finalize came earlier.
+    const trigger = e.detail.info.trigger;
+    dragActive = trigger !== TRIGGERS.DRAG_STOPPED;
+    if (trigger === TRIGGERS.DRAG_STARTED) dropTargetsVisible = true;
+    else if (!dragActive) dropTargetsVisible = false;
     boardItems[cellKey(laneKey, status)] = e.detail.items as Issue[];
   }
 
@@ -667,6 +707,8 @@
   ) {
     const newItems = e.detail.items as Issue[];
     boardItems[cellKey(laneKey, status)] = newItems;
+    // A keyboard drag finalizes on every step and stays picked up.
+    if (e.detail.info.source === SOURCES.POINTER) dropTargetsVisible = false;
 
     // Find the issue that landed in this cell with a stale status and/or
     // lane value — that's a cross-column and/or cross-lane drop. The
@@ -1796,45 +1838,57 @@
     selectionBusy={bulkBusy}
     onSelectAll={selectAll}
     onClearSelection={clearSelection}
-    boardLeading={layout === "board" ? boardColumns : undefined}
+    boardLeading={layout !== "board" ? undefined : !phone.current ? boardColumns : jumpColumns.length > 1 ? columnTabs : undefined}
+  />
+{/snippet}
+
+<!-- Phones show one column at a time, so the strip jumps between them. -->
+{#snippet columnTabs()}
+  <BoardColumnTabs
+    columns={jumpColumns}
+    current={pager.current ?? jumpColumns[0].status}
+    onJump={jumpToColumn}
   />
 {/snippet}
 
 <!-- Board column visibility, rendered by the Topbar's toolbar tier. Visible
      columns sit raised; hidden ones sit recessed in the track. -->
 {#snippet boardColumns()}
-  <div
-    class="flex items-center gap-0.5 p-0.5 rounded-lg
-           bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]"
-    role="group"
-    aria-label="Visible columns"
-  >
-    {#each STATUSES as status (status)}
-      {@const visible = !view.hiddenStatuses.has(status)}
-      {@const count = subTabIssues.filter((i) => i.status === status).length}
-      <Tooltip
-        content={`${visible ? "Hide" : "Show"} the ${status} column`}
-        placement="bottom"
-      >
-        <button
-          class="flex items-center gap-1.5 h-7 px-2 pointer-coarse:h-9 pointer-coarse:min-w-11
-                 pointer-coarse:justify-center rounded-md
-                 text-caption font-medium transition-[background,color,box-shadow]
-                 {visible
-            ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
-            : 'text-[var(--text-faint)] hover:text-[var(--text-muted)]'}"
-          aria-pressed={visible}
-          onclick={() => view.toggleStatusVisibility(projectIdentifier, status)}
+  <div class="flex items-center gap-2">
+    <span class="text-caption text-[var(--text-muted)]" aria-hidden="true">Columns</span>
+    <div
+      class="flex items-center gap-0.5 p-0.5 rounded-lg
+             bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]"
+      role="group"
+      aria-label="Visible columns"
+    >
+      {#each STATUSES as status (status)}
+        {@const visible = !view.hiddenStatuses.has(status)}
+        {@const count = subTabIssues.filter((i) => i.status === status).length}
+        <Tooltip
+          content={`${visible ? "Hide" : "Show"} the ${status} column`}
+          placement="bottom"
         >
-          <span class={visible ? "" : "opacity-50"}><StatusIcon {status} size={12} /></span>
-          <span class="capitalize hidden @4xl:inline">{status}</span>
-          <span class="sr-only @4xl:hidden">{status}</span>
-          <span class="tabular-nums text-micro {visible ? 'text-[var(--text-muted)]' : 'text-[var(--text-faint)]'}">
-            {count}
-          </span>
-        </button>
-      </Tooltip>
-    {/each}
+          <button
+            class="flex items-center gap-1.5 h-7 px-2 pointer-coarse:h-9 pointer-coarse:min-w-11
+                   pointer-coarse:justify-center rounded-md
+                   text-caption font-medium transition-[background,color,box-shadow]
+                   {visible
+              ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
+              : 'text-[var(--text-faint)] hover:text-[var(--text-muted)]'}"
+            aria-pressed={visible}
+            onclick={() => view.toggleStatusVisibility(projectIdentifier, status)}
+          >
+            <span class={visible ? "" : "opacity-50"}><StatusIcon {status} size={12} /></span>
+            <span class="capitalize hidden @4xl:inline">{status}</span>
+            <span class="sr-only @4xl:hidden">{status}</span>
+            <span class="tabular-nums text-micro {visible ? 'text-[var(--text-muted)]' : 'text-[var(--text-faint)]'}">
+              {count}
+            </span>
+          </button>
+        </Tooltip>
+      {/each}
+    </div>
   </div>
 {/snippet}
 
@@ -1844,7 +1898,8 @@
   <!-- ── BOARD LAYOUT ──────────────────────────────────────────
        Horizontally-scrolling kanban. Columns are statuses (filterable
        to one via the Status filter, or toggled in/out via the visibility
-       pills below). Within a column, cards honor the active sort.
+       pills above, or View on a phone). Within a column, cards honor the
+       active sort.
        v1 = click-card-to-open; drag-and-drop tracked in LIF-100. -->
   <div class="h-full flex flex-col">
     <!-- Board body. Column visibility lives in the Topbar's toolbar tier
@@ -1923,7 +1978,8 @@
            with a subtle edge-fade hint on the scroller; at sm+ they're a
            fixed 300px in a plain horizontally-scrolling row. -->
       {#snippet column(laneKey: string, status: string)}
-        {@const colIssues = boardItems[cellKey(laneKey, status)] ?? []}
+        {@const cell = cellKey(laneKey, status)}
+        {@const colIssues = boardItems[cell] ?? []}
         {@const excluded = outOfScope(status)}
         {@const collapsed = excluded || view.isColumnCollapsed(status)}
         <div
@@ -1931,14 +1987,16 @@
                  border-r border-[var(--border)] last:border-r-0
                  {collapsed ? 'w-10' : 'w-[85vw] md:w-[300px]'}
                  {boardLanes ? 'h-[380px]' : 'h-full'}"
+          data-board-column={cell}
+          data-board-rail={collapsed || undefined}
         >
           {#if collapsed}
             <!-- Collapsed rail: slim drop target. The dndzone IS the
-                 visible-sized element (so svelte-dnd-action's dashed-outline
-                 drop-target style shows on the real rail the user sees, not
-                 an invisible helper); its items render at ~0 size so they
+                 visible-sized element; its items render at ~0 size so they
                  don't visually leak, while the chrome overlay on top is
-                 pointer-events-none so drags pass through to the zone. -->
+                 pointer-events-none so drags pass through to the zone. The
+                 drop highlight is drawn on the column wrapper below, the
+                 same way as an expanded column. -->
             <div
               class="h-full w-full overflow-hidden"
               use:dndzone={{
@@ -1946,11 +2004,7 @@
                 flipDurationMs: flipMs(),
                 type: "lific-issues",
                 dragDisabled: !canEdit,
-                dropTargetStyle: {
-                  outline: "2px dashed var(--accent)",
-                  outlineOffset: "-4px",
-                  borderRadius: "8px",
-                },
+                dropTargetStyle: {},
               }}
               onconsider={(e) => handleConsider(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
               onfinalize={(e) => handleFinalize(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
@@ -1959,6 +2013,13 @@
                 <div animate:flip={{ duration: flipMs() }} class="h-px opacity-0"></div>
               {/each}
             </div>
+            {#if dropTargetsVisible}
+              <div
+                class="pointer-events-none absolute inset-1 z-[1] rounded-md border-2 border-dashed border-[var(--accent)]"
+                data-board-drop-indicator
+                aria-hidden="true"
+              ></div>
+            {/if}
             <div
               class="pointer-events-none absolute inset-0 flex flex-col items-center pt-2.5 pb-3 gap-2"
               data-scope-rail={excluded ? status : undefined}
@@ -2054,65 +2115,94 @@
             <!-- Cards container wraps the dndzone so we can render the
                  empty-state placeholder as a sibling (svelte-dnd-action
                  treats every direct child of a dndzone as an item, so
-                 non-item children would break drag accounting). -->
-            <div class="flex-1 overflow-y-auto p-2 min-h-0 flex flex-col">
-              {#if colIssues.length === 0}
-                <!-- Visual-only empty placeholder, pinned to the top of the
-                     column. pointer-events-none so it never intercepts drop
-                     hits on the zone below. Kept as a sibling of the dndzone
-                     (svelte-dnd-action treats every direct child of a zone
-                     as an item). -->
+                 non-item children would break drag accounting). The drop
+                 highlight sits on this non-scrolling wrapper, above the
+                 cards, so it keeps the same bounds as the column body while
+                 the list scrolls and whether or not the column is empty. -->
+            <div class="relative flex-1 min-h-0">
+              {#if dropTargetsVisible}
+                <!-- Dashed outline marks every column as a drop target while
+                     a drag is active. Drawn on this non-scrolling wrapper
+                     above the cards, outline only, so it keeps the column
+                     body's bounds while the list scrolls. It stays below
+                     the swimlanes' sticky headers (z-10). -->
                 <div
-                  class="pointer-events-none flex flex-col items-center
-                         gap-1.5 pt-4 pb-2"
-                >
-                  <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.1} />
-                  <span class="text-caption text-[var(--text-faint)]">
-                    All quiet
-                  </span>
-                </div>
+                  class="pointer-events-none absolute inset-1 z-[1] rounded-lg border-2 border-dashed border-[var(--accent)]"
+                  data-board-drop-indicator
+                  aria-hidden="true"
+                ></div>
               {/if}
-              <!-- Drop zone. All zones share `type: "lific-issues"` so an
-                   item dragged from any (lane, status) cell drops into any
-                   other — cross-column, cross-lane, or both at once. -->
-              <div
-                class="flex flex-col gap-2 flex-1 min-h-[40px]"
-                data-board-cell={cellKey(laneKey, status)}
-                use:dndzone={{
-                  items: colIssues,
-                  flipDurationMs: flipMs(),
-                  type: "lific-issues",
-                  dragDisabled: !canEdit,
-                  dropTargetStyle: {
-                    outline: "2px dashed var(--accent)",
-                    outlineOffset: "-4px",
-                    borderRadius: "8px",
-                  },
-                }}
-                onconsider={(e) => handleConsider(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
-                onfinalize={(e) => handleFinalize(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
-              >
-              {#each colIssues as issue (issue.id)}
-                <!-- Wrapper carries animate:flip (svelte-dnd-action animates
-                     each direct zone child) and is the draggable item; the
-                     visual card lives in IssueCard. -->
-                <div animate:flip={{ duration: flipMs() }}>
-                  <IssueCard
-                    {issue}
-                    {labels}
-                    onOpen={(i) =>
-                      navigate(`/${projectIdentifier}/issues/${i.identifier}`)}
-                    onPeek={peekIssue}
-                  />
+              <div class="h-full overflow-y-auto p-2 min-h-0 flex flex-col">
+                {#if colIssues.length === 0}
+                  <!-- Visual-only empty placeholder, pinned to the top of the
+                       column. pointer-events-none so it never intercepts drop
+                       hits on the zone below. Kept as a sibling of the dndzone
+                       (svelte-dnd-action treats every direct child of a zone
+                       as an item). -->
+                  <div
+                    class="pointer-events-none flex flex-col items-center
+                           gap-1.5 pt-4 pb-2"
+                  >
+                    <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.1} />
+                    <span class="text-caption text-[var(--text-faint)]">
+                      All quiet
+                    </span>
+                  </div>
+                {/if}
+                <!-- Drop zone. All zones share `type: "lific-issues"` so an
+                     item dragged from any (lane, status) cell drops into any
+                     other: cross-column, cross-lane, or both at once.
+                     dropTargetStyle is emptied because the library draws its
+                     outline on the scroller-sized zone; the all-columns
+                     highlight is drawn on the column wrappers instead. -->
+                <div
+                  class="flex flex-col gap-2 flex-1 min-h-[40px]"
+                  data-board-cell={cell}
+                  use:dndzone={{
+                    items: colIssues,
+                    flipDurationMs: flipMs(),
+                    type: "lific-issues",
+                    dragDisabled: !canEdit,
+                    dropTargetStyle: {},
+                  }}
+                  onconsider={(e) => handleConsider(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
+                  onfinalize={(e) => handleFinalize(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
+                >
+                  {#each colIssues as issue (issue.id)}
+                    <!-- Wrapper carries animate:flip (svelte-dnd-action animates
+                         each direct zone child) and is the draggable item; the
+                         visual card lives in IssueCard. -->
+                    <div animate:flip={{ duration: flipMs() }}>
+                      <IssueCard
+                        {issue}
+                        {labels}
+                        draggable={canEdit}
+                        onOpen={(i) =>
+                          navigate(`/${projectIdentifier}/issues/${i.identifier}`)}
+                        onPeek={peekIssue}
+                      />
+                    </div>
+                  {/each}
                 </div>
-              {/each}
               </div>
             </div>
           {/if}
         </div>
       {/snippet}
 
-      {#if boardLanes}
+      {#if visibleStatuses.length === 0}
+        <!-- Every column the filter allows is hidden, which would leave a
+             blank board with no way to tell why. -->
+        <div class="flex-1 flex flex-col items-center justify-center gap-3 px-6 text-center">
+          <p class="text-[var(--text)] text-heading font-medium">All columns are hidden</p>
+          <button
+            class="touch-target text-body-sm font-medium text-[var(--accent)] hover:underline underline-offset-2"
+            onclick={showHiddenColumns}
+          >
+            Show hidden columns
+          </button>
+        </div>
+      {:else if boardLanes}
         <!-- Swimlanes on: vertically-stacked bands, each its own
              horizontally-scrolling column row (mobile: each lane gets its
              own snap-scroll row, stacked one after another — no nested
@@ -2152,6 +2242,7 @@
                     class="flex overflow-x-auto pb-3
                            max-md:snap-x max-md:snap-mandatory max-md:scroll-smooth
                            max-md:[mask-image:linear-gradient(to_right,transparent,black_16px,black_calc(100%-16px),transparent)]"
+                    use:pager.row
                   >
                     {#each visibleStatuses as status (status)}
                       {@render column(lane.key, status)}
@@ -2169,6 +2260,7 @@
             class="h-full flex overflow-x-auto overflow-y-hidden
                    max-md:snap-x max-md:snap-mandatory max-md:scroll-smooth
                    max-md:[mask-image:linear-gradient(to_right,transparent,black_16px,black_calc(100%-16px),transparent)]"
+            use:pager.row
           >
             {#each visibleStatuses as status (status)}
               {@render column(NO_LANE, status)}
@@ -2404,7 +2496,7 @@
               All quiet here
             </p>
             <p class="text-[var(--text-muted)] text-body">
-              No work on the board. Time for a nap… or a fresh idea.
+              No issues yet. Time for a nap… or a fresh idea.
             </p>
           </div>
           {#if canEdit}
@@ -2610,6 +2702,13 @@
 {/snippet}
 
 <style>
+  /* svelte-dnd-action focuses its cloned dragged element, so the browser
+     paints its default focus ring around the card while it is dragged.
+     Suppress that outline on the clone only. */
+  :global(#dnd-action-dragged-el) {
+    outline: none;
+  }
+
   /* Sticky group headers: opaque (rows scroll under them) but a step off
      the list floor, so they read as dividers rather than as rows. */
   .group-head {
