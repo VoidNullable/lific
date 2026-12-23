@@ -42,6 +42,11 @@
     "instance-settings": "bun instance-settings.ts",
     "inbox-phone": "bun inbox-phone.ts",
     "issue-writing": "bun issue-writing.ts",
+    "files": "bun files.ts",
+    "home-assigned": "bun home-assigned.ts",
+    "project-activity": "bun project-activity.ts",
+    "agent-activity": "bun agent-activity.ts",
+    "dependency-graph": "bun dependency-graph.ts",
     "dock-preview": "bun dock-preview.ts",
     "shots:landing": "bun shots/landing.ts"
   },

@@ -266,6 +266,11 @@ in
             bun run instance-settings
             bun run inbox-phone
             bun run issue-writing
+            bun run files
+            bun run home-assigned
+            bun run project-activity
+            bun run agent-activity
+            bun run dependency-graph
             bun run cookie-session
             bun run archives
             bun run status-move
