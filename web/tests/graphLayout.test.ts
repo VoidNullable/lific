@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { layoutGraph, type LayoutLink } from "../src/lib/graph/layout";
 import { isClear, portPoint, routeAfterMove, routePoints, type Rect, type Route } from "../src/lib/graph/route";
-import { fitted, opened } from "../src/lib/graph/view";
+import { fitted, opened, overlaps, windowOver } from "../src/lib/graph/view";
 import { SCENARIOS, type ScenarioLink } from "./graphScenarios";
 
 const OPTS = { nodeWidth: 200, nodeHeight: 58, gapX: 90, gapY: 18, componentGap: 48 };
@@ -173,5 +173,32 @@ describe("the opening view", () => {
       expect(v.x + wide.width * v.zoom).toBeLessThanOrEqual(pane.width);
       expect(v.y + height * v.zoom).toBeLessThanOrEqual(pane.height);
     }
+  });
+});
+
+describe("the drawn part of a large graph", () => {
+  const pane = { width: 1000, height: 800, top: 52 };
+
+  test("holds through small moves and always covers the view", () => {
+    let near = windowOver({ x: 0, y: 0, zoom: 1 }, pane);
+    expect(windowOver({ x: -200, y: 100, zoom: 1 }, pane, near)).toBe(near);
+    let changes = 0;
+    for (let x = 0; x > -5000; x -= 20) {
+      const next = windowOver({ x, y: 0, zoom: 1 }, pane, near);
+      if (next !== near) changes++;
+      near = next;
+      expect(near.x <= -x && near.x + near.width >= -x + pane.width).toBe(true);
+    }
+    expect(changes).toBeLessThan(20);
+  });
+
+  test("shrinks again after zooming in", () => {
+    const wide = windowOver({ x: 0, y: 0, zoom: 0.1 }, pane);
+    expect(windowOver({ x: -500, y: -500, zoom: 1 }, pane, wide).width).toBe(1600);
+  });
+
+  test("a thin line counts where it runs", () => {
+    expect(overlaps({ x: -500, y: 40, width: 3000, height: 0 }, { x: 0, y: 0, width: 100, height: 100 })).toBe(true);
+    expect(overlaps({ x: -500, y: 140, width: 3000, height: 0 }, { x: 0, y: 0, width: 100, height: 100 })).toBe(false);
   });
 });

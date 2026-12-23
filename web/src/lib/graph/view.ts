@@ -41,3 +41,29 @@ export function opened(bounds: Rect, pane: Pane, readable: number, maxZoom: numb
   const x = Math.max((pane.width - bounds.width * all.zoom) / 2, EDGE);
   return { ...all, x: x - bounds.x * all.zoom };
 }
+
+export function overlaps(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+const AHEAD = 0.3;
+
+/** The part of a large graph worth drawing: what the pane shows and a margin
+ *  ahead of it. Keeps `before` while that still does, so small moves draw
+ *  nothing new. */
+export function windowOver(at: View, pane: Pane, before?: Rect): Rect {
+  const width = pane.width / at.zoom, height = pane.height / at.zoom;
+  const x = -at.x / at.zoom, y = -at.y / at.zoom;
+  if (
+    before &&
+    before.x <= x && before.y <= y &&
+    before.x + before.width >= x + width && before.y + before.height >= y + height &&
+    before.width <= width * 3
+  ) return before;
+  return {
+    x: x - width * AHEAD,
+    y: y - height * AHEAD,
+    width: width * (1 + 2 * AHEAD),
+    height: height * (1 + 2 * AHEAD),
+  };
+}

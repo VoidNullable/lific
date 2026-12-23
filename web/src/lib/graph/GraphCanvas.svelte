@@ -9,18 +9,22 @@
    * which is also exactly the "positions are never persisted" behavior the
    * view wants.
    */
-  import { onMount, setContext, tick } from "svelte";
+  import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { SvelteFlow, Background, type Node, type Edge, type Connection, type Viewport } from "@xyflow/svelte";
   import IssueNode from "./IssueNode.svelte";
   import RoutedEdge, { ROUTES } from "./RoutedEdge.svelte";
   import GraphControls from "./GraphControls.svelte";
   import type { LinkedLayout } from "./layout";
   import { boundsOf, isClear, routeAfterMove, type Rect, type Route } from "./route";
-  import { fitted, opened } from "./view";
+  import { fitted, opened, overlaps, windowOver } from "./view";
+  import { motionReduced } from "../theme";
 
   const nodeTypes = { issue: IssueNode };
   const edgeTypes = { routed: RoutedEdge };
   const MIN_ZOOM = 0.1, MAX_ZOOM = 2;
+  /** Up to this many linked cards, drawing them all pans more smoothly than
+   *  adding and removing them along the way. */
+  const DRAW_ALL = 100;
 
   let {
     initialNodes,
@@ -94,7 +98,7 @@
 
   // ── View ────────────────────────────────────────────────
   let el = $state<HTMLDivElement>();
-  let opening = $state.raw<Viewport>();
+  let viewport = $state.raw<Viewport>();
   const bounds = () => boundsOf(nodes.map(rectOf), routes.values());
   const pane = () => ({ width: el!.clientWidth, height: el!.clientHeight, top: topInset() });
 
@@ -105,21 +109,92 @@
     await tick(); // the route's controls exist from here on
     if (!el) return;
     const phone = window.matchMedia("(max-width: 639px), (pointer: coarse)").matches;
-    opening = phone ? opened(bounds(), pane(), 0.6, MAX_ZOOM) : fitted(bounds(), pane(), MIN_ZOOM, MAX_ZOOM);
+    const opening = phone ? opened(bounds(), pane(), 0.6, MAX_ZOOM) : fitted(bounds(), pane(), MIN_ZOOM, MAX_ZOOM);
+    size = pane();
+    draw(opening);
+    viewport = opening;
+    const observer = new ResizeObserver(() => (size = pane()));
+    observer.observe(el);
+    stop = () => observer.disconnect();
   });
+  let stop: (() => void) | undefined;
+  onDestroy(() => stop?.());
+
+  // ── A large graph draws only what is near the view ──────
+  // The canvas can do this itself, but it judges a line by its two cards and
+  // drops one that passes through the view while both are outside it. Here a
+  // line counts by where it runs, and its cards don't have to be drawn.
+  // svelte-ignore state_referenced_locally
+  const windowed = initialEdges.length > 0 && initialNodes.length > DRAW_ALL;
+  let size = $state.raw({ width: 0, height: 0, top: 0 });
+  let near: Rect | undefined;
+  const reach = new WeakMap<Route, Rect>();
+  function reachOf(route: Route): Rect {
+    let rect = reach.get(route);
+    if (!rect) reach.set(route, (rect = boundsOf([], [route])));
+    return rect;
+  }
+  let drawn: typeof routes | undefined;
+
+  function draw(at: Viewport) {
+    if (!windowed) return;
+    const next = windowOver(at, size, near);
+    if (next === near && drawn === routes) return;
+    near = next;
+    drawn = routes;
+    // Whatever is unchanged keeps its identity, so the canvas skips it.
+    const only = <T extends Node | Edge>(items: T[], shown: (item: T) => boolean): T[] => {
+      let changed = false;
+      const out = items.map((item) => {
+        const hidden = !shown(item);
+        if (hidden === !!item.hidden) return item;
+        changed = true;
+        return { ...item, hidden };
+      });
+      return changed ? out : items;
+    };
+    nodes = only(nodes, (n) => !!n.selected || !!n.dragging || overlaps(rectOf(n), next));
+    edges = only(edges, (e) => {
+      const route = routes.get(e.id);
+      return !!e.selected || (!!route && overlaps(reachOf(route), next));
+    });
+  }
+  $effect(() => {
+    void size;
+    void routes;
+    const at = viewport;
+    if (at) untrack(() => draw(at));
+  });
+
+  // ── Motion ──────────────────────────────────────────────
+  // The canvas animates its double-click zoom and offers no way to turn that
+  // off, so with reduced motion the same zoom happens here, at once.
+  let still = $state(motionReduced());
+  function zoomAt(event: MouseEvent) {
+    if (!still || !viewport || !(event.target as Element).closest(".svelte-flow__pane")) return;
+    const box = el!.getBoundingClientRect();
+    const x = event.clientX - box.left, y = event.clientY - box.top;
+    const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, viewport.zoom * (event.shiftKey ? 0.5 : 2)));
+    const by = zoom / viewport.zoom;
+    viewport = { x: x - (x - viewport.x) * by, y: y - (y - viewport.y) * by, zoom };
+  }
 </script>
 
-<!-- The canvas skips what is out of view only where there are no lines: it
-     judges a line by its two cards, and one can pass through the view while
-     both are outside it. -->
-<div bind:this={el} class="size-full">
-  {#if opening}
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  bind:this={el}
+  class="size-full"
+  onpointerdowncapture={() => (still = motionReduced())}
+  ondblclick={zoomAt}
+>
+  {#if viewport}
     <SvelteFlow
       bind:nodes
       bind:edges
       {nodeTypes}
       {edgeTypes}
-      initialViewport={opening}
+      bind:viewport
+      zoomOnDoubleClick={!still}
       onlyRenderVisibleElements={initialEdges.length === 0}
       minZoom={MIN_ZOOM}
       maxZoom={MAX_ZOOM}
