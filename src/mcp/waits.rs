@@ -91,6 +91,15 @@ impl Display for WaitLine<'_> {
     }
 }
 
+/// The [`WaitLine`] of each of `waits` that `shown` keeps.
+pub(super) fn sentences(waits: &[IssueWait], shown: impl Fn(&IssueWait) -> bool) -> Vec<String> {
+    waits
+        .iter()
+        .filter(|wait| shown(wait))
+        .map(|wait| WaitLine(wait).to_string())
+        .collect()
+}
+
 /// Every wait on its own line, for `get_issue`.
 pub(super) struct WaitLines<'a>(pub &'a [IssueWait]);
 

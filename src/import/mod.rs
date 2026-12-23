@@ -318,15 +318,16 @@ pub fn apply_issue(
     bot_id: Option<i64>,
     issue: &NormalizedIssue,
 ) -> Result<ApplyOutcome, LificError> {
-    let conn = pool.write()?;
-    if source_exists(&conn, &issue.source)? {
-        return Ok(ApplyOutcome::Skipped);
-    }
+    pool.transaction(|conn| {
+        if source_exists(conn, &issue.source)? {
+            return Ok(ApplyOutcome::Skipped);
+        }
 
-    let written = insert_issue(&conn, project_id, bot_id, issue)?;
-    Ok(ApplyOutcome::Created {
-        comments_created: written.comments_created,
-        labels_created: written.labels_created,
+        let written = insert_issue(conn, project_id, bot_id, issue)?;
+        Ok(ApplyOutcome::Created {
+            comments_created: written.comments_created,
+            labels_created: written.labels_created,
+        })
     })
 }
 
@@ -468,31 +469,29 @@ pub fn run_linked_import(
         return Ok(plan.summary(fetched, true));
     }
 
-    let conn = pool.write()?;
-    // Take the write lock before reading, so a running server can't change
+    // Holds the write lock before reading, so a running server can't change
     // what the plan was based on.
-    let tx = rusqlite::Transaction::new_unchecked(&conn, rusqlite::TransactionBehavior::Immediate)?;
-    let plan = plan_linked_import(&tx, project_id, fetched)?;
-    let mut ids: HashMap<&str, i64> = plan
-        .existing
-        .iter()
-        .map(|(source, issue)| (source.as_str(), issue.id))
-        .collect();
-    for issue in &plan.create {
-        let written = insert_issue(&tx, project_id, bot_id, issue)?;
-        ids.insert(&issue.source, written.id);
-    }
-    for (source, target, relation_type) in &plan.links {
-        queries::link_issues(
-            &tx,
-            ids[source.as_str()],
-            ids[target.as_str()],
-            relation_type,
-        )?;
-    }
-    let summary = plan.summary(fetched, false);
-    tx.commit()?;
-    Ok(summary)
+    pool.transaction(|tx| {
+        let plan = plan_linked_import(tx, project_id, fetched)?;
+        let mut ids: HashMap<&str, i64> = plan
+            .existing
+            .iter()
+            .map(|(source, issue)| (source.as_str(), issue.id))
+            .collect();
+        for issue in &plan.create {
+            let written = insert_issue(tx, project_id, bot_id, issue)?;
+            ids.insert(&issue.source, written.id);
+        }
+        for (source, target, relation_type) in &plan.links {
+            queries::link_issues(
+                tx,
+                ids[source.as_str()],
+                ids[target.as_str()],
+                relation_type,
+            )?;
+        }
+        Ok(plan.summary(fetched, false))
+    })
 }
 
 struct ExistingIssue {
@@ -712,6 +711,47 @@ mod tests {
         )
         .unwrap()
         .id
+    }
+
+    #[test]
+    fn an_import_is_credited_to_the_importer_beside_another_process() {
+        let seeded = crate::actor::other_process::seeded();
+        let issue = |source: &str| NormalizedIssue {
+            source: source.into(),
+            title: source.into(),
+            description: String::new(),
+            status: Status::Todo,
+            priority: Priority::None,
+            labels: vec![NormalizedLabel {
+                name: "bug".into(),
+                color: None,
+            }],
+            comments: Vec::new(),
+            target_date: None,
+        };
+        let separate = FetchedIssues {
+            issues: vec![issue("github:a/b#1"), issue("github:a/b#2")],
+            ..Default::default()
+        };
+        let linked = FetchedIssues {
+            issues: vec![issue("beads:1"), issue("beads:2")],
+            relations: vec![NormalizedRelation {
+                source: "beads:1".into(),
+                target: "beads:2".into(),
+                kind: RelationKind::RelatesTo,
+            }],
+            ..Default::default()
+        };
+        for (import, fetched) in [
+            (run_import as fn(&_, _, _, &_, _) -> _, separate),
+            (run_linked_import, linked),
+        ] {
+            let other = crate::actor::other_process::OtherProcess::beside(&seeded.pool);
+            let summary: ImportSummary =
+                import(&seeded.pool, seeded.project_id, None, &fetched, false).unwrap();
+            assert_eq!(summary.issues_created, 2);
+            other.assert_all_credited_to(None, "system");
+        }
     }
 
     fn seed_user(pool: &DbPool, username: &str, admin: bool) -> i64 {

@@ -354,6 +354,7 @@ pub fn update_profile(
 
 /// LIF-190: replace the user's password. Caller is responsible for verifying
 /// the current password first. Enforces the same length bounds as signup.
+#[cfg(test)]
 pub fn update_password(
     conn: &Connection,
     user_id: i64,

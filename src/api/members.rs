@@ -13,7 +13,7 @@
 //! code here at all: `project_members` writes flow through the normal
 //! query layer, and migration 028's triggers capture them the same way
 //! every other entity is captured (actor attribution via the
-//! `_actor_state` stamp `DbPool::write()` sets — see `src/actor.rs`).
+//! `_actor_state` stamp `DbPool::transaction` sets, see `src/actor.rs`).
 
 use axum::{
     Extension,

@@ -72,15 +72,10 @@ async fn run_sweep_blocking(pool: &DbPool, trash_days: u32) {
 }
 
 fn sweep_once(pool: &DbPool, trash_days: u32) {
-    let conn = match pool.write() {
-        Ok(conn) => conn,
-        Err(e) => {
-            warn!(error = %e, "could not acquire write connection for retention sweep");
-            return;
-        }
-    };
     if trash_days > 0 {
-        match trash::purge_tombstones(&conn, trash_days) {
+        // The labels, relations and plan steps a purged issue takes with it
+        // are in the audit log.
+        match pool.transaction(|conn| trash::purge_tombstones(conn, trash_days)) {
             Ok(counts) if counts.is_empty() => {}
             Ok(counts) => info!(
                 issues = counts.issues,
@@ -92,6 +87,13 @@ fn sweep_once(pool: &DbPool, trash_days: u32) {
             Err(e) => warn!(error = %e, "trash purge failed"),
         }
     }
+    let conn = match pool.write() {
+        Ok(conn) => conn,
+        Err(e) => {
+            warn!(error = %e, "could not acquire write connection for retention sweep");
+            return;
+        }
+    };
     match agent_reads::prune(&conn, chrono::Utc::now().naive_utc()) {
         Ok(0) => {}
         Ok(rows) => info!(rows, "expired old agent reads"),
@@ -200,6 +202,32 @@ mod tests {
             |r| r.get(0),
         )
         .unwrap()
+    }
+
+    /// The issue's own row says nothing (it was logged when it was deleted),
+    /// but losing its label is a row of its own.
+    #[test]
+    fn what_a_purge_takes_along_is_credited_to_the_sweep_beside_another_process() {
+        let seeded = crate::actor::other_process::seeded();
+        let id = doomed_issue(&seeded.pool, seeded.project_id, 90);
+        seeded
+            .pool
+            .transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO labels (project_id, name, color) VALUES (?1, 'bug', '#EF4444')",
+                    [seeded.project_id],
+                )?;
+                conn.execute(
+                    "INSERT INTO issue_labels (issue_id, label_id) VALUES (?1, last_insert_rowid())",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let other = crate::actor::other_process::OtherProcess::beside(&seeded.pool);
+        sweep_once(&seeded.pool, 30);
+        assert_eq!(issue_rows(&seeded.pool, id), 0);
+        other.assert_all_credited_to(None, "system");
     }
 
     #[test]
