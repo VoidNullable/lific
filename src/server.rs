@@ -1413,10 +1413,12 @@ mod compression_tests {
     #[test]
     fn compressing_a_long_reply_needs_little_memory() {
         use http_body_util::BodyExt;
+        use std::fmt::Write;
 
-        let body = (0..20_000)
-            .map(|n| format!("{{\"id\":{n},\"title\":\"issue {}\"}},", n * 7919))
-            .collect::<String>();
+        let mut body = String::new();
+        for n in 0..20_000 {
+            write!(body, "{{\"id\":{n},\"title\":\"issue {}\"}},", n * 7919).unwrap();
+        }
         let app = with_compression(Router::new().route(
             "/list",
             get(move || {
