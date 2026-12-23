@@ -1154,6 +1154,7 @@
     align-items: flex-end;
     text-align: right;
   }
+  .issue-props :global([data-testid="issue-claim"] > div > span),
   .issue-props :global([data-planning-field] .planning-link) {
     justify-content: flex-end;
   }
