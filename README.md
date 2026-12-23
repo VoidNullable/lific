@@ -40,7 +40,11 @@ Claude Code and Codex can [share one task queue across Git worktrees](https://li
 | A new session needs the last test result | [Read the issue’s verification comments](https://lific.dev/guides/coding-agent-project-memory#test-evidence). They hold the evidence the previous agent recorded on closure. |
 | A release needs human approval | [Put a wait on the reviewer](https://lific.dev/guides/human-approval-for-ai-agents). That removes the issue from the ready queue. Enforce permission to deploy separately. |
 
-Already using Beads? [Compare task storage and claims](https://lific.dev/guides/beads-alternative).
+### Coming from Beads
+
+Beads can pick and reserve the next ready task in one command, `bd ready --claim`. Lific lists ready work first, then claims a specific issue by ID. Its built-in web UI lets you review work across repositories from one Inbox.
+
+[Compare Beads and Lific](https://lific.dev/guides/beads-alternative) or [try moving two linked issues by hand](https://lific.dev/guides/migrate-from-beads) before switching a project.
 
 ## Run it locally
 
