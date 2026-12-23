@@ -34,6 +34,7 @@ const FIELD_NAME: Record<string, string> = {
   start_date: "the start date",
   target_date: "the target date",
   module: "the home module",
+  emoji: "the icon",
 };
 
 export function isPlanningActivity(a: Pick<Activity, "entity_type">): boolean {
@@ -80,6 +81,8 @@ export function planningActivityText(a: Activity): PlanningActivityText | null {
         return text("made", `${label} ${a.new_value === "required" ? "required" : "optional"}`, "on");
       }
       if (field === "status") {
+        // A Feature only becomes active again by leaving the archive.
+        if (a.entity_type === "feature" && a.new_value === "active") return text("unarchived");
         const verb = STATUS_VERB[a.new_value ?? ""];
         return verb ? text(verb) : text("set the status of", null, null);
       }

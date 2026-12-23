@@ -1482,13 +1482,21 @@ export interface Activity {
   project_id: number | null;
   issue_id: number | null;
   page_id: number | null;
-  /** create | update | delete | attach | detach | link | unlink | wait |
-   *  unwait | assign | unassign. Assignment entries have `field`
+  /** create | update | delete | restore | attach | detach | link | unlink |
+   *  wait | unwait | assign | unassign | mention | auto-complete |
+   *  auto-reopen | auto-archive. Assignment entries have `field`
    *  "assignee" and a value of "@username" or "human". */
   action: string;
   field: string | null;
   old_value: string | null;
   new_value: string | null;
+  /** Current title of the issue, page, plan, feature or milestone named by
+   *  the row; a step has its plan's, a comment its issue's or page's. */
+  entity_title?: string | null;
+  /** Current title of the plan step or milestone check that changed. */
+  part_title?: string | null;
+  /** The plan a step row belongs to. */
+  plan_id?: number | null;
 }
 
 export interface ActivityFeed {
@@ -1508,9 +1516,12 @@ export async function listPlanActivity(planId: number, limit = 100) {
   return request<ActivityFeed>(`/plans/${planId}/activity?limit=${limit}`);
 }
 
-export async function listProjectActivity(projectId: number, limit = 50, offset = 0) {
+/** `actor` keeps one actor's entries, before paging: a user id, or null for
+ *  changes made without a user. Leave it out for everyone's. */
+export async function listProjectActivity(projectId: number, limit = 50, offset = 0, actor?: number | null) {
+  const only = actor === undefined ? "" : `&actor=${actor ?? "system"}`;
   return request<ActivityFeed>(
-    `/projects/${projectId}/activity?limit=${limit}&offset=${offset}`,
+    `/projects/${projectId}/activity?limit=${limit}&offset=${offset}${only}`,
   );
 }
 

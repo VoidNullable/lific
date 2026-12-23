@@ -2293,7 +2293,8 @@ impl LificMcp {
         let (entity_type, entity_id) = match scope {
             queries::activity::ActivityScope::Issue(id) => ("issue", id),
             queries::activity::ActivityScope::Page(id) => ("page", id),
-            queries::activity::ActivityScope::Project(id) => ("project", id),
+            queries::activity::ActivityScope::Project(id)
+            | queries::activity::ActivityScope::ProjectActor { project: id, .. } => ("project", id),
             queries::activity::ActivityScope::Plan(id) => ("plan", id),
             queries::activity::ActivityScope::Feature(id) => ("feature", id),
             queries::activity::ActivityScope::Milestone(id) => ("milestone", id),

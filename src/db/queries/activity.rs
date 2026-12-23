@@ -20,6 +20,12 @@ pub enum ActivityScope {
     Issue(i64),
     Page(i64),
     Project(i64),
+    /// One actor's part of a project feed. No actor is the system bucket:
+    /// writes made without a user, as [`actor_stats`] groups them.
+    ProjectActor {
+        project: i64,
+        actor: Option<i64>,
+    },
     /// A plan and all of its steps. Step rows are matched by the plan's
     /// PROJ-PLAN-n identifier (stored as their `entity_label`), so the feed
     /// includes step history even after a step row is deleted.
@@ -180,21 +186,29 @@ fn id_list(ids: &HashSet<i64>) -> String {
 }
 
 impl ActivityAccess {
-    /// The extra `WHERE` terms, or `None` when nothing can be visible.
+    /// The extra `WHERE` terms on the audit rows aliased `table`, or `None` when nothing can be visible.
     /// Project ids are integers from the database, so they are written into
     /// the SQL directly rather than bound.
-    fn sql_filter(&self) -> Option<String> {
+    fn sql_filter(&self, table: &str) -> Option<String> {
         let mut filter = String::new();
         if let Some(readable) = &self.readable {
             if readable.is_empty() {
                 return None;
             }
-            filter.push_str(&format!(" AND a.project_id IN ({})", id_list(readable)));
+            filter.push_str(&format!(
+                " AND {table}.project_id IN ({})",
+                id_list(readable)
+            ));
         }
         if let Some(members_of) = &self.members_of {
-            filter.push_str(&format!(" AND (a.entity_type NOT IN ({ROSTER_ENTITIES})"));
+            filter.push_str(&format!(
+                " AND ({table}.entity_type NOT IN ({ROSTER_ENTITIES})"
+            ));
             if !members_of.is_empty() {
-                filter.push_str(&format!(" OR a.project_id IN ({})", id_list(members_of)));
+                filter.push_str(&format!(
+                    " OR {table}.project_id IN ({})",
+                    id_list(members_of)
+                ));
             }
             filter.push(')');
         }
@@ -277,6 +291,92 @@ fn issue_identifier_readable(
     Ok(project.is_some_and(|project| readable.contains(&project)))
 }
 
+/// Name what a row is about, by primary key or unique index. Runs after
+/// [`ActivityAccess::redact`], which has already dropped the issue or page id
+/// of anything the reader cannot open; plans, features and milestones never
+/// leave the project the row was filed under.
+fn add_titles(conn: &Connection, activity: &mut Activity) -> Result<(), LificError> {
+    use rusqlite::OptionalExtension;
+    let title = |sql: &str, id: i64| -> Result<Option<String>, LificError> {
+        Ok(conn
+            .prepare_cached(sql)?
+            .query_row([id], |row| row.get(0))
+            .optional()?)
+    };
+    match activity.entity_type.as_str() {
+        "issue" | "page" | "comment" => {
+            activity.entity_title = match (activity.issue_id, activity.page_id) {
+                (Some(id), _) => title(
+                    "SELECT title FROM issues WHERE id = ?1 AND deleted_at IS NULL",
+                    id,
+                )?,
+                (None, Some(id)) => title(
+                    "SELECT title FROM pages WHERE id = ?1 AND deleted_at IS NULL",
+                    id,
+                )?,
+                (None, None) => None,
+            };
+        }
+        "plan" => {
+            activity.entity_title =
+                title("SELECT title FROM plans WHERE id = ?1", activity.entity_id)?;
+        }
+        "plan_step" => {
+            activity.part_title = title(
+                "SELECT title FROM plan_steps WHERE id = ?1",
+                activity.entity_id,
+            )?;
+            // Found through the label, so a deleted step still names its plan.
+            let sequence: Option<i64> = activity
+                .entity_label
+                .as_deref()
+                .and_then(|label| label.rsplit_once("-PLAN-"))
+                .and_then(|(_, sequence)| sequence.parse().ok());
+            let plan: Option<(i64, String)> = conn
+                .prepare_cached(
+                    "SELECT id, title FROM plans WHERE project_id = ?1 AND sequence = ?2",
+                )?
+                .query_row(rusqlite::params![activity.project_id, sequence], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .optional()?;
+            if let Some((id, title)) = plan {
+                activity.plan_id = Some(id);
+                activity.entity_title = Some(title);
+            }
+        }
+        "feature" => {
+            activity.entity_title = title(
+                "SELECT title FROM features WHERE id = ?1",
+                activity.entity_id,
+            )?;
+        }
+        "milestone" => {
+            activity.entity_title = title(
+                "SELECT title FROM milestones WHERE id = ?1",
+                activity.entity_id,
+            )?;
+            // `check C2`, `check C2 title`: the field names the check.
+            let check: Option<i64> = activity
+                .field
+                .as_deref()
+                .and_then(|field| field.strip_prefix("check C"))
+                .and_then(|rest| rest.split(' ').next())
+                .and_then(|number| number.parse().ok());
+            if let Some(number) = check {
+                activity.part_title = conn
+                    .prepare_cached(
+                        "SELECT title FROM milestone_checks WHERE milestone_id = ?1 AND number = ?2",
+                    )?
+                    .query_row([activity.entity_id, number], |row| row.get(0))
+                    .optional()?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// The activity feed for one reader: rows from projects they cannot
 /// read are left out, roster rows are left to members, and references into
 /// unreadable projects are redacted. Paging counts only the rows the reader
@@ -289,7 +389,7 @@ pub fn list_activity_for(
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> Result<ActivityFeed, LificError> {
-    let Some(access_filter) = access.sql_filter() else {
+    let Some(access_filter) = access.sql_filter("a") else {
         return Ok(ActivityFeed {
             items: Vec::new(),
             has_more: false,
@@ -312,6 +412,11 @@ pub fn list_activity_for(
         ActivityScope::Project(id) => {
             sp.push(Box::new(id));
             "a.project_id = ?1".into()
+        }
+        ActivityScope::ProjectActor { project, actor } => {
+            sp.push(Box::new(project));
+            sp.push(Box::new(actor));
+            "a.project_id = ?1 AND a.actor_user_id IS ?2".into()
         }
         ActivityScope::Plan(id) => {
             use rusqlite::OptionalExtension;
@@ -382,6 +487,7 @@ pub fn list_activity_for(
     let mut items: Vec<Activity> = rows.collect::<Result<Vec<_>, _>>()?;
     for activity in &mut items {
         access.redact(conn, activity)?;
+        add_titles(conn, activity)?;
     }
 
     // ActivityFeed is the serialized shape the REST feed and the web UI read;
@@ -395,26 +501,32 @@ pub fn list_activity_for(
 
 /// Per-actor rollup for a project: action counts, last-seen, and their
 /// dominant transport. Ordered most-active-first. `actor_user_id` NULL
-/// groups all system/unattributed writes into one row.
+/// groups all system/unattributed writes into one row. Counts the rows the
+/// reader's own feed returns, so a count and its filtered feed agree.
 pub fn actor_stats(
     conn: &Connection,
     project_id: i64,
+    access: &ActivityAccess,
 ) -> Result<Vec<crate::db::models::ActorStat>, LificError> {
-    let mut stmt = conn.prepare_cached(
+    let (Some(visible), Some(visible_transport)) = (access.sql_filter("a"), access.sql_filter("t"))
+    else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare(&format!(
         "SELECT a.actor_user_id, u.username, u.display_name, COALESCE(u.is_bot, 0),
                 COUNT(*) AS actions, MAX(a.ts) AS last_ts,
                 (SELECT t.transport FROM audit_log t
                  WHERE t.project_id = a.project_id
-                   AND t.actor_user_id IS a.actor_user_id
+                   AND t.actor_user_id IS a.actor_user_id{visible_transport}
                  GROUP BY t.transport ORDER BY COUNT(*) DESC LIMIT 1) AS top_transport,
                 o.username
          FROM audit_log a
          LEFT JOIN users u ON u.id = a.actor_user_id
          LEFT JOIN users o ON o.id = u.owner_id
-         WHERE a.project_id = ?1
+         WHERE a.project_id = ?1{visible}
          GROUP BY a.actor_user_id
-         ORDER BY actions DESC",
-    )?;
+         ORDER BY actions DESC"
+    ))?;
     let rows = stmt.query_map([project_id], |row| {
         Ok(crate::db::models::ActorStat {
             actor_user_id: row.get(0)?,
@@ -451,6 +563,9 @@ fn row_to_activity(row: &rusqlite::Row<'_>) -> Result<Activity, rusqlite::Error>
         field: row.get(14)?,
         old_value: row.get(15)?,
         new_value: row.get(16)?,
+        entity_title: None,
+        part_title: None,
+        plan_id: None,
     })
 }
 
@@ -1106,7 +1221,7 @@ mod tests {
         drop(conn);
 
         let conn = pool.read().unwrap();
-        let stats = actor_stats(&conn, pid).unwrap();
+        let stats = actor_stats(&conn, pid, &ActivityAccess::default()).unwrap();
         // bot (3) > alice (2) > system (1: the project create itself)
         assert_eq!(stats.len(), 3, "{stats:#?}");
         assert_eq!(stats[0].username.as_deref(), Some("opencode-alice"));
@@ -1118,6 +1233,141 @@ mod tests {
         assert_eq!(stats[1].top_transport, "web");
         assert_eq!(stats[2].actor_user_id, None, "system bucket last");
         assert_eq!(stats[2].top_transport, "system");
+    }
+
+    /// LIF-630: the actor filter runs before paging, so an actor whose rows
+    /// all sit past the first page is still found, and paging agrees with the
+    /// actor's count.
+    #[test]
+    fn an_actor_filter_pages_through_only_that_actors_history() {
+        let (pool, pid) = seeded();
+        let conn = pool.write().unwrap();
+        let early = seed_user(&conn, "early", false);
+        let busy = seed_user(&conn, "busy", false);
+        for (user, count) in [(early, 7), (busy, 60)] {
+            crate::actor::stamp(
+                &conn,
+                &ActorCtx {
+                    user_id: Some(user),
+                    transport: Transport::Web,
+                },
+            );
+            for i in 0..count {
+                queries::create_issue(&conn, &new_issue(pid, &format!("{user} {i}"))).unwrap();
+            }
+        }
+        let read = |actor, limit, offset| {
+            list_activity(
+                &conn,
+                ActivityScope::ProjectActor {
+                    project: pid,
+                    actor,
+                },
+                Some(limit),
+                Some(offset),
+            )
+            .unwrap()
+        };
+        let newest = list_activity(&conn, ActivityScope::Project(pid), Some(50), None).unwrap();
+        assert!(newest.items.iter().all(|a| a.actor_user_id == Some(busy)));
+
+        let first = read(Some(early), 5, 0);
+        let second = read(Some(early), 5, 5);
+        assert_eq!((first.items.len(), first.has_more), (5, true));
+        assert_eq!((second.items.len(), second.has_more), (2, false));
+        let ids: HashSet<i64> = first
+            .items
+            .iter()
+            .chain(&second.items)
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(ids.len(), 7);
+
+        let system = read(None, 50, 0);
+        assert_eq!(system.items.len(), 1, "the unattributed project create");
+        assert_eq!(system.items[0].actor_user_id, None);
+
+        for stat in actor_stats(&conn, pid, &ActivityAccess::default()).unwrap() {
+            let feed = read(stat.actor_user_id, 200, 0);
+            assert_eq!(feed.items.len() as i64, stat.actions, "{stat:?}");
+        }
+    }
+
+    #[test]
+    fn rows_name_their_record_step_and_check() {
+        let (pool, pid) = seeded();
+        let conn = pool.write().unwrap();
+        let issue = queries::create_issue(&conn, &new_issue(pid, "Retry safely")).unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO plans (project_id, sequence, title) VALUES ({pid}, 1, 'The plan');
+             INSERT INTO plan_steps (plan_id, title) VALUES (1, 'Kept step'), (1, 'Dropped step');
+             DELETE FROM plan_steps WHERE title = 'Dropped step';
+             INSERT INTO milestones (project_id, sequence, title) VALUES ({pid}, 1, 'Pilot');
+             INSERT INTO milestone_checks (milestone_id, number, title) VALUES (1, 1, 'Replay it');
+             INSERT INTO milestone_check_results (check_id, result) VALUES (1, 'failed');"
+        ))
+        .unwrap();
+        let feed = list_activity(&conn, ActivityScope::Project(pid), Some(50), None)
+            .unwrap()
+            .items;
+        let row = |entity: &str, action: &str| {
+            feed.iter()
+                .find(|a| a.entity_type == entity && a.action == action)
+                .unwrap()
+        };
+        assert_eq!(
+            row("issue", "create").entity_title.as_deref(),
+            Some("Retry safely")
+        );
+        let dropped = row("plan_step", "delete");
+        assert_eq!(dropped.entity_title.as_deref(), Some("The plan"));
+        assert_eq!(
+            (dropped.part_title.as_deref(), dropped.plan_id),
+            (None, Some(1))
+        );
+        assert!(
+            feed.iter()
+                .any(|a| a.entity_type == "plan_step"
+                    && a.part_title.as_deref() == Some("Kept step"))
+        );
+        let failed = row("milestone", "update");
+        assert_eq!(failed.entity_title.as_deref(), Some("Pilot"));
+        assert_eq!(failed.part_title.as_deref(), Some("Replay it"));
+
+        queries::delete_issue(&conn, issue.id).unwrap();
+        let gone = list_activity(&conn, ActivityScope::Issue(issue.id), None, None).unwrap();
+        assert!(gone.items.iter().all(|a| a.entity_title.is_none()));
+    }
+
+    /// An issue that moved into a project the reader cannot open keeps its
+    /// old rows here, without the title it has now.
+    #[test]
+    fn titles_stay_out_of_reach_with_the_issue_they_name() {
+        let (pool, pid) = seeded();
+        let conn = pool.write().unwrap();
+        let issue = queries::create_issue(&conn, &new_issue(pid, "Before")).unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (name, identifier) VALUES ('Private', 'PRV');
+             UPDATE issues SET project_id = (SELECT id FROM projects WHERE identifier = 'PRV'),
+                               title = 'Now private';",
+        )
+        .unwrap();
+        let read = |access: &ActivityAccess| {
+            list_activity_for(&conn, ActivityScope::Project(pid), access, None, None, None)
+                .unwrap()
+                .items
+                .into_iter()
+                .find(|a| a.entity_type == "issue" && a.action == "create")
+                .unwrap()
+        };
+        let limited = read(&ActivityAccess {
+            readable: Some(HashSet::from([pid])),
+            members_of: None,
+        });
+        assert_eq!((limited.issue_id, limited.entity_title), (None, None));
+        let whole = read(&ActivityAccess::default());
+        assert_eq!(whole.issue_id, Some(issue.id));
+        assert_eq!(whole.entity_title.as_deref(), Some("Now private"));
     }
 
     /// GitHub #122: two people's agents share the display name "Claude Code";
@@ -1171,7 +1421,7 @@ mod tests {
         );
 
         let conn = pool.read().unwrap();
-        let stats = actor_stats(&conn, pid).unwrap();
+        let stats = actor_stats(&conn, pid, &ActivityAccess::default()).unwrap();
         let owners: Vec<_> = stats
             .iter()
             .filter(|s| s.is_bot)

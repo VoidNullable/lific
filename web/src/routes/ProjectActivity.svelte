@@ -17,8 +17,9 @@
     type Activity,
     type ActorStat,
   } from "../lib/api";
-  import StatusIcon from "../lib/StatusIcon.svelte";
-  import PriorityIcon from "../lib/PriorityIcon.svelte";
+  import ActivitySentence from "../lib/ActivitySentence.svelte";
+  import { activityRoute, activityWords, isCheckResult } from "../lib/activityWords";
+  import { loadNewer, loadOlder } from "../lib/activityFeed";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
   import { formatDate } from "../lib/format";
   import { ownedName } from "../lib/agentName";
@@ -35,11 +36,9 @@
     isUnchanged,
     parseStoredDiff,
     STORED_DIFF_FIELD,
-    fieldLabel,
     type DiffRow,
   } from "../lib/linediff";
   import { getContext } from "svelte";
-  import { isPlanningActivity, planningActivityText } from "../lib/planning/shared/activity";
   import { FeatureMark, MilestoneMark } from "../lib/planning/shared/marks";
 
   const PAGE_SIZE = 50;
@@ -68,11 +67,17 @@
   let loading = $state(true);
   let loadingMore = $state(false);
   let error = $state("");
+  /** A failed Load more or filter change; the loaded entries stay. */
+  let feedError = $state("");
+  /** The filter changed and its first page is on the way. */
+  let filtering = $state(false);
+  let scroller = $state<HTMLElement>();
 
   // Row expansion (one at a time — the expanded card is the focus).
   let expandedId = $state<number | null>(null);
 
   // Actor filter: undefined = everyone, null = system bucket, number = user.
+  // The server applies it, so `items` only ever holds the chosen actor's rows.
   let filterActor = $state<number | null | undefined>(undefined);
 
   $effect(() => {
@@ -82,16 +87,23 @@
     loadProject(id);
   });
 
-  // Every project load takes a ticket. A response that comes back after the
-  // route moved to another project (or reloaded) belongs to the old ticket
-  // and is dropped, so one project's entries never land in another's feed.
+  // Every project load and filter change takes a ticket. A response that
+  // comes back after the route moved to another project, or after another
+  // actor was chosen, belongs to the old ticket and is dropped, so one feed's
+  // entries never land in another's.
   let ticket = 0;
+
+  function pageOf(projectId: number, actor: number | null | undefined) {
+    return (offset: number) => listProjectActivity(projectId, PAGE_SIZE, offset, actor);
+  }
 
   async function loadProject(ident: string) {
     const mine = ++ticket;
     loading = true;
     loadingMore = false;
+    filtering = false;
     error = "";
+    feedError = "";
     items = [];
     actors = [];
     project = null;
@@ -122,30 +134,57 @@
     if (!project || loadingMore) return;
     const mine = ticket;
     loadingMore = true;
-    const res = await listProjectActivity(project.id, PAGE_SIZE, items.length);
+    feedError = "";
+    const res = await loadOlder(items, pageOf(project.id, filterActor));
     if (mine !== ticket) return;
     if (res.ok) {
-      const known = new Set(items.map((a) => a.id));
-      items = [...items, ...res.data.items.filter((a) => !known.has(a.id))];
-      hasMore = res.data.has_more;
+      items = [...items, ...res.items];
+      hasMore = res.hasMore;
+    } else {
+      feedError = `Couldn't load more. ${res.error}`;
     }
     loadingMore = false;
   }
 
-  // Background poll: prepend fresh entries + refresh actor counts.
+  /** Show one actor's history, or everyone's. The current rows stay until the
+   *  new ones arrive, so the page does not collapse in between. */
+  async function setActor(actor: number | null | undefined) {
+    actorsOpen = false;
+    if (!project) return;
+    const previous = filterActor;
+    const mine = ++ticket;
+    filterActor = actor;
+    loadingMore = false;
+    filtering = true;
+    feedError = "";
+    const res = await listProjectActivity(project.id, PAGE_SIZE, 0, actor);
+    if (mine !== ticket) return;
+    filtering = false;
+    if (!res.ok) {
+      filterActor = previous;
+      feedError = `Couldn't change the filter. ${res.error}`;
+      return;
+    }
+    expandedId = null;
+    items = res.data.items;
+    hasMore = res.data.has_more;
+    scroller?.scrollTo({ top: 0 });
+  }
+
+  // Background refresh: put new entries in front + refresh actor counts.
   async function refreshFeed() {
     if (!project) return;
     const mine = ticket;
-    const [feedRes, actorRes] = await Promise.all([
-      listProjectActivity(project.id, PAGE_SIZE, 0),
+    const [newer, actorRes] = await Promise.all([
+      loadNewer(items, pageOf(project.id, filterActor)),
       listProjectActivityActors(project.id),
     ]);
     if (mine !== ticket) return;
-    if (feedRes.ok) {
-      const known = new Set(items.map((a) => a.id));
-      const fresh = feedRes.data.items.filter((a) => !known.has(a.id));
-      if (fresh.length > 0) items = [...fresh, ...items];
-      if (items.length <= PAGE_SIZE) hasMore = feedRes.data.has_more;
+    if (newer.ok && newer.restart) {
+      items = newer.items;
+      hasMore = newer.restart.hasMore;
+    } else if (newer.ok && newer.items.length > 0) {
+      items = [...newer.items, ...items];
     }
     if (actorRes.ok) actors = actorRes.data;
   }
@@ -153,25 +192,27 @@
   $effect(() =>
     startAutoRefresh({
       refresh: refreshFeed,
-      isBusy: () => loading || loadingMore,
+      isBusy: () => loading || loadingMore || filtering,
       shouldRefresh: (event) =>
         event.type === "resync.required" ||
         (typeof event.project_id === "number" && event.project_id === project?.id),
     }),
   );
 
-  // ── Filtering + day grouping ─────────────────────────
+  // ── Counts + day grouping ────────────────────────────
 
-  let filtered = $derived(
-    filterActor === undefined
-      ? items
-      : items.filter((a) => a.actor_user_id === filterActor),
+  /** Every entry the current filter covers, loaded or not. */
+  let total = $derived(
+    actors.reduce(
+      (n, s) => (filterActor === undefined || s.actor_user_id === filterActor ? n + s.actions : n),
+      0,
+    ),
   );
 
   let dayGroups = $derived.by(() => {
     const groups: { label: string; entries: Activity[] }[] = [];
     let currentKey = "";
-    for (const a of filtered) {
+    for (const a of items) {
       const d = new Date(a.ts + "Z");
       const key = d.toDateString();
       if (key !== currentKey) {
@@ -209,54 +250,17 @@
     return flat.length > max ? flat.slice(0, max) + "…" : flat;
   }
 
-  function verb(a: Activity): string {
-    // Feature and Milestone rows: "linked PAY-1 to" + the record's label.
-    const planning = planningActivityText(a);
-    if (planning) {
-      return [planning.verb, planning.value, planning.joiner].filter(Boolean).join(" ");
-    }
-    switch (a.action) {
-      case "create":
-        return a.entity_type === "comment" ? "commented on" : `created ${a.entity_type}`;
-      case "delete":
-        return a.entity_type === "comment" ? "deleted a comment on" : `deleted ${a.entity_type}`;
-      case "update":
-        return a.entity_type === "comment"
-          ? "edited a comment on"
-          : `changed ${fieldLabel(a.field)} on`;
-      case "attach":
-        return "labeled";
-      case "detach":
-        return "unlabeled";
-      case "link":
-        return `linked ${(a.field ?? "relates_to").replace("_", " ")}`;
-      case "unlink":
-        return `unlinked ${(a.field ?? "relates_to").replace("_", " ")}`;
-      default:
-        return a.action;
-    }
+  /** A step's done flag is stored as 0 or 1; everything else is shown as is. */
+  function fullValue(a: Activity, v: string): string {
+    if (a.entity_type === "plan_step" && a.field === "done") return v === "1" ? "Done" : "Not done";
+    return v;
   }
 
-  function entityDestination(a: Activity): string | null {
-    switch (a.entity_type) {
-      case "issue":
-        return a.entity_label ? `/${projectIdentifier}/issues/${a.entity_label}` : null;
-      case "page":
-        return `/${projectIdentifier}/pages/${a.entity_id}`;
-      case "module":
-        return `/${projectIdentifier}/modules/${a.entity_id}`;
-      case "feature":
-      case "milestone":
-        return planningActivityText(a)?.targetRoute ?? null;
-      case "comment":
-        if (a.issue_id !== null && a.entity_label) {
-          return `/${projectIdentifier}/issues/${a.entity_label}`;
-        }
-        if (a.page_id !== null) return `/${projectIdentifier}/pages/${a.page_id}`;
-        return null;
-      default:
-        return null;
-    }
+  /** Red and green mean removed and added, except for a check, whose result
+   *  has a color of its own: a failure on green would read as good news. */
+  function newValueTint(a: Activity): string {
+    if (!isCheckResult(a) || a.new_value === "passed") return "bg-[var(--success-bg)]";
+    return a.new_value === "failed" ? "bg-[var(--error-bg)]" : "bg-[var(--bg-subtle)]";
   }
 
   /** Stats for the expanded entry's actor, with rank among project actors. */
@@ -318,10 +322,7 @@
   }
 
   function toggleActorFilter(s: ActorStat) {
-    const key = s.actor_user_id;
-    filterActor = filterActor === key ? undefined : key;
-    expandedId = null;
-    actorsOpen = false;
+    void setActor(filterActor === s.actor_user_id ? undefined : s.actor_user_id);
   }
 
   /** Enter and Space open a row, as a click does; keys on the link inside it
@@ -383,13 +384,15 @@
           class="ml-1 text-micro text-[var(--text-faint)] font-medium
                  tabular-nums"
         >
-          {filtered.length}{hasMore && filterActor === undefined ? "+" : ""}
+          {actors.length > 0 ? total.toLocaleString() : `${items.length}${hasMore ? "+" : ""}`}
         </span>
       {/if}
     </div>
 
     {#if filterActor !== undefined}
-      <div class="flex items-center gap-1.5 min-w-0">
+      <!-- Taller than the breadcrumb: the negative margin keeps the bar, and
+           the feed under it, where they were. -->
+      <div class="flex items-center gap-1.5 min-w-0 -my-1">
         <span
           class="flex items-center gap-1 min-w-0 text-caption font-medium
                  text-[var(--accent)] bg-[var(--accent-subtle)]
@@ -403,7 +406,7 @@
                    transition-colors"
             title="Clear actor filter"
             aria-label="Clear actor filter"
-            onclick={() => { filterActor = undefined; }}
+            onclick={() => void setActor(undefined)}
           >
             ×
           </button>
@@ -414,7 +417,7 @@
 {/snippet}
 
 <div class="h-full flex flex-col">
-  <div class="flex-1 min-h-0 overflow-y-auto @container">
+  <div class="flex-1 min-h-0 overflow-y-auto @container" bind:this={scroller}>
     {#if loading}
       <!-- LIF-281: feed-shaped skeleton. Mirrors the loaded two-pane frame
            (px-8 py-6 max-w-[1280px] wrapper, lg:w-[260px] actor rail), the
@@ -475,7 +478,7 @@
           Project overview
         </button>
       </ErrorState>
-    {:else if items.length === 0}
+    {:else if items.length === 0 && filterActor === undefined && !filtering}
       <div class="flex flex-col items-center py-20 gap-3 px-6 max-w-[480px] mx-auto text-center">
         <History size={32} class="text-[var(--text-faint)]" />
         <p class="text-body-lg text-[var(--text-muted)]">No activity yet</p>
@@ -493,8 +496,16 @@
     {:else}
       <div class="flex flex-col @4xl:flex-row gap-5 @4xl:gap-8 px-4 @lg:px-8 py-6 max-w-[1280px] mx-auto items-start">
         <!-- ── FEED ──────────────────────────────────────── -->
-        <div class="flex-1 min-w-0 w-full">
-          {#each dayGroups as group (group.label)}
+        <div
+          class="flex-1 min-w-0 w-full transition-opacity duration-150 motion-reduce:transition-none
+                 {filtering ? 'opacity-60 delay-150' : ''}"
+          aria-busy={filtering}
+          data-testid="activity-feed"
+        >
+          {#if items.length === 0 && !filtering}
+            <p class="px-2.5 py-1.5 text-body-sm text-[var(--text-muted)]">Nothing here from this actor.</p>
+          {/if}
+          {#each dayGroups as group, g (g)}
             <div class="mb-6 last:mb-0">
               <!-- Day header: sticky so long days keep their context. -->
               <div
@@ -508,14 +519,15 @@
                   {group.label}
                 </span>
                 <span class="text-micro text-[var(--text-faint)] tabular-nums">
-                  {group.entries.length}
+                  {group.entries.length}{hasMore && g === dayGroups.length - 1 ? "+" : ""}
                 </span>
                 <div class="flex-1 h-px bg-[var(--border)]"></div>
               </div>
 
               {#each group.entries as a (a.id)}
                 {@const isOpen = expandedId === a.id}
-                {@const dest = entityDestination(a)}
+                {@const dest = activityRoute(a, projectIdentifier)}
+                {@const words = activityWords(a)}
                 <div
                   class="rounded-md transition-colors
                          {isOpen
@@ -533,8 +545,9 @@
                   >
                     {@render entityIcon(a.entity_type, 14)}
 
-                    <!-- Two lines before the ellipsis; the row opens to the full record. -->
-                    <div class="flex-1 min-w-0 text-body-sm leading-relaxed text-[var(--text-muted)] line-clamp-2 [overflow-wrap:anywhere]">
+                    <!-- Two lines before the ellipsis, three where they are short; the
+                         row opens to the full record. -->
+                    <div class="flex-1 min-w-0 text-body-sm leading-relaxed text-[var(--text-muted)] line-clamp-3 @lg:line-clamp-2 [overflow-wrap:anywhere]">
                       <span class="font-medium text-[var(--text)]">{actorName(a)}</span>
                       {#if a.actor_is_bot}
                         <span
@@ -545,58 +558,11 @@
                           agent
                         </span>
                       {/if}
-                      {verb(a)}
-                      {#if dest}
-                        <button
-                          class="font-mono text-caption text-[var(--accent)]
-                                 hover:underline"
-                          onclick={(e) => { e.stopPropagation(); navigate(dest); }}
-                        >
-                          {a.entity_label ?? `#${a.entity_id}`}
-                        </button>
-                      {:else}
-                        <span class="font-mono text-caption">
-                          {a.entity_label ?? `#${a.entity_id}`}
-                        </span>
-                      {/if}
-
-                      <!-- Inline value summary -->
-                      {#if isPlanningActivity(a)}
-                        <!-- Feature and Milestone rows are phrased whole by verb(). -->
-                      {:else if a.action === "update" && a.field === "status"}
-                        <span class="inline-flex items-center gap-1 align-middle mx-0.5">
-                          <StatusIcon status={a.old_value ?? ""} size={12} />
-                        </span>
-                        <span class="text-[var(--text-faint)]">→</span>
-                        <span class="inline-flex items-center gap-1 align-middle mx-0.5">
-                          <StatusIcon status={a.new_value ?? ""} size={12} />
-                          <span class="capitalize text-[var(--text)]">{a.new_value}</span>
-                        </span>
-                      {:else if a.action === "update" && a.field === "priority"}
-                        <span class="text-[var(--text-faint)]">→</span>
-                        <span class="inline-flex items-center gap-1 align-middle mx-0.5">
-                          <PriorityIcon priority={a.new_value ?? "none"} size={12} />
-                          <span class="capitalize text-[var(--text)]">{a.new_value}</span>
-                        </span>
-                      {:else if a.action === "attach" || a.action === "detach"}
-                        <span
-                          class="text-micro font-medium px-1.5 py-0.5 rounded-full
-                                 border border-[var(--border)] align-middle"
-                        >
-                          {a.action === "attach" ? a.new_value : a.old_value}
-                        </span>
-                      {:else if a.action === "link" || a.action === "unlink"}
-                        <span class="font-mono text-caption text-[var(--accent)]">
-                          {a.action === "link" ? a.new_value : a.old_value}
-                        </span>
-                      {:else if a.action === "create" && a.entity_type === "comment"}
-                        <span class="text-[var(--text-faint)] italic">
-                          “{shortValue(a.new_value, 48)}”
-                        </span>
-                      {:else if a.action === "update" && a.field !== "description" && a.field !== "content" && a.field !== STORED_DIFF_FIELD}
-                        <span class="text-[var(--text-faint)]">{shortValue(a.old_value, 24)}</span>
-                        <span class="text-[var(--text-faint)]">→</span>
-                        <span class="text-[var(--text)]">{shortValue(a.new_value, 24)}</span>
+                      <ActivitySentence {words} onOpen={dest ? () => navigate(dest) : undefined} />
+                      {#if a.entity_type === "comment" && a.action === "create"}
+                        <span class="text-[var(--text-faint)] italic">“{shortValue(a.new_value, 48)}”</span>
+                      {:else if words.title}
+                        <span class="text-[var(--text-faint)]">{words.title}</span>
                       {/if}
                     </div>
 
@@ -614,6 +580,7 @@
                   <!-- ── Expanded record ──────────────────── -->
                   {#if isOpen}
                     {@const standing = actorStanding(a)}
+                    {@const recordTitle = (a.entity_type === "plan_step" ? a.part_title : null) ?? a.entity_title ?? words.title}
                     <div class="px-4 pb-3.5 pt-1 border-t border-[var(--border)] mx-2.5 mb-1">
                       <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-3 pt-2.5">
                         <!-- When -->
@@ -666,11 +633,13 @@
                           </p>
                           <p class="text-body-sm text-[var(--text)] m-0 flex items-center gap-1.5 flex-wrap">
                             {@render entityIcon(a.entity_type, 13)}
-                            <span class="capitalize">{a.entity_type}</span>
+                            <span class="first-letter:uppercase">{a.entity_type.replace(/_/g, " ")}</span>
                             <span class="font-mono text-caption text-[var(--text-muted)]">
                               {a.entity_label ?? `#${a.entity_id}`}
                             </span>
-                            <span class="text-[var(--text-muted)]">— {a.action}{a.field ? ` · ${fieldLabel(a.field)}` : ""}</span>
+                            {#if recordTitle}
+                              <span class="min-w-0 text-[var(--text-muted)] [overflow-wrap:anywhere]">{recordTitle}</span>
+                            {/if}
                             {#if dest}
                               <button
                                 class="inline-flex items-center gap-0.5 text-caption
@@ -737,18 +706,18 @@
                             {:else if a.old_value !== null}
                               <div
                                 class="text-caption leading-relaxed px-3 py-2 rounded-md
-                                       border border-[var(--border)] bg-[var(--error-bg)]
+                                       border border-[var(--border)] {isCheckResult(a) ? 'bg-[var(--bg-subtle)]' : 'bg-[var(--error-bg)]'}
                                        text-[var(--text-muted)] whitespace-pre-wrap break-words
                                        max-h-[240px] overflow-y-auto"
-                              >{a.old_value}</div>
+                              >{fullValue(a, a.old_value)}</div>
                             {/if}
                             {#if !expandedDiff && a.new_value !== null}
                               <div
                                 class="text-caption leading-relaxed px-3 py-2 rounded-md
-                                       border border-[var(--border)] bg-[var(--success-bg)]
+                                       border border-[var(--border)] {newValueTint(a)}
                                        text-[var(--text)] whitespace-pre-wrap break-words
                                        max-h-[240px] overflow-y-auto"
-                              >{a.new_value}</div>
+                              >{fullValue(a, a.new_value)}</div>
                             {/if}
                           </div>
                         {/if}
@@ -760,7 +729,10 @@
             </div>
           {/each}
 
-          {#if hasMore && filterActor === undefined}
+          {#if feedError}
+            <p class="mt-2 px-2.5 text-body-sm text-[var(--error)]" role="alert">{feedError}</p>
+          {/if}
+          {#if hasMore}
             <button
               class="mt-2 text-caption text-[var(--text-muted)]
                      hover:text-[var(--text)] inline-flex items-center gap-1
