@@ -9,9 +9,8 @@
   } from "../api";
   import AttachmentView from "../attachments/viewers/AttachmentView.svelte";
   import { viewerKindFor } from "../attachments/viewers/kind";
-  import { projectCodeOf } from "../references";
   import TimeAgo from "../TimeAgo.svelte";
-  import { entityChipLabel, sourceHref } from "./files";
+  import { entityChipLabel, usedInHref } from "./files";
 
   let { file, onClose }: {
     file: ProjectAttachment;
@@ -38,17 +37,13 @@
     });
   });
 
-  function href(entity: LinkedEntity): string | null {
-    return entity.identifier ? sourceHref(projectCodeOf(entity.identifier), entity) : null;
-  }
-
   function follow(e: MouseEvent) {
     if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) onClose(true);
   }
 </script>
 
 {#snippet place(entity: LinkedEntity)}
-  <span class="id">{entity.identifier ? entityChipLabel(entity) : "Comment"}</span>
+  <span class="id">{entityChipLabel(entity)}</span>
   <span class="title">{entity.title}</span>
 {/snippet}
 
@@ -56,8 +51,8 @@
   <ul>
     {#each entities as entity (entity.entity_type + entity.entity_id)}
       <li>
-        {#if href(entity)}
-          <a class="place" href={href(entity)} onclick={follow}>{@render place(entity)}</a>
+        {#if usedInHref(entity)}
+          <a class="place" href={usedInHref(entity)} onclick={follow}>{@render place(entity)}</a>
         {:else}
           <span class="place">{@render place(entity)}</span>
         {/if}

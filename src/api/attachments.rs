@@ -1023,6 +1023,11 @@ pub struct LinkedEntity {
     pub entity_id: i64,
     pub identifier: Option<String>,
     pub title: String,
+    /// The issue or page a comment is on, and null for anything else.
+    pub parent_identifier: Option<String>,
+    /// The project page this lands on (a page, or a comment on one). The web
+    /// UI routes pages by id.
+    pub page_id: Option<i64>,
 }
 
 /// Another attachment row over the same bytes, with its own usages.
@@ -1135,6 +1140,8 @@ fn describe_entity(
                             entity_id,
                             identifier: Some(issue.identifier),
                             title: issue.title,
+                            parent_identifier: None,
+                            page_id: None,
                         })
                 }
                 AttachmentEntity::Page => {
@@ -1145,17 +1152,31 @@ fn describe_entity(
                             entity_id,
                             identifier: Some(page.identifier),
                             title: page.title,
+                            parent_identifier: None,
+                            page_id: page.project_id.map(|_| page.id),
                         })
                 }
                 AttachmentEntity::Comment => queries::comments::get_comment(conn, entity_id)
                     .ok()
-                    .map(|comment| LinkedEntity {
-                        entity_type: "comment".into(),
-                        entity_id,
-                        // A comment is not addressable by identifier; the client
-                        // navigates to it through its parent issue or page.
-                        identifier: None,
-                        title: comment_title(&comment.content),
+                    .map(|comment| {
+                        let page = comment
+                            .page_id
+                            .and_then(|id| queries::get_page(conn, id).ok());
+                        let issue = comment
+                            .issue_id
+                            .and_then(|id| queries::get_issue(conn, id).ok());
+                        LinkedEntity {
+                            entity_type: "comment".into(),
+                            entity_id,
+                            // A comment is not addressable by identifier; the
+                            // client reaches it through its parent.
+                            identifier: None,
+                            title: comment_title(&comment.content),
+                            page_id: page.as_ref().and_then(|p| p.project_id.map(|_| p.id)),
+                            parent_identifier: issue
+                                .map(|i| i.identifier)
+                                .or_else(|| page.map(|p| p.identifier)),
+                        }
                     }),
             };
         Ok(described)
@@ -3528,10 +3549,26 @@ mod media_tests {
             }),
         )
         .await;
+        json_post(
+            &app,
+            &format!("/api/pages/{page_id}/comments"),
+            serde_json::json!({ "content": format!("on the page ![shot](/api/attachments/{id})") }),
+        )
+        .await;
 
         let links = parse_json(json_get(&app, &format!("/api/attachments/{id}/links")).await).await;
         let entities = links["entities"].as_array().unwrap();
-        assert_eq!(entities.len(), 3, "issue, page and comment: {entities:#?}");
+        assert_eq!(entities.len(), 4, "issue, page and comments: {entities:#?}");
+        let page_comment = entities
+            .iter()
+            .find(|e| e["entity_type"] == "comment" && e["page_id"] == page_id)
+            .expect("a page comment carries the page to open");
+        assert!(
+            page_comment["parent_identifier"]
+                .as_str()
+                .unwrap()
+                .contains("-DOC-")
+        );
 
         let issue = entities
             .iter()
@@ -3547,11 +3584,13 @@ mod media_tests {
             .unwrap();
         assert_eq!(page["title"], "Runbook");
         assert!(page["identifier"].as_str().unwrap().contains("-DOC-"));
+        assert_eq!(page["page_id"], page_id);
 
         let comment = entities
             .iter()
-            .find(|e| e["entity_type"] == "comment")
+            .find(|e| e["entity_type"] == "comment" && e["page_id"].is_null())
             .unwrap();
+        assert_eq!(comment["parent_identifier"], issue["identifier"]);
         assert_eq!(
             comment["identifier"],
             serde_json::Value::Null,

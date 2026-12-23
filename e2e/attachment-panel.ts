@@ -175,6 +175,8 @@ try {
           entities: [
             { entity_type: "issue", entity_id: 1, identifier: "APP-1", title: "Login fails", page_id: null },
             { entity_type: "issue", entity_id: 2, identifier: "OPS-9", title: "Audit screens", page_id: null },
+            { entity_type: "page", entity_id: 7, identifier: "OPS-DOC-2", title: "Runbook", page_id: 7 },
+            { entity_type: "comment", entity_id: 5, identifier: null, parent_identifier: "OPS-9", title: "See this", page_id: null },
           ],
           duplicates: [],
         },
@@ -332,6 +334,8 @@ try {
     [
       ["APP-1", "#/APP/issues/APP-1"],
       ["OPS-9", "#/OPS/issues/OPS-9"],
+      ["OPS-DOC-2", "#/OPS/pages/7"],
+      ["OPS-9 (comment)", "#/OPS/issues/OPS-9?comment=5"],
     ],
   );
 

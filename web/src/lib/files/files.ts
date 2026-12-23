@@ -101,9 +101,10 @@ export function entityHref(
   if (entity.page_id != null) {
     return `/${projectIdentifier}/pages/${entity.page_id}`;
   }
-  // The where-used answer names a page without the id its route needs.
-  if (entity.identifier && entity.entity_type !== "page") {
-    return `/${projectIdentifier}/issues/${entity.identifier}`;
+  // Without its id, a page has no route.
+  const target = entity.identifier ?? entity.parent_identifier;
+  if (target && entity.entity_type !== "page") {
+    return `/${projectIdentifier}/issues/${target}`;
   }
   return null;
 }
@@ -111,7 +112,8 @@ export function entityHref(
 /** Chip label: the identifier, with a marker when the reference is a comment
  *  rather than the entity body. */
 export function entityChipLabel(entity: LinkedEntity): string {
-  const base = entity.identifier ?? "unlinked";
+  const base = entity.identifier ?? entity.parent_identifier;
+  if (!base) return entity.entity_type === "comment" ? "Comment" : "unlinked";
   return entity.entity_type === "comment" ? `${base} (comment)` : base;
 }
 
@@ -121,6 +123,12 @@ export function sourceHref(projectIdentifier: string, entity: LinkedEntity): str
   const route = entityHref(projectIdentifier, entity);
   if (!route) return null;
   return `#${entity.entity_type === "comment" ? routeWithCommentTarget(route, `comment-${entity.entity_id}`) : route}`;
+}
+
+/** The same link for a use in whichever project it is in. */
+export function usedInHref(entity: LinkedEntity): string | null {
+  const identifier = entity.identifier ?? entity.parent_identifier;
+  return identifier ? sourceHref(identifier.split("-")[0], entity) : null;
 }
 
 /** Largest original a row may load as its own preview. */

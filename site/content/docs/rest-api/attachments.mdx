@@ -154,7 +154,7 @@ The kind is decided from the file's bytes, not its stored type.
 
 Where the file is used, and which other uploads have the same bytes. Returns:
 
-- `entities`: each place that references it, with `entity_type`, `entity_id`, `identifier` (null for a comment) and `title` (for a comment, its first line).
+- `entities`: each place that references it, with `entity_type`, `entity_id`, `identifier` (null for a comment), `title` (for a comment, its first line), `parent_identifier` (the issue or page a comment is on) and `page_id` (the page to open, for a page or a comment on one).
 - `duplicates`: other attachments with identical content, each with `attachment_id`, `filename` and its own `entities`.
 
 Only places in projects you can read are listed. A duplicate used only in projects you cannot read still appears, with an empty `entities`, so it tells you a copy exists without telling you where.
