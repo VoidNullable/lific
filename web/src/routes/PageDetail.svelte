@@ -364,7 +364,7 @@
     if (conventionsTab) {
       // Its place is the tab, so the current crumb closes the trail.
       crumbs.push({ label: "Conventions" });
-    } else if (page?.id === pageId && page.folder_id != null) {
+    } else if (page && page.id === pageId && page.folder_id != null) {
       const name = folders.find((f) => f.id === page!.folder_id)?.name;
       if (name) crumbs.push({ label: name, href: `#/${projectIdentifier}/pages?folder=${page.folder_id}` });
     }
@@ -427,7 +427,7 @@
   {missing}
   deleteNounLabel="page"
   onRetry={() => loadPage(pageId)}
-  identifier={page?.id === pageId ? page.identifier : ""}
+  identifier={page && page.id === pageId ? page.identifier : ""}
   attachEntity={page ? { entity_type: "page", entity_id: page.id } : null}
   backRoute={pagesRoute(projectIdentifier)}
   backLabel="Pages"
