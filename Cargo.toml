@@ -59,7 +59,11 @@ tower-http = { version = "0.6", features = ["cors", "compression-gzip", "compres
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
 
 # Database
-rusqlite = { version = "0.32", features = ["bundled", "vtab", "backup", "hooks"] }
+# 0.40.2 bundles SQLite 3.53.2. Never go below 3.51.3: older versions can
+# corrupt a database two processes write to (sqlite.org/wal.html#walresetbug).
+# `fallible_uint` keeps u64 and usize usable as SQL values. The default features
+# are `cache` and a WebAssembly build of SQLite.
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled", "cache", "fallible_uint", "vtab", "backup", "hooks"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

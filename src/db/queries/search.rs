@@ -734,9 +734,9 @@ fn with_literal_progress_budget<T>(
             callbacks += 1;
             callbacks >= MAX_LITERAL_PROGRESS_CALLBACKS
         }),
-    );
+    )?;
     let result = query();
-    conn.progress_handler(0, None::<fn() -> bool>);
+    conn.progress_handler(0, None::<fn() -> bool>)?;
 
     result.map_err(|error| match error {
         LificError::Database(error)
