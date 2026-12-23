@@ -38,6 +38,15 @@
 
   let model = $derived(deliveryModel(milestone, { changes }));
   let stamps = $derived(gateModel(milestone, project));
+  // The gate sits beside the line while it takes no more than half the width,
+  // and under it, wrapping, once there are more checks than that.
+  let width = $state(0);
+  let stacked = $derived.by(() => {
+    if (!width) return false;
+    const small = width <= 420;
+    const gate = stamps.length * (small ? 34 : 38) + (small ? 8 : 16);
+    return gate > width / 2;
+  });
   let greyed = $derived(milestone.status === "cancelled");
 
   let deliveredPct = $derived(model.counted ? (model.delivered / model.counted) * 100 : 0);
@@ -49,7 +58,7 @@
   }
 </script>
 
-<div class="instrument" class:greyed data-planning-instrument>
+<div class="instrument" class:greyed class:stacked bind:clientWidth={width} data-planning-instrument>
   <div class="line-wrap">
     {#if labels}<p class="micro-label">Work</p>{/if}
     <div class="trackbox">
@@ -205,6 +214,7 @@
   }
   .gate {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.5rem;
     padding-left: 1.5rem;
     border-left: 1px solid var(--border);
@@ -288,6 +298,14 @@
       padding-left: 0;
       border-left: 0;
     }
+  }
+  .instrument.stacked {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+  }
+  .instrument.stacked .gate {
+    padding-left: 0;
+    border-left: 0;
   }
   @media (prefers-reduced-motion: reduce) {
     .fill {

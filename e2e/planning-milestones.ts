@@ -117,7 +117,7 @@ async function main(): Promise<number> {
     console.error("planning-milestones: deadline exceeded");
     server?.kill("SIGKILL");
     process.exit(1);
-  }, 300_000);
+  }, 420_000);
   try {
     cli(config, db, ["init", "--no-service", "--json", "--name", "Blake", "--auth-mode", "passwords", "--password", PW]);
     cli(config, db, ["user", "create", "--username", "vera", "--email", "vera@example.com", "--password", PW]);
@@ -511,6 +511,101 @@ async function main(): Promise<number> {
     });
     assert.ok(overflow <= 1, `no sideways scroll on a phone (${overflow}px)`);
     ok("on a phone scope rows are at least 40px tall and nothing scrolls sideways");
+
+    // ── Many checks and long unbroken words, at every size ──
+    const word = `Reconcile_${"refundledgeridempotencykey".repeat(6)}`;
+    const crowd: any[] = [];
+    for (const n of [1, 2, 8, 12, 25, 60]) {
+      const m = await api("POST", "/milestones", {
+        project_id: pilotProject.id, title: `Pilot ${n}`, goal: n === 12 ? word : "Short goal.", issue_ids: [cutA.id, stepA.id],
+        checks: Array.from({ length: n }, (_, i) => ({ title: n === 12 && i === 0 ? word : `Check ${i + 1}` })),
+      });
+      crowd.push({ n, ...(await api("POST", `/milestones/${m.id}/activate`)) });
+    }
+    const home = await api("POST", "/modules", { project_id: pilotProject.id, name: word.slice(0, 110), status: "active" });
+    const wordy = await api("POST", "/features", { project_id: pilotProject.id, title: "Reconciliation", module_id: home.id });
+    /** Text or controls that reach past `scope`'s right edge without an ellipsis. */
+    const escapes = (scope: string) =>
+      page.locator(scope).first().evaluate((root) => {
+        const edge = Math.min(root.getBoundingClientRect().right, innerWidth) + 1;
+        const range = document.createRange();
+        return [...root.querySelectorAll("*")].flatMap((el) => {
+          if (!el.getClientRects().length || el.closest(".sr-only, .truncate, .dv-switch, [inert]")) return [];
+          if (getComputedStyle(el).visibility === "hidden") return [];
+          if (getComputedStyle(el).textOverflow === "ellipsis") return [];
+          return [...el.childNodes].filter((c) => c.nodeType === 3 && c.textContent!.trim()).flatMap((c) => {
+            range.selectNodeContents(c);
+            return Math.max(...[...range.getClientRects()].map((r) => r.right)) > edge ? [c.textContent!.trim().slice(0, 30)] : [];
+          });
+        });
+      });
+    for (const [width, height] of [[320, 640], [390, 844], [820, 600], [1440, 900]]) {
+      await page.setViewportSize({ width, height });
+      for (const m of crowd) {
+        for (const where of ["overview", `milestones/${m.identifier}`]) {
+          await page.goto(`${base}/#/PILOT/${where}`);
+          if (where === "overview") await page.locator(`[data-milestone="${m.identifier}"]`).click();
+          await page.waitForFunction((n) => document.querySelectorAll("[data-planning-instrument] a[data-check]").length === n, m.n);
+          const at = `${m.n} checks on ${where} at ${width}`;
+          const seen = await page.locator("[data-planning-instrument]").evaluate((el) => {
+            const [line, gate] = [...el.children].map((c) => c.getBoundingClientRect());
+            const caption = el.querySelector("p.caption")!;
+            const stamps = [...el.querySelectorAll("a[data-check]")].map((a) => a.getBoundingClientRect());
+            return {
+              line: line.width,
+              apart: gate.top >= line.bottom - 1 || stamps.every((s) => s.left >= line.right),
+              over: Math.max(...stamps.map((s) => s.right)) - el.getBoundingClientRect().right,
+              under: Math.min(...stamps.map((s) => s.left)) - el.getBoundingClientRect().left,
+              lines: caption.getBoundingClientRect().height / parseFloat(getComputedStyle(caption).lineHeight),
+              beside: gate.top < line.bottom - 1,
+            };
+          });
+          assert.ok(seen.apart && seen.over <= 1 && seen.under >= -1, `stamps keep to their own space, ${at}: ${JSON.stringify(seen)}`);
+          assert.ok(seen.line >= 120 && seen.lines < 2.5, `the work line stays readable, ${at}: ${JSON.stringify(seen)}`);
+          if (m.n <= 2 && width >= 390) assert.ok(seen.beside, `a few checks stay beside the line, ${at}`);
+          if (m.n !== 12) continue;
+          if (where === "overview") {
+            assert.deepEqual(await escapes("[data-testid=overview-delivery]"), [], at);
+            const title = page.locator("[data-testid=delivery-outstanding] .line-clamp-2").first();
+            const rows = await title.evaluate((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight));
+            assert.ok(rows < 2.5, `a long outstanding title is cut at two lines, ${at}: ${rows}`);
+          } else {
+            assert.deepEqual(await escapes("[data-milestone-detail]"), [], at);
+            const head = await page.locator('[data-check-row="1"]').evaluate((row) => {
+              const range = document.createRange();
+              range.selectNodeContents(row.querySelector(".name-text")!);
+              const meta = row.querySelector(".meta")!.getBoundingClientRect();
+              return [...range.getClientRects()].some((r) => r.right > meta.left + 1 && r.bottom > meta.top + 1 && r.top < meta.bottom - 1);
+            });
+            assert.ok(!head, `a long check title stays off its result, ${at}`);
+          }
+        }
+      }
+      await page.goto(`${base}/#/PILOT/milestones/${crowd[2].identifier}`);
+      const add = page.locator("[data-add-work]");
+      await add.waitFor();
+      // "low" leaves room for the first choice only, so focusing it scrolls nothing.
+      for (const place of ["end", "low", "start"] as const) {
+        await add.evaluate((el, place) => {
+          el.scrollIntoView({ block: place === "start" ? "start" : "end" });
+          if (place === "low") el.closest("[data-milestone-detail]")!.scrollTop += 70;
+        }, place);
+        await add.click();
+        const menu = page.getByRole("menu", { name: "Add work" });
+        await menu.waitFor();
+        const fits = await menu.evaluate((el) => {
+          const m = el.getBoundingClientRect(), v = document.querySelector("main")!.getBoundingClientRect();
+          return m.top >= v.top && m.bottom <= v.bottom;
+        });
+        assert.ok(fits, `Add work opens in view with its button at ${place}, ${width}px`);
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "detached" });
+      }
+      await page.goto(`${base}/#/PILOT/features/${wordy.identifier}`);
+      await page.getByTestId("feature-summary").waitFor();
+      assert.deepEqual(await escapes("main"), [], `the Feature at ${width}`);
+    }
+    ok("1 to 60 checks, long unbroken words and Add work hold from 320 to 1440 px");
 
     if (pageErrors.length) throw new Error(`page errors: ${pageErrors.join("; ")}`);
     return 0;

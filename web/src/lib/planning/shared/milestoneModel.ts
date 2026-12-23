@@ -209,7 +209,7 @@ function workSentence(m: Milestone): string {
 
 /** `C1 and C2`, `C2 to C9`, or `C1, C3, C5 and 4 more`: checks in number
  *  order, consecutive ones as a range, so a long list stays one line. */
-function checkList(checks: MilestoneCheck[]): string {
+export function checkList(checks: MilestoneCheck[]): string {
   const runs: MilestoneCheck[][] = [];
   for (const check of checks) {
     const run = runs[runs.length - 1];

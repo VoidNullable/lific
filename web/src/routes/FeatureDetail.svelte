@@ -555,7 +555,7 @@
     <!-- The aside also folds into a drawer beside a wide desktop dock. -->
     <button
       type="button"
-      class="-mt-1 mb-4 flex flex-wrap items-center gap-1.5 text-left"
+      class="-mt-1 mb-4 max-w-full flex flex-wrap items-center gap-1.5 text-left"
       aria-label="Open feature details"
       onclick={openDetails}
     >
@@ -573,7 +573,7 @@
 {#snippet metaFooter()}
   {#if feature}
     {#if summary || feature.status === "archived"}
-      <p class="mt-2 text-caption text-[var(--text-faint)]" data-testid="feature-summary">
+      <p class="mt-2 text-caption text-[var(--text-faint)] [overflow-wrap:anywhere]" data-testid="feature-summary">
         {#if feature.status === "archived"}<span class="text-[var(--text-muted)]">Archived</span>{summary ? " · " : ""}{/if}{summary}
       </p>
     {/if}

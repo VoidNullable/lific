@@ -15,7 +15,7 @@ import type {
 } from "../../api";
 import { checkLabel, milestoneRoute } from "../shared/routes";
 import { milestoneIsClosed } from "../shared/marks";
-import { parseServerTime, shortDay } from "../shared/milestoneModel";
+import { checkList, parseServerTime, shortDay } from "../shared/milestoneModel";
 
 /** Checks in their stable order: by number, never re-sorted by result, so
  *  a row keeps its place while its result changes. */
@@ -114,11 +114,6 @@ export function recordSentence(record: MilestoneCheckResult, now: Date = new Dat
   return `${RESULT_WORD[record.result]}${by} on ${preciseTime(record.recorded_at, now)}${how ? ` ${how}` : ""}`;
 }
 
-function listJoin(items: string[]): string {
-  if (items.length <= 1) return items.join("");
-  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
-}
-
 /** The one sentence under the Acceptance heading: why the Milestone cannot
  *  be completed yet, that completing is still a separate step, or that the
  *  results are final. Null when there is nothing worth saying. */
@@ -132,7 +127,7 @@ export function sectionNote(m: Milestone, now: Date = new Date()): string | null
   if (m.status !== "active" || m.checks.length === 0) return null;
   const blocking = orderedChecks(m).filter((c) => c.required && c.result !== "passed");
   if (blocking.length > 0) {
-    const names = listJoin(blocking.map(checkLabel));
+    const names = checkList(blocking);
     return `The milestone stays open until ${names} ${blocking.length === 1 ? "passes" : "pass"}.`;
   }
   if (m.check_summary.blocking > 0) return "The milestone stays open until every required check passes.";

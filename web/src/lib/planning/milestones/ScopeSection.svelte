@@ -74,10 +74,24 @@
   let confirmRemove = $state<string | null>(null);
   let rowError = $state("");
 
+  let openUp = $state(false);
+
+  /** Above the button when the scroller, which ends at the dock, has no room
+   *  below for the menu and has it above. */
+  function fitMenu() {
+    if (!menuEl || !triggerEl) return;
+    const button = triggerEl.getBoundingClientRect();
+    const view = triggerEl.closest("main")?.getBoundingClientRect();
+    const need = menuEl.offsetHeight + 12;
+    openUp = button.bottom + need > (view?.bottom ?? innerHeight) && button.top - need >= (view?.top ?? 0);
+  }
+
   async function openMenu() {
+    openUp = false;
     menuOpen = true;
     await tick();
-    menuEl?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    fitMenu();
+    menuEl?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: openUp });
   }
 
   function closeMenu(focusTrigger = true) {
@@ -238,7 +252,7 @@
               role="menu"
               tabindex="-1"
               aria-label="Add work"
-              class="absolute right-0 top-full mt-1.5 z-30 w-[15rem] bg-[var(--surface)] border border-[var(--border)]
+              class="absolute right-0 {openUp ? 'bottom-full mb-1.5' : 'top-full mt-1.5'} z-30 w-[15rem] bg-[var(--surface)] border border-[var(--border)]
                      rounded-lg shadow-lg py-1.5 text-body-sm"
               onkeydown={menuKey}
             >
@@ -567,9 +581,11 @@
       -webkit-line-clamp: 2;
       line-clamp: 2;
       -webkit-box-orient: vertical;
+      overflow-wrap: anywhere;
     }
     .note {
       white-space: normal;
+      overflow-wrap: anywhere;
     }
     .confirm-row {
       padding-left: calc(16px + 0.75rem + 0.25rem);
