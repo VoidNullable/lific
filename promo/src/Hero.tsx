@@ -4,10 +4,10 @@ import { C } from "./theme";
 import { DISPLAY } from "./fonts";
 
 /*
- * README hero image and the site's og.png: a screenshot of the 3.0 board,
- * dimmed behind the logo and the Space Grotesk wordmark. The screenshot is
- * the running app on a seeded demo project (1600x1000 at 2x), not a
- * replica, so it cannot drift from the interface. Rendered as a Still:
+ * LificHero.png and the site's og.png: a screenshot of the board, dimmed
+ * behind the logo and the Space Grotesk wordmark. public/board.png is the
+ * running app (1600x1000 at 2x), taken by `cd e2e && bun run shots:landing
+ * hero`. Retake it when the interface changes, then render the Still:
  *   bunx remotion still Hero ../LificHero.png
  * then copy the result to site/public/og.png. Everything is static, so
  * frame 0 is the image.
@@ -22,10 +22,10 @@ export const Hero: React.FC = () => {
     <AbsoluteFill style={{ backgroundColor: C.stone950 }}>
       {/* The board, slightly enlarged, anchored top-left */}
       <Img
-        src={staticFile("board-3.0.png")}
+        src={staticFile("board.png")}
         style={{
           position: "absolute",
-          left: -30,
+          left: 0,
           top: 30,
           width: SHOT_W * SHOT_SCALE,
           opacity: 0.52,

@@ -356,7 +356,7 @@ Deletes a step and the steps under it. **Maintainer.** Returns the plan with its
 
 A feature is an optional record of a lasting capability, linking issues and plans of its own project without moving them. The [features and milestones concept page](/docs/concepts/features-and-milestones) covers the rules.
 
-A feature has `id`, `project_id`, `sequence`, `identifier` (`APP-FEAT-3`), `module_id` and `module_name` (its home module, when set), `title`, `description`, `status` (`active` or `archived`), `created_at`, `updated_at`, `issue_count`, `open_issue_count`, `plan_count`, `issues` and `plans`. Each issue has `id`, `identifier`, `title`, `status`, `priority`, `module_id`, `module_name` and `linked_at`. Each plan has `id`, `identifier`, `title`, `status`, `step_count`, `done_count` and `linked_at`, newest plan first.
+A feature has `id`, `project_id`, `sequence`, `identifier` (`APP-FEAT-3`), `module_id` and `module_name` (its home module, when set), `title`, `emoji` (its icon, a literal emoji or a `lucide:Name` reference; left out when none is set), `description`, `status` (`active` or `archived`), `created_at`, `updated_at`, `issue_count`, `open_issue_count`, `plan_count`, `issues` and `plans`. Each issue has `id`, `identifier`, `title`, `status`, `priority`, `module_id`, `module_name` and `linked_at`. Each plan has `id`, `identifier`, `title`, `status`, `step_count`, `done_count` and `linked_at`, newest plan first.
 
 ### GET `/api/features`
 
@@ -364,7 +364,7 @@ Lists features with empty `issues` and `plans` (the counts are filled in), activ
 
 ### POST `/api/features`
 
-Creates a feature. **Maintainer.** Body: `project_id`, `title`, and optionally `description`, `module_id`, `issue_ids` and `plan_ids`. Honors `Idempotency-Key`. Returns the feature.
+Creates a feature. **Maintainer.** Body: `project_id`, `title`, and optionally `emoji`, `description`, `module_id`, `issue_ids` and `plan_ids`. An `emoji` over 128 bytes or with control characters is `400`. Honors `Idempotency-Key`. Returns the feature.
 
 ### GET `/api/features/{id}`
 
@@ -374,7 +374,7 @@ One feature with its issues and plans, by id or by identifier. **Viewer.**
 
 ### PUT `/api/features/{id}`
 
-Changes `title`, `description`, `status` or `module_id` (null clears it). **Maintainer.** Returns the feature.
+Changes `title`, `emoji`, `description`, `status` or `module_id`. Null clears `emoji` or `module_id`. **Maintainer.** Returns the feature.
 
 ### DELETE `/api/features/{id}`
 

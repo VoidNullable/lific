@@ -14,12 +14,12 @@ Any signed-in user can create a project and becomes its lead. When a connected a
 | `name` | The display name. Required. |
 | `identifier` | The prefix of every issue, page and plan identifier in the project. See [Identifier](#identifier). |
 | `description` | Markdown describing the project. |
-| `emoji` | The icon shown in the sidebar and project switcher: a literal emoji, or a Lucide icon written `lucide:Rocket`. |
+| `emoji` | The icon shown in the dock and the project list: a literal emoji, or a Lucide icon written `lucide:Rocket`. |
 | `lead_user_id` | The primary lead. See [The primary lead](#the-primary-lead). |
 | `is_public` | Whether everyone may read this project at its normal links, with or without an account. Off until a lead turns it on. See [Public projects](/docs/public-projects). |
 | `created_at`, `updated_at` | Set by Lific. |
 
-The order of projects in the sidebar belongs to each person. Reordering your list never moves anyone else's.
+The order of the project list belongs to each person, and so do the projects pinned to the dock. Reordering your list never moves anyone else's.
 
 ## Identifier
 
@@ -63,9 +63,9 @@ Before 3.0 an administrator could switch this off with the `authz_enforced` sett
 
 A credential that authenticates without naming a user acts as the first administrator. That covers API keys created at the server's shell (`lific key create`, and the key `lific start` creates on first run) and local stdio MCP sessions. Minting one requires access to the server, so Lific treats it as the operator's own. Review them with `lific key list`.
 
-## Sidebar groups
+## Folders
 
-You can file projects into named folders to organize your sidebar. Folders are private: nobody else sees them, and filing a project changes nothing about the project. Folders nest up to four levels deep, and folders and projects share one order that is yours alone; `GET /api/projects` lists projects in that order. A project sits in at most one of your folders. Deleting a folder moves what it held up one level. A folder lists only projects you can still see, so losing access to a project removes it from view without unfiling it, and you cannot file a project you cannot see.
+You can file projects into named folders in the [project list](/docs/web-ui#switch-and-arrange-projects). Folders are private: nobody else sees them, and filing a project changes nothing about the project. Folders nest up to four levels deep, and folders and projects share one order that is yours alone; `GET /api/projects` lists projects in that order. A project sits in at most one of your folders. Deleting a folder moves what it held up one level. A folder lists only projects you can still see, so losing access to a project removes it from view without unfiling it, and you cannot file a project you cannot see.
 
 ## Deleting a project
 
