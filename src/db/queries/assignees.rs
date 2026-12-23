@@ -88,11 +88,10 @@ pub fn assignments_by_issue(
     if issue_ids.is_empty() {
         return Ok(by_issue);
     }
-    let placeholders = issue_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let mut stmt = conn.prepare(&format!(
-        "{SELECT} WHERE a.issue_id IN ({placeholders}) ORDER BY u.username"
+    let mut stmt = conn.prepare_cached(&format!(
+        "{SELECT} WHERE a.issue_id IN (SELECT value FROM json_each(?1)) ORDER BY u.username"
     ))?;
-    for row in stmt.query_map(rusqlite::params_from_iter(issue_ids), read_row)? {
+    for row in stmt.query_map([super::json_ids(issue_ids)], read_row)? {
         let (issue_id, user) = row?;
         push_row(by_issue.entry(issue_id).or_default(), user);
     }
@@ -275,12 +274,14 @@ pub fn filter_condition(
     param_index: usize,
 ) -> Result<(String, Option<i64>), LificError> {
     let value = value.trim().trim_start_matches('@');
-    let exists = format!("EXISTS (SELECT 1 FROM issue_assignees fa WHERE fa.issue_id = {alias}.id");
+    // A set read once, not a lookup per issue: both indexes on `issue_id` are
+    // partial, so each lookup would scan the table.
+    let assigned = "(SELECT fa.issue_id FROM issue_assignees fa";
     if value.eq_ignore_ascii_case("none") {
-        return Ok((format!("NOT {exists})"), None));
+        return Ok((format!("{alias}.id NOT IN {assigned})"), None));
     }
     if value.eq_ignore_ascii_case(HUMAN) {
-        return Ok((format!("{exists})"), None));
+        return Ok((format!("{alias}.id IN {assigned})"), None));
     }
     let user_id = if value.eq_ignore_ascii_case("me") {
         caller_user_id.ok_or_else(|| {
@@ -296,7 +297,7 @@ pub fn filter_condition(
         .ok_or_else(|| LificError::BadRequest(format!("no user named '{value}'")))?
     };
     Ok((
-        format!("{exists} AND fa.user_id = ?{param_index})"),
+        format!("{alias}.id IN {assigned} WHERE fa.user_id = ?{param_index})"),
         Some(user_id),
     ))
 }

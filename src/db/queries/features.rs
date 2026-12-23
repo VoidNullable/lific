@@ -8,6 +8,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::CachedQuery;
 use crate::db::models::*;
 use crate::error::LificError;
 
@@ -25,7 +26,7 @@ pub fn resolve_feature_identifier(conn: &Connection, identifier: &str) -> Result
         .parse()
         .map_err(|_| LificError::BadRequest(format!("invalid sequence in: {identifier}")))?;
 
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT f.id FROM features f
          JOIN projects p ON p.id = f.project_id
          WHERE p.identifier = ?1 AND f.sequence = ?2",
@@ -38,7 +39,7 @@ pub fn resolve_feature_identifier(conn: &Connection, identifier: &str) -> Result
 
 /// The project a feature belongs to, for authorization before a read or write.
 pub fn feature_project_id(conn: &Connection, id: i64) -> Result<i64, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT project_id FROM features WHERE id = ?1",
         params![id],
         |row| row.get(0),
@@ -92,7 +93,7 @@ fn row_to_feature(row: &rusqlite::Row<'_>) -> rusqlite::Result<Feature> {
 }
 
 fn read_feature_row(conn: &Connection, id: i64) -> Result<Feature, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         &format!("SELECT {FEATURE_COLUMNS} {FEATURE_FROM} WHERE f.id = ?1"),
         params![id],
         row_to_feature,
@@ -198,16 +199,17 @@ pub fn list_visible_features(
     if let Some(issue_id) = q.issue_id {
         values.push(Box::new(issue_id));
         conditions.push(format!(
-            "EXISTS (SELECT 1 FROM feature_issues fi JOIN issues i ON i.id = fi.issue_id
-                     WHERE fi.feature_id = f.id AND fi.issue_id = ?{}
-                       AND i.deleted_at IS NULL AND i.project_id = f.project_id)",
+            "(f.id, f.project_id) IN (
+                 SELECT fi.feature_id, i.project_id
+                 FROM feature_issues fi JOIN issues i ON i.id = fi.issue_id
+                 WHERE fi.issue_id = ?{} AND i.deleted_at IS NULL)",
             values.len()
         ));
     }
     if let Some(plan_id) = q.plan_id {
         values.push(Box::new(plan_id));
         conditions.push(format!(
-            "EXISTS (SELECT 1 FROM feature_plans fp WHERE fp.feature_id = f.id AND fp.plan_id = ?{})",
+            "f.id IN (SELECT fp.feature_id FROM feature_plans fp WHERE fp.plan_id = ?{})",
             values.len()
         ));
     }
@@ -228,7 +230,7 @@ pub fn list_visible_features(
     ));
 
     let refs: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|v| v.as_ref()).collect();
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(refs.as_slice(), row_to_feature)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }

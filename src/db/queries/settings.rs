@@ -7,6 +7,7 @@
 
 use rusqlite::{Connection, params};
 
+use super::CachedQuery;
 use crate::error::LificError;
 
 /// Hard caps so a settings write can't store something absurd.
@@ -93,7 +94,7 @@ fn defaults() -> InstanceSettings {
 /// (no server start / `ensure` / `update` has run), returns code defaults so
 /// this is safe on a read-only pool connection.
 pub fn get(conn: &Connection) -> Result<InstanceSettings, LificError> {
-    match conn.query_row(
+    match conn.query_row_cached(
         "SELECT allow_signup, instance_name, signup_email_domains,
                     session_lifetime_days, login_message, web_auto_login,
                     stale_active_days, stale_active_reset_days

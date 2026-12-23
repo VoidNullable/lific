@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::CachedQuery;
 use crate::db::models::*;
 use crate::error::LificError;
 
@@ -38,7 +39,7 @@ pub fn resolve_milestone_identifier(
         .parse()
         .map_err(|_| LificError::BadRequest(format!("invalid sequence in: {identifier}")))?;
 
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT m.id FROM milestones m
          JOIN projects p ON p.id = m.project_id
          WHERE p.identifier = ?1 AND m.sequence = ?2",
@@ -52,7 +53,7 @@ pub fn resolve_milestone_identifier(
 /// The project a milestone belongs to, for authorization before a read or
 /// write.
 pub fn milestone_project_id(conn: &Connection, id: i64) -> Result<i64, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT project_id FROM milestones WHERE id = ?1",
         params![id],
         |row| row.get(0),
@@ -111,7 +112,7 @@ fn row_to_milestone(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Milestone, Opt
 
 /// "PROJ-MS-n" for a milestone id.
 fn milestone_identifier(conn: &Connection, id: i64) -> Result<String, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT p.identifier || '-MS-' || m.sequence
          FROM milestones m JOIN projects p ON p.id = m.project_id WHERE m.id = ?1",
         params![id],
@@ -183,7 +184,7 @@ fn live_figures(
             (SELECT COUNT(*) FROM scope s WHERE s.status NOT IN ('done', 'cancelled')
                 AND {HAS_OPEN_BLOCKER})"
     );
-    let figures = conn.query_row(&sql, params![milestone_id], |row| {
+    let figures = conn.query_row_cached(&sql, params![milestone_id], |row| {
         Ok(MilestoneFigures {
             baseline: Some(row.get(0)?),
             scope: row.get(1)?,
@@ -211,7 +212,7 @@ fn live_figures(
 
 fn read_milestone_row(conn: &Connection, id: i64) -> Result<Milestone, LificError> {
     let row = conn
-        .query_row(
+        .query_row_cached(
             &format!("SELECT {MILESTONE_COLUMNS} {MILESTONE_FROM} WHERE m.id = ?1"),
             params![id],
             row_to_milestone,
@@ -440,23 +441,24 @@ pub fn list_visible_milestones(
     if let Some(issue_id) = q.issue_id {
         values.push(Box::new(issue_id));
         conditions.push(format!(
-            "EXISTS (SELECT 1 FROM milestone_issues mi JOIN issues i ON i.id = mi.issue_id
-                     WHERE mi.milestone_id = m.id AND mi.issue_id = ?{}
-                       AND i.deleted_at IS NULL AND i.project_id = m.project_id)",
+            "(m.id, m.project_id) IN (
+                 SELECT mi.milestone_id, i.project_id
+                 FROM milestone_issues mi JOIN issues i ON i.id = mi.issue_id
+                 WHERE mi.issue_id = ?{} AND i.deleted_at IS NULL)",
             values.len()
         ));
     }
     if let Some(plan_id) = q.plan_id {
         values.push(Box::new(plan_id));
         conditions.push(format!(
-            "EXISTS (SELECT 1 FROM milestone_plans mp WHERE mp.milestone_id = m.id AND mp.plan_id = ?{})",
+            "m.id IN (SELECT mp.milestone_id FROM milestone_plans mp WHERE mp.plan_id = ?{})",
             values.len()
         ));
     }
     if let Some(feature_id) = q.feature_id {
         values.push(Box::new(feature_id));
         conditions.push(format!(
-            "EXISTS (SELECT 1 FROM milestone_features mf WHERE mf.milestone_id = m.id AND mf.feature_id = ?{})",
+            "m.id IN (SELECT mf.milestone_id FROM milestone_features mf WHERE mf.feature_id = ?{})",
             values.len()
         ));
     }
@@ -481,7 +483,7 @@ pub fn list_visible_milestones(
     ));
 
     let refs: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|v| v.as_ref()).collect();
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt
         .query_map(refs.as_slice(), row_to_milestone)?
         .collect::<Result<Vec<_>, _>>()?;

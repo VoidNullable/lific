@@ -789,6 +789,7 @@ impl LificMcp {
                     project_id: Some(project_id),
                     order_by: Some("priority".into()),
                     limit: Some(SCAN_LIMIT),
+                    without_description: true,
                     ..query
                 },
             )

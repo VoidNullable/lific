@@ -1,5 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::CachedQuery;
 use crate::db::models::*;
 use crate::error::LificError;
 
@@ -202,7 +203,7 @@ pub fn retain_visible_relations(
 }
 
 pub fn issue_project_id(conn: &Connection, id: i64) -> Result<i64, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT project_id FROM issues WHERE id = ?1 AND deleted_at IS NULL",
         [id],
         |row| row.get(0),
@@ -353,12 +354,20 @@ pub fn list_issues_page(
     conn: &Connection,
     q: &ListIssuesQuery,
 ) -> Result<super::Page<Issue>, LificError> {
-    let mut sql = String::from(
-        "SELECT DISTINCT i.id, i.project_id, i.sequence, p.identifier, i.title, i.description,
+    // Only the label join can repeat an issue, and DISTINCT over whole rows
+    // hashes every description.
+    let distinct = if q.label.is_some() { "DISTINCT " } else { "" };
+    let description = if q.without_description {
+        "''"
+    } else {
+        "i.description"
+    };
+    let mut sql = format!(
+        "SELECT {distinct}i.id, i.project_id, i.sequence, p.identifier, i.title, {description},
                 i.status, i.priority, i.module_id, i.sort_order,
                 i.start_date, i.target_date, i.created_at, i.updated_at, i.seq
          FROM issues i
-         JOIN projects p ON p.id = i.project_id",
+         JOIN projects p ON p.id = i.project_id"
     );
     // LIF-438: tombstones keep their row so delta sync can advertise the
     // deletion, but every ordinary read is live-only.
@@ -373,15 +382,11 @@ pub fn list_issues_page(
         if project_ids.is_empty() {
             conditions.push("0".to_string());
         } else {
-            let placeholders = project_ids
-                .iter()
-                .map(|pid| {
-                    param_values.push(Box::new(*pid));
-                    format!("?{}", param_values.len())
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            conditions.push(format!("i.project_id IN ({placeholders})"));
+            conditions.push(format!(
+                "i.project_id IN (SELECT value FROM json_each(?{}))",
+                param_values.len() + 1
+            ));
+            param_values.push(Box::new(super::json_ids(project_ids)));
         }
     }
     if let Some(status) = q.status {
@@ -518,7 +523,7 @@ pub fn list_issues_page(
 
     let params_refs: Vec<&dyn rusqlite::types::ToSql> =
         param_values.iter().map(|p| p.as_ref()).collect();
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(params_refs.as_slice(), |row| {
         let project_ident: String = row.get(3)?;
         let seq: i64 = row.get(2)?;
@@ -576,20 +581,13 @@ pub fn list_issues_page(
             .collect();
 
         let ids: Vec<i64> = issues.iter().map(|i| i.id).collect();
-        let placeholders: String = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-        let sql = format!(
+        let id_list = super::json_ids(&ids);
+        let mut stmt = conn.prepare_cached(
             "SELECT il.issue_id, l.name FROM issue_labels il
              JOIN labels l ON l.id = il.label_id
-             WHERE il.issue_id IN ({placeholders})"
-        );
-        let params: Vec<Box<dyn rusqlite::types::ToSql>> = ids
-            .iter()
-            .map(|id| Box::new(*id) as Box<dyn rusqlite::types::ToSql>)
-            .collect();
-        let params_refs: Vec<&dyn rusqlite::types::ToSql> =
-            params.iter().map(|p| p.as_ref()).collect();
-        let mut stmt = conn.prepare(&sql)?;
-        let label_rows = stmt.query_map(params_refs.as_slice(), |row| {
+             WHERE il.issue_id IN (SELECT value FROM json_each(?1))",
+        )?;
+        let label_rows = stmt.query_map([&id_list], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?;
         for row in label_rows {
@@ -603,18 +601,17 @@ pub fn list_issues_page(
         // so the MCP output can render `blocked_by:LIF-3,LIF-7`. Only the
         // unresolved (non-done) blockers are surfaced, mirroring the filter.
         if q.blocked == Some(true) {
-            let sql = format!(
+            let mut stmt = conn.prepare_cached(
                 "SELECT ir.target_id, p.identifier, b.sequence
                  FROM issue_relations ir
                  JOIN issues b ON b.id = ir.source_id
                  JOIN projects p ON p.id = b.project_id
-                 WHERE ir.target_id IN ({placeholders})
+                 WHERE ir.target_id IN (SELECT value FROM json_each(?1))
                    AND ir.relation_type = 'blocks'
                    AND b.status != 'done'
-                   AND b.deleted_at IS NULL"
-            );
-            let mut stmt = conn.prepare(&sql)?;
-            let blocker_rows = stmt.query_map(params_refs.as_slice(), |row| {
+                   AND b.deleted_at IS NULL",
+            )?;
+            let blocker_rows = stmt.query_map([&id_list], |row| {
                 let target_id: i64 = row.get(0)?;
                 let proj: String = row.get(1)?;
                 let seq: i64 = row.get(2)?;
@@ -657,8 +654,12 @@ pub fn count_issues_by_status_all(
     let mut all: std::collections::HashMap<i64, IssueStatusCounts> =
         std::collections::HashMap::new();
     let mut stmt = conn.prepare_cached(
-        "SELECT project_id, status, COUNT(*) FROM issues
-         WHERE deleted_at IS NULL GROUP BY project_id, status",
+        // The status index alone counts every issue; the few deleted ones,
+        // which have an index of their own, are then taken off. Testing
+        // `deleted_at` per issue reads past its whole description.
+        "SELECT project_id, status, COUNT(*) FROM issues GROUP BY project_id, status
+         UNION ALL
+         SELECT project_id, status, -1 FROM issues WHERE deleted_at IS NOT NULL",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((
@@ -671,6 +672,7 @@ pub fn count_issues_by_status_all(
         let (project_id, status, n) = row?;
         all.entry(project_id).or_default().add(&status, n);
     }
+    all.retain(|_, counts| counts.total > 0);
     Ok(all)
 }
 
@@ -981,7 +983,7 @@ pub fn deleted_issue_project_id(conn: &Connection, id: i64) -> Result<i64, Lific
 /// tombstone, not of the last edit, or a resuming client would be handed a
 /// cursor that predates the deletion it just applied. Read after the write.
 pub fn issue_seq(conn: &Connection, id: i64) -> Result<i64, LificError> {
-    conn.query_row("SELECT seq FROM issues WHERE id = ?1", [id], |row| {
+    conn.query_row_cached("SELECT seq FROM issues WHERE id = ?1", [id], |row| {
         row.get(0)
     })
     .map_err(|error| match error {
@@ -2561,5 +2563,59 @@ mod tests {
             },
         );
         assert!(bad_dir.is_err());
+    }
+
+    #[test]
+    fn status_totals_of_every_project_leave_out_deleted_issues() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let [mixed, emptied] = ["MIX", "EMP"].map(|ident| seed_project(&conn, ident));
+        quick_issue(&conn, mixed, "one", Status::Todo, Priority::None);
+        quick_issue(&conn, mixed, "two", Status::Done, Priority::None);
+        for project_id in [mixed, emptied] {
+            let gone = quick_issue(&conn, project_id, "gone", Status::Todo, Priority::None);
+            delete_issue(&conn, gone.id).unwrap();
+        }
+
+        let all = count_issues_by_status_all(&conn).unwrap();
+        let counts = &all[&mixed];
+        assert_eq!((counts.todo, counts.done, counts.total), (1, 1, 2));
+        assert!(!all.contains_key(&emptied), "no live issue, no entry");
+    }
+
+    #[test]
+    fn a_page_without_descriptions_is_otherwise_the_same_page() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let project_id = seed_project(&conn, "TXT");
+        create_issue(
+            &conn,
+            &CreateIssue {
+                project_id,
+                title: "Long".into(),
+                description: "a body".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let read = |without_description| {
+            list_issues(
+                &conn,
+                &ListIssuesQuery {
+                    project_id: Some(project_id),
+                    without_description,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .remove(0)
+        };
+        let (full, short) = (read(false), read(true));
+        assert_eq!(full.description, "a body");
+        assert_eq!(short.description, "");
+        assert_eq!(
+            (full.id, full.title, full.seq),
+            (short.id, short.title, short.seq)
+        );
     }
 }
