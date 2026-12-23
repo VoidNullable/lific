@@ -385,8 +385,8 @@ async function desktop(browser: Browser, base: string, errors: string[]): Promis
   await change.click();
   await picker.getByRole("button", { name: "Remove icon" }).click();
   await waitFor(page, async () => (await feature(page, "PAY-FEAT-1")).emoji, (icon) => !icon, "icon removed from the directory");
-  const openWork = page.getByRole("button", { name: "Open work" });
-  await openWork.click();
+  const openIssues = page.getByRole("button", { name: "Open issues" });
+  await openIssues.click();
   assert.deepEqual(await page.locator("[data-feature-row]").evaluateAll((els) => els.map((el) => el.getAttribute("data-feature-row"))), ["PAY-FEAT-1"]);
   const search = page.getByRole("textbox", { name: /Search features/ });
   await search.fill("Receipts");
