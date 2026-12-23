@@ -234,3 +234,84 @@ fn invalid_config_repair_leaves_the_default_database_untouched() {
         assert!(!scratch.path().join("backups").exists());
     }
 }
+
+#[test]
+fn a_damaged_search_index_is_named_repaired_and_mentioned_by_a_failed_search() {
+    let scratch = tempfile::tempdir().unwrap();
+    let database = scratch.path().join("lific.db");
+    let config = scratch.path().join("lific.toml");
+    std::fs::write(
+        &config,
+        "[server]\nhost = '127.0.0.1'\nport = 0\n[backup]\nenabled = false\n[database]\npath = 'lific.db'\n",
+    )
+    .unwrap();
+    let lific = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_lific"))
+            .current_dir(scratch.path())
+            .env("HOME", scratch.path())
+            .env("LIFIC_CONNECT_HOME", scratch.path().join("home"))
+            .env_remove("LIFIC_URL")
+            .env_remove("LIFIC_TOKEN")
+            .env_remove("LIFIC_API_KEY")
+            .arg("--config")
+            .arg(&config)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let ok = |args: &[&str]| {
+        let output = lific(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    ok(&[
+        "init",
+        "--no-service",
+        "--auth-mode",
+        "login-free",
+        "--name",
+        "Ada",
+    ]);
+    ok(&[
+        "project",
+        "create",
+        "--name",
+        "Shop",
+        "--identifier",
+        "SHOP",
+    ]);
+    ok(&["issue", "create", "--project", "SHOP", "--title", "refund"]);
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute("DELETE FROM search_index_data WHERE id > 10", [])
+        .unwrap();
+
+    let search = lific(&["search", "refund"]);
+    assert!(!search.status.success());
+    assert!(
+        String::from_utf8_lossy(&search.stderr).contains("run `lific doctor`"),
+        "{search:?}"
+    );
+
+    let integrity = |args: &[&str]| {
+        let output = lific(args);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let check = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["name"] == "integrity")
+            .unwrap_or_else(|| panic!("no integrity check: {report}"))
+            .clone();
+        (output.status.success(), check)
+    };
+    let (succeeded, check) = integrity(&["doctor", "--json"]);
+    assert!(!succeeded);
+    assert_eq!(check["status"], "fail");
+    let detail = check["detail"].as_str().unwrap();
+    assert!(detail.contains("search_index") && detail.contains("lific doctor --repair"));
+
+    let (_, check) = integrity(&["doctor", "--repair", "--json"]);
+    assert_eq!(check["status"], "pass", "{check}");
+    assert!(check["detail"].as_str().unwrap().contains("rebuilt"));
+    ok(&["search", "refund"]);
+}

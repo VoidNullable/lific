@@ -431,6 +431,17 @@ use rmcp::ServiceExt;
 use tracing::info;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let result = run_command_line();
+    if let Err(error) = &result
+        && let Some(error::LificError::Database(cause)) = error.downcast_ref()
+        && error::is_damage(cause)
+    {
+        eprintln!("{}", error::DAMAGED_DATABASE);
+    }
+    result
+}
+
+fn run_command_line() -> Result<(), Box<dyn std::error::Error>> {
     memory::tune_allocator();
     // Via `ArgMatches` rather than `Cli::parse()` so a value's source stays
     // answerable: `lific mcp --instances` rejects a typed `--url` but ignores

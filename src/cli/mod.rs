@@ -290,8 +290,8 @@ pub enum Command {
         #[arg(long, env = "LIFIC_API_KEY", hide_env_values = true)]
         key: Option<String>,
 
-        /// Apply pending database migrations while checking the database.
-        /// Needs a readable config, or an explicit --db PATH.
+        /// Apply pending database migrations, and rebuild the search index if
+        /// it is damaged. Needs a readable config, or an explicit --db PATH.
         #[arg(long)]
         repair: bool,
     },

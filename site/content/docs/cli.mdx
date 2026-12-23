@@ -656,9 +656,16 @@ lific doctor [--key <API_KEY>] [--repair]
 | Flag | What it does |
 | --- | --- |
 | `--key <API_KEY>` | Uses this key for an authorized MCP check. Also read from `LIFIC_API_KEY`. Without a key, `doctor` still checks that authentication is enforced and discovery is advertised. |
-| `--repair` | Applies pending database migrations while checking. Needs a readable configuration or an explicit `--db`. |
+| `--repair` | Applies pending database migrations, and rebuilds the search index if it is damaged. Needs a readable configuration or an explicit `--db`. |
 
 Without `--config`, `doctor` uses the usual [file discovery](/docs/configuration#file-discovery). When that finds no file, it diagnoses the configuration the running server was started with, then the one the installed service names, and says where it came from. It warns when the running server or the service points at a different file than the one it used, and fails when either names a file that no longer exists. No service installed for your account is not a warning, because a system unit, a container or another supervisor may run the server.
+
+The `integrity` check reads the whole database for damage, beside a running server if there is one. It fails when it finds any:
+
+- A damaged search index can stop you from saving and searching, but your issues, pages, comments and files are not affected. `lific doctor --repair` rebuilds the index and changes nothing else in the database, apart from pending migrations. If it is interrupted, run it again.
+- Lific can't repair any other damage, and then `--repair` changes nothing. The check names the damaged tables. Restore the newest backup from before the damage. `lific restore` refuses a backup that has the damage in it.
+
+It warns when another process keeps the database locked, because it can't tell then.
 
 Two checks look for what older versions left behind:
 
