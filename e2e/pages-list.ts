@@ -634,6 +634,39 @@ async function phone(browser: Browser, base: string, s: Seed, errors: string[]) 
   const titleX = await assertOneTitleColumn(page, "phone");
   await shot(page, "11-phone-browse");
 
+  // The header's magnifier searches the workspace. As on the issue list,
+  // Filter opens on a field for this list, and a chip keeps the query.
+  await page.getByRole("button", { name: "Filter", exact: true }).tap();
+  const panel = page.getByTestId("pages-filter");
+  const field = panel.getByRole("searchbox", { name: "Search pages" });
+  await field.waitFor();
+  assert.ok((await panel.locator("button, input").first().getAttribute("aria-label")) === "Search pages", "search comes first in Filter");
+  assert.ok(await field.evaluate((el) => el.parentElement!.offsetHeight >= 44), "the field is a full touch target");
+  await field.fill("Deep internals");
+  await waitForRows(page, [s.pages.internals.id], "typing in Filter narrows the list");
+  await shot(page, "11-phone-search");
+  await field.press("Enter");
+  await panel.waitFor({ state: "hidden" });
+  const chips = page.getByTestId("pages-filter-chips");
+  await chips.getByRole("button", { name: "Matches “Deep internals”", exact: true }).waitFor();
+  assert.ok((await overflow()) <= 0, "the search chip fits");
+  assert.equal(await assertOneTitleColumn(page, "phone search"), titleX);
+  await shot(page, "11-phone-searched");
+  await chips.getByRole("button", { name: "Remove filter: Matches “Deep internals”" }).tap();
+  await chips.waitFor({ state: "hidden" });
+  await waitForRows(page, await expectedBrowse(page, s.projectId), "removing the chip restores the list");
+  // Beside a sidebar the toolbar is as narrow, but has room for its own icon.
+  await page.setViewportSize({ width: 820, height: 844 });
+  await page.getByRole("button", { name: "Search pages", exact: true }).tap();
+  await page.locator('input[aria-label="Search pages"]:focus').waitFor();
+  await page.keyboard.type("Deep internals");
+  await waitForRows(page, [s.pages.internals.id], "the tablet field narrows the list");
+  await page.keyboard.press("Escape");
+  await waitForRows(page, await expectedBrowse(page, s.projectId), "Escape clears the tablet search");
+  await assertOneTitleColumn(page, "tablet");
+  await page.setViewportSize({ width: 390, height: 844 });
+  console.log("ok   phone: search leads the Filter panel and stays as a chip; a tablet gets its own icon");
+
   const tree = page.getByTestId("folder-tree");
   assert.ok(await tree.isHidden(), "the folder picker starts closed");
   const opener = page.getByRole("button", { name: /^Folders:/ });
@@ -666,6 +699,8 @@ async function phone(browser: Browser, base: string, s: Seed, errors: string[]) 
   await preview.waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "View options" }).tap();
   await page.getByRole("button", { name: "Select pages" }).tap();
+  assert.equal(await assertOneTitleColumn(page, "phone selecting"), titleX, "selecting leaves the titles in place");
+  await shot(page, "14-phone-selecting");
   await item.locator("a[data-page-title]").tap();
   const bulk = page.getByTestId("pages-bulk-bar");
   await bulk.getByText("1 selected").waitFor();
@@ -699,8 +734,6 @@ async function main(): Promise<number> {
   const deadline = setTimeout(() => {
     console.error("pages-list test deadline exceeded");
     server?.kill("SIGKILL");
-  assert.equal(await assertOneTitleColumn(page, "phone selecting"), titleX, "selecting leaves the titles in place");
-  await shot(page, "14-phone-selecting");
     process.exit(1);
   }, 300_000);
 

@@ -450,11 +450,10 @@ async function scenario(
   assert.equal(copies, 0, "the conventions page is not listed in Pages");
   await assertNoOverflow(page, `${vp.name} pages`);
   // Nor does a search on Pages find it.
-  if (vp.mobile) {
-    await page.getByRole("button", { name: "Filter", exact: true }).click();
-    await page.getByRole("button", { name: "Search pages" }).click();
-  }
-  await page.getByPlaceholder("Search pages").fill(created.identifier);
+  if (vp.mobile) await page.getByRole("button", { name: "Filter", exact: true }).click();
+  const search = page.getByPlaceholder("Search pages").filter({ visible: true });
+  await search.fill(created.identifier);
+  if (vp.mobile) await search.press("Enter");
   await page.getByText("No pages match").waitFor({ state: "visible" });
   await page.getByTestId("pages-empty").getByRole("button", { name: "Clear search" }).click();
   // A view saved while Conventions was a scope of this list opens All pages.
