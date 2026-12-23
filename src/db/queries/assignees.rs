@@ -301,11 +301,12 @@ pub fn filter_condition(
     ))
 }
 
-/// Most issues returned per group by [`attention`].
+/// Most issues returned per group by [`attention`], most urgent first.
 pub const ATTENTION_LIMIT: i64 = 50;
 
 /// LIF-506: open issues waiting on one person, in three groups. An issue
-/// can appear in `waiting` and in one of the other two.
+/// can appear in `waiting` and in one of the other two. Each group is ordered
+/// by priority, then last update, then id, so the cap keeps the most urgent.
 #[derive(Debug, Default, serde::Serialize)]
 pub struct Attention {
     /// Issues that name this person.
@@ -353,6 +354,8 @@ pub fn attention(
     let open = "i.deleted_at IS NULL AND i.status NOT IN ('done', 'cancelled')";
     let asked = "EXISTS (SELECT 1 FROM issue_waits w
                           WHERE w.issue_id = i.id AND w.kind = 'user' AND w.user_id = ?1)";
+    let order = "CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
+                   WHEN 'low' THEN 3 ELSE 4 END, i.updated_at DESC, i.id DESC";
     let left_out = if hide_blocked {
         format!("({} AND NOT {asked})", super::issues::HAS_BLOCKER)
     } else {
@@ -363,19 +366,19 @@ pub fn attention(
             "SELECT i.id, i.project_id, i.updated_at, {left_out} FROM issues i
               WHERE {open} AND EXISTS (SELECT 1 FROM issue_assignees a
                                         WHERE a.issue_id = i.id AND a.user_id = ?1)
-              ORDER BY i.updated_at DESC, i.id DESC"
+              ORDER BY {order}"
         ),
         format!(
             "SELECT i.id, i.project_id, i.updated_at, {left_out} FROM issues i
               WHERE {open} AND ?1 IS NOT NULL
                 AND EXISTS (SELECT 1 FROM issue_assignees a
                              WHERE a.issue_id = i.id AND a.user_id IS NULL)
-              ORDER BY i.updated_at DESC, i.id DESC"
+              ORDER BY {order}"
         ),
         format!(
             "SELECT i.id, i.project_id, i.updated_at, 0 FROM issues i
               WHERE {open} AND {asked}
-              ORDER BY i.updated_at DESC, i.id DESC"
+              ORDER BY {order}"
         ),
     ];
     let mut out: [Vec<crate::db::models::Issue>; 3] = Default::default();

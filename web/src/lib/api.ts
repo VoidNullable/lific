@@ -1062,8 +1062,8 @@ export interface IssueAssignee {
 }
 
 /** `GET /api/issues/attention` (LIF-506): open issues waiting on the caller
- *  across every project they can see, newest activity first, at most 50 per
- *  group. An issue can be in `waiting` and in one of the other two. */
+ *  across every project they can see, by priority and then newest activity,
+ *  at most 50 per group. An issue can be in `waiting` and in one of the other two. */
 export interface Attention {
   /** Issues that name the caller. */
   assigned: Issue[];

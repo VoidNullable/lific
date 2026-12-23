@@ -77,8 +77,8 @@ pub(super) struct AttentionQuery {
 }
 
 /// LIF-147/LIF-506: what is waiting on the caller across every project they
-/// can see. Open issues only (not done or cancelled), newest activity first,
-/// at most [`ATTENTION_LIMIT`] per group.
+/// can see. Open issues only (not done or cancelled), by priority and then
+/// newest activity, at most [`ATTENTION_LIMIT`] per group.
 pub(super) async fn my_attention(
     State(db): State<DbPool>,
     Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
