@@ -5,6 +5,7 @@
     getInstance,
     getArchiveCapabilities,
     me,
+    type AuthUser,
     type CreateProjectInput,
     type ConventionTemplateKey,
   } from "../lib/api";
@@ -21,8 +22,23 @@
   import StatusIcon from "../lib/StatusIcon.svelte";
   import { ArrowLeft, ArrowRight, ChevronRight, CircleAlert, FileText, Lock, PackageOpen } from "lucide-svelte";
   import { getContext, onMount } from "svelte";
+  import { readModelScope } from "../lib/sync/account";
+  import {
+    emptyProjectDraft,
+    hasProjectDraft,
+    readProjectDraft,
+    writeProjectDraft,
+    type ProjectDraft,
+  } from "../lib/projectDraft";
 
-  let { navigate }: { navigate: (path: string) => void } = $props();
+  let {
+    navigate,
+    returnTo = "/",
+  }: {
+    navigate: (path: string) => void;
+    /** The page this form was opened from. */
+    returnTo?: string;
+  } = $props();
 
   const topbarCtx = getContext<{
     set: (s: import("svelte").Snippet | undefined) => void;
@@ -33,16 +49,21 @@
     return () => topbarCtx?.set(undefined);
   });
 
-  let name = $state("");
-  let identifier = $state("");
-  let description = $state("");
-  let emoji = $state("");
-  let leadUserId = $state<number | null>(null);
-  let groupId = $state<number | null>(null);
-  let conventions = $state<ConventionTemplateKey>("empty");
+  const account = readModelScope();
+  const RESTORE_EVENT = "lific:new-project-draft-restore";
+  const kept = readProjectDraft(account) ?? emptyProjectDraft();
+  let name = $state(kept.name);
+  let identifier = $state(kept.identifier);
+  let identifierTouched = $state(kept.identifierTouched);
+  let description = $state(kept.description);
+  let emoji = $state(kept.emoji);
+  let leadUserId = $state<number | null>(kept.leadUserId);
+  let groupId = $state<number | null>(kept.groupId);
+  let conventions = $state<ConventionTemplateKey>(kept.conventions);
   let saving = $state(false);
   let error = $state("");
-  let currentUserId = $state<number | null>(null);
+  let currentUser = $state<AuthUser | null>(null);
+  let currentUserId = $derived(currentUser?.id ?? null);
   let webAutoLogin = $state(false);
   let canImportArchive = $state(false);
 
@@ -66,6 +87,60 @@
   let autoReauthNote = $state("");
 
   let identifierError = $state<string | null>(null);
+  // Back keeps what was typed for this tab. Cancel throws it away, with an
+  // Undo that brings it back.
+  let draftEnded = $state(false);
+  let draft = $derived<ProjectDraft>({
+    name, identifier, identifierTouched, description, emoji, leadUserId, groupId, conventions,
+  });
+  $effect(() => {
+    if (!draftEnded) writeProjectDraft(account, draft);
+  });
+
+  function endDraft() {
+    draftEnded = true;
+    writeProjectDraft(account, null);
+  }
+
+  function restore(d: ProjectDraft) {
+    ({ name, identifier, identifierTouched, description, emoji, leadUserId, groupId, conventions } = d);
+  }
+
+  function cancel() {
+    if (saving) return;
+    const discarded = hasProjectDraft(draft) ? draft : null;
+    endDraft();
+    navigate(returnTo);
+    if (!discarded) return;
+    toast("Draft discarded", {
+      kind: "info",
+      action: {
+        label: "Undo",
+        fn: () => {
+          if (readModelScope() !== account) return;
+          if (readProjectDraft(account)) {
+            toast("A newer project draft is already open.", { kind: "info" });
+            return;
+          }
+          writeProjectDraft(account, discarded);
+          navigate("/projects/new");
+          // Already back on an empty form: the route doesn't remount, so ask
+          // it to pick the draft up.
+          window.dispatchEvent(new CustomEvent(RESTORE_EVENT));
+        },
+      },
+    });
+  }
+
+  function onRestoreRequest() {
+    const stored = readProjectDraft(account);
+    if (stored && !hasProjectDraft(draft)) restore(stored);
+  }
+  $effect(() => {
+    window.addEventListener(RESTORE_EVENT, onRestoreRequest);
+    return () => window.removeEventListener(RESTORE_EVENT, onRestoreRequest);
+  });
+
   let canSave = $derived(name.trim().length > 0 && identifier.trim().length > 0 && !identifierError);
   let shownId = $derived(identifier.trim().toUpperCase() || "PRO");
   const modKey = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
@@ -79,7 +154,7 @@
 
   onMount(async () => {
     const [user, instance] = await Promise.all([me(), getInstance()]);
-    if (user.ok) currentUserId = user.data.id;
+    if (user.ok) currentUser = user.data;
     if (instance.ok) webAutoLogin = instance.data.web_auto_login;
   });
 
@@ -119,6 +194,7 @@
         }
       }
       pendingCreate = null;
+      endDraft();
       navigate(`/${res.data.identifier}/overview`);
       return;
     }
@@ -139,7 +215,7 @@
     error = "";
     if (currentUserId == null) {
       const user = await me();
-      if (user.ok) currentUserId = user.data.id;
+      if (user.ok) currentUser = user.data;
     }
     if (currentUserId == null) {
       error = "Couldn't verify the current user. Reload and try again.";
@@ -198,12 +274,14 @@
       <ProjectForm
         bind:name
         bind:identifier
+        bind:identifierTouched
         bind:description
         bind:emoji
         bind:leadUserId
         bind:groupId
         bind:conventions
         bind:identifierError
+        creator={currentUser}
       />
       {#if error}
         <p class="flex items-start gap-2 text-body-sm text-[var(--error)] rounded-lg bg-[var(--error-bg)] px-3.5 py-2.5" role="alert">
@@ -315,7 +393,8 @@
         class="flex items-center gap-1.5 text-body-sm text-[var(--text-muted)]
                hover:text-[var(--text)] transition-colors rounded px-1.5 py-0.5 pointer-coarse:py-2
                hover:bg-[var(--bg-subtle)]"
-        onclick={() => navigate("/settings")}
+        title="Your draft stays here for later"
+        onclick={() => navigate(returnTo)}
       >
         <ArrowLeft size={14} />
         Back
@@ -334,7 +413,8 @@
       <button
         class="hidden sm:inline-flex text-body-sm text-[var(--text-muted)] px-2.5 py-1
                rounded-md hover:bg-[var(--bg-subtle)] transition-colors whitespace-nowrap"
-        onclick={() => navigate("/settings")}
+        disabled={saving}
+        onclick={cancel}
       >
         Cancel
       </button>
