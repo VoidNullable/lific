@@ -988,7 +988,7 @@
     <!-- The bulk bar floats over the list's foot; the padding lets the last
          rows scroll out from under it. -->
     <div
-      class="list flex-1 overflow-y-auto min-h-0 @container scroll-pt-10 {view.selected.size > 0 && canEdit ? 'pb-32 scroll-pb-32' : ''}"
+      class="list relative flex-1 overflow-y-auto min-h-0 @container scroll-pt-10 {view.selected.size > 0 && canEdit ? 'pb-32 scroll-pb-32' : ''}"
       bind:this={listEl}
       data-testid="pages-list"
     >

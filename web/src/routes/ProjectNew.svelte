@@ -268,7 +268,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<div class="new-project h-full overflow-y-auto">
+<div class="new-project relative h-full overflow-y-auto">
   <div class="np-split max-w-[1180px] mx-auto px-4 md:px-10 pt-6 md:pt-12 pb-16">
     <div class="min-w-0 max-w-[760px] flex flex-col gap-6">
       <ProjectForm
