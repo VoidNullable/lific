@@ -181,6 +181,8 @@ try {
     await shot(page, p, "two");
 
     // An unread issue adds its count and Mark all read, and moves nothing.
+    // Change times are whole seconds, and the issue's last change may be in this one.
+    await Bun.sleep(1_020 - (Date.now() % 1_000));
     await api("PUT", `/issues/${pilot.id}`, { description: `Changed for ${p.name}` });
     const markAll = page.getByRole("button", { name: "Mark all read", exact: true });
     await markAll.waitFor();
