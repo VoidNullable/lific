@@ -68,6 +68,20 @@ export function utcDay(iso: string, year = false) {
   });
 }
 
+/** The reader's day for a server timestamp, as the record's own page shows
+ *  it. Near a week boundary it can fall outside the UTC week that counts it. */
+export function stampDay(ts: string, year = false) {
+  return parseServerTime(ts).toLocaleDateString("en-US", {
+    month: "short", day: "numeric", year: year ? "numeric" : undefined,
+  });
+}
+
+/** Whole calendar days from a server timestamp to `now`, in local time. */
+function daysAgo(ts: string, now: Date) {
+  const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  return Math.max(0, Math.round((midnight(now) - midnight(parseServerTime(ts))) / 86_400_000));
+}
+
 export function weekEnd(start: string, through: string) {
   const date = new Date(`${start}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + 6);
@@ -106,7 +120,7 @@ export function issueRow(i: Pick<IssueRow, "title" | "identifier" | "status">, n
 export function pageRow(project: string, page: PageRow): RecordRow {
   return {
     id: page.identifier, title: page.title, path: `/${project}/pages/${page.id}`,
-    note: `${statusLabel(page.status)} · Edited ${utcDay(page.updated_at, true)}`,
+    note: `${statusLabel(page.status)} · Edited ${stampDay(page.updated_at, true)}`,
   };
 }
 
@@ -165,7 +179,7 @@ export function flowRecords(data: InsightsReport, kind: Flow, week?: Week): Sele
     const date = parseServerTime(stamp);
     if (!Number.isFinite(date.getTime())) return [];
     const day = date.toISOString().slice(0, 10);
-    return day >= start && day <= end ? [{ issue, day }] : [];
+    return day >= start && day <= end ? [{ issue, day, stamp }] : [];
   }).sort((a, b) => b.day.localeCompare(a.day) || b.issue.id - a.issue.id);
   const expected = week ? week[kind] : timeline(data).reduce((n, w) => n + w[kind], 0);
   const missing = expected - matches.length;
@@ -173,7 +187,7 @@ export function flowRecords(data: InsightsReport, kind: Flow, week?: Week): Sele
   return {
     title: { opened: "Issues opened", done: "Issues completed", cancelled: "Issues cancelled" }[kind],
     note: `${period(start, end)} UTC · Current status shown${unavailable}`,
-    rows: matches.map(({ issue, day }) => issueRow(issue, utcDay(day, true))),
+    rows: matches.map(({ issue, stamp }) => issueRow(issue, stampDay(stamp, true))),
   };
 }
 
@@ -232,7 +246,7 @@ export function workGroups(data: InsightsReport, by: Grouping): WorkGroup[] {
 
 /** Preserve the server's workability rules even where we can't name a
  *  prerequisite. In particular, cancelling a blocker does not clear it. */
-export function currentWork(data: InsightsReport) {
+export function currentWork(data: InsightsReport, now = new Date()) {
   const { issues, work, relations, through } = data.details;
   const lookup = new Map(issues.map(i => [i.id, i]));
   const open = issues.filter(i => isUnresolved(i.status)).sort((a, b) => work[b.id].score - work[a.id].score || a.id - b.id);
@@ -258,7 +272,7 @@ export function currentWork(data: InsightsReport) {
     if (i.needs_human) hints.push(describeAssignment({ needs_human: true, assignees: i.assignees }));
     if (i.target_date && isUnresolved(i.status)) hints.push(`Due ${utcDay(i.target_date, true)}`);
     if (!hints.length) {
-      const age = daysSince(i.updated_at.slice(0, 10), Date.parse(through));
+      const age = daysAgo(i.updated_at, now);
       hints.push(age ? `Updated ${ageLabel(age)} ago` : "Updated today");
     }
     return hints.join(" · ");
