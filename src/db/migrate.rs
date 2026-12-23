@@ -421,6 +421,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "search row lookup",
         include_str!("../../migrations/086_search_row_lookup.sql"),
     ),
+    (
+        87,
+        "status history index",
+        include_str!("../../migrations/087_status_history_index.sql"),
+    ),
 ];
 
 /// The migration whose data step runs in Rust: it rewrites stored page

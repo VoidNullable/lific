@@ -78,7 +78,7 @@ Newest first. Each section lists what changed for someone upgrading past that ve
 
 ### v4.0
 
-Seven migrations take a 3.1.1 database from schema 79 to 86. They add tables for features, milestones and pinned projects, and make saves in a large database faster. Your issues, pages, plans and comments stay as they are, and API keys and browser sessions keep working. No features or milestones are created for you. The migration is quick: a test database with 20,000 issues and 60,000 activity entries opened in under a second.
+Eight migrations take a 3.1.1 database from schema 79 to 87. They add tables for features, milestones and pinned projects, and make saves and Home faster in a large database. Your issues, pages, plans and comments stay as they are, and API keys and browser sessions keep working. No features or milestones are created for you. The migration is quick: a test database with 20,000 issues and 60,000 activity entries opened in under a second.
 
 #### Back up with 3.1.1, then upgrade everything together
 
@@ -90,7 +90,7 @@ Seven migrations take a 3.1.1 database from schema 79 to 86. They add tables for
    lific dump --out ./lific-before-4.0.tar.gz
    ```
 
-   The output should include `"schema_version": 79`. If it says 86, a 4.0 binary has already migrated the database, and 3.1.1 will refuse that backup.
+   The output should include `"schema_version": 79`. If it says 87, a 4.0 binary has already migrated the database, and 3.1.1 will refuse that backup.
 3. Copy `lific.toml` too. The dump holds the database, attachments and archived projects, but not the configuration.
 4. Replace every copy of Lific that opens this database, including any your agents start from another path. Then start the service.
 

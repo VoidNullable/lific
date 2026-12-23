@@ -4,7 +4,7 @@
 //! only reads. Every query LEFT JOINs `users` so actor display data rides
 //! along, degrading gracefully when the actor's account is gone.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use std::collections::HashSet;
 
 use crate::db::models::{Activity, ActivityFeed};
@@ -529,26 +529,45 @@ pub fn actor_stats(
     project_id: i64,
     access: &ActivityAccess,
 ) -> Result<Vec<crate::db::models::ActorStat>, LificError> {
-    let (Some(visible), Some(visible_transport)) = (access.sql_filter("a"), access.sql_filter("t"))
-    else {
+    let Some(visible) = access.sql_filter("a") else {
         return Ok(Vec::new());
     };
-    let mut stmt = conn.prepare(&format!(
-        "SELECT a.actor_user_id, u.username, u.display_name, COALESCE(u.is_bot, 0),
-                COUNT(*) AS actions, MAX(a.ts) AS last_ts,
-                (SELECT t.transport FROM audit_log t
-                 WHERE t.project_id = a.project_id
-                   AND t.actor_user_id IS a.actor_user_id{visible_transport}
-                 GROUP BY t.transport ORDER BY COUNT(*) DESC LIMIT 1) AS top_transport,
+    rank_actors(conn, project_id, "", &visible, None)
+}
+
+/// The project's actors, busiest first, over the `audit_log a` rows from
+/// `since` on that pass the SQL `filter`. Counts per actor and transport, so
+/// one pass over the history also finds each actor's most used transport.
+/// Ties go to the newest account and the last transport by name.
+pub(super) fn rank_actors(
+    conn: &Connection,
+    project_id: i64,
+    since: &str,
+    filter: &str,
+    limit: Option<i64>,
+) -> Result<Vec<crate::db::models::ActorStat>, LificError> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "WITH used AS MATERIALIZED (
+             SELECT a.actor_user_id AS actor, a.transport, COUNT(*) AS n, MAX(a.ts) AS last_ts
+               FROM audit_log a
+              WHERE a.project_id = ?1 AND a.ts >= ?2{filter}
+              GROUP BY a.actor_user_id, a.transport
+         ), top AS (
+             SELECT actor, SUM(n) AS actions, MAX(last_ts) AS last_ts
+               FROM used GROUP BY actor ORDER BY actions DESC, actor DESC LIMIT ?3
+         )
+         SELECT top.actor, u.username, u.display_name, COALESCE(u.is_bot, 0),
+                top.actions, top.last_ts,
+                (SELECT used.transport FROM used WHERE used.actor IS top.actor
+                  ORDER BY used.n DESC, used.transport DESC LIMIT 1),
                 o.username
-         FROM audit_log a
-         LEFT JOIN users u ON u.id = a.actor_user_id
-         LEFT JOIN users o ON o.id = u.owner_id
-         WHERE a.project_id = ?1{visible}
-         GROUP BY a.actor_user_id
-         ORDER BY actions DESC"
+           FROM top
+           LEFT JOIN users u ON u.id = top.actor
+           LEFT JOIN users o ON o.id = u.owner_id
+          ORDER BY top.actions DESC, top.actor DESC"
     ))?;
-    let rows = stmt.query_map([project_id], |row| {
+    // A negative LIMIT is none.
+    let rows = stmt.query_map(params![project_id, since, limit.unwrap_or(-1)], |row| {
         Ok(crate::db::models::ActorStat {
             actor_user_id: row.get(0)?,
             username: row.get(1)?,
