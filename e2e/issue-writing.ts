@@ -496,8 +496,31 @@ async function exercise(browser: Browser, f: Fixture) {
     await parts(q).items.first().waitFor();
   }
   await q.close();
-  assert.deepEqual(errors, []);
   console.log("ok   missing and private issues lead back to the list, failures can be retried");
+
+  // An empty description takes focus once its editor has loaded, but not from
+  // someone who is already writing a comment.
+  const late = await open(f.token, 1200);
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  const main = /\/assets\/index-[\w-]+\.js$/;
+  await late.route("**/assets/*.js", async (route) => {
+    if (!main.test(route.request().url())) await held;
+    await route.continue();
+  });
+  await late.goto(`${f.base}/#/PAY/issues/PAY-7`);
+  await late.reload({ waitUntil: "commit" });
+  const field = late.locator(".cmt__input");
+  await field.click();
+  await late.keyboard.type("Before ");
+  release();
+  await late.locator(".cm-content").waitFor();
+  await late.waitForTimeout(300);
+  await late.keyboard.type("and after");
+  assert.equal(await field.inputValue(), "Before and after", "typing stays in the comment box");
+  await late.close();
+  assert.deepEqual(errors, []);
+  console.log("ok   an editor that loads late leaves focus where the reader put it");
 }
 
 const scratch = mkdtempSync(join(tmpdir(), "lific-writing-"));

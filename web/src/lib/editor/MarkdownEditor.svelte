@@ -25,6 +25,7 @@
   import { attachmentThumbnailUrl, attachmentUrl } from "../api";
   import { THUMBNAIL_EDGE } from "../imageSize";
   import { projectCodeOf, refKind, routeFor } from "../references";
+  import { isTypingContext } from "../shortcuts";
   import FormatToolbar from "./FormatToolbar.svelte";
   import { loadEditor } from "./loadEditor";
   import type { FormatAction } from "./cm/commands";
@@ -80,6 +81,8 @@
   let destroyed = false;
   /** A focus request made before the editor finished loading. */
   let pendingFocus: "end" | "keep" | null = null;
+  /** What had focus then. Someone who has moved to another field keeps it. */
+  let focusedBefore: Element | null = null;
   /** Snippets inserted before the editor finished loading. */
   const pendingInserts: string[] = [];
 
@@ -302,7 +305,8 @@
         handle = h;
         onReady?.(h, m);
         for (const snippet of pendingInserts.splice(0)) h.insertSnippet(snippet);
-        if (pendingFocus) h.focus(pendingFocus);
+        const movedOn = document.activeElement !== focusedBefore && isTypingContext();
+        if (pendingFocus && !movedOn) h.focus(pendingFocus);
         pendingFocus = null;
       })
       .catch(() => {
@@ -321,10 +325,15 @@
     if (hoverHide) clearTimeout(hoverHide);
   });
 
+  function queueFocus(where: "end" | "keep") {
+    pendingFocus = where;
+    focusedBefore = document.activeElement;
+  }
+
   /** Focus the editor; "end" also moves the caret to the end. */
   export function focus(where: "end" | "keep" = "keep") {
     if (handle) handle.focus(where);
-    else pendingFocus = where;
+    else queueFocus(where);
   }
 
   /** Insert a Markdown snippet at the caret (or at the end when the editor
@@ -332,7 +341,7 @@
   export function insert(snippet: string) {
     if (!handle) {
       pendingInserts.push(snippet);
-      pendingFocus = "keep";
+      queueFocus("keep");
       return;
     }
     if (!handle.view.hasFocus && handle.view.state.selection.main.head === 0 && handle.text()) {

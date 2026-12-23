@@ -385,7 +385,7 @@
       !body.trim()
     ) {
       autofocusedFor = identifier;
-      requestAnimationFrame(() => bodyRef?.focus());
+      requestAnimationFrame(() => { if (!isTypingContext()) bodyRef?.focus(); });
     }
   });
 
