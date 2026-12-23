@@ -189,10 +189,12 @@
         +{issue.labels.length - 3}
       </span>
     {/if}
-    <div class="flex-1"></div>
-    <AssigneeMarker {issue} />
-    <span class="text-micro text-[var(--text-faint)] tabular-nums">
-      <TimeAgo date={issue.updated_at} />
-    </span>
+    <!-- One group, so it stays at the right when it wraps under the labels. -->
+    <div class="ml-auto shrink-0 flex items-center gap-1.5">
+      <AssigneeMarker {issue} />
+      <span class="text-micro text-[var(--text-faint)] tabular-nums">
+        <TimeAgo date={issue.updated_at} />
+      </span>
+    </div>
   </div>
 </article>

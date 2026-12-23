@@ -167,7 +167,7 @@
             </button>
             {#each modules as mod (mod.id)}
               <button role="menuitem" class={item} onclick={() => onUpdate({ module_id: mod.id })}>
-                {#if mod.emoji}<ProjectIcon value={mod.emoji} size={14} />{:else}<Layers size={14} class="text-[var(--text-faint)]" />{/if}
+                {#if mod.emoji}<ProjectIcon value={mod.emoji} size={14} class="shrink-0" />{:else}<Layers size={14} class="shrink-0 text-[var(--text-faint)]" />{/if}
                 <span class="truncate">{mod.name}</span>
               </button>
             {/each}

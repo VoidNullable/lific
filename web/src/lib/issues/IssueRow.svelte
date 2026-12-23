@@ -534,7 +534,7 @@
           onclick={() => onPickModule(issue, m.id)}
           onmouseenter={() => onHoverModuleOption(mi + 1)}
         >
-          {#if m.emoji}<ProjectIcon value={m.emoji} size={13} />{:else}<Layers size={13} class="text-[var(--text-faint)]" />{/if}
+          {#if m.emoji}<ProjectIcon value={m.emoji} size={13} class="shrink-0" />{:else}<Layers size={13} class="shrink-0 text-[var(--text-faint)]" />{/if}
           <span class="truncate">{m.name}</span>
         </button>
       {/each}
