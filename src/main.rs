@@ -62,6 +62,17 @@ fn default_worker_threads() -> usize {
     )
 }
 
+/// The servers get worker threads. Everything else does one thing and exits,
+/// often sooner than the threads would have started.
+fn runtime_for(command: &Command) -> std::io::Result<tokio::runtime::Runtime> {
+    match command {
+        Command::Start { .. } | Command::Mcp { .. } => build_runtime(),
+        _ => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build(),
+    }
+}
+
 fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
@@ -418,10 +429,6 @@ use rmcp::ServiceExt;
 use tracing::info;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    build_runtime()?.block_on(async_main())
-}
-
-async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     // Via `ArgMatches` rather than `Cli::parse()` so a value's source stays
     // answerable: `lific mcp --instances` rejects a typed `--url` but ignores
     // an exported `LIFIC_URL`. Behaviour is otherwise identical.
@@ -460,16 +467,16 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     let resolution = Config::resolve(cli.config.as_deref());
     if let Command::Doctor { key, repair } = &cli.command {
         let json = cli::term::wants_json(cli.json);
-        cli::doctor::run(
-            resolution,
-            cli.config.is_some(),
-            cli.db.as_deref(),
-            key.as_deref(),
-            *repair,
-            json,
-        )
-        .await
-        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+        runtime_for(&cli.command)?
+            .block_on(cli::doctor::run(
+                resolution,
+                cli.config.is_some(),
+                cli.db.as_deref(),
+                key.as_deref(),
+                *repair,
+                json,
+            ))
+            .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
         return Ok(());
     }
     let resolved_config_path = resolution
@@ -507,7 +514,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
 
     // `lific tool` runs on either backend, as its own MCP session.
     if let Command::Tool { action } = &cli.command {
-        return cmd_tool(action, &cli, &cfg).await;
+        return runtime_for(&cli.command)?.block_on(cmd_tool(action, &cli, &cfg));
     }
 
     if cli.backend == BackendKind::Http {
@@ -526,8 +533,8 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         let api_key =
             cli::resolve_http_credential(cli.api_key.as_deref(), || cli::credentials::load(&url))?;
         let json = cli::term::wants_json(cli.json);
-        return cli::http::run(&cli.command, &url, api_key.as_deref(), json)
-            .await
+        return runtime_for(&cli.command)?
+            .block_on(cli::http::run(&cli.command, &url, api_key.as_deref(), json))
             .map_err(Into::into);
     }
 
@@ -562,9 +569,27 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         if !matches!(cli.command, Command::GitHook { .. }) {
             backup::run_if_due(&cfg, &pool);
         }
+        pool.leave_to_exit();
         return result;
     }
 
+    runtime_for(&cli.command)?.block_on(run(
+        cli,
+        &matches,
+        cfg,
+        resolved_config_path,
+        resolved_config_source,
+    ))
+}
+
+/// Every command `main` has not already answered.
+async fn run(
+    cli: Cli,
+    matches: &clap::ArgMatches,
+    mut cfg: Config,
+    resolved_config_path: Option<std::path::PathBuf>,
+    resolved_config_source: config::ConfigSource,
+) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Command::ProjectArchive { action } => {
             if cli.backend != cli::BackendKind::Sql {
@@ -912,7 +937,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             // clap refuses `--remote`. `--url` is refused here instead,
             // because the global `--url` also answers to LIFIC_URL and an
             // exported value must not fail a launch that never reads it.
-            if cli::mcp_url_was_explicit(&matches) {
+            if cli::mcp_url_was_explicit(matches) {
                 return Err(
                     "lific mcp --instances cannot be combined with --url: every instance \
                             carries its own url in the config file"
