@@ -112,6 +112,8 @@ class Tracker:
     needs = []
     restarts = 5
     server = True
+    commands_need_server = False
+    opening = None
     extra = {}
 
     def __init__(self, work):
@@ -268,7 +270,7 @@ class Lific(Local):
 
     def create(self, i):
         return self.request("POST", "/api/issues", dict(project_id=self.project, title=title(i),
-                                                         description=body(i)))["id"]
+                                                         description=body(i), status="todo"))["id"]
 
     def get(self, issue):
         return self.request("GET", f"/api/issues/{issue}")
@@ -280,8 +282,77 @@ class Lific(Local):
         return self.request("GET", f"/api/search?query={quote(text)}&project_id={self.project}&limit={PAGE}")
 
     def tools(self):
-        return {"lific mcp": stdio_tools([self.bin, "mcp"], self.root,
-                                         {**self.environment(), "LIFIC_TOKEN": self.key})}
+        return {"lific mcp": stdio_tools([self.bin, "mcp"], self.root, self.mcp_environment())}
+
+    def opening(self):
+        """What the server's instructions tell an agent to call first."""
+        return stdio_tools([self.bin, "mcp"], self.root, self.mcp_environment(),
+                           ("get_briefing", dict(project="LAB", since="last")))
+
+    def mcp_environment(self):
+        return {**self.environment(), "LIFIC_TOKEN": self.key}
+
+
+class Pad(Local):
+    name = "Pad"
+    version = "0.29.0"
+    title_key = "title"
+    serve = ["server", "start"]
+    url = f"https://github.com/PerpetualSoftware/pad/releases/download/v{version}/pad_{version}_linux_amd64.tar.gz"
+    sha256 = "2d418700192536ffcaba2417c015207d3d409338f1c82b56f1cc9883b28b1213"
+    commands = {"list": ["item", "list", "tasks", "--limit", str(PAGE)], "show": ["item", "show", "TASK-500"]}
+    create_command = ["item", "create", "task", "Measured", "--content", body(0)]
+    # Its commands talk to the server, and start one if none is running.
+    commands_need_server = True
+
+    def prepare(self):
+        archive = download(self.url, self.sha256, self.work)
+        self.download_bytes = archive.stat().st_size
+        with tarfile.open(archive) as tar:
+            tar.extract("pad", self.work, filter="data")
+        self.bin = self.work / "pad"
+        self.installed_bytes = self.bin.stat().st_size
+
+    def environment(self):
+        # The limits are 600 requests and 30 searches a minute. Pad's own browser tests use this switch.
+        return {**super().environment(), "PAD_DISABLE_RATE_LIMITS": "1"}
+
+    def setup(self):
+        home = self.root / ".pad"
+        home.mkdir(mode=0o700)
+        (home / "config.toml").write_text(f'mode = "local"\nhost = "127.0.0.1"\nport = {self.port}\n')
+        # `pad init` leaves a server running. Its own control group makes sure that it stops.
+        unit = f"lific-weight-{secrets.token_hex(4)}.scope"
+        session = {k: os.environ[k] for k in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if k in os.environ}
+        try:
+            run("systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}", "--", self.bin, "init", "Lab",
+                "--name", OWNER, "--email", EMAIL, "--password", PASSWORD, "--template", "startup",
+                cwd=self.root, env=self.environment() | session)
+        finally:
+            subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
+        saved = json.loads((home / "credentials.json").read_text())["credentials"]
+        self.auth = {"Authorization": f"Bearer {next(iter(saved.values()))['token']}"}
+        self.space = "/api/v1/workspaces/lab"
+
+    def create(self, i):
+        return self.request("POST", f"{self.space}/collections/tasks/items", dict(title=title(i), content=body(i)))["ref"]
+
+    def get(self, issue):
+        return self.request("GET", f"{self.space}/items/{issue}")
+
+    def page(self, n):
+        return self.request("GET", f"{self.space}/collections/tasks/items?limit={PAGE}&offset={n * PAGE}")
+
+    def search(self, text):
+        return self.request("GET", f"/api/v1/search?q={quote(text)}&workspace=lab&limit={PAGE}")["results"]
+
+    def tools(self):
+        return {"pad mcp serve": stdio_tools([self.bin, "mcp", "serve"], self.root, self.environment())}
+
+    def opening(self):
+        """What the server's instructions tell an agent to call first."""
+        return stdio_tools([self.bin, "mcp", "serve"], self.root, self.environment(),
+                           ("pad_meta", dict(action="bootstrap", workspace="lab")))
 
 
 class Beads(Local):
@@ -660,7 +731,8 @@ def virtualenv(work, package):
     return python
 
 
-def stdio_tools(command, cwd, env):
+def stdio_tools(command, cwd, env, first=None):
+    """The server's tool list. `first` is a call to make as well: (tool, arguments)."""
     with subprocess.Popen([str(part) for part in command], cwd=cwd, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
         def ask(message):
@@ -672,8 +744,14 @@ def stdio_tools(command, cwd, env):
                     return reply["result"]
 
         try:
-            ask(HELLO)
+            hello = ask(HELLO)
             ask(dict(jsonrpc="2.0", method="notifications/initialized"))
+            if first:
+                name, arguments = first
+                reply = ask(dict(jsonrpc="2.0", id=2, method="tools/call", params=dict(name=name, arguments=arguments)))
+                assert not reply.get("isError"), reply
+                return dict(tool=name, arguments=arguments, instructions=hello.get("instructions", ""),
+                            reply="".join(part["text"] for part in reply["content"] if part["type"] == "text"))
             tools, cursor, n = [], None, 2
             while True:
                 listing = ask(dict(jsonrpc="2.0", id=n, method="tools/list",
@@ -709,6 +787,11 @@ def measure_command(tracker, args):
     return dict(ms=median(times[3:]), peak_bytes=int(peak) * 1024)
 
 
+def measure_commands(tracker):
+    commands = tracker.commands | {"create": tracker.create_command}
+    return {name: measure_command(tracker, args) for name, args in commands.items()}
+
+
 @contextmanager
 def measuring():
     """Move to the measuring cores, one trial at a time if others measure here too."""
@@ -739,7 +822,9 @@ def trial(tracker, root, with_tools):
         time.sleep(QUIET)
         result["after"] = tracker.usage()
         if with_tools:
-            tracker.catalog = tracker.tools()
+            read_tools(tracker)
+        if tracker.commands_need_server:
+            result["cli"] = measure_commands(tracker)
         tracker.stop()
         result["start_seconds"] = []
         for _ in range(tracker.restarts):
@@ -750,30 +835,35 @@ def trial(tracker, root, with_tools):
         result.update(rest=nothing, busy=nothing, after=nothing, idle_cpu_ms_per_minute=0)
         tracker.use()
         if with_tools:
-            tracker.catalog = tracker.tools()
-    if hasattr(tracker, "commands"):
-        result["cli"] = {name: measure_command(tracker, args) for name, args in tracker.commands.items()}
-        result["cli"]["create"] = measure_command(tracker, tracker.create_command)
+            read_tools(tracker)
+    if hasattr(tracker, "commands") and "cli" not in result:
+        result["cli"] = measure_commands(tracker)
     result["data_bytes"] = tracker.data_bytes()
     result["containers"] = tracker.containers
     tracker.remove()
     return result
 
 
+def read_tools(tracker):
+    tracker.catalog = tracker.tools()
+    tracker.opened = tracker.opening() if tracker.opening else None
+
+
 def fetch_tools(tracker, root):
     tracker.fresh(root)
     if tracker.server:
         tracker.launch()
-    tracker.catalog = tracker.tools()
+    if tracker.opening:
+        tracker.use()
+    read_tools(tracker)
     if tracker.server:
         tracker.stop()
     tracker.remove()
 
 
 def count_tools(tracker):
-    def tokens(tools):
-        text = json.dumps(tools, ensure_ascii=False, separators=(",", ":"))
-        return len(tiktoken.get_encoding("o200k_base").encode_ordinary(text))
+    count = lambda text: len(tiktoken.get_encoding("o200k_base").encode_ordinary(text))
+    tokens = lambda tools: count(json.dumps(tools, ensure_ascii=False, separators=(",", ":")))
 
     servers = []
     for server, tools in tracker.catalog.items():
@@ -781,7 +871,11 @@ def count_tools(tracker):
         model = [{key: value for key, value in tool.items() if key in ("name", "description", "inputSchema")}
                  for tool in tools]
         servers.append(dict(server=server, tools=len(tools), list_tokens=tokens(tools), model_tokens=tokens(model)))
-    return dict(version=tracker.version, revision=tracker.extra.get("revision"), date=today(), servers=servers)
+    result = dict(version=tracker.version, revision=tracker.extra.get("revision"), date=today(), servers=servers)
+    if tracker.opened:
+        result["opening"] = dict(call=tracker.opened["tool"], reply_tokens=count(tracker.opened["reply"]),
+                                 instructions_tokens=count(tracker.opened["instructions"]))
+    return result
 
 
 def summarize(tracker, runs):
@@ -826,9 +920,20 @@ def show(name, s):
     for m in s["mcp"]["servers"]:
         print(f"  {m['server']}: {m['tools']} MCP tools, {m['list_tokens']:,} tokens, "
               f"{m['model_tokens']:,} for the model", flush=True)
+    if start := s["mcp"].get("opening"):
+        print(f"  {start['call']} replies in {start['reply_tokens']:,} tokens, after "
+              f"{start['instructions_tokens']:,} of instructions", flush=True)
 
 
-TRACKERS = dict(lific=Lific, beads=Beads, vikunja=Vikunja, gitea=Gitea, plane=Plane)
+def keep(path, name, value):
+    """Save what a server sent, next to the results."""
+    saved = json.loads(path.read_text()) if path.exists() else {}
+    saved[name] = value
+    path.write_text(json.dumps({key: saved[key] for key in TRACKERS if key in saved},
+                               ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+TRACKERS = dict(lific=Lific, pad=Pad, beads=Beads, vikunja=Vikunja, gitea=Gitea, plane=Plane)
 
 
 def main():
@@ -887,11 +992,9 @@ def main():
                 if getattr(tracker, "proc", None) and tracker.proc.poll() is None:
                     tracker.stop()
                 tracker.close()
-        lists = options.output.with_name(options.output.stem + "-tools.json")
-        saved = json.loads(lists.read_text()) if lists.exists() else {}
-        saved[name] = tracker.catalog
-        lists.write_text(json.dumps({key: saved[key] for key in TRACKERS if key in saved},
-                                    ensure_ascii=False, separators=(",", ":")) + "\n")
+        keep(options.output.with_name(options.output.stem + "-tools.json"), name, tracker.catalog)
+        if tracker.opened:
+            keep(options.output.with_name(options.output.stem + "-openings.json"), name, tracker.opened)
         results = json.loads(options.output.read_text()) if options.output.exists() else dict(trackers={})
         if options.tools_only:
             counted = results["trackers"][name]["summary"]["mcp"] = count_tools(tracker)
