@@ -78,7 +78,7 @@ Newest first. Each section lists what changed for someone upgrading past that ve
 
 ### v4.0
 
-Six migrations take a 3.1.1 database from schema 79 to 85. They add tables for features, milestones and pinned projects. Your issues, pages, plans and comments stay as they are, and API keys and browser sessions keep working. No features or milestones are created for you.
+Six migrations take a 3.1.1 database from schema 79 to 85. They add tables for features, milestones and pinned projects. Your issues, pages, plans and comments stay as they are, and API keys and browser sessions keep working. No features or milestones are created for you. The migration is quick: a test database with 20,000 issues and 60,000 activity entries opened in under a second.
 
 #### Back up with 3.1.1, then upgrade everything together
 
@@ -102,7 +102,8 @@ Restart each client, or refresh its tool list. The [tool surface version](/docs/
 
 - **`edit_issue` and `edit_page` are gone.** Call `update_issue` and `update_page` with the same `old_string` and `new_string`. The old names return an error that says so, and write nothing. Update any prompts, scripts and agent instructions that use them.
 - **Review tool permissions.** If you allowed `edit_issue` but not `update_issue`, allowing `update_issue` also lets the agent change status, assignees and other fields. The same goes for `update_page`. New tools to allow or deny are `get_feature`, `manage_feature`, `get_milestone` and `manage_milestone`.
-- **Replacing a whole body needs the current revision.** `description` on `update_issue`, and `content` on `update_page` or `edit_comment`, are refused without `overwrite=true` and `expected_seq`. Read the record first and send its `seq`. If someone changed it in the meantime, nothing is written. [Exact edits and overwrites](/docs/mcp/tools#exact-edits-and-overwrites) has the rules. The REST API still accepts a whole body without a revision.
+- **Replacing a whole body needs the current revision.** `description` on `update_issue`, and `content` on `update_page` or `edit_comment`, are refused without `overwrite=true` and `expected_seq`. This includes calls from a client that still has the 3.1.1 tool list. Read the record first and send its `seq`. If someone changed it in the meantime, nothing is written. [Exact edits and overwrites](/docs/mcp/tools#exact-edits-and-overwrites) has the rules. The REST API still accepts a whole body without a revision.
+- **Fields a call can't use are errors.** Scripts that pass a field the resource type or action doesn't take, such as `status` when creating a label, used to have it ignored. The call is now refused and nothing is written. Remove the field the error names, or use the type or action it suggests. `delete` also refuses a `project` the record isn't in.
 - **`get_briefing` separates available work.** Issues an agent can pick up are in `todo`, unassigned and unblocked. Backlog issues are listed apart, and no longer appear in the agent queues on Home and Overview. Move an issue to `todo` when it is ready for an agent.
 - **Multi-instance MCP:** the proxy refuses to start while its servers report different tool surface versions. Upgrade them all, then restart it.
 
@@ -117,13 +118,19 @@ Restart each client, or refresh its tool list. The [tool surface version](/docs/
 
 #### What a published project shows
 
-Features and milestones follow the project's own setting. In a [published project](/docs/public-projects), anyone can read a feature's description and linked work, and a milestone's goal, scope, dates and checks. Every check result is included, failed ones too, with its note, link, evidence file and the username of whoever recorded it. Results cannot be edited or removed, so leave customer names and private links out of them, or keep the project private.
+Features and milestones follow the project's own setting. In a [published project](/docs/public-projects), anyone can read a feature's description and linked work, and a milestone's goal, scope, dates and checks. Every check result is included, failed ones too, with its note, link, evidence file and the username of whoever recorded it. Results cannot be edited or removed without deleting the whole milestone, so leave customer names and private links out of them, or keep the project private.
 
 Upgrading publishes nothing, and private projects stay private.
 
 #### Project archives
 
 4.0 writes [project archives](/docs/project-archives#which-versions-can-import-it) in format 4 and imports formats 1 through 4. A 3.x instance refuses format 4, even for a project with no features or milestones. When you move a project between instances, upgrade the destination first. Projects you archived under 3.x can still be unarchived.
+
+3.1.1's error doesn't mention versions. If an import fails with this message, upgrade that instance:
+
+```text
+project archive: invalid manifest: unknown field `features`, expected one of `issues`, `pages`, `plans`
+```
 
 #### Reload the web UI
 
