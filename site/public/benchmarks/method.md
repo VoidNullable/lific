@@ -1,5 +1,117 @@
 # Rerun the Lific benchmarks
 
+There are two scripts. [weight.py](weight.py) compares Lific with other
+trackers and writes [weight.json](weight.json). [run.py](run.py) tests
+Lific's claims, briefings and replies and writes [results.json](results.json).
+
+- [Compare the weight of trackers](#compare-the-weight-of-trackers)
+- [Test claims and replies](#test-claims-and-replies)
+
+## Compare the weight of trackers
+
+You need Linux with systemd and cgroup v2, Python 3.12 or newer, Git,
+Node.js, a Docker engine that you can use without sudo and about 6 GB of
+free disk.
+Don't run it as root. Set up the tokenizer
+[as below](#test-claims-and-replies), then:
+
+```sh
+python weight.py --binary ./lific --revision <commit>
+```
+
+To measure one tracker and keep the other results, add `--only lific`
+(or `beads`, `vikunja`, `gitea`, `plane`). `--cores 8-11,24-27` keeps
+the trackers and the client on those CPU threads. We used those eight on
+a 16-core machine that was also compiling on its other cores. All five
+take about an hour. The script removes every process, container, volume,
+network, image and file it added, also when you stop it, and leaves images
+you already had.
+
+### What we install
+
+| Tracker | Install | Database |
+| --- | --- | --- |
+| Lific | the release executable, `lific init` | SQLite |
+| Beads | the release archive, `bd init` | embedded Dolt |
+| Vikunja | the release archive with the web app | SQLite |
+| Gitea | the `.xz` release, which is smaller than the plain one | SQLite |
+| Plane | the Community release's `docker-compose.yml` and `variables.env` | PostgreSQL |
+
+These are the smallest installs each project documents. Versions and
+SHA-256 digests are in the script, and Plane's image digests are in the
+results. Settings stay at their defaults except ports, URLs, secrets and
+two things: Plane allows 60 API requests a minute, so we raise that limit
+to finish the work, and we turn off Beads' usage metrics so that the test
+doesn't count as usage.
+
+### What we do
+
+Each of the three trials starts from an empty data directory. We create an
+account, a project and an API key, start the server and wait 30 seconds.
+
+1. Read the memory. This is `rest`.
+2. Leave it alone for 60 seconds and read the CPU time it used.
+3. Create 1,000 issues one after another through the REST API. Then make
+   2,000 reads over four connections: half open an issue, 30% list a page of
+   50 and 20% search. The order is random but the same for every tracker.
+   The script checks titles, page sizes and that searches find something.
+4. Read the memory at once (`busy`) and after 60 quiet seconds (`after`).
+5. Stop it and time new starts on the same data, from the command until an
+   API request with a key lists issues. Five per trial, two for Plane, whose
+   time covers `docker compose up -d` with images already on disk.
+
+Beads has no server and starts a process for every command, so we import
+the 1,000 issues with `bd import`, check that no process stays behind and
+record zero for a server. For Beads and Lific we also run the list, show and
+create commands 33 times each, drop the first three, and record the peak
+memory of one more.
+
+### What the numbers mean
+
+`download_bytes` is the file a user fetches. Lific's releases offer the bare
+executable, uncompressed. For Plane it is the compressed size of all image
+layers, counting a shared layer once. `installed_bytes` is the unpacked
+size. Gitea also needs Git, and Plane needs Docker. We count neither.
+
+The page shows proportional set size: the `Pss` and `SwapPss` lines of
+`/proc/PID/smaps_rollup`, added up over every process of the tracker.
+It includes program code and mapped database files, and splits memory that
+processes share so that nothing counts twice. PostgreSQL, RabbitMQ and the
+rest of Plane's containers are in its total. The Docker daemon isn't. The
+chart uses `busy`, because on a machine short of memory the kernel drops
+file pages from a quiet process and the later reading varies more.
+
+`private` is what the kernel charges to the tracker's control groups as
+`anon`, `shmem` and swap in `memory.stat`. It leaves out file pages. It can
+be higher than the proportional size, because the kernel still charges for
+some pages a process no longer maps. `file` in each run is page cache,
+which the kernel can take back. The proportional size has only the part that
+a process maps.
+
+`idle_cpu_ms_per_minute` comes from `cpu.stat` of the same control groups.
+
+`mcp.servers` counts each server's reply to `tools/list` with `o200k_base`,
+as compact JSON. `list_tokens` is the whole list. `model_tokens` keeps only
+the name, description and input schema of each tool, which is what clients
+such as Claude Code put in front of a model. A tool without an output schema
+has nearly the same count both ways.
+
+Vikunja and Lific serve MCP themselves. For the others we use the project's
+own server: beads-mcp 1.4.2, gitea-mcp 1.14.0 and plane-mcp-server 0.3.7.
+We also count the community server for Vikunja, `@aimbitgmbh/vikunja-mcp`
+1.1.0, which the [comparison page](https://lific.dev/compare) measured
+before Vikunja had its own. The page shows the built-in one. Its list depends
+on the API token, and ours had every permission. Linear's server needs an
+account, so it isn't here. The replies are in
+[weight-tools.json](weight-tools.json). `--tools-only` fetches and counts
+them again without touching the other results.
+
+`create_seconds` and `read_seconds` are how long step 3 took. They depend on
+the client too, so treat them as a check and not as a speed test. Every
+summary has a median, minimum and maximum, and `runs` has each trial.
+
+## Test claims and replies
+
 Download [run.py](run.py) and [results.json](results.json). Use Linux with
 `/proc` mounted, Python 3.11 or newer, and a trusted local Lific executable.
 The recorded build is an unreleased 4.0 snapshot at
@@ -51,14 +163,14 @@ computes the binary digest. It requires compatible commands, MCP replies
 and database schema. A failed check stops the run. Use results only after
 a zero exit.
 
-## What the numbers cover
+### What the results cover
 
 `runs` contains three independent trials. `summary` reports medians for
 token counts and resource snapshots, and totals across all claim rounds.
 The catalog must match across trials. Dates in replies, process memory,
 SQLite journal sizes and claim winners can vary.
 
-### Setup and memory
+#### Setup and memory
 
 The install step copies one existing executable. `binary_bytes` is its
 uncompressed file length. Downloading, compiling and configuring an editor
@@ -74,7 +186,7 @@ process after the MCP handshake and again after reads, before launching
 the other contenders. Resident memory includes shared mappings. Neither
 snapshot measures peak usage or the cost of running a web server.
 
-### Tokens and output formats
+#### Tokens and output formats
 
 The runner encodes UTF-8 text with `o200k_base`. It serializes the complete
 `tools/list` tools array as compact JSON in returned key order, including
@@ -100,7 +212,7 @@ and page bodies. Fields differ: the CLI includes descriptions in list
 rows where MCP gives a summary. `missing` counts a separate failed
 `get_issue` lookup for LAB-999.
 
-### Resuming a session
+#### Resuming a session
 
 One bot opens a briefing on 11 checkout issues and three pages, including
 an empty conventions page. After it disconnects, the CLI creates a
@@ -114,7 +226,7 @@ and three `get_page` replies using known IDs. It excludes discovery.
 The briefing summarizes changes and current work. It cannot replace the
 full text when a task depends on a specific detail.
 
-### Claim contention
+#### Claim contention
 
 Four independent stdio processes use different bot accounts, API keys
 and worker names against the same SQLite database. For each remaining
