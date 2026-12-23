@@ -23,7 +23,7 @@
  * desktop, with screenshots of each state.
  *
  * Run:  cd e2e && bun planning-overview.ts
- * Binary: $LIFIC_BIN, else target/debug/lific (debug rust-embed reads
+ * Binary: $LIFIC_BIN, else target/debug/lific (a debug build reads
  * web/dist from disk, so build the web UI first).
  * Screenshots: $SHOTS, else a planning-overview-e2e folder in the temp dir.
  */
