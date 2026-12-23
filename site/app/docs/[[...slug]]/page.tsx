@@ -102,7 +102,7 @@ export async function generateMetadata(props: {
       url: page.url,
       siteName: "Lific",
       type: "article",
-      images: [{ url: "/og.png", width: 1920, height: 1080 }],
+      images: [{ url: "/og.png", width: 2400, height: 1260 }],
     },
     twitter: {
       card: "summary_large_image",

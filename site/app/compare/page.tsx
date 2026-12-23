@@ -31,9 +31,9 @@ export const metadata: Metadata = {
     images: [
       {
         url: "/og.png",
-        width: 1920,
-        height: 1080,
-        alt: "The Lific logo over the kanban board of the Lific web UI",
+        width: 2400,
+        height: 1260,
+        alt: "Lific, an issue tracker for you and your coding agents, beside a project's overview",
       },
     ],
   },
