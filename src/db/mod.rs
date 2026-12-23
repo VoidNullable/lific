@@ -9,7 +9,9 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 
 use crate::error::LificError;
 
@@ -21,10 +23,12 @@ const READ_POOL_SIZE: usize = 8;
 /// into its own cache. Mapped pages belong to the system's file cache, which
 /// all connections share, though each counts them in the process's RSS.
 ///
-/// Measured with 8 clients reading and writing a 310 MB database: 256 MB takes
-/// a fifth less CPU than 64 MB and leaves a third less private memory. Mapping
-/// all of it saves more memory but answers the median request slower, because
-/// SQLite drops a reader's whole map each time another connection has written.
+/// The largest of 64, 96, 128 and 256 MB whose peak RSS stays below what nine
+/// always-open connections with 64 MB each reached, measured with 8 clients reading and writing a real 146 MB database
+/// (296 MB before its empty space was given back). Against 64 MB it takes a
+/// quarter less CPU and leaves half the private memory after use. More would
+/// not help: SQLite drops a reader's whole map each time another connection
+/// has written, and mapping it again costs more the more of it was in use.
 ///
 /// Set before anything else on a connection: the next statement reads the
 /// schema, and without a map it copies that into the page cache.
@@ -41,7 +45,7 @@ const MAP_BYTES: i64 = 256 * 1024 * 1024;
 /// Every connection parses the whole schema before its first query, which
 /// costs more than most commands do. So connections open when they are first
 /// needed, and a process that only reads a little has just the one from
-/// [`open`]. After a quiet spell [`quiet`] closes the readers a burst opened.
+/// [`open`]. [`quiet`] closes the ones a burst opened once they go unused.
 #[derive(Clone)]
 pub struct DbPool {
     readers: Arc<Idle>,
@@ -69,38 +73,51 @@ pub struct DbPool {
 
 /// Connections nobody is using, the most recently used last.
 struct Idle {
-    connections: Mutex<Vec<Connection>>,
+    connections: Mutex<Vec<(Connection, Instant)>>,
     /// Most to keep. One returned beyond this closes.
     keep: usize,
 }
 
 impl Idle {
     fn new(keep: usize, connections: Vec<Connection>) -> Arc<Self> {
+        let now = Instant::now();
         Arc::new(Self {
-            connections: Mutex::new(connections),
+            connections: Mutex::new(connections.into_iter().map(|c| (c, now)).collect()),
             keep,
         })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Connection>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(Connection, Instant)>> {
         self.connections
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn pop(&self) -> Option<Connection> {
-        self.lock().pop()
+        self.lock().pop().map(|(connection, _)| connection)
     }
 
     fn push(&self, connection: Connection) {
         let mut connections = self.lock();
         if connections.len() < self.keep {
-            connections.push(connection);
+            connections.push((connection, Instant::now()));
         } else {
             // Closing takes a while, so not while holding everyone up.
             drop(connections);
             drop(connection);
         }
+    }
+
+    /// Take out the connections unused for at least `unused`, but leave the
+    /// one used last.
+    fn take_cold(&self, unused: Duration) -> Vec<Connection> {
+        let mut connections = self.lock();
+        let cold = connections
+            .iter()
+            .take(connections.len().saturating_sub(1))
+            .take_while(|(_, returned)| returned.elapsed() >= unused)
+            .count();
+        connections.drain(..cold).map(|(c, _)| c).collect()
     }
 }
 
