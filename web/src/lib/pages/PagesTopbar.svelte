@@ -41,6 +41,12 @@
   const fixed = $derived(hasFixedStatus(scope));
   const nFilters = $derived(filterCount(fixed ? { ...view.filters, statuses: [] } : view.filters));
   const selecting = $derived(canEdit && view.selecting);
+
+  // A narrow toolbar has no search field, so a query has to show as a chip.
+  // Measure the field, so the chip follows the same container breakpoint.
+  let searchWidth = $state(0);
+  const query = $derived(searchWidth > 0 ? "" : view.search.trim());
+  const narrowing = $derived(nFilters + (query ? 1 : 0));
   const allSelected = $derived(count && view.selected.size === count);
 
   function editorLabel(id: EditorFilter) {
@@ -126,9 +132,9 @@
 
 <svelte:window onpointerdowncapture={outside} onfocusin={outside} />
 
-{#snippet chip(label: string, remove: () => void, color?: string)}
+{#snippet chip(label: string, remove: () => void, color?: string, edit = () => { view.popover = "filter"; })}
   <span class="chip">
-    <button onclick={() => (view.popover = "filter")}>
+    <button onclick={edit}>
       {#if color}<span class="dot" style:background={color}></span>{/if}
       <span class="truncate">{label}</span>
     </button>
@@ -172,7 +178,10 @@
           <span class="dot"></span>{changedCount > 99 ? "99+" : changedCount}<span>updated</span>
         </button>
       {/if}
-      <div class="search" class:expanded={view.searchOpen || !!view.search}>
+      <button class="tool find" aria-label="Search pages" title="Search pages · /" onclick={search}>
+        <Search size={17} />
+      </button>
+      <div class="search" class:expanded={view.searchOpen} bind:clientWidth={searchWidth}>
         <Search size={14} class="shrink-0" />
         <input bind:this={searchInputEl} bind:value={view.search} enterkeyhint="search" aria-label="Search pages"
           placeholder="Search pages" onkeydown={searchKey}
@@ -187,7 +196,7 @@
       <button class="tool" data-trigger="filter" aria-label="Filter" aria-haspopup="dialog"
         aria-expanded={view.popover === "filter"} title="Filter · F" onclick={() => toggle("filter")}>
         <ListFilter size={17} /><span class="word">Filter</span>
-        {#if nFilters}<span class="count">{nFilters}</span>{/if}
+        {#if narrowing}<span class="count">{narrowing}</span>{/if}
       </button>
       <button class="tool" data-trigger="view" aria-label="View options" aria-haspopup="dialog"
         aria-expanded={view.popover === "view"} title="View options" onclick={() => toggle("view")}>
@@ -213,7 +222,18 @@
         {#if folders}
           {@render children()}
         {:else if filter}
-          <button class="menu-row compact" onclick={search}><Search size={15} /> Search pages</button>
+          <!-- Phones search from Filter, as the issue list does: the
+               header's magnifier searches the whole workspace. -->
+          <label class="field">
+            <Search size={15} class="shrink-0" />
+            <input type="search" enterkeyhint="search" aria-label="Search pages" placeholder="Search pages"
+              bind:value={view.search}
+              onkeydown={(e) => {
+                if (e.key !== "Enter" || e.isComposing) return;
+                e.preventDefault();
+                view.popover = null;
+              }} />
+          </label>
           {#if !fixed}
             <section>
               <h3>Status</h3>
@@ -286,8 +306,11 @@
     {/if}
   </div>
 
-  {#if nFilters && !selecting}
+  {#if narrowing && !selecting}
     <div class="chips" data-testid="pages-filter-chips">
+      {#if query}
+        {@render chip(`Matches “${query}”`, () => (view.search = ""), undefined, search)}
+      {/if}
       {#if !fixed && view.filters.statuses.length}
         {@render chip(view.filters.statuses.map((s) => STATUS_LABEL[s]).join(" or "), () => (view.filters = { ...view.filters, statuses: [] }))}
       {/if}
@@ -301,7 +324,7 @@
       {#if view.filters.unlinked}
         {@render chip("Nothing links here", () => (view.filters = { ...view.filters, unlinked: false }))}
       {/if}
-      <button onclick={() => view.clearFilters()}>Clear</button>
+      <button onclick={() => { view.clearFilters(); if (query) view.search = ""; }}>Clear</button>
     </div>
   {/if}
 </div>
@@ -386,7 +409,20 @@
   .chips { padding: 0 1.5rem 0.5rem; flex-wrap: wrap; color: var(--text-muted); font-size: var(--text-caption); }
   .chip { max-width: 100%; gap: 0; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 0.5rem; }
   .chip button { min-width: 0; padding: 0.24rem 0.5rem; }
-  .compact { display: none; }
+  .field {
+    align-items: center;
+    gap: 0.6rem;
+    margin: 0.45rem;
+    height: 2.75rem;
+    padding-inline: 0.75rem;
+    color: var(--text-faint);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+  }
+  .field:focus-within { border-color: var(--accent); }
+  .field input { flex: 1; min-width: 0; height: 100%; color: var(--text); font-size: 1rem; outline: 0; }
+  .compact, .field, .find { display: none; }
   @media (hover: hover) {
     button:hover { background: var(--bg-subtle); color: var(--text); }
     .create:hover { background: var(--btn-success-hover); }
@@ -406,7 +442,11 @@
   }
   @container (width < 42rem) {
     .wide, .search { display: none; }
-    .compact { display: flex; }
+    .compact, .field { display: flex; }
+    @media (width >= 48rem) {
+      .field { display: none; }
+      .find { display: flex; }
+    }
     .scope { padding: 0; font-size: 1.125rem; max-width: none; }
     .tool.create { min-width: 0; width: 2.15rem; height: 2.15rem; min-height: 0; padding: 0; margin-left: 0.27rem; }
     .search.expanded { display: flex; position: absolute; inset: 0 0.85rem; margin-block: auto; z-index: 2; height: 2.6rem; box-shadow: 0 0 0 1rem var(--chrome); }

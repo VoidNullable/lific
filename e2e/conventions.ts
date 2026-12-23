@@ -345,6 +345,17 @@ async function scenario(
     const text = await radios.locator(`[role=radio][data-template="${t.key}"]`).innerText();
     assert.ok(text.includes(t.key === "empty" ? "Blank" : t.name), `${t.key} is named`);
   }
+  // "Human managed" and "Human owned" only differ in what is said below them.
+  for (const width of [320, 700, vp.width]) {
+    await page.setViewportSize({ width, height: vp.height });
+    const said = await radios.getByRole("radio").evaluateAll((els) => els.map((el) => {
+      const line = el.lastElementChild as HTMLElement;
+      return { text: line.innerText, shown: line.getClientRects().length > 0 && el.scrollWidth <= el.clientWidth, height: el.getBoundingClientRect().height };
+    }));
+    assert.equal(new Set(said.map((s) => s.text)).size, templates.length, `each template says how it differs at ${width}`);
+    for (const s of said) assert.ok(s.shown && s.height >= 44, `"${s.text}" fits its choice at ${width}`);
+    await assertNoOverflow(page, `${vp.name} templates at ${width}`);
+  }
   const preview = chooser.getByTestId("template-preview");
   const first = byKey("ai_managed");
   await waitFor(page, () => preview.getAttribute("data-template"), (v) => v === "ai_managed", "the first template is previewed");
@@ -450,11 +461,10 @@ async function scenario(
   assert.equal(copies, 0, "the conventions page is not listed in Pages");
   await assertNoOverflow(page, `${vp.name} pages`);
   // Nor does a search on Pages find it.
-  if (vp.mobile) {
-    await page.getByRole("button", { name: "Filter", exact: true }).click();
-    await page.getByRole("button", { name: "Search pages" }).click();
-  }
-  await page.getByPlaceholder("Search pages").fill(created.identifier);
+  if (vp.mobile) await page.getByRole("button", { name: "Filter", exact: true }).click();
+  const search = page.getByPlaceholder("Search pages").filter({ visible: true });
+  await search.fill(created.identifier);
+  if (vp.mobile) await search.press("Enter");
   await page.getByText("No pages match").waitFor({ state: "visible" });
   await page.getByTestId("pages-empty").getByRole("button", { name: "Clear search" }).click();
   // A view saved while Conventions was a scope of this list opens All pages.
