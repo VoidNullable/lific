@@ -470,6 +470,13 @@ fn project_freshness_reads_the_latest_timestamp_not_the_latest_row() {
     .unwrap();
     // An imported row lands later in the table with an older timestamp.
     conn.execute(
+        "INSERT INTO project_archive_provenance
+             (project_id, format_version, source_project_id, exported_at, external_references)
+         VALUES (?1, 1, 1, '2025-01-01 00:00:00', '[]')",
+        params![pid],
+    )
+    .unwrap();
+    conn.execute(
         "INSERT INTO audit_log (ts, transport, entity_type, entity_id, project_id, action)
          VALUES ('2025-01-01 00:00:00', 'system', 'issue', 999, ?1, 'create')",
         params![pid],
@@ -481,6 +488,297 @@ fn project_freshness_reads_the_latest_timestamp_not_the_latest_row() {
         out.projects[0].last_activity.as_deref(),
         Some("2026-09-01 10:00:00")
     );
+}
+
+#[test]
+fn freshness_names_every_project_with_history_even_a_removed_one() {
+    let pool = crate::db::open_memory().unwrap();
+    let conn = pool.write().unwrap();
+    let [first, removed, last] = ["ONE", "TWO", "THR"].map(|ident| project(&conn, ident));
+    issue(&conn, last, "Open", Priority::None, 0);
+    queries::delete_project(&conn, removed).unwrap();
+    let newest = |pid: i64| -> Option<String> {
+        conn.query_row(
+            "SELECT MAX(ts) FROM audit_log WHERE project_id = ?1",
+            [pid],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let expected = [(first, 0), (removed, 0), (last, 1)].map(|(project_id, open)| ProjectPulse {
+        project_id,
+        open,
+        last_activity: newest(project_id),
+    });
+    assert!(expected.iter().all(|p| p.last_activity.is_some()));
+    assert_eq!(
+        overview(&conn, &input(now())).unwrap().projects,
+        expected,
+        "the history outlives the project"
+    );
+
+    conn.execute("DELETE FROM audit_log", []).unwrap();
+    assert_eq!(
+        overview(&conn, &input(now())).unwrap().projects,
+        [ProjectPulse {
+            project_id: last,
+            open: 1,
+            last_activity: None,
+        }]
+    );
+}
+
+/// The trend and the heatmap read straight from their definitions: every
+/// issue's whole status history, however old.
+fn trend_and_done_by_definition(
+    conn: &Connection,
+    now: NaiveDateTime,
+    tz: i32,
+    me: i64,
+) -> (Vec<i64>, HashMap<String, i64>) {
+    let spans: Vec<(NaiveDateTime, Option<NaiveDateTime>)> = conn
+        .prepare(
+            "SELECT i.created_at,
+                    CASE WHEN i.status IN ('done', 'cancelled') THEN
+                        COALESCE((SELECT MAX(a.ts) FROM audit_log a
+                                   WHERE a.entity_type = 'issue' AND a.entity_id = i.id
+                                     AND a.field = 'status'),
+                                 i.updated_at)
+                    END
+               FROM issues i WHERE i.deleted_at IS NULL",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            let at = |ts: String| NaiveDateTime::parse_from_str(&ts, "%Y-%m-%d %H:%M:%S").unwrap();
+            Ok((at(row.get(0)?), row.get::<_, Option<String>>(1)?.map(at)))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let offset = Duration::minutes(tz as i64);
+    let today = (now + offset).date();
+    let trend = (0..=TREND_DAYS)
+        .rev()
+        .map(|back| {
+            let midnight = (today - Duration::days(back - 1)).and_time(NaiveTime::MIN) - offset;
+            let end = midnight.min(now);
+            let open = |(created, closed): &&(NaiveDateTime, Option<NaiveDateTime>)| {
+                *created <= end && closed.is_none_or(|closed| closed > end)
+            };
+            spans.iter().filter(open).count() as i64
+        })
+        .collect();
+    let done = conn
+        .prepare(
+            "SELECT date(a.ts, ?2) AS day, COUNT(*) FROM audit_log a
+              WHERE a.entity_type = 'issue' AND a.field = 'status' AND a.new_value = 'done'
+                AND a.actor_user_id = ?1 GROUP BY day",
+        )
+        .unwrap()
+        .query_map(params![me, format!("{tz:+} minutes")], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    (trend, done)
+}
+
+#[test]
+fn closes_land_on_their_local_day_however_the_history_looks() {
+    let pool = crate::db::open_memory().unwrap();
+    let conn = pool.write().unwrap();
+    let pid = project(&conn, "DAY");
+    let me = user(&conn, "me", None);
+    let now = parse_ts("2026-12-18 12:00:00").unwrap();
+    // Each issue on its own: status, created, updated, status changes, and
+    // the local days (at UTC-5) it is open on the chart, first and last.
+    type Case = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        Option<(&'static str, &'static str)>,
+    );
+    let cases: &[Case] = &[
+        // Closed, then reopened: open all along.
+        (
+            "todo",
+            "2026-12-01 12:00:00",
+            "2026-12-14 12:00:00",
+            &[
+                ("2026-12-10 12:00:00", "done"),
+                ("2026-12-14 12:00:00", "todo"),
+            ],
+            Some(("2026-12-01", "2026-12-18")),
+        ),
+        // Closed twice: the second time counts.
+        (
+            "done",
+            "2026-12-01 12:00:00",
+            "2026-12-12 12:00:00",
+            &[
+                ("2026-12-05 12:00:00", "done"),
+                ("2026-12-06 12:00:00", "todo"),
+                ("2026-12-12 12:00:00", "done"),
+            ],
+            Some(("2026-12-01", "2026-12-11")),
+        ),
+        // Closed without any history: its last update stands in.
+        (
+            "cancelled",
+            "2026-01-01 12:00:00",
+            "2026-12-08 12:00:00",
+            &[],
+            Some(("2026-09-19", "2026-12-07")),
+        ),
+        (
+            "done",
+            "2025-01-01 12:00:00",
+            "2025-02-01 12:00:00",
+            &[],
+            None,
+        ),
+        // Closed long ago, edited yesterday.
+        (
+            "done",
+            "2025-01-01 12:00:00",
+            "2026-12-17 12:00:00",
+            &[("2025-02-01 12:00:00", "done")],
+            None,
+        ),
+        // Imported with old dates by a later write.
+        (
+            "done",
+            "2026-11-01 12:00:00",
+            "2026-11-20 12:00:00",
+            &[
+                ("2026-11-20 12:00:00", "done"),
+                ("2026-11-10 12:00:00", "active"),
+            ],
+            Some(("2026-11-01", "2026-11-19")),
+        ),
+        // One second before local midnight, at it and after it.
+        (
+            "done",
+            "2026-12-01 12:00:00",
+            "2026-12-11 04:59:59",
+            &[("2026-12-11 04:59:59", "done")],
+            Some(("2026-12-01", "2026-12-09")),
+        ),
+        (
+            "done",
+            "2026-12-01 12:00:00",
+            "2026-12-11 05:00:00",
+            &[("2026-12-11 05:00:00", "done")],
+            Some(("2026-12-01", "2026-12-09")),
+        ),
+        (
+            "done",
+            "2026-12-01 12:00:00",
+            "2026-12-11 05:00:01",
+            &[("2026-12-11 05:00:01", "done")],
+            Some(("2026-12-01", "2026-12-10")),
+        ),
+        // Around the end of the chart's first day.
+        (
+            "done",
+            "2026-01-01 12:00:00",
+            "2026-12-17 12:00:00",
+            &[("2026-09-20 05:00:00", "done")],
+            None,
+        ),
+        (
+            "done",
+            "2026-01-01 12:00:00",
+            "2026-12-17 12:00:00",
+            &[("2026-09-20 05:00:01", "done")],
+            Some(("2026-09-19", "2026-09-19")),
+        ),
+        // Created and closed within one day.
+        (
+            "done",
+            "2026-12-03 12:00:00",
+            "2026-12-03 13:00:00",
+            &[("2026-12-03 13:00:00", "done")],
+            None,
+        ),
+    ];
+    let insert = |sequence: usize, (status, created, updated, changes, _): &Case| {
+        conn.execute(
+            "INSERT INTO issues(project_id, sequence, title, status, created_at, updated_at)
+             VALUES (?1, ?2, 'Item', ?3, ?4, ?5)",
+            params![pid, sequence as i64, status, created, updated],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        for (ts, status) in *changes {
+            conn.execute(
+                "INSERT INTO audit_log(ts, actor_user_id, transport, entity_type, entity_id,
+                                       project_id, action, field, new_value)
+                 VALUES (?1, ?2, 'web', 'issue', ?3, ?4, 'update', 'status', ?5)",
+                params![ts, me, id, pid, status],
+            )
+            .unwrap();
+        }
+    };
+    let read = |tz| {
+        let input = OverviewInput {
+            user_id: Some(me),
+            tz_minutes: tz,
+            ..input(now)
+        };
+        overview(&conn, &input).unwrap()
+    };
+
+    for (n, case) in cases.iter().enumerate() {
+        conn.execute("DELETE FROM issues", []).unwrap();
+        insert(n + 1, case);
+        let trend = read(-300).open_trend;
+        let open: Vec<_> = trend.iter().filter(|day| day.count == 1).collect();
+        let span = open
+            .first()
+            .map(|first| (first.date.as_str(), open.last().unwrap().date.as_str()));
+        assert_eq!(span, case.4, "case {n}");
+        assert!(trend.iter().all(|day| (0..=1).contains(&day.count)));
+    }
+
+    // All of them together, in every kind of time zone.
+    conn.execute("DELETE FROM issues", []).unwrap();
+    for (n, case) in cases.iter().enumerate() {
+        insert(n + 1, case);
+    }
+    for tz in [-840, -720, -300, -1, 0, 1, 330, 345, 765, 840] {
+        let out = read(tz);
+        let (trend, done) = trend_and_done_by_definition(&conn, now, tz, me);
+        let counts: Vec<i64> = out.open_trend.iter().map(|day| day.count).collect();
+        assert_eq!(counts, trend, "trend at {tz}");
+        for day in &out.my_done {
+            let expected = done.get(&day.date).copied().unwrap_or(0);
+            assert_eq!(day.count, expected, "done on {} at {tz}", day.date);
+        }
+    }
+}
+
+#[test]
+fn timestamps_parse_the_same_with_and_without_the_short_path() {
+    for ts in [
+        "2026-12-18 12:34:56",
+        "2026-12-18T12:34:56.789Z",
+        "2024-02-29 00:00:00",
+        "2026-02-29 00:00:00",
+        "2026-12-18 24:00:00",
+        "2026-12-18 12:34:60",
+        "2026-12-18 1:34:56",
+        "2026-12-1x 12:34:56",
+        "+026-12-18 12:34:56",
+        "2026-12-18",
+        "",
+    ] {
+        let head = ts.get(..19).unwrap_or(ts).replace('T', " ");
+        let slow = NaiveDateTime::parse_from_str(&head, "%Y-%m-%d %H:%M:%S").ok();
+        assert_eq!(parse_ts(ts), slow, "{ts:?}");
+    }
 }
 
 #[test]
