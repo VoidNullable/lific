@@ -19,7 +19,7 @@
   import Mascot from "../lib/Mascot.svelte";
   import ErrorState from "../lib/ErrorState.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
-  import { dndzone, TRIGGERS, type DndEvent } from "svelte-dnd-action";
+  import { dndzone, SOURCES, TRIGGERS, type DndEvent } from "svelte-dnd-action";
   import { flip } from "svelte/animate";
   import { slide } from "svelte/transition";
   import { motionReduced } from "../lib/theme";
@@ -663,14 +663,11 @@
     e: CustomEvent<DndEvent<Issue>>,
   ) {
     // A drag is in progress — veto auto-refresh until finalize.
-    dragActive = true;
+    // DRAG_STOPPED ends a keyboard drag, whose last finalize came earlier.
     const trigger = e.detail.info.trigger;
-    if (trigger === TRIGGERS.DRAG_STARTED) {
-      dropTargetsVisible = true;
-    } else if (trigger === TRIGGERS.DRAG_STOPPED) {
-      // Keyboard drag cancelled without a move.
-      dropTargetsVisible = false;
-    }
+    dragActive = trigger !== TRIGGERS.DRAG_STOPPED;
+    if (trigger === TRIGGERS.DRAG_STARTED) dropTargetsVisible = true;
+    else if (!dragActive) dropTargetsVisible = false;
     boardItems[cellKey(laneKey, status)] = e.detail.items as Issue[];
   }
 
@@ -681,7 +678,8 @@
   ) {
     const newItems = e.detail.items as Issue[];
     boardItems[cellKey(laneKey, status)] = newItems;
-    dropTargetsVisible = false;
+    // A keyboard drag finalizes on every step and stays picked up.
+    if (e.detail.info.source === SOURCES.POINTER) dropTargetsVisible = false;
 
     // Find the issue that landed in this cell with a stale status and/or
     // lane value — that's a cross-column and/or cross-lane drop. The
@@ -1974,7 +1972,7 @@
             </div>
             {#if dropTargetsVisible}
               <div
-                class="pointer-events-none absolute inset-1 z-20 rounded-md border-2 border-dashed border-[var(--accent)]"
+                class="pointer-events-none absolute inset-1 z-[1] rounded-md border-2 border-dashed border-[var(--accent)]"
                 data-board-drop-indicator
                 aria-hidden="true"
               ></div>
@@ -2083,14 +2081,15 @@
                 <!-- Dashed outline marks every column as a drop target while
                      a drag is active. Drawn on this non-scrolling wrapper
                      above the cards, outline only, so it keeps the column
-                     body's bounds while the list scrolls. -->
+                     body's bounds while the list scrolls. It stays below
+                     the swimlanes' sticky headers (z-10). -->
                 <div
-                  class="pointer-events-none absolute inset-1 z-20 rounded-lg border-2 border-dashed border-[var(--accent)]"
+                  class="pointer-events-none absolute inset-1 z-[1] rounded-lg border-2 border-dashed border-[var(--accent)]"
                   data-board-drop-indicator
                   aria-hidden="true"
                 ></div>
               {/if}
-              <div class="relative z-10 h-full overflow-y-auto p-2 min-h-0 flex flex-col">
+              <div class="h-full overflow-y-auto p-2 min-h-0 flex flex-col">
                 {#if colIssues.length === 0}
                   <!-- Visual-only empty placeholder, pinned to the top of the
                        column. pointer-events-none so it never intercepts drop
@@ -2109,7 +2108,7 @@
                 {/if}
                 <!-- Drop zone. All zones share `type: "lific-issues"` so an
                      item dragged from any (lane, status) cell drops into any
-                     other — cross-column, cross-lane, or both at once.
+                     other: cross-column, cross-lane, or both at once.
                      dropTargetStyle is emptied because the library draws its
                      outline on the scroller-sized zone; the all-columns
                      highlight is drawn on the column wrappers instead. -->
