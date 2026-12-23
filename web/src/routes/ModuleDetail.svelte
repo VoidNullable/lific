@@ -414,19 +414,18 @@
 <svelte:window onclick={handleWindowClick} onkeydown={handleKeydown} />
 
 {#snippet topbarContent()}
-  {#if mod && !error && !loading}
-    <!-- Wrap below sm for the same reason as DocumentDetail's topbar: a
-         long module name must push controls to a second line, never off
-         the screen. -->
-    <div class="flex flex-wrap sm:flex-nowrap items-center gap-y-1 gap-x-2 sm:gap-3 px-3 sm:px-6 py-2 w-full">
+    {@const ready = mod !== null && !error && !loading}
+    <!-- Up from the first frame at its final height. A long name is cut
+         short in the trail, never wrapped: it reads in full just below. -->
+    <div class="flex items-center gap-x-2 sm:gap-3 px-3 sm:px-6 py-2 w-full min-h-[2.8rem] pointer-coarse:min-h-[3.25rem]">
       <!-- LIF-286: shared breadcrumb trail replaces the back-arrow + name.
            The Modules segment links where the back-arrow used to go. -->
-      <div class="flex items-center gap-1.5 shrink-0 min-w-0">
+      <div class="flex items-center gap-1.5 min-w-0">
         <Breadcrumbs
           segments={[
             { label: projectIdentifier, href: `#/${projectIdentifier}/overview`, mono: true, hideBelowSm: true, copy: projectIdentifier },
             { label: "Modules", href: `#/${projectIdentifier}/modules` },
-            { label: mod.name },
+            { label: mod?.name ?? "Module" },
           ]}
         />
       </div>
@@ -440,7 +439,7 @@
           {/if}
         </span>
 
-        {#if editable}
+        {#if ready && mod && editable}
           <button
             class="inline-flex items-center gap-1 text-body-sm font-medium
                    text-[var(--btn-success-text)] bg-[var(--btn-success)]
@@ -474,6 +473,7 @@
         {#if !docked}
         <button
           bind:this={propsToggleEl}
+          class:invisible={!ready}
           class="size-9 grid place-items-center rounded-md
                  text-[var(--text-muted)] hover:text-[var(--text)]
                  hover:bg-[var(--bg-subtle)] transition-colors"
@@ -487,7 +487,6 @@
         {/if}
       </div>
     </div>
-  {/if}
 {/snippet}
 
 {#if loading}

@@ -218,12 +218,18 @@
   );
   const reading = $derived(layout !== "two-column");
   const pageMode = $derived(layout === "page");
+  const ready = $derived(!loading && !error);
   const docked = $derived(measured >= (pageMode ? 960 : reading ? 920 : DOCK_AT));
   $effect(() => {
     // Widening past the fold puts the drawer's contents back in place; it
     // must not spring open again on the next narrowing.
     if (docked && !reading) detailsOpen = false;
   });
+
+  // On the narrowest screens the trail takes a line of its own. Decided by
+  // width, not by wrapping: a plan's identifier is only known once it loads.
+  const stackedBar = $derived(!reading && measured <
+    (isSignedOut() ? 22.5 : 19) * parseFloat(getComputedStyle(document.documentElement).fontSize));
 
   const commentsEnabled = $derived(canComment ?? editable);
 
@@ -251,7 +257,7 @@
   } | undefined>("lific:topbar");
 
   $effect(() => {
-    topbarCtx?.set(topbar, pageMode && !loading && !error);
+    topbarCtx?.set(topbar, pageMode);
     return () => topbarCtx?.set(undefined);
   });
 
@@ -699,11 +705,14 @@
   {/if}
 {/snippet}
 
+<!-- The bar is up from the first frame, with the trail the route already
+     knows. Whatever holds its right end keeps its place unseen until the
+     record arrives, so later actions only ever fill in to the left. -->
 {#snippet topbar()}
-  {#if pageMode && !loading && !error}
+  {#if pageMode}
     {#key identifier}
       <PageBar
-        {navigate} segments={breadcrumbSegments ?? []} {title} {body}
+        {navigate} {ready} segments={breadcrumbSegments ?? []} {title} {body}
         pageId={bodyDocId} userId={currentUser?.id} scroller={scrollEl} editor={bodyRef}
         readOnlyNote={!editable ? readOnlyNote : null} {saving} {exportError}
         comments={comments ?? []} hasOlder={hasOlderComments} filtered={decisionsOnly}
@@ -713,11 +722,11 @@
         actions={allMenuItems} onDelete={editable ? onDelete : undefined}
       />
     {/key}
-  {:else if !loading && !error}
+  {:else}
     <div class="flex flex-wrap sm:flex-nowrap items-center gap-y-1 gap-x-2 sm:gap-3 px-3 sm:px-6 py-2 w-full"
       class:reading-toolbar={reading}
       class:compact-actions={reading && (measured < 370 || (isSignedOut() && measured < 620))}>
-      <div class="flex items-center gap-1.5 min-w-0" class:reading-trail={reading}>
+      <div class="flex items-center gap-1.5 min-w-0" class:reading-trail={reading} class:basis-full={stackedBar}>
         {#if breadcrumbSegments}
           <Breadcrumbs segments={breadcrumbSegments} />
         {:else}
@@ -725,8 +734,8 @@
             {identifier}
           </span>
         {/if}
-        {#if breadcrumbExtra}{@render breadcrumbExtra()}{/if}
-        {#if !editable && readOnlyNote && (!reading || measured >= (isSignedOut() ? 620 : 480))}
+        {#if ready && breadcrumbExtra}{@render breadcrumbExtra()}{/if}
+        {#if ready && !editable && readOnlyNote && measured >= (isSignedOut() ? 620 : 480)}
           <span
             class="shrink-0 text-micro font-medium px-1.5 py-0.5 rounded-full text-[var(--text-muted)] bg-[var(--bg-subtle)]"
             title={readOnlyNote}
@@ -750,7 +759,9 @@
           {/if}
         </span>
 
-        {#if onNewComment && comments && commentCount > 0}
+        <!-- The file count is the last to arrive. -->
+        {#if ready}{@render filesButton()}{/if}
+        {#if ready && onNewComment && comments && commentCount > 0}
           <button
             type="button"
             class="touch-target h-7 px-2 inline-flex items-center gap-1.5 rounded-md text-caption tabular-nums
@@ -764,11 +775,11 @@
           </button>
         {/if}
 
-        {@render filesButton()}
         {#if reading && sidebar}
           <button
             type="button"
             class="doc-action"
+            class:invisible={!ready}
             bind:this={detailsTrigger}
             aria-label={propsOpen ? "Hide details" : "Show details"}
             aria-expanded={propsOpen}
@@ -784,21 +795,24 @@
           <SignInButton />
         {/if}
 
-        <DeleteMenu
-          noun={deleteNoun ?? deleteNounLabel}
-          label={deleteLabel}
-          confirmBody={deleteConfirmBody}
-          confirm={!deleteUndoable}
-          onDelete={onDelete && deleteNoun && editable ? onDelete : undefined}
-          items={allMenuItems}
-          align="right"
-        />
+        <div class:invisible={!ready}>
+          <DeleteMenu
+            noun={deleteNoun ?? deleteNounLabel}
+            label={deleteLabel}
+            confirmBody={deleteConfirmBody}
+            confirm={!deleteUndoable}
+            onDelete={onDelete && deleteNoun && editable ? onDelete : undefined}
+            items={allMenuItems}
+            align="right"
+          />
+        </div>
 
         {#if !reading && sidebar && !docked}
           <button
             class="size-9 grid place-items-center rounded-md
                    text-[var(--text-muted)] hover:text-[var(--text)]
                    hover:bg-[var(--bg-subtle)] transition-colors"
+            class:invisible={!ready}
             aria-label="Show details"
             aria-expanded={propsOpen}
             onclick={openDetails}

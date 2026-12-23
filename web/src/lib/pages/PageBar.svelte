@@ -12,12 +12,14 @@
   import PageOutline from "./PageOutline.svelte";
 
   let {
-    navigate, segments, title, body, scroller, editor, pageId, userId,
+    navigate, ready, segments, title, body, scroller, editor, pageId, userId,
     readOnlyNote, saving, exportError, comments, hasOlder, filtered,
     discussing, toggleDiscussion, trigger = $bindable(null),
     status, properties, files, actions, onDelete,
   }: {
     navigate: (route: string) => void;
+    /** False until the page has loaded, and when it can't. */
+    ready: boolean;
     segments: Crumb[];
     title: string;
     body: string;
@@ -141,14 +143,17 @@
   </nav>
   {#if exportError}<span class="failure" role="alert">{exportError}</span>{/if}
   {#if saving}<span class="saving" role="status">Saving…</span>{/if}
-  {#if readOnlyNote}
-    <span class="readonly" title={readOnlyNote}><Lock size={13} /><span>Read-only</span></span>
-  {:else if status}
-    {@render status()}
+  {#if ready}
+    <!-- The file count arrives last, so it fills in at the left. -->
+    {@render files()}
+    {#if readOnlyNote}
+      <span class="readonly" title={readOnlyNote}><Lock size={13} /><span>Read-only</span></span>
+    {:else if status}
+      {@render status()}
+    {/if}
+    <PageOutline {body} {editor} {scroller} compact={width < 768 || discussing} />
   {/if}
-  <PageOutline {body} {editor} {scroller} compact={width < 768 || discussing} />
-  {@render files()}
-  <button type="button" class="action" class:unread bind:this={trigger}
+  <button type="button" class="action" class:unread class:invisible={!ready} bind:this={trigger}
     aria-label={`Comments${total ? `, ${total}${moreComments ? "+" : ""}` : ""}${unread ? ", new comments" : ""}`}
     aria-expanded={discussing} aria-controls="page-discussion" title="Comments and activity"
     onclick={toggleDiscussion}>
@@ -156,7 +161,7 @@
     {#if total}{total}{moreComments ? "+" : ""}{/if}
   </button>
   {#if isSignedOut()}<SignInButton />{/if}
-  <div class="options" bind:this={options}>
+  <div class="options" class:invisible={!ready} bind:this={options}>
     <button type="button" bind:this={more} class="action" title="Page details and actions"
       aria-label="More actions" aria-haspopup="dialog" aria-expanded={opened} onclick={toggle}>
       <Ellipsis size={20} />
@@ -209,6 +214,8 @@
   .trail, .part, .part a, .action { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
   .trail { flex: 1; }
   .part { max-width: 17rem; }
+  /* Only the last crumb gives way when the actions arrive. */
+  .part:not(:last-child) { flex: none; }
   .part span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .trail :global(svg) { flex: none; }
   .trail :global(.back), .phone-actions { display: none; }
@@ -272,6 +279,9 @@
   .danger { color: var(--error); }
   @media (pointer: coarse) {
     .action, [role="menuitem"], .phone-actions > * { min-height: 2.75rem; }
+  }
+  @media (max-width: 1023px) {
+    .part:first-child { max-width: 9rem; }
   }
   @media (max-width: 767px) {
     .page-bar { padding: calc(0.1875rem + env(safe-area-inset-top)) 0.5625rem 0.1875rem; min-height: 3.125rem; gap: 0; }

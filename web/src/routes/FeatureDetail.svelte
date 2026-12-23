@@ -462,13 +462,13 @@
   {missing}
   deleteNounLabel="feature"
   onRetry={() => load(featureIdentifier)}
-  identifier={feature?.identifier ?? featureIdentifier}
+  identifier={loading || error ? featureIdentifier : (feature?.identifier ?? featureIdentifier)}
   {backRoute}
   backLabel="Features"
   breadcrumbSegments={[
     { label: projectIdentifier, href: `#/${projectIdentifier}/overview`, mono: true, hideBelowSm: true, copy: projectIdentifier },
     { label: "Features", href: `#${backRoute}` },
-    { label: feature?.identifier ?? featureIdentifier, mono: true, copy: feature?.identifier },
+    { label: loading || error ? featureIdentifier : (feature?.identifier ?? featureIdentifier), mono: true, copy: feature?.identifier },
   ]}
   editable={canEdit}
   readOnlyNote={projectRole.readOnlyReason}

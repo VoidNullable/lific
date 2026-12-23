@@ -237,7 +237,7 @@
 <svelte:window onkeydown={onKeydown} />
 
 {#snippet topbar()}
-  <div class="flex items-center gap-3 px-3 sm:px-6 py-2 w-full">
+  <div class="flex items-center gap-3 px-3 sm:px-6 py-2 w-full min-h-12">
     <div class="flex items-center gap-1.5 min-w-0">
       <Breadcrumbs
         segments={[
