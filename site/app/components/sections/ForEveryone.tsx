@@ -51,7 +51,7 @@ export function ForEveryone() {
               width={2476}
               height={308}
               loading="lazy"
-              alt="Today's activity, newest first: Blake changed status on APP-51 from Todo to Done and changed its description, both just now; OpenCode, an agent, changed status on APP-43 from Todo to Active 3 minutes ago. Beside it, the busiest actors: OpenCode, an agent, via mcp, and Blake, via web."
+              alt="Today's activity, newest first: Blake closed APP-51 Pick the launch date and edited its description, both just now; Blake's OpenCode, an agent, moved APP-43 Retry with exponential backoff to Active 3 minutes ago. Beside it, the busiest actors: Blake's OpenCode, via mcp, and Blake, via web."
               className="block h-auto w-full max-md:min-w-[900px]"
             />
           </div>

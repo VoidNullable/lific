@@ -46,7 +46,7 @@ export const agents = {
           src="/humans-home.webp"
           width={2100}
           height={1906}
-          alt="Lific Home with an agent queue, a live claim on APP-43 and three items in Only you, including a decision about retries."
+          alt="Lific Home with an agent queue, a live claim on APP-43 and three items in Needs you, including a decision about retries."
         />
         <figcaption className="mt-3 text-body-sm text-text-muted">
           Home separates issues agents can take from work that needs a person.
