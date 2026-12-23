@@ -62,12 +62,15 @@
     scope,
     userId,
     webAutoLogin,
+    isAdmin = false,
   }: {
     scope: WebhookScope;
     /** The signed-in user, for re-authentication. */
     userId: number | null;
     /** Effective passwordless sign-in, from `/api/instance`. */
     webAutoLogin: boolean;
+    /** Only an admin can turn the instance webhook on. */
+    isAdmin?: boolean;
   } = $props();
 
   const uid = $props.id();
@@ -158,6 +161,9 @@
     }
     storeDraft(s, null);
   }
+
+  /** The project is set to send, but through an instance webhook that is off. */
+  const instanceOff = $derived(isProject && saved !== null && !saved.enabled && saved.mode !== "off");
 
   const dirty = $derived(saved && draft ? isDirty(scope, draft, saved) : false);
   const ownUrl = $derived(draft ? usesOwnUrl(scope, draft) : false);
@@ -410,7 +416,7 @@
     !saved
       ? ""
       : !saved.enabled
-        ? isProject && saved.mode !== "off"
+        ? instanceOff
           ? "Turn on the instance webhook or give this project its own URL before testing."
           : "Turn the webhook on and save before sending a test."
         : dirty
@@ -507,14 +513,25 @@
           </h3>
           {#if isProject && saved.enabled && !saved.url}
             <p class="text-caption text-[var(--text-muted)] mt-0.5">Using the instance receiver.</p>
+          {:else if instanceOff}
+            <p class="text-caption text-[var(--text-muted)] mt-0.5 leading-relaxed">
+              Instance webhook is off, so this project sends nothing.
+              {#if isAdmin}
+                <a href="#/settings/instance" class="text-[var(--accent)] underline underline-offset-2">Open instance settings</a>
+              {:else}
+                An instance admin can turn it on.
+              {/if}
+            </p>
           {/if}
         </div>
-        <span
-          class="shrink-0 text-micro font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded-full
-                 {saved.enabled ? 'text-[var(--success)] bg-[var(--success-bg)]' : 'text-[var(--text-muted)] bg-[var(--bg-subtle)]'}"
-        >
-          {saved.enabled ? "Enabled" : "Disabled"}
-        </span>
+        {#if !instanceOff}
+          <span
+            class="shrink-0 text-micro font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded-full
+                   {saved.enabled ? 'text-[var(--success)] bg-[var(--success-bg)]' : 'text-[var(--text-muted)] bg-[var(--bg-subtle)]'}"
+          >
+            {saved.enabled ? "Enabled" : "Disabled"}
+          </span>
+        {/if}
       </div>
 
       <fieldset disabled={formLocked} class="px-4 py-4 flex flex-col gap-6 min-w-0">
