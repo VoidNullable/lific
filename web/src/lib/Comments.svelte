@@ -581,8 +581,8 @@
   async function saveEdit() {
     if (editingId === null || updatingId !== null || editAttach.uploads.pending || editDraft.trim() === "" || !onUpdate) return;
     const id = editingId;
-    updatingId = id;
     const saved = editDraft;
+    updatingId = id;
     const updated = await onUpdate(id, saved.trim());
     updatingId = null;
     // Anything written during the save stays open to be saved next.
@@ -680,7 +680,9 @@
           <option value="oldest">Oldest first</option>
           {#if onFilterDecisions}<option value="decisions">Decisions only</option>{/if}
         </select>
-        {#if !panel}<ChevronDown size={14} />
+        {#if !panel}
+          <span aria-hidden="true">{decisionsOnly ? "Decisions only" : latestFirst ? "Latest first" : "Oldest first"}</span>
+          <ChevronDown size={14} />
         {:else if decisionsOnly}<BookmarkCheck size={16} />
         {:else if latestFirst}<ArrowDownWideNarrow size={16} />
         {:else}<ArrowUpWideNarrow size={16} />{/if}
@@ -969,38 +971,40 @@
     border-bottom-color: var(--accent);
     font-weight: 600;
   }
+  /* The select lies invisibly over its label. Touch fields must be 16px or
+     iOS zooms in on them, which would dwarf the tabs beside it. */
   .cmt__order {
     margin-left: auto;
     position: relative;
-    font-size: var(--text-caption);
-    color: var(--text-muted);
-  }
-  .cmt__order > :global(svg) {
-    position: absolute;
-    top: 50%;
-    right: 0;
-    transform: translateY(-50%);
-    pointer-events: none;
-  }
-  .cmt__order select {
-    cursor: pointer;
-    appearance: none;
-    field-sizing: content;
-    background: transparent;
-    min-height: 2.75rem;
-    padding-right: 1.125rem;
-  }
-  .cmt__order option { color: var(--text); background: var(--surface); }
-  .cmt__order:hover, .cmt__tab:hover { color: var(--text); }
     display: flex;
     align-items: center;
     gap: 0.25rem;
     min-height: 2.75rem;
     border-radius: 0.375rem;
     white-space: nowrap;
+    font-size: var(--text-caption);
+    color: var(--text-muted);
+  }
+  .cmt__order:has(select:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .cmt__order select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    opacity: 0;
+    cursor: pointer;
+    appearance: none;
+  }
+  @media (max-width: 767px), (pointer: coarse) {
+    .cmt__order { font-size: var(--text-body-sm); }
+  }
+  .cmt__order option { color: var(--text); background: var(--surface); }
+  .cmt__order:hover, .cmt__tab:hover { color: var(--text); }
   @container (max-width: 20rem) {
     .cmt__tab + .cmt__tab .cmt__count { display: none; }
-    .cmt__order select { font-size: var(--text-caption); }
+    .cmt__order { font-size: var(--text-caption); }
   }
   @media (pointer: coarse) {
     .cmt__filter input { flex: none; width: 24px; height: 24px; }
@@ -1490,8 +1494,6 @@
   }
   .cmt--panel .cmt__order.filtered { color: var(--accent); background: var(--accent-subtle); }
   .cmt--panel .cmt__order:focus-within { outline: 2px solid var(--accent); }
-  .cmt--panel .cmt__order select { position: absolute; inset: 0; width: 100%; opacity: 0; }
-  .cmt--panel .cmt__order > :global(svg) { position: static; transform: none; }
   .cmt__close { margin-left: auto; }
   .cmt__order + .cmt__close { margin-left: 0; }
   .cmt__close:hover, .cmt--panel .cmt__order:hover { background: var(--bg-subtle); color: var(--text); }
