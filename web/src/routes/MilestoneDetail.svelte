@@ -616,7 +616,7 @@
                  for a goal it was closed without. -->
             <button
               bind:this={goalButton}
-              class="group block text-left mt-1.5 max-w-[72ch] rounded px-1 -mx-1 cursor-text hover:bg-[var(--chart-hover)] transition-colors"
+              class="group block text-left mt-1.5 max-w-[72ch] [overflow-wrap:anywhere] rounded px-1 -mx-1 cursor-text hover:bg-[var(--chart-hover)] transition-colors"
               onclick={startGoal}
             >
               {#if m.goal}
@@ -626,11 +626,11 @@
               {/if}
             </button>
           {:else if m.goal}
-            <p class="text-[0.95rem] text-[var(--text-muted)] leading-relaxed mt-1.5 max-w-[72ch]">{m.goal}</p>
+            <p class="text-[0.95rem] text-[var(--text-muted)] leading-relaxed mt-1.5 max-w-[72ch] [overflow-wrap:anywhere]">{m.goal}</p>
           {/if}
 
           {#if meta.length > 0 || m.features.length > 0}
-            <p class="flex flex-wrap gap-x-4 gap-y-1 mt-3 text-body-sm text-[var(--text-muted)]" data-milestone-meta>
+            <p class="flex flex-wrap gap-x-4 gap-y-1 mt-3 text-body-sm text-[var(--text-muted)] [overflow-wrap:anywhere]" data-milestone-meta>
               {#each meta as part, i (i)}
                 <span>{part.before}<span class={part.draft ? "draft" : "text-[var(--text)]"}>{part.value}</span>{part.after ?? ""}</span>
               {/each}

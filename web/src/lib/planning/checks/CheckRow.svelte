@@ -293,6 +293,7 @@
   .name {
     grid-area: name;
     min-width: 0;
+    overflow-wrap: anywhere;
     font-size: var(--text-body-sm);
     color: var(--text);
     line-height: 1.45;

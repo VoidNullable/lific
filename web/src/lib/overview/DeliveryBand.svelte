@@ -188,9 +188,9 @@
                     </span>
                     <span class="dv-id">{checkLabel(item.check)}</span>
                     <span class="min-w-0">
-                      <span class="block text-body-sm text-[var(--text)] line-clamp-2" title={item.check.title}>{item.check.title}</span>
+                      <span class="text-body-sm text-[var(--text)] line-clamp-2 [overflow-wrap:anywhere]" title={item.check.title}>{item.check.title}</span>
                       {#if note}
-                        <span class="block mt-0.5 text-caption text-[var(--text-muted)] line-clamp-2">{note}</span>
+                        <span class="mt-0.5 text-caption text-[var(--text-muted)] line-clamp-2 [overflow-wrap:anywhere]">{note}</span>
                       {/if}
                       <span class="dv-sub">
                         {#if failed}

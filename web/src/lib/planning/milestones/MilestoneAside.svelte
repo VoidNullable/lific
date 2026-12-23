@@ -290,7 +290,7 @@
             <a
               href="#/{project}/features/{feature.identifier}"
               use:navLink={navigate}
-              class="text-body-sm text-[var(--text)] hover:text-[var(--accent)] transition-colors"
+              class="text-body-sm text-[var(--text)] [overflow-wrap:anywhere] hover:text-[var(--accent)] transition-colors"
             >{feature.title}</a>
           </li>
         {/each}
