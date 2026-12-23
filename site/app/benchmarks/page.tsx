@@ -1,14 +1,17 @@
 import results from "@/public/benchmarks/results.json";
 import { GuideFrame, guideMetadata } from "../guides/shared";
 import { Section } from "../guides/[slug]/article";
+import { mebibytes, trackers, variation, WeightChart, WeightTable } from "./weight";
 
 const { meta, summary, runs } = results;
 const { claims, pairs } = summary;
 const rounds = runs.flatMap((run) => run.rounds);
 const number = (n: number) => n.toLocaleString("en-US");
 const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(1);
-const title = "Lific benchmarks: MCP tokens and concurrent claims";
-const description = `Four workers tried to claim the same issue in ${claims.rounds} rounds. See each result, token counts for CLI and MCP reads, and the script to repeat the tests.`;
+const { lific, beads, vikunja, gitea, plane } = trackers;
+const title = "Lific benchmarks: memory, MCP tokens and concurrent claims";
+const description =
+  "Memory, download size, startup time and MCP tokens of Lific, Beads, Vikunja, Gitea and Plane on one machine, with the script to repeat the tests.";
 
 export const metadata = guideMetadata("/benchmarks", title, description);
 
@@ -61,31 +64,83 @@ export default function Benchmarks() {
         description,
         url: "https://lific.dev/benchmarks",
         creator: { "@type": "Organization", name: "Lific", url: "https://lific.dev" },
-        distribution: {
+        distribution: ["weight", "results"].map((name) => ({
           "@type": "DataDownload",
           encodingFormat: "application/json",
-          contentUrl: "https://lific.dev/benchmarks/results.json",
-        },
+          contentUrl: `https://lific.dev/benchmarks/${name}.json`,
+        })),
       }}
     >
       <article>
-        <header id="claims" className="grid scroll-mt-20 items-center gap-10 py-[clamp(3rem,8vh,5.5rem)] lg:grid-cols-2">
+        <header id="weight" className="grid scroll-mt-20 items-center gap-8 py-[clamp(2rem,7vh,4.5rem)] lg:grid-cols-[4fr_5fr] lg:gap-12">
           <div>
-            <p className="text-body font-medium text-success">
-              Lific 4.0 development build · <time dateTime={meta.date}>{meta.date}</time>
+            <h1 className="text-[clamp(2.25rem,5vw,3.25rem)] leading-tight">Lific benchmarks</h1>
+            <p className="mt-4 max-w-[46ch] text-lead leading-relaxed text-text-muted">
+              With 1,000 issues in it and 2,000 reads done, a Lific server holds{" "}
+              <strong className="text-text">{mebibytes(lific.summary.busy_bytes.median)} MiB of memory</strong>.
+              Plane’s {plane.summary.containers} containers hold{" "}
+              {mebibytes(plane.summary.busy_bytes.median)} MiB after the same work.
             </p>
-            <h1 className="mt-4 text-[clamp(2.25rem,5vw,3.25rem)] leading-tight">Lific benchmarks</h1>
-            <p className="mt-5 max-w-[50ch] text-lead leading-relaxed text-text-muted">
-              Four MCP workers tried to claim the same issue at once.
-              In all {claims.rounds} rounds, <strong className="text-text">one worker got the claim</strong>.
-              The other three received a conflict naming the holder.
-            </p>
-            <a className="mt-6 inline-block rounded-md bg-btn-success px-4 py-2.5 text-body-lg font-semibold text-btn-success-text hover:bg-btn-success-hover" href="#reproduce">
-              Repeat the tests
+            <a className="mt-6 inline-block rounded-md bg-btn-success px-4 py-2.5 text-body-lg font-semibold text-btn-success-text hover:bg-btn-success-hover" href="#numbers">
+              Compare all the numbers
             </a>
           </div>
-          <ClaimResults />
+          <WeightChart />
         </header>
+        <Section id="numbers" title="What each tracker weighs">
+          <p>
+            We followed each project’s own small install on the same eight CPU threads, created
+            1,000 issues and made 2,000 reads through its API. Lific, Vikunja and Gitea used
+            SQLite. Plane ran from its Community edition’s Docker Compose file. The highest and lowest
+            trials were within {Math.ceil(variation)}% of the median memory after work.
+          </p>
+          <WeightTable />
+          <p>
+            Beads has no server, so we loaded the issues with <code>bd import</code> and skipped
+            the 2,000 reads. Each <code>bd</code> command opens its database and exits,
+            peaking at {mebibytes(beads.summary.cli.list.peak_bytes.median)} MiB to list 50 issues
+            in {Math.round(beads.summary.cli.list.ms.median)} ms. <code>lific issue list</code> peaks
+            at {mebibytes(lific.summary.cli.list.peak_bytes.median)} MiB and
+            takes {Math.round(lific.summary.cli.list.ms.median)} ms.
+          </p>
+          <p>
+            Clients such as Claude Code show the model each MCP tool’s name, description and input
+            schema. The whole list also has output schemas and annotations, which stay in the client.
+          </p>
+          <p>
+            We tested Beads {beads.version}, Vikunja {vikunja.version}, Gitea {gitea.version} and
+            Plane {plane.version} on <time className="whitespace-nowrap" dateTime={plane.date}>{plane.date}</time>
+            {lific.provisional
+              ? <>, against a Lific 4.0 development build whose numbers will change before release.</>
+              : <>, and Lific {lific.version} on <time className="whitespace-nowrap" dateTime={lific.date}>{lific.date}</time>.</>}
+          </p>
+        </Section>
+        <Section id="not-lightest" title="Where Lific isn’t the lightest">
+          <p>
+            <strong>Beads uses no memory between commands</strong> because it has no server to keep
+            running. Its MCP server describes{" "}
+            {beads.summary.mcp.servers[0].tools} tools to a model in{" "}
+            {number(beads.summary.mcp.servers[0].model_tokens)} tokens. Lific’s{" "}
+            {lific.summary.mcp.servers[0].tools} take {number(lific.summary.mcp.servers[0].model_tokens)}.
+          </p>
+        </Section>
+        <Section id="heavier" title="What the others do that Lific doesn’t">
+          <ul className="space-y-4">
+            <li><strong>Gitea</strong> is a whole code forge. It hosts your Git repositories and runs pull requests and CI beside the issues.</li>
+            <li><strong>Plane</strong> is a full project suite with cycles, estimates and pages that several people can edit at once. Its containers include PostgreSQL, a cache, a message queue and file storage.</li>
+            <li><strong>Vikunja</strong> plans personal tasks too. It draws Gantt charts, sends reminders and syncs with calendar apps over CalDAV.</li>
+            <li><strong>Beads</strong> keeps every version of a task in a Dolt database that you can branch and push to your Git remote.</li>
+          </ul>
+        </Section>
+        <Section id="claims" title="Four workers, one issue">
+          <p>
+            Four MCP workers tried to claim the same issue at once.
+            In all {claims.rounds} rounds, <strong>one worker got the claim</strong>.
+            The other three received a conflict naming the holder. We ran this on a
+            Lific 4.0 development build on <time dateTime={meta.date}>{meta.date}</time>.
+          </p>
+          <ClaimResults />
+        </Section>
         <Section title="What the claim protects">
           <p>
             In each trial, four local processes used different bot accounts and worker IDs on
@@ -178,16 +233,21 @@ export default function Benchmarks() {
         </Section>
         <Section id="reproduce" title="Repeat the tests">
           <p>
-            We tested revision <code>{meta.revision.slice(0, 8)}</code> on {meta.os} {meta.machine}.
+            For the claim, briefing and reply tests we used revision <code>{meta.revision.slice(0, 8)}</code> on {meta.os} {meta.machine}.
             This development build still printed <code>{meta.version}</code>. The published 3.1.1
             binary has a different tool catalog.
           </p>
           <p>
-            Follow the <a href="/benchmarks/method.md">build and measurement instructions</a>.
-            The <a href="/benchmarks/run.py" download>Python runner</a> creates a temporary database
-            for each trial. Compare your output with the{" "}
+            Follow the <a href="/benchmarks/method.md">build and measurement instructions</a>.{" "}
+            <a href="/benchmarks/weight.py" download>weight.py</a> installs the five trackers,
+            measures them and removes them again. Its results are in{" "}
+            <a href="/benchmarks/weight.json">weight.json</a>.
+          </p>
+          <p>
+            <a href="/benchmarks/run.py" download>run.py</a> repeats the claim, briefing and reply
+            tests with a temporary database for each trial. Compare your output with the{" "}
             <a href="/benchmarks/results.json">raw results and executable digest</a>.
-            You can run the tests offline once the tokenizer is cached.
+            These run offline once the tokenizer is cached.
           </p>
         </Section>
       </article>
