@@ -45,10 +45,14 @@ pub fn resolve_plan_identifier(conn: &Connection, identifier: &str) -> Result<i6
 }
 
 /// Read a plan's header row (no step tree). Computes identifier + anchor.
+/// `updated_at` counts step changes: the column alone moves only when the
+/// plan's own row does, and a linked issue can check a step off too.
 pub(crate) fn read_plan_row(conn: &Connection, id: i64) -> Result<Plan, LificError> {
     conn.query_row(
         "SELECT pl.id, pl.project_id, pl.sequence, p.identifier, pl.issue_id, pl.title,
-                pl.status, pl.created_at, pl.updated_at,
+                pl.status, pl.created_at,
+                MAX(pl.updated_at, COALESCE((SELECT MAX(COALESCE(s.edited_at, s.created_at))
+                   FROM plan_steps s WHERE s.plan_id = pl.id), '')),
                 (SELECT ap.identifier || '-' || ai.sequence
                    FROM issues ai JOIN projects ap ON ap.id = ai.project_id
                   WHERE ai.id = pl.issue_id AND ai.deleted_at IS NULL),
@@ -222,7 +226,8 @@ pub fn list_plans(conn: &Connection, q: &ListPlansQuery) -> Result<Vec<Plan>, Li
 
     let sql = format!(
         "SELECT pl.id, pl.project_id, pl.sequence, p.identifier, pl.issue_id, pl.title,
-                pl.status, pl.created_at, pl.updated_at,
+                pl.status, pl.created_at,
+                MAX(pl.updated_at, COALESCE(MAX(COALESCE(s.edited_at, s.created_at)), '')),
                 (SELECT ap.identifier || '-' || ai.sequence
                    FROM issues ai JOIN projects ap ON ap.id = ai.project_id
                   WHERE ai.id = pl.issue_id AND ai.deleted_at IS NULL),
@@ -701,13 +706,16 @@ pub fn move_step(
 
 /// Delete a step (and, via ON DELETE CASCADE, its whole subtree).
 pub fn delete_step(conn: &Connection, step_id: i64) -> Result<(), LificError> {
-    let changed = conn.execute("DELETE FROM plan_steps WHERE id = ?1", params![step_id])?;
-    if changed == 0 {
-        return Err(LificError::NotFound(format!(
-            "plan step {step_id} not found"
-        )));
-    }
-    Ok(())
+    let plan_id = step_plan_id(conn, step_id)?;
+    savepoint(conn, "delete_step", || {
+        conn.execute("DELETE FROM plan_steps WHERE id = ?1", params![step_id])?;
+        // The steps that carried the time of this change are gone.
+        conn.execute(
+            "UPDATE plans SET updated_at = datetime('now') WHERE id = ?1",
+            params![plan_id],
+        )?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -821,6 +829,61 @@ mod tests {
         assert_eq!(p1.identifier, "AAA-PLAN-1");
         assert_eq!(p2.identifier, "BBB-PLAN-1");
         assert_eq!(resolve_plan_identifier(&conn, "AAA-PLAN-1").unwrap(), p1.id);
+    }
+
+    #[test]
+    fn step_changes_count_as_plan_changes() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let pid = seed_project(&conn, "TST");
+        let issue = seed_issue(&conn, pid, "Work", Status::Todo);
+        let plan = create_plan(
+            &conn,
+            &CreatePlan {
+                project_id: pid,
+                title: "Plan".into(),
+                issue_id: None,
+                steps: vec![simple_step("a", Some(issue.id)), simple_step("b", None)],
+            },
+        )
+        .unwrap();
+        const OLD: &str = "2020-01-01 00:00:00";
+        let age = || {
+            // The trigger stamps the current time on any other write.
+            conn.execute_batch(&format!(
+                "DROP TRIGGER IF EXISTS plans_updated;
+                 UPDATE plans SET updated_at = '{OLD}';
+                 UPDATE plan_steps SET created_at = '{OLD}', edited_at = NULL;"
+            ))
+            .unwrap();
+        };
+        let shown = || {
+            let listed = list_plans(
+                &conn,
+                &ListPlansQuery {
+                    project_id: Some(pid),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let read = get_plan(&conn, plan.id).unwrap().updated_at;
+            assert_eq!(listed[0].updated_at, read, "list and detail agree");
+            read
+        };
+
+        age();
+        assert_eq!(shown(), OLD);
+        set_step_title(&conn, plan.steps[1].id, "renamed").unwrap();
+        assert_ne!(shown(), OLD, "rename");
+        age();
+        set_issue_status(&conn, issue.id, Status::Done);
+        assert_ne!(shown(), OLD, "a linked issue checking its step off");
+        age();
+        add_step(&conn, plan.id, None, "c", "", None).unwrap();
+        assert_ne!(shown(), OLD, "add");
+        age();
+        delete_step(&conn, plan.steps[1].id).unwrap();
+        assert_ne!(shown(), OLD, "delete");
     }
 
     #[test]

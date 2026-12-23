@@ -17,8 +17,9 @@
   import ErrorState from "../lib/ErrorState.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
   import SubTabs from "../lib/SubTabs.svelte";
+  import TimeAgo from "../lib/TimeAgo.svelte";
   import { loadSubTab, saveSubTab } from "../lib/subtab";
-  import { getContext } from "svelte";
+  import { getContext, onDestroy } from "svelte";
   import { fly } from "svelte/transition";
   import { expoOut } from "svelte/easing";
   import { motionReduced } from "../lib/theme";
@@ -54,6 +55,11 @@
   let creating = $state(false);
   let createTitle = $state("");
   let createSaving = $state(false);
+  let createError = $state("");
+  let createInput = $state<HTMLInputElement | null>(null);
+  // A save that lands after the reader left must not pull them back here.
+  let left = false;
+  onDestroy(() => (left = true));
 
   const STATUS_ORDER = ["active", "done", "archived"];
   const PLAN_PAGE_SIZE = 500;
@@ -192,20 +198,31 @@
   }
 
   function startCreate() {
+    // Pressed again with the field open: keep what is typed.
+    if (creating) { createInput?.focus(); return; }
     creating = true;
     createTitle = "";
+    createError = "";
+  }
+
+  function cancelCreate() {
+    if (!createSaving) creating = false;
   }
 
   async function commitCreate() {
+    if (createSaving) return;
     if (!project || !createTitle.trim()) { creating = false; return; }
+    const projectId = project.id;
     createSaving = true;
-    const res = await createPlan({ project_id: project.id, title: createTitle.trim() });
+    createError = "";
+    const res = await createPlan({ project_id: projectId, title: createTitle.trim() });
     createSaving = false;
     if (res.ok) {
       creating = false;
-      navigate(`/${projectIdentifier}/plans/${res.data.id}`);
+      if (!left && project?.id === projectId) navigate(`/${projectIdentifier}/plans/${res.data.id}`);
     } else {
-      error = res.error;
+      createError = res.error;
+      createInput?.focus();
     }
   }
 </script>
@@ -276,9 +293,7 @@
         {#if plan.anchor_identifier}<span>· anchor {plan.anchor_identifier}</span>{/if}
       </div>
     </div>
-    <div class="text-caption text-[var(--text-muted)] tabular-nums shrink-0">
-      {plan.done_count}/{plan.step_count}
-    </div>
+    <TimeAgo date={plan.updated_at} class="text-caption text-[var(--text-muted)] tabular-nums shrink-0" />
   </button>
 {/snippet}
 
@@ -296,7 +311,7 @@
   <div class="flex-1 overflow-y-auto">
     {#if loading}
       <!-- LIF-281: mirrors the plan row (34px ring + title/identifier
-           + done/total fraction, hairline dividers) inside the exact loaded
+           + last change, hairline dividers) inside the exact loaded
            wrapper, so nothing shifts when the list lands. -->
       <div class="max-w-[860px] mx-auto px-4 sm:px-6 py-5 sm:py-6">
         <div class="mb-2 flex items-center gap-1.5">
@@ -311,7 +326,7 @@
                 <Skeleton variant="bar" class="h-3.5 w-1/2" />
                 <Skeleton variant="bar" class="h-2.5 w-24" />
               </div>
-              <Skeleton variant="bar" class="h-3 w-8 shrink-0" />
+              <Skeleton variant="bar" class="h-3 w-12 shrink-0" />
             </div>
           {/each}
         </div>
@@ -337,37 +352,47 @@
 
         <div class="pt-5 sm:pt-6">
           {#if creating && canCreateInTab}
-            <div
-              class="mb-5 flex items-center gap-2.5 py-2 pl-3 pr-2 rounded-lg border border-[var(--accent)] bg-[var(--surface)]"
-              in:fly={{ y: -4, duration: motionReduced() ? 0 : 160, easing: expoOut }}
-            >
-              <ListChecks size={16} class="shrink-0 text-[var(--text-faint)]" />
-              <input
-                class="flex-1 min-w-0 bg-transparent outline-none text-body text-[var(--text)]"
-                placeholder="Plan title…"
-                aria-label="New plan title"
-                bind:value={createTitle}
-                use:focusField
-                onkeydown={(e) => {
-                  if (e.key === "Enter") commitCreate();
-                  if (e.key === "Escape") creating = false;
-                }}
-              />
-              <button
-                class="shrink-0 text-caption text-[var(--text-muted)] px-2 py-1 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
-                onclick={() => (creating = false)}
+            <div class="mb-5">
+              <div
+                class="flex items-center gap-2.5 py-2 pl-3 pr-2 rounded-lg border border-[var(--accent)] bg-[var(--surface)]"
+                in:fly={{ y: -4, duration: motionReduced() ? 0 : 160, easing: expoOut }}
               >
-                Cancel
-              </button>
-              <button
-                class="shrink-0 text-caption font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)]
-                       px-2.5 py-1 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors
-                       disabled:opacity-50 disabled:cursor-not-allowed"
-                disabled={createSaving || !createTitle.trim()}
-                onclick={commitCreate}
-              >
-                Create
-              </button>
+                <ListChecks size={16} class="shrink-0 text-[var(--text-faint)]" />
+                <input
+                  class="flex-1 min-w-0 bg-transparent outline-none text-body text-[var(--text)]"
+                  placeholder="Plan title…"
+                  aria-label="New plan title"
+                  bind:this={createInput}
+                  bind:value={createTitle}
+                  readonly={createSaving}
+                  aria-invalid={createError ? "true" : undefined}
+                  aria-describedby={createError ? "plan-create-error" : undefined}
+                  use:focusField
+                  onkeydown={(e) => {
+                    if (e.isComposing) return;
+                    if (e.key === "Enter") commitCreate();
+                    if (e.key === "Escape") cancelCreate();
+                  }}
+                />
+                <button
+                  class="shrink-0 text-caption text-[var(--text-muted)] px-2 py-1 rounded-md hover:bg-[var(--bg-subtle)] transition-colors touch-target"
+                  onclick={cancelCreate}
+                >
+                  Cancel
+                </button>
+                <button
+                  class="shrink-0 text-caption font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)]
+                         px-2.5 py-1 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors
+                         disabled:opacity-50 disabled:cursor-not-allowed touch-target"
+                  disabled={createSaving || !createTitle.trim()}
+                  onclick={commitCreate}
+                >
+                  {createSaving ? "Creating…" : "Create"}
+                </button>
+              </div>
+              {#if createError}
+                <p id="plan-create-error" class="m-0 mt-1.5 pl-3 text-body-sm text-[var(--error)]" role="alert">Couldn't create the plan. {createError}</p>
+              {/if}
             </div>
           {/if}
 
