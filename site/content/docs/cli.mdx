@@ -494,12 +494,13 @@ lific search <QUERY> [--project <PROJECT>] [--limit <LIMIT>]
 
 ### import
 
-Copies issues from GitHub, Linear or Jira into an existing Lific project. Each imported issue records where it came from, so running the same import again skips issues it already brought over instead of duplicating them. Imported comments are attributed to an import bot owned by a person, so the activity log shows where they came from. `--dry-run` reports what would be imported and writes nothing.
+Copies issues from GitHub, Linear, Jira or Beads into an existing Lific project. Each imported issue records where it came from, so running the same import again skips issues it already brought over instead of duplicating them. Imported comments are attributed to an import bot owned by a person, so the activity log shows where they came from. `--dry-run` reports what would be imported and writes nothing.
 
 ```shell
 lific import github --repo <OWNER/NAME> --project <PROJECT> [--state open|closed|all] [--token <TOKEN>] [--map-open <STATUS>] [--map-closed <STATUS>] [--user <USERNAME>] [--dry-run]
 lific import linear --team <TEAM> --project <PROJECT> [--token <TOKEN>] [--user <USERNAME>] [--dry-run]
 lific import jira --site <SITE> --jira-project <KEY> --project <PROJECT> [--email <EMAIL>] [--token <TOKEN>] [--user <USERNAME>] [--dry-run]
+lific import beads --file <FILE> --project <PROJECT> [--user <USERNAME>] [--dry-run]
 ```
 
 | Flag | What it does |
@@ -516,8 +517,37 @@ lific import jira --site <SITE> --jira-project <KEY> --project <PROJECT> [--emai
 | `--site <SITE>` | Jira: the `<site>` part of `<site>.atlassian.net`. |
 | `--jira-project <KEY>` | Jira: the source project key, such as `PROJ`. |
 | `--email <EMAIL>` | Jira: the account email, or `JIRA_EMAIL`; required. |
+| `--file <FILE>` | Beads: the file written by `bd export -o issues.jsonl`. |
 
 A GitHub import stops at 10,000 issues or 1,000 comments on one issue. [Limits](/docs/limits) lists the rest.
+
+#### Import from Beads
+
+Run `bd export -o issues.jsonl` in the Beads workspace, then import that file. Lific checks every line first. A bad line is named and nothing is imported. The format was checked against Beads 1.4.2.
+
+| Beads | Lific |
+| --- | --- |
+| `open` | Todo |
+| `in_progress`, `hooked` | Todo. Claims don't come along, so the description says the work had started and who was assigned. |
+| `blocked`, `deferred`, `pinned`, custom statuses | Backlog, with the Beads status in the description |
+| `closed` | Done, whatever the close reason. A cancelled issue would keep the issues it blocks on hold. |
+| Priority 0, 1, 2, 3, 4 | Urgent, high, medium, low, none |
+| Type | A label with the same name, except `task` |
+| Due date | Due date |
+| Design, acceptance criteria, notes, close reason | A heading each in the description |
+| ID, creator, creation date, assignee, estimate, external reference, spec | A list at the end of the description |
+| `blocks`, `conditional-blocks` | A blocking link |
+| `waits-for` | A blocking link from the issue whose children it waits for, while that still holds it. Otherwise a related link. |
+| `duplicates` | A duplicate link |
+| `parent-child`, `discovered-from`, `supersedes` and every other type | A related link. The description names the type, except for plain `related` and `relates-to`. |
+
+An open issue goes to Backlog when Beads was holding it for a reason Lific can't link to: an open gate, a dependency that isn't in the file, a blocked or deferred parent, or a defer date that hasn't arrived. Its description gives the reason.
+
+Gates, messages, molecules, events, wisps, templates, memories and deleted records don't become issues. The summary counts them, along with fields that aren't kept, such as owners, custom metadata and claim leases.
+
+Importing the same file again changes nothing. A later export adds the issues that are new and links them to the ones already here. Issues you imported before keep their Lific text, status, labels, comments and links, even if they changed in Beads. If one of them gained a blocker that was also imported before, the summary prints the `lific issue link` command instead of adding it, because someone may have removed that link in Lific. An issue you deleted in Lific comes back.
+
+Lific recognizes an issue by its Beads ID and creation time, so two repositories that share a prefix can both be imported. If you rename the prefix in Beads after an import, the next one treats every issue as new.
 
 ## Repository bindings and git hooks
 

@@ -53,7 +53,7 @@ export const guides = {
     topic: "Switching trackers",
     title: "Moving issues from Beads to Lific",
     description:
-      "Try a manual migration with two linked Beads issues. Keep the original IDs as references, recreate the dependency and check which task an agent can start.",
+      "Import a Beads export into Lific with its comments, labels and blockers. Preview it first, then check which task an agent can start.",
   },
   "track-multiple-ai-coding-projects": {
     topic: "Running Lific",

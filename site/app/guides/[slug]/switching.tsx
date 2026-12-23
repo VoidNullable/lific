@@ -3,8 +3,8 @@ import { Mapping, Section, Snippet, type Article } from "./article";
 export const switching = {
   "migrate-from-beads": {
     lead:
-      "Lific has no built-in Beads importer. Try a manual migration with two issues where one blocks the other. Keep Beads as the working tracker until you’ve checked the dependency and the people who can see the new project.",
-    action: { label: "Try the two-issue transfer", href: "#transfer" },
+      "Lific 4 imports the file written by bd export, including comments, labels and blockers. Preview it, then import into a trial project. Keep Beads as the working tracker until you’ve checked the dependencies and the people who can see the new project.",
+    action: { label: "Import a Beads export", href: "#transfer" },
     example: (
       <Mapping
         columns={["Beads issue", "New Lific ID"]}
@@ -17,54 +17,54 @@ export const switching = {
     ),
     body: (
       <>
-        <Section title="Choose a small part of the backlog">
+        <Section title="Export from Beads">
           <p>
             Run <code>bd ready</code> in the Beads workspace. Pick one task
-            and a second task it blocks. Use <code>bd show &lt;id&gt;</code> on
-            each to check the direction of the dependency. Record the original
-            IDs so you can find the discussion later.
+            and a second task it blocks, so you can check both after the import.
+            Then write the export.
           </p>
+          <Snippet label="In the Beads workspace">{`bd export -o issues.jsonl`}</Snippet>
           <p>
-            For a larger inventory, <a href="https://beads.gascity.com/cli-reference/export"><code>bd export</code></a>{" "}
-            writes issue records as JSONL. Keep the file private. Lific’s{" "}
-            <a href="/docs/cli#import">import commands</a> don’t read that format.
+            <a href="https://beads.gascity.com/cli-reference/export"><code>bd export</code></a>{" "}
+            writes every issue with its full text. Keep the file private.
             To preserve Dolt branches and history, use a{" "}
             <a href="https://beads.gascity.com/cli-reference/backup">Beads database backup</a>.
           </p>
         </Section>
-        <Section id="transfer" title="Recreate the dependency in Lific">
+        <Section id="transfer" title="Import it into a trial project">
           <p>
             Use a <a href="/docs/quickstart">disposable local instance</a> with no
-            existing TRY project or connected workers. These commands create
-            sample records. When using your own issues, substitute their titles
-            and IDs and copy the acceptance criteria into each description.
+            existing TRY project or connected workers. Start with a preview.
           </p>
-          <Snippet label="Create the trial project and issues">{`lific project create --name Trial --identifier TRY
-lific issue create --project TRY --status todo --title "Define the export format" --description "Beads: demo-wk4"
-lific issue create --project TRY --status todo --title "Write the export reader" --description "Beads: demo-s93"`}</Snippet>
+          <Snippet label="Create the project and preview">{`lific project create --name Trial --identifier TRY
+lific import beads --file issues.jsonl --project TRY --dry-run`}</Snippet>
           <p>
-            Check the IDs Lific returned. In a fresh project, the format is
-            TRY-1 and the reader is TRY-2. Put the prerequisite first when
-            linking them.
+            Check the counts, and read <strong>Not imported</strong> for what
+            stays behind. Remove <code>--dry-run</code> to copy the issues. If the
+            import bot needs an owner, add <code>--user ada</code> with your
+            Lific username. Then list the work that’s ready.
           </p>
-          <Snippet label="Link and check the ready queue">{`lific issue link TRY-1 TRY-2 --type blocks
+          <Snippet label="Import and check the ready queue">{`lific import beads --file issues.jsonl --project TRY
 lific issue list --project TRY --workable --status todo --assignee none`}</Snippet>
           <p>
-            Expect only TRY-1. On the sample project, run{" "}
+            With the two issues above, expect only TRY-1. On the trial project, run{" "}
             <code>lific issue update TRY-1 --status done</code> and repeat just
             the list command. Now only TRY-2 should appear.
           </p>
         </Section>
         <Section title="Switch one queue at a time">
           <p>
-            The trial copies two titles and their source IDs. Comments, ownership,
-            active leases and change history stay in Beads. Check project access
-            before copying any private issue text.
+            Assignees are named in each description but not assigned in Lific.
+            Active leases and change history stay in Beads. The{" "}
+            <a href="/docs/cli#import-from-beads">import reference</a> lists how
+            each status and dependency type maps. Check project access before
+            importing any private issue text.
           </p>
           <p>
             For a live move, pause workers on the selected issues and reconcile
-            any edits since the trial. Recreate blockers before putting work
-            in Todo. Record each new Lific ID on its Beads issue and agree on
+            any edits since the trial. A later export adds only the issues that
+            are new, so changes to ones you already imported won’t come over.
+            Record each new Lific ID on its Beads issue and agree on
             which queue workers will use. A claim in one tracker won’t stop
             another agent taking the same job in the other.
           </p>

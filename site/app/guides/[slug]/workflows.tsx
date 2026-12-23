@@ -515,8 +515,8 @@ list_issues(project="APP", workable=true)`}</Snippet>
           </p>
           <p>
             To try this with existing work, follow the{" "}
-            <a href="/guides/migrate-from-beads">manual Beads migration walkthrough</a>.
-            Lific has no native Beads importer.
+            <a href="/guides/migrate-from-beads">Beads migration walkthrough</a>.
+            It uses <code>lific import beads</code>.
           </p>
         </Section>
       </>
