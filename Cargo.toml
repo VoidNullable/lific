@@ -223,17 +223,34 @@ opt-level = 3
 [profile.dev.package.simd-adler32]
 opt-level = 3
 
+# What everyone runs: `cargo install`, the Dockerfile and the release binaries
+# all build it. Whole-program optimization makes requests about 3% cheaper and
+# the executable 4.5 MB smaller. It needs no more memory than a plain release
+# build and less processor time, but the last step runs on one core.
+#
+# panic stays "unwind": the server survives a panic in one request, and abort
+# would end it for everyone.
 [profile.release]
 opt-level = 3
+lto = true
+codegen-units = 1
 strip = true
+
+# These two are half of the code and mostly set up calls into the crates that
+# do the work (SQLite, serde_json, tokio, the image codecs), which stay at 3.
+# 4.3 MB smaller for 1 to 2% more CPU per request. An override for the root
+# package makes Cargo forget the profile's `strip`, so it's repeated here.
+[profile.release.package.lific]
+opt-level = "s"
+strip = true
+[profile.release.package.rmcp]
+opt-level = "s"
 
 # build.rs compresses the web UI at brotli's slowest setting.
 [profile.release.build-override]
 opt-level = 3
 
-# For distribution builds (AUR, GitHub releases):
+# The name the release workflow and distribution packages build:
 # cargo build --profile dist
 [profile.dist]
 inherits = "release"
-lto = true
-codegen-units = 1
