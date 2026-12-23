@@ -17,6 +17,7 @@ Neither is a container. An issue keeps its module and its place in the flat issu
 | `identifier` | `APP-FEAT-3`, numbered within the project. |
 | `title` | Required. The capability's name, such as *Refunds*. |
 | `description` | What it does today, in Markdown. |
+| `emoji` | Optional icon: a literal emoji, or a Lucide icon written `lucide:Wallet`. Without one, the web UI shows the title's initials. |
 | home module | Optional. The module the capability mainly lives in. Deleting the module clears it. |
 | `status` | `active` or `archived`. |
 | linked issues and plans | Any issues and plans of the same project. |
@@ -77,6 +78,16 @@ Features and milestones are deleted immediately, with no trash. Deleting one rem
 
 ## Where they appear
 
-In the web UI, a project's sidebar lists **Features** and **Milestones** once the project has one. Before that, create them from the command palette, or link an issue or plan from the **…** menu on its page. Issue and plan pages show a feature or milestone field only when a link exists. With an active milestone, the project overview shows its progress and outstanding checks; without one, the overview is unchanged.
+In the web UI, both are under **Planning** in the project's sidebar, or in the bar at the bottom of a phone. To create the first one:
+
+1. Open **Planning** and choose **Features** or **Milestones**. A **+** beside it means the project has none yet.
+2. Type a name and choose **Create**. The new record's page opens.
+3. On a feature, write what it does today, then link its plans and issues. On a milestone, write the goal, add work and checks, then choose **Activate** when people have agreed on the scope.
+
+After that, the same row shows how many there are and opens the list. Creating one takes `maintainer`; without it, there is no **+**.
+
+You can also start from work you already have: open **⋯** on an issue or plan and choose **Link to a feature…** or **Add to a milestone…**. The command palette has **New feature…** and **New milestone…** when you type either word.
+
+An issue shows its feature and milestone under the title, and a plan shows them in its details, only when a link exists. With an active milestone, the project's **Overview** and **Insights** show its progress and outstanding checks.
 
 Agents use [`get_feature`, `manage_feature`, `get_milestone` and `manage_milestone`](/docs/mcp/tools#features-and-milestones), and `get_briefing` reports active milestones only when a project has one. The [REST API](/docs/rest-api/work#features) has the same operations.
