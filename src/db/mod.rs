@@ -23,15 +23,16 @@ const READ_POOL_SIZE: usize = 8;
 /// into its own cache. Mapped pages belong to the system's file cache, which
 /// all connections share, though each counts them in the process's RSS.
 ///
-/// The smallest of 64, 96, 128 and 256 MB within 3% of the least CPU per
-/// request, with 8 clients reading and writing a real 310 MB database and a
-/// compacted copy of 146 MB. 96 MB takes 5% more on the copy but 32% more on
-/// the full file, where many of the pages in use lie past the map. The price
-/// is RSS: at its peak 367 MB on the full file, against 235 with 96 MB.
+/// The largest of 64, 96, 128 and 256 MB whose peak RSS, the number `htop`
+/// shows, stays below what nine always-open connections with 64 MB each
+/// reached in every load we tried. With 8 clients reading and writing, it
+/// takes 5% more CPU than 256 MB on a compact 146 MB database, and 32% more
+/// on a 310 MB one that is half empty, where many of the pages in use lie
+/// past the map.
 ///
 /// Set before anything else on a connection: the next statement reads the
 /// schema, and without a map it copies that into the page cache.
-const MAP_BYTES: i64 = 256 * 1024 * 1024;
+const MAP_BYTES: i64 = 96 * 1024 * 1024;
 
 /// Database pool with read/write splitting.
 ///
