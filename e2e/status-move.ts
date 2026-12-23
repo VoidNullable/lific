@@ -20,7 +20,7 @@
  * web/dist from disk, so build the web UI first).
  */
 import { strict as assert } from "node:assert";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { createServer } from "node:net";
@@ -758,12 +758,28 @@ async function phoneScenario(browser: Browser, base: string, projectId: number, 
   await expectFocus(page, held.identifier, "closing a held preview");
   assert.match(page.url(), /\/MOVE\/board$/, "holding a card doesn't open the issue");
 
-  from = middle((await card.boundingBox())!);
-  await finger.down(from);
-  await page.waitForTimeout(220);
+  /** Lifts a card and holds it over `status`. A stalled machine can rest the
+   *  finger for so long that the preview opens instead, as it should: close it
+   *  and lift again. */
+  const lift = async (card: Locator, x: number, dy: number, status: string) => {
+    const target = page.locator(`[data-board-column="__all__::${status}"] [data-drop-target]`);
+    const dialog = page.getByRole("dialog");
+    for (let tries = 1; ; tries++) {
+      from = middle((await card.boundingBox())!);
+      await finger.down(from);
+      await page.locator("[data-held]").or(dialog).first().waitFor();
+      await finger.move(from, { x, y: from.y + dy });
+      await target.or(dialog).first().waitFor();
+      if (!(await dialog.count())) return;
+      assert.ok(tries < 5, "holding and then moving lifts the card");
+      await finger.up();
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+    }
+  };
+
   // Over Todo's edge, short of the strip that turns the board.
-  await finger.move(from, { x: 350, y: from.y + 20 });
-  await page.locator('[data-board-column="__all__::todo"] [data-drop-target]').waitFor();
+  await lift(card, 350, 20, "todo");
   await assertDropIndicators(page, "todo");
   await finger.up();
   await expectStoredStatus(page, held.id, "todo", "a touch drag stored the status");
@@ -775,14 +791,10 @@ async function phoneScenario(browser: Browser, base: string, projectId: number, 
     await tab("backlog").tap();
     await expectColumn(page, "backlog", "ready to lift a card");
     const order = await page.locator('[data-board-cell$="::backlog"] article').evaluateAll((els) => els.map((el) => el.getAttribute("data-board-card")));
-    from = middle((await taken.boundingBox())!);
     let writes = 0;
     const count = (r: { method(): string }) => void (r.method() === "PUT" && writes++);
     page.on("request", count);
-    await finger.down(from);
-    await page.locator("[data-held]").waitFor();
-    await finger.move(from, { x, y: from.y + 30 });
-    await page.locator(`[data-board-column="__all__::${x === 350 ? "todo" : "backlog"}"] [data-drop-target]`).waitFor();
+    await lift(taken, x, 30, x === 350 ? "todo" : "backlog");
     await finger.cancel();
     await page.locator("#dnd-action-dragged-el").waitFor({ state: "detached", timeout: 2_000 });
     await page.locator("[data-board-drop-indicator]").first().waitFor({ state: "detached", timeout: 2_000 });
