@@ -285,6 +285,11 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), &'static str> {
     if rest[..host_end].is_empty() {
         return Err("redirect_uri must include a host");
     }
+    // `http://localhost:3000@example.com/` goes to example.com, and the consent
+    // page shows it as written. Browsers read a backslash there as a slash.
+    if rest[..host_end].contains(['@', '\\']) {
+        return Err("redirect_uri must not contain a user name or a backslash before its path");
+    }
     if trimmed.contains('#') {
         return Err("redirect_uri must not contain a fragment");
     }
@@ -4670,6 +4675,29 @@ mod tests {
     }
 
     #[test]
+    fn validate_redirect_uri_rejects_a_disguised_host() {
+        for disguised in [
+            "http://localhost:3000@evil.example/callback",
+            "http://localhost@evil.example/callback",
+            "https://user:secret@app.example/callback",
+            "http://localhost:3000\\@evil.example/callback",
+            "http://evil.example\\.localhost/callback",
+            "http://localhost@evil.example",
+            "http://localhost@evil.example?next=/",
+            "http://@localhost/callback",
+        ] {
+            assert!(validate_redirect_uri(disguised).is_err(), "{disguised}");
+        }
+        for plain in [
+            "http://localhost:3000/@me",
+            "https://app.example/callback?user=ada@app.example",
+            "https://app.example?user=ada@app.example",
+        ] {
+            assert!(validate_redirect_uri(plain).is_ok(), "{plain}");
+        }
+    }
+
+    #[test]
     fn validate_redirect_uri_rejects_fragments() {
         assert!(validate_redirect_uri("https://example.com/callback#fragment").is_err());
         assert!(validate_redirect_uri("https://example.com/callback?mode=full").is_ok());
@@ -4817,6 +4845,42 @@ mod tests {
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         let val: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(val["error"], "invalid_redirect_uri");
+    }
+
+    /// Refused when a client registers it, and again on the consent page for a
+    /// client that registered it with an older release.
+    #[tokio::test]
+    async fn a_disguised_redirect_never_reaches_the_consent_page() {
+        let (app, db) = test_oauth_app();
+        let session = create_test_session(&db);
+        let disguised = "http://localhost:3000@evil.example/callback";
+        let body = serde_json::json!({"redirect_uris": [disguised], "client_name": "Claude Code"});
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/oauth/register")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        let client = register_client_helper(&app, "http://localhost:3000/callback").await;
+        db.write()
+            .unwrap()
+            .execute(
+                "UPDATE oauth_clients SET redirect_uris = ?1 WHERE client_id = ?2",
+                params![serde_json::json!([disguised]).to_string(), client],
+            )
+            .unwrap();
+        let (status, page) =
+            consent_page(&app, &session, &client, disguised, &test_code_challenge()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{page}");
+        assert!(!page.contains("Approve"), "{page}");
     }
 
     #[tokio::test]

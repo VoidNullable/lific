@@ -42,7 +42,7 @@ Dynamic client registration. No credential. JSON body:
 
 | Field | Meaning |
 | --- | --- |
-| `redirect_uris` | Required unless the client asks only for the device grant. At most 8, each an absolute `http` or `https` URL of at most 2,048 characters with no fragment. `http://localhost/...` is allowed. For `http` on `localhost`, `127.0.0.1` or `[::1]`, the authorization request may use any port. |
+| `redirect_uris` | Required unless the client asks only for the device grant. At most 8, each an absolute `http` or `https` URL of at most 2,048 characters, with no fragment and no `user@` before the host. `http://localhost/...` is allowed. For `http` on `localhost`, `127.0.0.1` or `[::1]`, the authorization request may use any port. |
 | `client_name` | Shown on the approval page. At most 128 bytes. Default `MCP Client`. |
 | `grant_types` | Default `["authorization_code"]`. A client that only needs device login sends `["urn:ietf:params:oauth:grant-type:device_code"]` and no redirect URIs. |
 | `response_types` | Default `["code"]`. |
