@@ -57,9 +57,28 @@ With permission to write, call `create_issue(project="EX", title="Check agent ac
 
 ## Upgrading from 3.1.1
 
-3.1.1 could write a local command without `LIFIC_TOKEN` when owner selection failed or the adapter dropped the token. That runs as the operator. V4 refuses unsupported stdio selections and invalid or ambiguous owners before changing registrations. It **doesn't repair existing files**.
+`lific connect --stdio` in 3.1.1 could write a client entry without a key, with at most a warning. It did this for every client except Claude Code, Codex and OpenCode, and for those three when it could not tell who should own the agent. An agent started from such an entry runs as the operator, with access to every project. V4 refuses to create these entries. It **doesn't repair existing files**.
 
-Stop affected clients. Check both global and [project entries](/docs/connect#supported-clients) for tokenless commands or unassigned keys. Even in v4, plain `lific mcp` without a token and keys without a user grant operator access. Replace those entries using the steps above, remove stale overrides and have the operator [review and revoke](/docs/cli#key) obsolete keys. Restart and repeat the checks.
+1. Stop the affected clients.
+2. Open each client's global and [project configuration](/docs/connect#supported-clients) and find the `lific` entry. This one, from Cursor, has no key:
+
+   ```json
+   "lific": {
+     "command": "lific",
+     "args": ["--db", "/home/ada/.local/share/lific/lific.db", "mcp"]
+   }
+   ```
+
+   An entry that launches `lific mcp` needs `LIFIC_TOKEN` in its `env` (`environment` in OpenCode). Entries with a URL, and `lific mcp --remote`, use a different credential and aren't affected by this.
+3. Reconnect each client that has no key. Use [the local steps](#local-client) for Claude Code, Codex or OpenCode, and remote HTTP for the others. This replaces the entry and gives the agent its own key.
+4. Look for keys with no owner, which also act as the operator. `lific key list` doesn't show owners. If you have `sqlite3`, use the database path from `lific instance info`:
+
+   ```bash
+   sqlite3 -readonly /path/to/lific.db "SELECT name FROM api_keys WHERE user_id IS NULL AND revoked = 0"
+   ```
+
+   Keep the ones you created on purpose for administration. Move any agent that uses one to its own key, then revoke the old one with `lific key revoke --name <NAME>`.
+5. Restart the clients and [check the account](#check-the-account-and-project). In `get_activity`, a change by a correctly connected agent reads like `ada's Claude Code (agent) via mcp`. A change by an agent running as the operator reads `system via mcp`.
 
 ## Give the agent a workflow
 

@@ -1,15 +1,15 @@
 ---
-title: Upgrade from 2.0 through 3.0
+title: Upgrade from 2.0 through 4.0
 description: Back up a Lific instance, read the notes for each newer version, replace the binary, and check the result.
 ---
 
-This guide covers upgrading an existing installation of Lific 2.0 or later to 3.0. You can go straight to the newest version: the new binary applies every pending database migration when it starts, so you do not need to install the versions in between. Upgrading from before 2.0 is not covered here.
+This guide covers upgrading an existing installation of Lific 2.0 or later to 4.0. You can go straight to the newest version: the new binary applies every pending database migration when it starts, so you do not need to install the versions in between. Upgrading from before 2.0 is not covered here.
 
 ## Upgrade procedure
 
 ### 1. Back up
 
-Stop the service, or make sure nothing is writing, then take a full backup:
+Do this **before installing the new version**. Most commands migrate the database as soon as they open it, and the new version's `lific dump` is one of them. Stop the service and any agent sessions that use the database, then take a full backup with the version you run now:
 
 ```shell
 lific instance info        # note the configuration and database paths in use
@@ -18,7 +18,7 @@ lific dump --out ./lific-before-upgrade.tar.gz
 
 The dump holds a consistent copy of the database, the attachments and a `manifest.json`. Also copy the configuration file and your service definition. A Markdown export or a [project archive](/docs/project-archives) is not a backup: neither includes accounts or permissions.
 
-Keep this backup until the upgrade is verified. Once a newer version has migrated the database, an older binary refuses to open it, so going back means restoring the backup.
+Keep this backup until the upgrade is verified, and store it outside the `backups` directory. Scheduled backups rotate and are eventually deleted. Once a newer version has migrated the database, an older binary refuses to open it, so going back means restoring the backup.
 
 ### 2. Read the notes for every newer version
 
@@ -38,8 +38,12 @@ Read each section under [Release notes](#release-notes) for versions newer than 
 | Plain HTTP on a LAN address, or a reverse proxy | From [v3.0](#v30), set `public_url` to the address people open. Without it, nobody can sign in over plain HTTP beyond localhost, and browser writes through a proxy that rewrites `Host` get `403`. |
 | A published project | From [v3.0](#v30), plans, history, waits and live updates in it become readable by anyone. Review it, or unpublish it, first. |
 | Issues that stay `active` for weeks | From [v3.0](#v30), the server moves active issues idle for 14 days back to `todo` once a day. |
+| Agents connected by 3.1.1 or earlier | At [v4.0](#v40), check that each one runs under its own account. Some local entries have no key and run as the operator. |
+| MCP clients, permissions or prompts that name `edit_issue` or `edit_page` | [v4.0](#v40) removes both tools and asks for a revision before replacing a whole body. |
+| A published project, before you use milestones | From [v4.0](#v40), its milestones, check results and evidence are readable by anyone. |
+| Project archives moving between instances | [v4.0](#v40) writes a format 3.x cannot import. Upgrade the destination first. |
 
-`lific doctor` reports pending migrations without applying them. `lific doctor --repair` does apply them, so only run it after taking the backup.
+The new version's `lific doctor` shows the database's schema version without changing it. `lific doctor --repair` applies the pending migrations, so only run it after taking the backup.
 
 ### 3. Replace the binary
 
@@ -71,6 +75,59 @@ Migrations run on this first start.
 ## Release notes
 
 Newest first. Each section lists what changed for someone upgrading past that version.
+
+### v4.0
+
+Six migrations take a 3.1.1 database from schema 79 to 85. They add tables for features, milestones and pinned projects. Your issues, pages, plans and comments stay as they are, and no features or milestones are created for you.
+
+#### Back up with 3.1.1, then upgrade everything together
+
+1. Close the coding agents that use this database. A client connected over stdio runs its own `lific mcp` process, separate from the service. Stop the service.
+2. With 3.1.1 still installed, run:
+
+   ```shell
+   lific --version
+   lific dump --out ./lific-before-4.0.tar.gz
+   ```
+
+   The output should include `"schema_version": 79`. If it says 85, a 4.0 binary has already migrated the database, and 3.1.1 will refuse that backup.
+3. Copy `lific.toml` too. The dump holds the database, attachments and archived projects, but not the configuration.
+4. Replace every copy of Lific that opens this database, including any your agents start from another path. Then start the service.
+
+A 3.1.1 binary refuses the migrated database and names both schema versions. To go back, follow [If the upgrade fails](#if-the-upgrade-fails). Anything written after the backup is lost.
+
+#### Refresh MCP clients
+
+Restart each client, or refresh its tool list. The [tool surface version](/docs/mcp/tools#tool-surface-version) goes from 1 to 6, and there are now 34 tools.
+
+- **`edit_issue` and `edit_page` are gone.** Call `update_issue` and `update_page` with the same `old_string` and `new_string`. The old names return an error that says so, and write nothing. Update any prompts, scripts and agent instructions that use them.
+- **Review tool permissions.** If you allowed `edit_issue` but not `update_issue`, allowing `update_issue` also lets the agent change status, assignees and other fields. The same goes for `update_page`. New tools to allow or deny are `get_feature`, `manage_feature`, `get_milestone` and `manage_milestone`.
+- **Replacing a whole body needs the current revision.** `description` on `update_issue`, and `content` on `update_page` or `edit_comment`, are refused without `overwrite=true` and `expected_seq`. Read the record first and send its `seq`. If someone changed it in the meantime, nothing is written. [Exact edits and overwrites](/docs/mcp/tools#exact-edits-and-overwrites) has the rules. The REST API still accepts a whole body without a revision.
+- **`get_briefing` separates available work.** Issues an agent can pick up are in `todo`, unassigned and unblocked. Backlog issues are listed apart, and no longer appear in the agent queues on Home and Overview. Move an issue to `todo` when it is ready for an agent.
+- **Multi-instance MCP:** the proxy refuses to start while its servers report different tool surface versions. Upgrade them all, then restart it.
+
+#### Check who your agents run as
+
+`lific connect --stdio` in 3.1.1 could write a client entry with no key. At most it printed a warning. Such an agent runs as the operator and can read and change every project. This happened in two cases:
+
+- The client was not Claude Code, Codex or OpenCode. For example, a stdio entry for Cursor never carried a key.
+- Lific could not tell which person should own the agent, or the name given to `--user` was wrong.
+
+4.0 refuses both, but leaves existing entries alone. [Check each client](/docs/agent-setup#upgrading-from-311) after upgrading.
+
+#### What a published project shows
+
+Features and milestones follow the project's own setting. In a [published project](/docs/public-projects), anyone can read a feature's description and linked work, and a milestone's goal, scope, dates and checks. Every check result is included, failed ones too, with its note, link, evidence file and the username of whoever recorded it. Results cannot be edited or removed, so leave customer names and private links out of them, or keep the project private.
+
+Upgrading publishes nothing, and private projects stay private.
+
+#### Project archives
+
+4.0 writes [project archives](/docs/project-archives#which-versions-can-import-it) in format 4 and imports formats 1 through 4. A 3.x instance refuses format 4, even for a project with no features or milestones. When you move a project between instances, upgrade the destination first. Projects you archived under 3.x can still be unarchived.
+
+#### Reload the web UI
+
+Reload every open Lific tab. If you installed Lific on your phone, close the app completely and open it again. Until then it keeps running the 3.1.1 interface.
 
 ### v3.0
 
@@ -471,5 +528,12 @@ For a private local deployment, `[auth] required = false` is a separate setting 
 ## If the upgrade fails
 
 1. Stop the service and keep its logs and the failed database as they are. Do not keep restarting it against your only copy of the data.
-2. Restore the backup with a binary of the version you were running before: into a separate data directory, or in place with `lific restore <ARCHIVE> --force` once you are sure of the archive and the target. `--force` moves the current database aside rather than deleting it.
-3. Run `lific doctor`, compare the configuration and client credentials with what you recorded, and only then send traffic back.
+2. Reinstall the version you were running before and check it with `lific --version`. An older version cannot open the migrated database or restore a backup taken after the migration.
+3. Restore the backup into a separate data directory, or in place once you are sure of the archive and the target:
+
+   ```shell
+   lific restore ./lific-before-upgrade.tar.gz --force
+   ```
+
+   `--force` moves the current database aside rather than deleting it. Changes made since the backup are not in the restored copy.
+4. Run `lific doctor`, compare the configuration and client credentials with what you recorded, and only then send traffic back.
