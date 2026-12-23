@@ -1995,14 +1995,14 @@ impl LificMcp {
     }
 
     /// LIF-257: return the self-onboarding nudge iff the DB genuinely has
-    /// **zero** projects. Uses the unfiltered `list_projects` (not the
+    /// **zero** projects. Uses the unfiltered `any_project` (not the
     /// authz-filtered visible set) on purpose: "projects exist but none are
     /// visible to this user" is an authz state that must keep its current
     /// output — nudging there would both mislead a real user and leak that
     /// projects exist. Only a truly empty DB gets the nudge.
     fn no_projects_nudge(&self) -> Option<String> {
-        match self.read(queries::list_projects) {
-            Ok(ps) if ps.is_empty() => Some(NO_PROJECTS_NUDGE.to_string()),
+        match self.read(queries::any_project) {
+            Ok(false) => Some(NO_PROJECTS_NUDGE.to_string()),
             _ => None,
         }
     }
@@ -2107,8 +2107,8 @@ impl LificMcp {
         let visible = readable_project_ids_mcp(&self.db)?;
         let project_id = match &input.project {
             Some(p) => {
-                let conn = self.read_conn()?;
-                match queries::resolve_project_identifier(&conn, p) {
+                let resolved = queries::resolve_project_identifier(&*self.read_conn()?, p);
+                match resolved {
                     Ok(project_id)
                         if visible.as_ref().is_none_or(|ids| ids.contains(&project_id)) =>
                     {
@@ -2505,8 +2505,10 @@ impl LificMcp {
         }
         let scope = match &filter {
             None => {
-                let conn = self.read_conn()?;
-                let pid = resolve_project(&conn, self.project_or_bound(input.project.as_deref())?)?;
+                let pid = resolve_project(
+                    &*self.read_conn()?,
+                    self.project_or_bound(input.project.as_deref())?,
+                )?;
                 require_read_mcp(&self.db, pid)?;
                 IssueScope {
                     project_id: Some(pid),
@@ -2590,6 +2592,7 @@ impl LificMcp {
                     assignee: input.assignee.clone(),
                     caller_user_id: crate::authz::effective_user(conn, &identity).map(|u| u.id),
                     touched_since: None,
+                    without_description: false,
                 },
             )
         })?;
@@ -3176,18 +3179,35 @@ No issues found."
             .map_err(|error| error.to_string())?;
         let this = self.clone();
         let identifier = ident.to_string();
-        let (bundle, _slot) = tokio::task::spawn_blocking(move || {
+        let (offset, limit) = export_pages::window(input.offset, input.limit);
+        let (text, _slot) = tokio::task::spawn_blocking(move || {
             let visible = visible.as_ref();
-            let bundle = match kind {
-                Kind::Issue => {
-                    this.read(|conn| crate::export::export_issue(conn, &identifier, visible))
-                }
-                Kind::Page => this.read(|conn| crate::export::export_page(conn, &identifier)),
+            let first_file = |bundle: crate::export::ExportBundle| {
+                bundle.files.into_iter().next().map(|file| file.content)
+            };
+            let text = match kind {
+                Kind::Issue => this
+                    .read(|conn| crate::export::export_issue(conn, &identifier, visible))
+                    .map(first_file)?
+                    .unwrap_or_else(|| "Error: issue export produced no files".into()),
+                Kind::Page => this
+                    .read(|conn| crate::export::export_page(conn, &identifier))
+                    .map(first_file)?
+                    .unwrap_or_else(|| "Error: page export produced no files".into()),
                 Kind::Project => {
-                    this.read(|conn| crate::export::export_project(conn, &identifier, visible))
+                    let project = this.read(|conn| {
+                        crate::export::export_project_documents(
+                            conn,
+                            &identifier,
+                            visible,
+                            offset,
+                            limit,
+                        )
+                    })?;
+                    export_pages::render_project_page(&project, offset)
                 }
-            }?;
-            Ok::<_, String>((bundle, slot))
+            };
+            Ok::<_, String>((text, slot))
         })
         .await
         .map_err(|error| format!("export worker failed: {error}"))??;
@@ -3198,21 +3218,7 @@ No issues found."
             Kind::Project => "project",
         };
         log.entity(project_id, entity_type, entity_id, ident);
-        match kind {
-            Kind::Page => Ok(bundle.files.into_iter().next().map_or_else(
-                || "Error: page export produced no files".into(),
-                |file| file.content,
-            )),
-            Kind::Issue => Ok(bundle.files.into_iter().next().map_or_else(
-                || "Error: issue export produced no files".into(),
-                |file| file.content,
-            )),
-            Kind::Project => Ok(export_pages::render_project_page(
-                &bundle,
-                input.offset,
-                input.limit,
-            )),
-        }
+        Ok(text)
     }
 
     #[tool(
@@ -3283,8 +3289,10 @@ No issues found."
         if input.title.trim().is_empty() {
             return Err("title is required (or pass issues to create several)".into());
         }
-        let conn = self.read_conn()?;
-        let pid = resolve_project(&conn, self.project_or_bound(input.project.as_deref())?)?;
+        let pid = resolve_project(
+            &*self.read_conn()?,
+            self.project_or_bound(input.project.as_deref())?,
+        )?;
         require_role_mcp(&self.db, pid, models::Role::Maintainer)?;
         // The project a binding supplied is not in `input`, so the resolved
         // one is part of the fingerprint: two sessions bound to different
@@ -3293,6 +3301,7 @@ No issues found."
         if let Some(replayed) = self.replay(op_key.as_ref())? {
             return Ok(replayed);
         }
+        let conn = self.read_conn()?;
         let module_id = match &input.module {
             Some(name) => Some(resolve_module(&conn, pid, name)?),
             None => None,
@@ -4063,10 +4072,10 @@ No issues found."
     }
 
     fn bulk_update_inner(&self, input: BulkUpdateInput) -> Result<String, String> {
-        let conn = self.read_conn()?;
-        let pid = resolve_project(&conn, &input.project)?;
+        let pid = resolve_project(&*self.read_conn()?, &input.project)?;
         // Authz: mirror update_issue — project-scoped Maintainer gate.
         require_role_mcp(&self.db, pid, models::Role::Maintainer)?;
+        let conn = self.read_conn()?;
         let filter_module_id = match &input.filter_module {
             Some(name) => Some(resolve_module(&conn, pid, name)?),
             None => None,
@@ -4167,6 +4176,7 @@ No issues found."
                 &models::ListIssuesQuery {
                     project_id: Some(pid),
                     limit: Some(BOARD_CAP),
+                    without_description: true,
                     ..Default::default()
                 },
             )
@@ -4520,9 +4530,8 @@ No issues found."
     }
 
     fn create_page_inner(&self, input: CreatePageInput) -> Result<String, String> {
-        let conn = self.read_conn()?;
         let project_id = match &input.project {
-            Some(p) => Some(resolve_project(&conn, p)?),
+            Some(p) => Some(resolve_project(&*self.read_conn()?, p)?),
             None => None,
         };
         require_page_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
@@ -4535,11 +4544,10 @@ No issues found."
             return Ok(replayed);
         }
         let folder_id = match (&input.folder, project_id) {
-            (Some(name), Some(pid)) => Some(resolve_folder(&conn, pid, name)?),
+            (Some(name), Some(pid)) => Some(resolve_folder(&*self.read_conn()?, pid, name)?),
             (Some(_), None) => return Err("folder requires a project".into()),
             _ => None,
         };
-        drop(conn);
         let context = current_issue_link_context();
         let render = |page: &models::Page| {
             // LIF-481: warn the writer when readers will get an outline.
@@ -4871,10 +4879,8 @@ No issues found."
                     )
                 })?;
                 let identity = super::current_identity(&self.db);
-                for plan in &mut plans {
-                    crate::authz::hide_unreadable_plan_issue_refs(&self.db, &identity, plan)
-                        .map_err(|e| e.to_string())?;
-                }
+                crate::authz::hide_unreadable_plans_issue_refs(&self.db, &identity, &mut plans)
+                    .map_err(|e| e.to_string())?;
                 if plans.is_empty() {
                     return Ok(empty("No plans found.".into()));
                 }
@@ -5099,9 +5105,8 @@ No issues found."
                 Ok((text, listed(items, has_more.then_some(offset + limit))))
             }
             "page" => {
-                let resolver = self.read_conn()?;
                 let project_id = match &input.project {
-                    Some(p) => Some(resolve_project(&resolver, p)?),
+                    Some(p) => Some(resolve_project(&*self.read_conn()?, p)?),
                     None => None,
                 };
                 // Project-scoped: Viewer gate. Without `project`: every page the
@@ -5115,10 +5120,11 @@ No issues found."
                 };
                 log.scope(project_id);
                 let folder_id = match (&input.folder, project_id) {
-                    (Some(name), Some(pid)) => Some(resolve_folder(&resolver, pid, name)?),
+                    (Some(name), Some(pid)) => {
+                        Some(resolve_folder(&*self.read_conn()?, pid, name)?)
+                    }
                     _ => None,
                 };
-                drop(resolver);
                 let label = input.label.as_deref();
                 let status = input.status.as_deref();
                 let order_by = input.order_by.as_deref();
@@ -5242,10 +5248,10 @@ No issues found."
             }
             "module" => {
                 let proj = self.project_or_bound(input.project.as_deref())?;
-                let resolver = self.read_conn()?;
-                let pid = resolve_project(&resolver, proj)?;
+                let pid = resolve_project(&*self.read_conn()?, proj)?;
                 require_read_mcp(&self.db, pid)?;
                 log.scope(Some(pid));
+                let resolver = self.read_conn()?;
                 let canonical_project = canonical_project_identifier(&resolver, pid)?;
                 let modules = queries::list_modules(&resolver, pid).map_err(|e| e.to_string())?;
                 let items = modules
@@ -5490,9 +5496,9 @@ No issues found."
                 let Some(ref proj) = input.project else {
                     return Err("project required".into());
                 };
-                let resolver = self.read_conn()?;
-                let pid = resolve_project(&resolver, proj)?;
+                let pid = resolve_project(&*self.read_conn()?, proj)?;
                 require_structure_role_mcp(&self.db, pid)?;
+                let resolver = self.read_conn()?;
                 let canonical_project = canonical_project_identifier(&resolver, pid)?;
                 drop(resolver);
                 let Some(ref name) = input.name else {
@@ -5523,9 +5529,9 @@ No issues found."
                 let Some(ref proj) = input.project else {
                     return Err("project required".into());
                 };
-                let resolver = self.read_conn()?;
-                let pid = resolve_project(&resolver, proj)?;
+                let pid = resolve_project(&*self.read_conn()?, proj)?;
                 require_structure_role_mcp(&self.db, pid)?;
+                let resolver = self.read_conn()?;
                 let canonical_project = canonical_project_identifier(&resolver, pid)?;
                 let Some(ref current) = input.current_name else {
                     return Err("current_name required to identify module".into());
@@ -6977,14 +6983,12 @@ No issues found."
     fn attachment_read_project(&self, attachment_id: i64) -> Result<Option<i64>, String> {
         let visible = readable_project_ids_mcp(&self.db)?;
         self.read(|conn| {
-            for (entity, entity_id) in queries::attachments::links_for(conn, attachment_id)? {
-                if let Some((_, Some(project_id))) = attachment_link_label(conn, entity, entity_id)?
-                    && visible.as_ref().is_none_or(|ids| ids.contains(&project_id))
-                {
-                    return Ok(Some(project_id));
-                }
-            }
-            Ok(None)
+            Ok(queries::attachments::link_labels(conn, &[attachment_id])?
+                .remove(&attachment_id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|link| link.project_id)
+                .find(|id| visible.as_ref().is_none_or(|ids| ids.contains(id))))
         })
     }
 
@@ -7172,23 +7176,28 @@ No issues found."
             (Some(set), Some(id)) => set.contains(&id),
         };
         self.read(|conn| {
+            let ids: Vec<i64> = attachments.iter().map(|attachment| attachment.id).collect();
+            let mut labels = queries::attachments::link_labels(conn, &ids)?;
+            let mut usernames = std::collections::HashMap::<i64, Option<String>>::new();
             attachments
                 .iter()
                 .map(|attachment| {
-                    let uploader = attachment
-                        .uploader_id
-                        .and_then(|id| queries::users::get_user_by_id(conn, id).ok())
-                        .map(|user| user.username);
-                    let mut links = Vec::new();
-                    for (entity, entity_id) in queries::attachments::links_for(conn, attachment.id)?
-                    {
-                        if let Some(label) = attachment_link_label(conn, entity, entity_id)?
-                            .filter(|(_, project_id)| is_visible(*project_id))
-                            .map(|(label, _)| label)
-                        {
-                            links.push(label);
-                        }
-                    }
+                    let uploader = attachment.uploader_id.and_then(|id| {
+                        usernames
+                            .entry(id)
+                            .or_insert_with(|| {
+                                let user = queries::users::get_user_by_id(conn, id).ok()?;
+                                Some(user.username)
+                            })
+                            .clone()
+                    });
+                    let links = labels
+                        .remove(&attachment.id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|link| is_visible(link.project_id))
+                        .map(|link| link.label)
+                        .collect();
                     Ok(AttachmentRow {
                         id: attachment.id,
                         filename: attachment.filename.clone(),
@@ -7389,51 +7398,6 @@ impl Display for AttachmentLines<'_> {
             writeln!(formatter)
         })
     }
-}
-
-/// Render one attachment link as `(display label, owning project)`. The
-/// project comes back so the caller can drop links it has no role on;
-/// `None` means the linked entity is gone (a dangling link the GC has not
-/// swept yet) and the row simply omits it.
-fn optional_entity<T>(
-    result: Result<T, crate::error::LificError>,
-) -> Result<Option<T>, crate::error::LificError> {
-    match result {
-        Ok(entity) => Ok(Some(entity)),
-        Err(crate::error::LificError::NotFound(_)) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn attachment_link_label(
-    conn: &rusqlite::Connection,
-    entity: models::AttachmentEntity,
-    entity_id: i64,
-) -> Result<Option<(String, Option<i64>)>, crate::error::LificError> {
-    let label = match entity {
-        models::AttachmentEntity::Issue => optional_entity(queries::get_issue(conn, entity_id))?
-            .map(|issue| (issue.identifier, Some(issue.project_id))),
-        models::AttachmentEntity::Page => optional_entity(queries::get_page(conn, entity_id))?
-            .map(|page| (page.identifier, page.project_id)),
-        models::AttachmentEntity::Comment => {
-            match optional_entity(queries::comments::get_comment(conn, entity_id))? {
-                None => None,
-                Some(comment) => {
-                    let parent = match (comment.issue_id, comment.page_id) {
-                        (Some(issue_id), _) => optional_entity(queries::get_issue(conn, issue_id))?
-                            .map(|issue| (issue.identifier, Some(issue.project_id))),
-                        (None, Some(page_id)) => optional_entity(queries::get_page(conn, page_id))?
-                            .map(|page| (page.identifier, page.project_id)),
-                        (None, None) => None,
-                    };
-                    parent.map(|(identifier, project_id)| {
-                        (format!("{identifier}#c{entity_id}"), project_id)
-                    })
-                }
-            }
-        }
-    };
-    Ok(label)
 }
 
 // LIFIC-11: process-wide serialization lock for MCP tests. `MCP_REQUEST_USER`
@@ -15403,24 +15367,6 @@ mod tests {
             .filter_map(|content| content.as_text().map(|text| text.text.clone()))
             .collect::<Vec<_>>()
             .join("\n")
-    }
-
-    #[test]
-    fn attachment_link_label_ignores_missing_entities_but_propagates_database_errors() {
-        let db = crate::db::open_memory().expect("test db");
-        let conn = db.write().unwrap();
-
-        assert!(
-            attachment_link_label(&conn, models::AttachmentEntity::Issue, 1)
-                .unwrap()
-                .is_none()
-        );
-
-        conn.execute("DROP TABLE issues", []).unwrap();
-        assert!(matches!(
-            attachment_link_label(&conn, models::AttachmentEntity::Issue, 1),
-            Err(crate::error::LificError::Database(_))
-        ));
     }
 
     #[test]

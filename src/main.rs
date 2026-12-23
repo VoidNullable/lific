@@ -19,6 +19,7 @@ mod import;
 mod issue_refs;
 mod links;
 mod mcp;
+mod memory;
 mod oauth;
 mod page_meta;
 mod preview;
@@ -33,6 +34,7 @@ mod stale_active;
 mod storage;
 #[cfg(test)]
 mod test_env;
+mod web_assets;
 mod webhooks;
 
 #[cfg(test)]
@@ -60,6 +62,17 @@ fn default_worker_threads() -> usize {
             .ok()
             .map(std::num::NonZeroUsize::get),
     )
+}
+
+/// The servers get worker threads. Everything else does one thing and exits,
+/// often sooner than the threads would have started.
+fn runtime_for(command: &Command) -> std::io::Result<tokio::runtime::Runtime> {
+    match command {
+        Command::Start { .. } | Command::Mcp { .. } => build_runtime(),
+        _ => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build(),
+    }
 }
 
 fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
@@ -418,10 +431,7 @@ use rmcp::ServiceExt;
 use tracing::info;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    build_runtime()?.block_on(async_main())
-}
-
-async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
+    memory::tune_allocator();
     // Via `ArgMatches` rather than `Cli::parse()` so a value's source stays
     // answerable: `lific mcp --instances` rejects a typed `--url` but ignores
     // an exported `LIFIC_URL`. Behaviour is otherwise identical.
@@ -460,16 +470,16 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     let resolution = Config::resolve(cli.config.as_deref());
     if let Command::Doctor { key, repair } = &cli.command {
         let json = cli::term::wants_json(cli.json);
-        cli::doctor::run(
-            resolution,
-            cli.config.is_some(),
-            cli.db.as_deref(),
-            key.as_deref(),
-            *repair,
-            json,
-        )
-        .await
-        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+        runtime_for(&cli.command)?
+            .block_on(cli::doctor::run(
+                resolution,
+                cli.config.is_some(),
+                cli.db.as_deref(),
+                key.as_deref(),
+                *repair,
+                json,
+            ))
+            .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
         return Ok(());
     }
     let resolved_config_path = resolution
@@ -507,7 +517,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
 
     // `lific tool` runs on either backend, as its own MCP session.
     if let Command::Tool { action } = &cli.command {
-        return cmd_tool(action, &cli, &cfg).await;
+        return runtime_for(&cli.command)?.block_on(cmd_tool(action, &cli, &cfg));
     }
 
     if cli.backend == BackendKind::Http {
@@ -526,8 +536,8 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         let api_key =
             cli::resolve_http_credential(cli.api_key.as_deref(), || cli::credentials::load(&url))?;
         let json = cli::term::wants_json(cli.json);
-        return cli::http::run(&cli.command, &url, api_key.as_deref(), json)
-            .await
+        return runtime_for(&cli.command)?
+            .block_on(cli::http::run(&cli.command, &url, api_key.as_deref(), json))
             .map_err(Into::into);
     }
 
@@ -562,9 +572,27 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         if !matches!(cli.command, Command::GitHook { .. }) {
             backup::run_if_due(&cfg, &pool);
         }
+        pool.leave_to_exit();
         return result;
     }
 
+    runtime_for(&cli.command)?.block_on(run(
+        cli,
+        &matches,
+        cfg,
+        resolved_config_path,
+        resolved_config_source,
+    ))
+}
+
+/// Every command `main` has not already answered.
+async fn run(
+    cli: Cli,
+    matches: &clap::ArgMatches,
+    mut cfg: Config,
+    resolved_config_path: Option<std::path::PathBuf>,
+    resolved_config_source: config::ConfigSource,
+) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Command::ProjectArchive { action } => {
             if cli.backend != cli::BackendKind::Sql {
@@ -912,7 +940,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             // clap refuses `--remote`. `--url` is refused here instead,
             // because the global `--url` also answers to LIFIC_URL and an
             // exported value must not fail a launch that never reads it.
-            if cli::mcp_url_was_explicit(&matches) {
+            if cli::mcp_url_was_explicit(matches) {
                 return Err(
                     "lific mcp --instances cannot be combined with --url: every instance \
                             carries its own url in the config file"
@@ -978,6 +1006,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
                 .with_writer(std::io::stderr)
                 .init();
 
+            let repository = RepositoryLookup::start();
             let pool = db::open(&cfg.database.path)?;
             info!(path = %cfg.database.path.display(), "database ready");
 
@@ -998,7 +1027,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             // LIF-451: a stdio session launched inside a bound repository
             // defaults project-scoped tools to that project. Resolved once,
             // here, because the working directory cannot change mid-session.
-            let bound_project = stdio_bound_project(&pool, token_user.as_ref());
+            let bound_project = stdio_bound_project(&pool, token_user.as_ref(), repository);
             if let Some(ref identifier) = bound_project {
                 info!(project = %identifier, "stdio session bound to project");
             }
@@ -1013,6 +1042,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             // HTTP server does, so it flushes them on the same schedule and
             // once more when the session ends.
             db::agent_reads::start_flush_task(pool.clone());
+            db::quiet::start_task(pool.clone());
             let flush_pool = pool.clone();
             // LIF-526: the creates this session records keys for are its to
             // expire; the server's retention sweep never runs here.
@@ -1125,9 +1155,10 @@ async fn cmd_tool(
         outcome?
     } else {
         cfg.require_existing_database()?;
+        let repository = RepositoryLookup::start();
         let pool = db::open(&cfg.database.path)?;
         let (token_user, stdio_auth) = stdio_identity(&pool)?;
-        let bound_project = stdio_bound_project(&pool, token_user.as_ref());
+        let bound_project = stdio_bound_project(&pool, token_user.as_ref(), repository);
         let server =
             mcp::LificMcp::for_cli(pool.clone(), stdio_auth).with_bound_project(bound_project);
         // A panic in a tool ends only the task that ran it, so its call
@@ -1171,6 +1202,22 @@ async fn cmd_tool(
     Ok(())
 }
 
+/// The working directory's repository identity, worked out by git on a thread
+/// of its own while the database opens.
+struct RepositoryLookup(
+    std::thread::JoinHandle<Result<Vec<repo_identity::Alias>, repo_identity::RepoIdentityError>>,
+);
+
+impl RepositoryLookup {
+    /// `None` when the session has no working directory left to look at.
+    fn start() -> Option<Self> {
+        let dir = std::env::current_dir().ok()?;
+        Some(Self(std::thread::spawn(move || {
+            repo_identity::compute(&dir)
+        })))
+    }
+}
+
 /// LIF-451: the project this stdio session's working directory is bound to.
 ///
 /// Every failure is an unbound session, not an error: `lific mcp` is routinely
@@ -1181,12 +1228,17 @@ async fn cmd_tool(
 fn stdio_bound_project(
     pool: &db::DbPool,
     token_user: Option<&db::models::AuthUser>,
+    repository: Option<RepositoryLookup>,
 ) -> Option<String> {
-    use db::queries::repo_bindings::{Resolution, resolve};
+    use db::queries::repo_bindings::{Resolution, any, resolve};
     use repo_identity::AliasKind;
 
-    let dir = std::env::current_dir().ok()?;
-    let aliases = match repo_identity::compute(&dir) {
+    let conn = pool.read().ok()?;
+    // Without a single binding git's answer changes nothing; don't wait for it.
+    if let Ok(false) = any(&conn) {
+        return None;
+    }
+    let aliases = match repository?.0.join().ok()? {
         Ok(aliases) => aliases,
         Err(e) => {
             info!(error = %e, "no repository identity here; session is unbound");
@@ -1204,7 +1256,6 @@ fn stdio_bound_project(
         })
         .collect();
 
-    let conn = pool.read().ok()?;
     match resolve(&conn, &aliases) {
         Ok(Resolution::One(binding)) => {
             // A LIFIC_TOKEN-scoped agent session must not have a project it
@@ -1215,7 +1266,7 @@ fn stdio_bound_project(
                     user: user.clone(),
                     transport: actor::Transport::Mcp,
                 };
-                match authz::can_view_project(pool, &identity, binding.project_id) {
+                match authz::can_view_project_conn(&conn, &identity, binding.project_id) {
                     Ok(true) => {}
                     Ok(false) => return None,
                     Err(e) => {

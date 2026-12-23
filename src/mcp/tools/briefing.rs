@@ -397,10 +397,12 @@ impl LificMcp {
             .transpose()
             .map_err(|error| error.to_string())?;
         let project = {
-            let conn = self.read_conn()?;
-            let pid = resolve_project(&conn, self.project_or_bound(input.project.as_deref())?)?;
+            let pid = resolve_project(
+                &*self.read_conn()?,
+                self.project_or_bound(input.project.as_deref())?,
+            )?;
             require_role_mcp(&self.db, pid, models::Role::Viewer)?;
-            queries::get_project(&conn, pid).map_err(|error| error.to_string())?
+            queries::get_project(&*self.read_conn()?, pid).map_err(|error| error.to_string())?
         };
         log.scope(Some(project.id));
         let context = current_issue_link_context().map(|links| links.for_issue_rows());
@@ -801,6 +803,7 @@ impl LificMcp {
                     project_id: Some(project_id),
                     order_by: Some("priority".into()),
                     limit: Some(SCAN_LIMIT),
+                    without_description: true,
                     ..query
                 },
             )

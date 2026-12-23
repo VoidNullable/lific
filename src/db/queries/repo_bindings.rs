@@ -187,6 +187,11 @@ pub fn resolve(conn: &Connection, aliases: &[(&str, &str)]) -> Result<Resolution
     })
 }
 
+/// Whether any repository is bound at all.
+pub fn any(conn: &Connection) -> Result<bool, LificError> {
+    Ok(conn.prepare("SELECT 1 FROM repo_identities")?.exists([])?)
+}
+
 pub fn get(conn: &Connection, id: i64) -> Result<Option<RepoBinding>, LificError> {
     Ok(conn
         .query_row(

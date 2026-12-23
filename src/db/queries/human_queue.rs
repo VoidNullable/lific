@@ -59,11 +59,13 @@ pub fn human_queue(
         None => String::new(),
         Some(ids) if ids.is_empty() => return Ok(HumanQueue::default()),
         Some(ids) => {
+            let mut ids: Vec<i64> = ids.iter().copied().collect();
+            ids.sort_unstable();
             let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
             format!("AND i.project_id IN ({list})")
         }
     };
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT i.id, p.identifier || '-' || i.sequence, i.title,
                 i.status, i.priority, i.target_date, i.created_at,
                 (SELECT COUNT(*) FROM issue_relations ir
@@ -74,7 +76,7 @@ pub fn human_queue(
            FROM issues i JOIN projects p ON p.id = i.project_id
           WHERE i.deleted_at IS NULL
             AND i.status NOT IN ('done', 'cancelled')
-            AND EXISTS (SELECT 1 FROM issue_assignees a WHERE a.issue_id = i.id)
+            AND i.id IN (SELECT issue_id FROM issue_assignees)
             {scope}
           ORDER BY blocks DESC, i.target_date IS NULL, i.target_date,
                    i.created_at, i.id

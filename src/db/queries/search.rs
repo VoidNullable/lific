@@ -425,12 +425,7 @@ fn search_entities_fts(
                             ELSE cpp.identifier || '-DOC-' || cpg.sequence
                         END
                 END,
-                s.title,
-                CASE WHEN s.body = '' OR s.body IS NULL
-                     THEN snippet(search_index, 0, '**', '**', '...', 32)
-                     ELSE snippet(search_index, 1, '**', '**', '...', 32)
-                END,
-                s.project_id, c.page_id
+                s.title, s.rowid, s.project_id, c.page_id
          FROM search_index s
          LEFT JOIN issues i ON s.entity_type = 'issue' AND i.id = s.entity_id
          LEFT JOIN pages pg ON s.entity_type = 'page' AND pg.id = s.entity_id
@@ -446,11 +441,26 @@ fn search_entities_fts(
         "{base_sql} WHERE {} {order_clause} LIMIT ? OFFSET ?",
         conditions.join(" AND "),
     );
+    let fts_query = params[0].clone();
     params.extend([Value::Integer(limit), Value::Integer(offset)]);
 
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(params), row_to_search_result)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    let mut hits = rows.collect::<Result<Vec<_>, _>>()?;
+
+    // A snippet tokenizes the whole document again, so only the hits on this
+    // page get one. In the query above, every match would.
+    let mut stmt = conn.prepare_cached(
+        "SELECT CASE WHEN body = '' OR body IS NULL
+                     THEN snippet(search_index, 0, '**', '**', '...', 32)
+                     ELSE snippet(search_index, 1, '**', '**', '...', 32)
+                END
+         FROM search_index WHERE search_index MATCH ?1 AND rowid = ?2",
+    )?;
+    for (rowid, hit) in &mut hits {
+        hit.snippet = stmt.query_row(rusqlite::params![fts_query, *rowid], |row| row.get(0))?;
+    }
+    Ok(hits.into_iter().map(|(_, hit)| hit).collect())
 }
 
 /// The `WHERE` fragments and their bound values shared by the entity hit page
@@ -506,17 +516,21 @@ fn count_entities_fts(
     Ok(count)
 }
 
-fn row_to_search_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchResult> {
-    Ok(SearchResult {
-        result_type: row.get(0)?,
-        id: row.get(1)?,
-        identifier: row.get(2)?,
-        title: row.get(3)?,
-        snippet: row.get(4)?,
-        project_id: row.get(5)?,
-        parent_page_id: row.get(6)?,
-        partial_match: false,
-    })
+/// A ranked hit without its snippet, and the index row to read that from.
+fn row_to_search_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, SearchResult)> {
+    Ok((
+        row.get(4)?,
+        SearchResult {
+            result_type: row.get(0)?,
+            id: row.get(1)?,
+            identifier: row.get(2)?,
+            title: row.get(3)?,
+            snippet: String::new(),
+            project_id: row.get(5)?,
+            parent_page_id: row.get(6)?,
+            partial_match: false,
+        },
+    ))
 }
 
 // ── Similar open issues (LIF-477) ────────────────────────────
@@ -720,9 +734,9 @@ fn with_literal_progress_budget<T>(
             callbacks += 1;
             callbacks >= MAX_LITERAL_PROGRESS_CALLBACKS
         }),
-    );
+    )?;
     let result = query();
-    conn.progress_handler(0, None::<fn() -> bool>);
+    conn.progress_handler(0, None::<fn() -> bool>)?;
 
     result.map_err(|error| match error {
         LificError::Database(error)

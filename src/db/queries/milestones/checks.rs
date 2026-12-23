@@ -7,6 +7,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::super::CachedQuery;
 use crate::db::models::*;
 use crate::error::LificError;
 
@@ -34,7 +35,7 @@ pub fn summary(conn: &Connection, milestone_id: i64) -> Result<MilestoneCheckSum
                 COALESCE(SUM(required = 1 AND result <> 'passed'), 0)
          FROM latest"
     );
-    Ok(conn.query_row(&sql, params![milestone_id], |row| {
+    Ok(conn.query_row_cached(&sql, params![milestone_id], |row| {
         Ok(MilestoneCheckSummary {
             total: row.get(0)?,
             required: row.get(1)?,
