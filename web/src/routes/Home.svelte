@@ -22,6 +22,7 @@
     type HomeOverview,
     type Project,
     type Issue,
+    type IssueWait,
     type Page,
     type Activity,
   } from "../lib/api";
@@ -254,6 +255,13 @@
     return issue.waits?.find((w) => w.kind === "user" && w.user_id === user?.id);
   }
 
+  /** The waits a row's chip names. Under "Waiting on you" the heading already
+   *  says you, so only the others are left. */
+  function chipWaits(group: string, issue: Issue): IssueWait[] {
+    const waits = issue.waits ?? [];
+    return group === "waiting" ? waits.filter((w) => w !== waitOnMe(issue)) : waits;
+  }
+
   function toggleAttentionGroup(key: string) {
     const next = new Set(attentionExpanded);
     if (next.has(key)) next.delete(key);
@@ -384,9 +392,10 @@
 </script>
 
 {#snippet topbarContent()}
-  <div class="flex items-center gap-2 px-4 md:px-6 py-2 w-full min-w-0">
-    <!-- Below md the mobile header already names the page. -->
-    <span class="max-md:sr-only text-body-sm font-medium text-[var(--text)]">Home</span>
+  <!-- Below md the mobile header names the page and has Search; New issue
+       sits beside the greeting. -->
+  <div class="hidden md:flex items-center gap-2 px-6 py-2 w-full min-w-0">
+    <span class="text-body-sm font-medium text-[var(--text)]">Home</span>
     <div class="ml-auto flex items-center gap-2">
       <button
         type="button"
@@ -396,28 +405,32 @@
         aria-label="Jump to"
       >
         <Search size={14} class="shrink-0" />
-        <span class="max-sm:hidden">Jump to…</span>
-        <span class="pointer-coarse:hidden max-sm:hidden inline-flex gap-0.5 ml-0.5">
+        <span>Jump to…</span>
+        <span class="pointer-coarse:hidden inline-flex gap-0.5 ml-0.5">
           {#each [modKey, "K"] as key (key)}
             <kbd class="font-mono text-micro leading-none text-[var(--text-faint)]
                         border border-[var(--border)] rounded px-1 py-0.5">{key}</kbd>
           {/each}
         </span>
       </button>
-      {#if quickIssueProject}
-        <button
-          type="button"
-          class="flex items-center gap-1.5 h-8 px-3 rounded-md text-body-sm font-medium whitespace-nowrap
-                 text-[var(--btn-success-text)] bg-[var(--btn-success)] hover:bg-[var(--btn-success-hover)]
-                 active:scale-[0.98] transition-[background-color,transform] duration-150"
-          onclick={() => navigate(`/${quickIssueProject}/issues/new`)}
-          title="New issue in {quickIssueProject}"
-        >
-          <Plus size={14} class="shrink-0" /> New issue
-        </button>
-      {/if}
+      {@render newIssue("h-8")}
     </div>
   </div>
+{/snippet}
+
+{#snippet newIssue(size: string)}
+  {#if quickIssueProject}
+    <button
+      type="button"
+      class="{size} flex items-center gap-1.5 px-3 rounded-md text-body-sm font-medium whitespace-nowrap
+             text-[var(--btn-success-text)] bg-[var(--btn-success)] hover:bg-[var(--btn-success-hover)]
+             active:scale-[0.98] transition-[background-color,transform] duration-150"
+      onclick={() => navigate(`/${quickIssueProject}/issues/new`)}
+      title="New issue in {quickIssueProject}"
+    >
+      <Plus size={14} class="shrink-0" /> New issue
+    </button>
+  {/if}
 {/snippet}
 
 {#snippet sectionHeading(
@@ -491,10 +504,15 @@
     {:else}
       <!-- ── GREETING ─────────────────────────────────────── -->
       <header class="pb-5 min-w-0">
-        <h1 class="text-title md:text-display leading-tight break-words">
-          {greeting}{user ? `, ${user.display_name || user.username}` : ""}
-        </h1>
-        <p class="text-body text-[var(--text-muted)] mt-1">{todayLabel}</p>
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h1 class="text-title md:text-display leading-tight break-words">
+              {greeting}{user ? `, ${user.display_name || user.username}` : ""}
+            </h1>
+            <p class="text-body text-[var(--text-muted)] mt-1">{todayLabel}</p>
+          </div>
+          <div class="md:hidden shrink-0">{@render newIssue("h-11")}</div>
+        </div>
         {#if sinceLine}
           <p class="text-body text-[var(--text-muted)] mt-0.5" data-testid="since-line">{sinceLine}</p>
         {/if}
@@ -549,6 +567,7 @@
                     {#each shown as issue (issue.id)}
                       {@const changed = changedSinceVisit(issue)}
                       {@const myWait = group.key === "waiting" ? waitOnMe(issue) : undefined}
+                      {@const waits = chipWaits(group.key, issue)}
                       <button
                         type="button"
                         class="home-row w-full flex items-start gap-2.5 px-1 py-2 pointer-coarse:py-2.5 text-left
@@ -568,6 +587,9 @@
                           {#if myWait?.note}
                             <span class="block text-caption leading-5 text-[var(--text-muted)] line-clamp-2 break-words">{myWait.note}</span>
                           {/if}
+                          {#if waits.length}
+                            <span class="wait-below mt-1"><WaitChip {waits} /></span>
+                          {/if}
                         </span>
                         {#if changed}
                           <span
@@ -579,8 +601,8 @@
                             <span class="sr-only changed-sr">Changed since your last visit</span>
                           </span>
                         {/if}
-                        {#if group.key !== "waiting" && issue.waits?.length}
-                          <span class="att-wait h-5 items-center shrink-0"><WaitChip waits={issue.waits} /></span>
+                        {#if waits.length}
+                          <span class="wait-beside h-5 items-center shrink-0"><WaitChip {waits} /></span>
                         {/if}
                         <span class="h-5 flex items-center shrink-0"><PriorityIcon priority={issue.priority} size={15} /></span>
                       </button>
@@ -882,17 +904,24 @@
   .q-heat,
   .q-age,
   .q-idle,
-  .att-wait,
+  .wait-beside,
   .changed-word {
     display: none;
+  }
+  /* Under the title a wait has the whole line, so its chip can use it. */
+  .wait-below {
+    display: flex;
+  }
+  .wait-below :global(> *) {
+    min-width: 0;
+  }
+  .wait-below :global(.wait-chip) {
+    max-width: 100%;
   }
   @container (min-width: 400px) {
     .q-heat,
     .changed-word {
       display: block;
-    }
-    .att-wait {
-      display: flex;
     }
     .changed-sr {
       display: none;
@@ -901,6 +930,12 @@
   @container (min-width: 480px) {
     .q-idle {
       display: block;
+    }
+    .wait-beside {
+      display: flex;
+    }
+    .wait-below {
+      display: none;
     }
   }
   @container (min-width: 600px) {

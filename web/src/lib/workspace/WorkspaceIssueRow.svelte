@@ -6,6 +6,7 @@
   import StatusIcon from "../StatusIcon.svelte";
   import PriorityIcon from "../PriorityIcon.svelte";
   import TimeAgo from "../TimeAgo.svelte";
+  import WaitChip from "../issues/WaitChip.svelte";
   import { openPeek } from "../issues/peek.svelte";
   import { longpress } from "../actions/longpress";
   import { projectCodeOf } from "../references";
@@ -44,7 +45,8 @@
 
 <!-- The row is its own size container: narrow rows (phones, a squeezed
      column) stack the title over a meta line with the identifier, priority,
-     project and time; wide rows keep the single aligned line. -->
+     project, time and any wait; wide rows keep the single aligned line. In
+     between, a wait keeps the second line so the title keeps its room. -->
 <a
   href={`#${path}`}
   class="@container block w-full text-left
@@ -73,13 +75,19 @@
     </span>
     <span class="flex-1 min-w-0 flex flex-col gap-0.5">
       <span class="ws-title text-body-sm text-[var(--text)] min-w-0" title={issue.title}>{issue.title}</span>
-      <span class="@md:hidden flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0 text-micro text-[var(--text-faint)]" data-testid="workspace-row-meta">
-        <span class="shrink-0 flex" title={`Priority: ${issue.priority}`}><PriorityIcon priority={issue.priority} size={12} /></span>
-        <span class="font-mono shrink-0 text-caption">{issue.identifier}</span>
-        <span class="min-w-0 max-w-[12rem] truncate" title={projectName ?? projectCodeOf(issue.identifier)}>· {projectName ?? projectCodeOf(issue.identifier)}</span>
-        <span class="shrink-0 tabular-nums">· <TimeAgo date={issue.updated_at.replace(" ", "T")} /></span>
+      <span class="{issue.waits?.length ? '@2xl:hidden' : '@md:hidden'} flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0 text-micro text-[var(--text-faint)]" data-testid="workspace-row-meta">
+        <span class="@md:hidden shrink-0 flex" title={`Priority: ${issue.priority}`}><PriorityIcon priority={issue.priority} size={12} /></span>
+        <span class="@md:hidden font-mono shrink-0 text-caption">{issue.identifier}</span>
+        <span class="@md:hidden min-w-0 max-w-[12rem] truncate" title={projectName ?? projectCodeOf(issue.identifier)}>· {projectName ?? projectCodeOf(issue.identifier)}</span>
+        <span class="@md:hidden shrink-0 tabular-nums">· <TimeAgo date={issue.updated_at.replace(" ", "T")} /></span>
+        {#if issue.waits?.length}
+          <span class="ws-wait flex min-w-0"><WaitChip waits={issue.waits} /></span>
+        {/if}
       </span>
     </span>
+    {#if issue.waits?.length}
+      <span class="hidden @2xl:flex shrink-0 -my-0.5"><WaitChip waits={issue.waits} /></span>
+    {/if}
     <span class="hidden @md:block shrink-0 max-w-[6rem] @2xl:max-w-[160px] truncate text-caption text-[var(--text-faint)]" title={projectName ?? projectCodeOf(issue.identifier)}>
       {projectName ?? projectCodeOf(issue.identifier)}
     </span>
@@ -103,6 +111,13 @@
     line-clamp: 2;
     overflow: hidden;
     overflow-wrap: anywhere;
+  }
+  /* On the second line the chip can use the whole line. */
+  .ws-wait :global(> *) {
+    min-width: 0;
+  }
+  .ws-wait :global(.wait-chip) {
+    max-width: 100%;
   }
   @container (min-width: 28rem) {
     .ws-title {
