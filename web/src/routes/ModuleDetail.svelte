@@ -187,6 +187,7 @@
   async function loadModule(id: number) {
     loading = true;
     error = "";
+    missing = false;
     issues = [];
     mod = null;
 
