@@ -17,6 +17,7 @@
   import type { LinkedLayout } from "./layout";
   import { boundsOf, isClear, routeAfterMove, type Rect, type Route } from "./route";
   import { fitted, opened, overlaps, windowOver } from "./view";
+  import { motionReduced } from "../theme";
 
   const nodeTypes = { issue: IssueNode };
   const edgeTypes = { routed: RoutedEdge };
@@ -164,11 +165,27 @@
     const at = viewport;
     if (at) untrack(() => draw(at));
   });
+
+  // ── Motion ──────────────────────────────────────────────
+  // The canvas animates its double-click zoom and offers no way to turn that
+  // off, so with reduced motion the same zoom happens here, at once.
+  let still = $state(motionReduced());
+  function zoomAt(event: MouseEvent) {
+    if (!still || !viewport || !(event.target as Element).closest(".svelte-flow__pane")) return;
+    const box = el!.getBoundingClientRect();
+    const x = event.clientX - box.left, y = event.clientY - box.top;
+    const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, viewport.zoom * (event.shiftKey ? 0.5 : 2)));
+    const by = zoom / viewport.zoom;
+    viewport = { x: x - (x - viewport.x) * by, y: y - (y - viewport.y) * by, zoom };
+  }
 </script>
 
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   bind:this={el}
   class="size-full"
+  onpointerdowncapture={() => (still = motionReduced())}
+  ondblclick={zoomAt}
 >
   {#if viewport}
     <SvelteFlow
@@ -177,6 +194,7 @@
       {nodeTypes}
       {edgeTypes}
       bind:viewport
+      zoomOnDoubleClick={!still}
       onlyRenderVisibleElements={initialEdges.length === 0}
       minZoom={MIN_ZOOM}
       maxZoom={MAX_ZOOM}

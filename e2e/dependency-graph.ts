@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright";
 import { startFixture } from "./dock-fixture";
-import { SCENARIOS } from "../web/tests/graphScenarios";
+import { SCENARIOS, type ScenarioLink } from "../web/tests/graphScenarios";
 
 const bin = process.env.LIFIC_BIN;
 if (!bin) throw new Error("LIFIC_BIN is not set");
@@ -45,16 +45,17 @@ async function api(method: string, path: string, body?: unknown) {
   return res.json();
 }
 
-async function open(size: (typeof SIZES)[number], path: string): Promise<Page> {
+async function open(size: (typeof SIZES)[number], path: string, motion: "none" | "system" | "app" = "system"): Promise<Page> {
   const phone = size.width < 768;
   const context = await browser.newContext({
     viewport: { width: size.width, height: size.height }, deviceScaleFactor: phone ? 2 : 1, isMobile: phone,
-    hasTouch: size.width < 1000, reducedMotion: "reduce", colorScheme: size.theme, serviceWorkers: "block",
+    hasTouch: size.width < 1000, reducedMotion: motion === "system" ? "reduce" : "no-preference", colorScheme: size.theme, serviceWorkers: "block",
   });
-  await context.addInitScript(({ theme, scale }) => {
+  await context.addInitScript(({ theme, scale, motion }) => {
+    if (motion === "app") localStorage.setItem("lific_motion", "reduced");
     localStorage.setItem("lific_theme", theme);
     localStorage.setItem("lific_font_scale", scale);
-  }, size);
+  }, { ...size, motion });
   await context.addCookies([{ name: "lific_token", value: f.token, url: f.base, httpOnly: true, sameSite: "Lax" }]);
   await context.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
   const page = await context.newPage();
@@ -133,7 +134,11 @@ try {
   const paths: Record<string, string> = {};
   const issues: Record<string, Map<number, { id: number; identifier: string }>> = {};
   let k = 0;
-  for (const [name, links] of Object.entries(SCENARIOS)) {
+  // Three busy graphs in a row, and one link from the first issue to the last:
+  // enough cards that only those near the view are drawn.
+  const large = [0, 60, 120].flatMap((by) => SCENARIOS.busy.map(([s, t, type]): ScenarioLink => [s + by, t + by, type]));
+  large.push([40, 85, "blocks"], [100, 145, "blocks"], [1, 180, "blocks"]);
+  for (const [name, links] of Object.entries({ ...SCENARIOS, large })) {
     const key = `GR${String.fromCharCode(65 + k++)}`;
     const project = await api("POST", "/projects", { name: `Graph ${name}`, identifier: key });
     const made = new Map<number, { id: number; identifier: string }>();
@@ -152,6 +157,7 @@ try {
   paths.seeded = "/PAY/graph";
 
   for (const [name, path] of Object.entries(paths)) {
+    if (name === "large") continue;
     let drawn = 0;
     for (const size of SIZES) {
       const page = await open(size, path);
@@ -294,8 +300,158 @@ try {
     assert.equal(await wide.locator(`.svelte-flow__edge[data-id="${id}"] .svelte-flow__edge-path`).count(), 1);
     await wide.context().close();
   }
-  assert.deepEqual(errors, [], "no page errors");
   console.log("ok   a long line stays drawn while both its cards are out of view");
+
+  // A large graph draws only what is near the view, and all of that.
+  {
+    const page = await open(SIZES[0], paths.large);
+    /** Every card and line in graph coordinates, by id. */
+    const shapes = () => page.evaluate(() => {
+      const m = new DOMMatrix(getComputedStyle(document.querySelector(".svelte-flow__viewport")!).transform);
+      const cards = [...document.querySelectorAll<HTMLElement>(".svelte-flow__node")].map((n) => {
+        const t = new DOMMatrix(getComputedStyle(n).transform);
+        return { id: n.dataset.id!, points: [0, 100, 200].flatMap((x) => [0, 58].map((y) => ({ x: t.e + x, y: t.f + y }))) };
+      });
+      const lines = [...document.querySelectorAll<SVGGElement>(".svelte-flow__edge")].map((g) => {
+        const path = g.querySelector<SVGPathElement>(".svelte-flow__edge-path")!, length = path.getTotalLength();
+        const points = [];
+        for (let d = 0; d <= length; d += 15) { const q = path.getPointAtLength(d); points.push({ x: q.x, y: q.y }); }
+        return { id: g.dataset.id!, points };
+      });
+      const pane = document.querySelector(".svelte-flow")!.getBoundingClientRect();
+      return { cards, lines, zoom: m.a, x: m.e, y: m.f, pane: { left: pane.left, top: pane.top, width: pane.width, height: pane.height } };
+    });
+    const all = await shapes();
+    assert.equal(all.cards.length, 180);
+    assert.equal(all.lines.length, large.length);
+    const ends = [issues.large.get(1)!.id, issues.large.get(180)!.id].map(String);
+    const long = all.lines.find((l) => l.id === `${ends.join(":")}:blocks`)!;
+    const middle = long.points[long.points.length >> 1];
+    const at = { x: middle.x * all.zoom + all.x + all.pane.left, y: middle.y * all.zoom + all.y + all.pane.top };
+    // Zooming on the line's middle leaves both its cards far outside.
+    await page.mouse.move(at.x, at.y);
+    const check = async (label: string) => {
+      const now = await shapes();
+      const seen = (points: { x: number; y: number }[]) => points.some((q) => {
+        const x = q.x * now.zoom + now.x, y = q.y * now.zoom + now.y;
+        return x > 0 && y > 0 && x < now.pane.width && y < now.pane.height;
+      });
+      for (const kind of ["cards", "lines"] as const) {
+        const drawn = new Set(now[kind].map((s) => s.id));
+        assert.deepEqual(all[kind].filter((s) => seen(s.points) && !drawn.has(s.id)).map((s) => s.id), [], `${label}: missing ${kind}`);
+      }
+      return now;
+    };
+    let now = all;
+    for (let i = 0; now.zoom < 1 && i < 60; i++) {
+      await page.mouse.wheel(0, -40);
+      await page.waitForTimeout(30);
+      now = await check(`zoom ${i}`);
+    }
+    assert.ok(now.cards.length < 120, `only cards near the view are drawn (${now.cards.length})`);
+    assert.ok(now.lines.some((l) => l.id === long.id), "the long line is drawn");
+    assert.ok(!now.cards.some((c) => ends.includes(c.id)), "without its cards");
+    await fit(page);
+    assert.equal((await check("after Fit")).cards.length, 180);
+    await page.context().close();
+  }
+  console.log("ok   a large graph draws everything in view and little else");
+
+  // Reduced motion, from the system or the app: the view changes at once.
+  for (const motion of ["none", "system", "app"] as const) {
+    for (const size of [SIZES[0], SIZES[1]]) {
+      const page = await open(size, paths.fixture, motion);
+      const cdp = await page.context().newCDPSession(page);
+      const phone = size.width < 768;
+      const press = (name: string) => () => {
+        const button = page.getByRole("button", { name, exact: true });
+        return phone ? button.tap() : button.click();
+      };
+      const empty = await page.evaluate(() => {
+        for (let y = innerHeight * 0.75; y > 180; y -= 13) for (let x = innerWidth - 40; x > 30; x -= 17) {
+          if (document.elementFromPoint(x, y)?.classList.contains("svelte-flow__pane")) return { x, y };
+        }
+        throw new Error("no empty spot");
+      });
+      const twice = async () => {
+        if (!phone) return page.mouse.dblclick(empty.x, empty.y);
+        for (let i = 0; i < 2; i++) {
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ ...empty, id: 0 }] });
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          await page.waitForTimeout(60);
+        }
+      };
+      for (const [name, act] of [
+        ["Zoom in", press("Zoom in")], ["Zoom out", press("Zoom out")], ["Double click", twice], ["Fit", press("Fit graph to view")],
+      ] as const) {
+        await page.evaluate(() => {
+          const w = window as unknown as { views: Set<string>; watching: boolean };
+          w.views = new Set();
+          w.watching = true;
+          const look = () => {
+            w.views.add(getComputedStyle(document.querySelector(".svelte-flow__viewport")!).transform);
+            if (w.watching) requestAnimationFrame(look);
+          };
+          look();
+        });
+        await act();
+        await page.waitForTimeout(450);
+        const views = await page.evaluate(() => {
+          const w = window as unknown as { views: Set<string>; watching: boolean };
+          w.watching = false;
+          return w.views.size;
+        });
+        const label = `${name}, ${size.name}, reduced: ${motion}`;
+        if (motion === "none") assert.ok(views > 2, `${label}: animates (${views})`);
+        else assert.equal(views, 2, `${label}: one step`);
+      }
+      await page.context().close();
+    }
+  }
+  console.log("ok   zoom, Fit and double click don't animate with reduced motion");
+
+  // Lifting either finger mid-pinch: no jump, and the other one keeps panning.
+  for (const lifted of [0, 1]) {
+    const page = await open(SIZES[1], paths.fixture);
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type: string, points: { x: number; y: number; id: number }[]) =>
+      cdp.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: points });
+    const view = () => page.evaluate(() => {
+      const m = new DOMMatrix(getComputedStyle(document.querySelector(".svelte-flow__viewport")!).transform);
+      return { x: m.e, y: m.f, zoom: m.a };
+    });
+    const fingers = (by: number) => [{ x: 165 - by, y: 640, id: 0 }, { x: 225 + by, y: 640, id: 1 }];
+    const before = await view();
+    await touch("touchStart", fingers(0));
+    for (let i = 1; i <= 8; i++) {
+      await touch("touchMove", fingers(i * 6));
+      await page.waitForTimeout(16);
+    }
+    const pinched = await view();
+    assert.ok(pinched.zoom > before.zoom * 1.5, "the pinch zooms");
+    const rest = fingers(48).filter((p) => p.id !== lifted);
+    // DevTools takes the points that lift, not the ones that stay.
+    await touch("touchEnd", fingers(48).filter((p) => p.id === lifted));
+    await page.waitForTimeout(100);
+    const after = await view();
+    assert.ok(Math.hypot(after.x - pinched.x, after.y - pinched.y) < 1 && after.zoom === pinched.zoom, `lifting finger ${lifted} moves nothing`);
+    for (let i = 1; i <= 5; i++) {
+      await touch("touchMove", rest.map((p) => ({ ...p, x: p.x + (lifted ? 6 : -6) * i, y: p.y - 8 * i })));
+      await page.waitForTimeout(16);
+      const now = await view();
+      assert.ok(
+        Math.abs(now.x - after.x - (lifted ? 6 : -6) * i) < 1.5 && Math.abs(now.y - after.y + 8 * i) < 1.5 && now.zoom === after.zoom,
+        `the other finger pans one to one: ${JSON.stringify({ i, after, now })}`,
+      );
+    }
+    await touch("touchEnd", []);
+    const end = await view();
+    await page.waitForTimeout(200);
+    assert.deepEqual(await view(), end, "and the view rests where it was left");
+    await page.context().close();
+  }
+  console.log("ok   lifting one finger mid-pinch goes on as a pan");
+  assert.deepEqual(errors, [], "no page errors");
 } finally {
   await browser.close();
   await f.stop();
