@@ -207,17 +207,39 @@ function workSentence(m: Milestone): string {
   return `${plural(open, "Issue")} ${open === 1 ? "is" : "are"} still open.`;
 }
 
+/** `C1 and C2`, `C2 to C9`, or `C1, C3, C5 and 4 more`: checks in number
+ *  order, consecutive ones as a range, so a long list stays one line. */
+function checkList(checks: MilestoneCheck[]): string {
+  const runs: MilestoneCheck[][] = [];
+  for (const check of checks) {
+    const run = runs[runs.length - 1];
+    if (run && run[run.length - 1].number + 1 === check.number) run.push(check);
+    else runs.push([check]);
+  }
+  const parts = runs.flatMap((run) =>
+    run.length < 3
+      ? run.map((c) => ({ text: checkLabel(c), count: 1 }))
+      : [{ text: `${checkLabel(run[0])} to ${checkLabel(run[run.length - 1])}`, count: run.length }],
+  );
+  if (parts.length <= 4) return listJoin(parts.map((p) => p.text));
+  const rest = parts.slice(3).reduce((sum, p) => sum + p.count, 0);
+  return listJoin([...parts.slice(0, 3).map((p) => p.text), `${rest} more`]);
+}
+
 function checkSentence(m: Milestone, now: Date): string {
   const required = m.checks.filter((c) => c.required).sort((a, b) => a.number - b.number);
   const failed = required.filter((c) => c.result === "failed");
   const pending = required.filter((c) => c.result === "pending");
+  const blocking: string[] = [];
   if (failed.length === 1) {
     const at = resultDate(failed[0]);
-    return `Check ${checkLabel(failed[0])} failed${at ? ` on ${shortDay(at, now)}` : ""}.`;
+    blocking.push(`Check ${checkLabel(failed[0])} failed${at ? ` on ${shortDay(at, now)}` : ""}.`);
+  } else if (failed.length > 1) {
+    blocking.push(`Checks ${checkList(failed)} failed.`);
   }
-  if (failed.length > 1) return `Checks ${listJoin(failed.map(checkLabel))} failed.`;
-  if (pending.length === 1) return `Check ${checkLabel(pending[0])} has no result yet.`;
-  if (pending.length > 1) return `Checks ${listJoin(pending.map(checkLabel))} have no result yet.`;
+  if (pending.length === 1) blocking.push(`Check ${checkLabel(pending[0])} has no result yet.`);
+  else if (pending.length > 1) blocking.push(`Checks ${checkList(pending)} have no result yet.`);
+  if (blocking.length > 0) return blocking.join(" ");
   if (m.check_summary.blocking > 0) {
     // Checks not loaded (a list payload): fall back to the summary.
     return `${plural(m.check_summary.blocking, "required check")} not passed.`;

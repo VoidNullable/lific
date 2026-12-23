@@ -190,6 +190,27 @@ describe("the gate and the verdict", () => {
     expect(blockingReason(m)).toBe("C1 pending, C2 pending");
   });
 
+  test("a failed check does not hide a pending one", () => {
+    const m = pilot({
+      checks: [check(1, "failed"), check(2, "pending"), check(3, "pending", false)],
+      check_summary: { total: 3, required: 2, passed: 0, failed: 1, pending: 2, blocking: 2 },
+    });
+    expect(milestoneVerdict(m, NOW).detail).toBe(
+      "All 4 Issues are closed. Check C1 failed on Dec 16. Check C2 has no result yet.",
+    );
+  });
+
+  test("many blocking checks stay one short line", () => {
+    const at = (numbers: number[], result: MilestoneCheck["result"]) => numbers.map((n) => check(n, result));
+    const detail = (checks: MilestoneCheck[]) => milestoneVerdict(pilot({ checks }), NOW).detail.replace("All 4 Issues are closed. ", "");
+    expect(detail([...at([1, 2, 3], "failed"), ...at([4, 5, 6, 7, 8, 9, 10, 11, 12], "pending")])).toBe(
+      "Checks C1 to C3 failed. Checks C4 to C12 have no result yet.",
+    );
+    // A passed check between two others is never read as part of a range.
+    expect(detail([...at([1, 3], "pending"), check(2, "passed")])).toBe("Checks C1 and C3 have no result yet.");
+    expect(detail(at([1, 3, 5, 7, 9, 10, 11], "pending"))).toBe("Checks C1, C3, C5 and 4 more have no result yet.");
+  });
+
   test("planned, completed and cancelled read as such", () => {
     expect(milestoneVerdict(pilot({ status: "planned", activated_at: null }), NOW).title).toBe("Not started");
     const done = milestoneVerdict(pilot({ status: "completed", closed_at: "2026-12-20 10:00:00" }), NOW);
