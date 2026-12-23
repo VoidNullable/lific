@@ -13,11 +13,13 @@
  *
  * Editing (LIF-632), at both sizes:
  *   - one submit creates one plan, and a failed one keeps the typed title;
- *   - a failed toggle, rename, note, link, unlink or add keeps the tree
+ *   - a failed toggle, rename, note, link, unlink, move or add keeps the tree
  *     and the draft, says so on the row and can be retried;
  *   - quick edits don't overwrite each other's result;
  *   - Enter adds a step and keeps the field open; Escape or an empty Enter
- *     closes it.
+ *     closes it;
+ *   - Move up and Move down change places with one neighbour, tied sort keys
+ *     included, and keep focus on the moved row.
  *
  * Run:  cd e2e && bun plan-editing.ts
  * Binary: $LIFIC_BIN, else target/debug/lific (debug rust-embed reads
@@ -309,6 +311,15 @@ async function failing(browser: Browser, touch: boolean) {
   await row(page, "Gamma").locator(".step-chip").waitFor();
   assert.equal((await find("Gamma"))!.issue_identifier, linked);
 
+  // Move.
+  await failNext(page);
+  await menu(page, "Alpha", "Move down", touch);
+  await problem("Couldn't move the step down").waitFor();
+  await whole();
+  assert.equal(titles(await steps(id))[0], "Alpha");
+  await problem("move").getByRole("button", { name: "Dismiss" }).click();
+  assert.equal(await page.locator(".step-problem").count(), 0);
+
   // Add: the title comes back; if the next one is being typed, it waits.
   await page.locator(".step-add").click();
   const add = page.getByLabel("New step title");
@@ -430,6 +441,39 @@ async function adding(browser: Browser, touch: boolean) {
   console.log(`ok adding (${size})`);
 }
 
+async function moving(browser: Browser, touch: boolean) {
+  const { context, page } = await open(browser, touch);
+  const size = touch ? "touch" : "desktop";
+  const id = await newPlan();
+  // An agent moved Delta onto Alpha's key: a tie, which the older step wins.
+  const delta = (await steps(id)).find((s) => s.title === "Delta")!;
+  await api("PUT", `/plans/${id}/steps/${delta.id}`, { move_position: 0 });
+  await visit(page, id);
+  const order = async (want: string[]) => {
+    await page.waitForFunction((w) => [...document.querySelectorAll("[data-step-title]")].map((el) => el.textContent!.trim()).join() === w, want.join());
+    assert.deepEqual(titles(await steps(id)), want);
+  };
+  await order(["Alpha", "Delta", "Beta", "Beta one", "Beta two", "Gamma"]);
+
+  await menu(page, "Delta", "Move up", touch);
+  await order(["Delta", "Alpha", "Beta", "Beta one", "Beta two", "Gamma"]);
+  assert.ok(await row(page, "Delta").evaluate((el) => el.contains(document.activeElement)), "focus stays on the moved row");
+  await menu(page, "Alpha", "Move down", touch);
+  await order(["Delta", "Beta", "Beta one", "Beta two", "Alpha", "Gamma"]);
+  assert.ok(await row(page, "Alpha").evaluate((el) => el.contains(document.activeElement)));
+  await menu(page, "Beta two", "Move up", touch);
+  await order(["Delta", "Beta", "Beta two", "Beta one", "Alpha", "Gamma"]);
+  await page.reload();
+  await order(["Delta", "Beta", "Beta two", "Beta one", "Alpha", "Gamma"]);
+
+  if (touch) await row(page, "Delta").locator(".step-more").tap();
+  else await title(page, "Delta").click({ button: "right" });
+  assert.ok(await page.getByRole("menuitem", { name: "Move up" }).isDisabled(), "the first step can't move up");
+  await shot(page, `menu-${size}`);
+  await context.close();
+  console.log(`ok moving (${size})`);
+}
+
 const scratch = mkdtempSync(join(tmpdir(), "plan-editing-"));
 f = await startFixture(BIN, scratch);
 const browser = await chromium.launch();
@@ -440,6 +484,7 @@ try {
     await creating(browser, touch);
     await failing(browser, touch);
     await adding(browser, touch);
+    await moving(browser, touch);
   }
   await quickEdits(browser);
   console.log("plan-editing: all checks passed");

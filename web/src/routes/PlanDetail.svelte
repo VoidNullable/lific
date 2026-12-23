@@ -29,7 +29,7 @@
   import IssuePickerModal from "../lib/IssuePickerModal.svelte";
   import Markdown from "../lib/Markdown.svelte";
   import DeleteStepDialog from "../lib/plans/DeleteStepDialog.svelte";
-  import { focusAfterDelete, locateStep } from "../lib/plans/steps";
+  import { focusAfterDelete, locateStep, moveWrites, type MoveDirection } from "../lib/plans/steps";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
   import { formatDate } from "../lib/format";
   import { recordRecent } from "../lib/home/recents"; // LIF-237
@@ -41,6 +41,8 @@
   import { fly } from "svelte/transition";
   import { expoOut } from "svelte/easing";
   import {
+    ArrowDown,
+    ArrowUp,
     Check,
     Plus,
     X,
@@ -274,11 +276,11 @@
 
   /** Put focus back on a step after the control that had it went away. A
    *  reader who has already moved on keeps their place. */
-  async function restoreFocus(id: number) {
+  async function restoreFocus(id: number, el: HTMLElement | null = null) {
     await tick();
     const active = document.activeElement;
-    if (active && active !== document.body) return;
-    const target = stepTitleEl(id);
+    if (active && active !== document.body && active !== el) return;
+    const target = el?.isConnected ? el : stepTitleEl(id);
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "nearest" });
   }
@@ -293,6 +295,22 @@
       }
       return res;
     });
+  }
+
+  async function moveStep(step: PlanStep, direction: MoveDirection) {
+    const active = document.activeElement;
+    const from = active instanceof HTMLElement && active.closest(".step-row") ? active : stepTitleEl(step.id);
+    const res = await attempt(`step:${step.id}`, `move the step ${direction}`, async (p) => {
+      let latest: Sent = { ok: true, plan: p };
+      for (const { id, position } of moveWrites(p.steps, step.id, direction)) {
+        const next = await sendStep(p.id, id, { move_position: position });
+        if (!next.ok) return { ...next, plan: latest.plan };
+        latest = next;
+      }
+      return latest;
+    });
+    // Reordering takes the row out of the page for a moment, which drops focus.
+    if (res.ok) await restoreFocus(step.id, from);
   }
 
   const draftField = (key: string) => document.querySelector<HTMLElement>(`[data-draft="${key}"]`);
@@ -552,10 +570,13 @@
   // actions that otherwise need a mouse (rename is a double-click).
   function stepMenuItems(step: PlanStep): ContextMenuItem[] {
     const hasBody = step.description.trim().length > 0;
+    const spot = plan ? locateStep(plan.steps, step.id) : null;
     return [
       { label: "Rename", icon: Pencil, action: () => startEditTitle(step) },
       { label: hasBody ? "Edit details" : "Add details", icon: AlignLeft, action: () => startEditDesc(step) },
       { label: "Add sub-step", icon: Plus, action: () => startAdd(step.id) },
+      { label: "Move up", icon: ArrowUp, disabled: !spot || spot.index === 0, action: () => void moveStep(step, "up") },
+      { label: "Move down", icon: ArrowDown, disabled: !spot || spot.index === spot.siblings.length - 1, action: () => void moveStep(step, "down") },
       step.issue_identifier
         ? { label: `Unlink ${step.issue_identifier}`, icon: Unlink, action: () => void detachIssue(step) }
         : { label: "Link an issue…", icon: Link2, action: () => attachIssue(step) },
