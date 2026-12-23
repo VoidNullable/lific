@@ -5,8 +5,9 @@
 -- are, so MATCH finds the row, and the comparison decides that it is the one.
 --
 -- An index that has lost a row its table still holds must not leave the old
--- text behind. When MATCH finds nothing, the table is read as it was before.
--- That is also what a restore from the trash does: its row is really gone.
+-- text behind. When MATCH finds nothing for a live record, the table is read
+-- as it was before. A record in the trash has no row to find: moving it there
+-- removed it, under these same rules.
 
 DROP TRIGGER issues_ad;
 CREATE TRIGGER issues_ad AFTER DELETE ON issues BEGIN
@@ -16,7 +17,7 @@ CREATE TRIGGER issues_ad AFTER DELETE ON issues BEGIN
            AND entity_type = 'issue' AND entity_id = OLD.id
         UNION ALL
         SELECT s.rowid
-          FROM (SELECT 1 WHERE NOT EXISTS (
+          FROM (SELECT 1 WHERE OLD.deleted_at IS NULL AND NOT EXISTS (
                     SELECT 1 FROM search_index
                      WHERE search_index MATCH 'entity_type : issue AND entity_id : "' || OLD.id || '"'
                        AND entity_type = 'issue' AND entity_id = OLD.id))
@@ -35,7 +36,7 @@ BEGIN
            AND entity_type = 'issue' AND entity_id = OLD.id
         UNION ALL
         SELECT s.rowid
-          FROM (SELECT 1 WHERE NOT EXISTS (
+          FROM (SELECT 1 WHERE OLD.deleted_at IS NULL AND NOT EXISTS (
                     SELECT 1 FROM search_index
                      WHERE search_index MATCH 'entity_type : issue AND entity_id : "' || OLD.id || '"'
                        AND entity_type = 'issue' AND entity_id = OLD.id))
@@ -55,7 +56,7 @@ CREATE TRIGGER pages_ad AFTER DELETE ON pages BEGIN
            AND entity_type = 'page' AND entity_id = OLD.id
         UNION ALL
         SELECT s.rowid
-          FROM (SELECT 1 WHERE NOT EXISTS (
+          FROM (SELECT 1 WHERE OLD.deleted_at IS NULL AND NOT EXISTS (
                     SELECT 1 FROM search_index
                      WHERE search_index MATCH 'entity_type : page AND entity_id : "' || OLD.id || '"'
                        AND entity_type = 'page' AND entity_id = OLD.id))
@@ -74,7 +75,7 @@ BEGIN
            AND entity_type = 'page' AND entity_id = OLD.id
         UNION ALL
         SELECT s.rowid
-          FROM (SELECT 1 WHERE NOT EXISTS (
+          FROM (SELECT 1 WHERE OLD.deleted_at IS NULL AND NOT EXISTS (
                     SELECT 1 FROM search_index
                      WHERE search_index MATCH 'entity_type : page AND entity_id : "' || OLD.id || '"'
                        AND entity_type = 'page' AND entity_id = OLD.id))
@@ -94,7 +95,7 @@ CREATE TRIGGER comments_search_ad AFTER DELETE ON comments BEGIN
            AND entity_type = 'comment' AND entity_id = OLD.id
         UNION ALL
         SELECT s.rowid
-          FROM (SELECT 1 WHERE NOT EXISTS (
+          FROM (SELECT 1 WHERE OLD.deleted_at IS NULL AND NOT EXISTS (
                     SELECT 1 FROM search_index
                      WHERE search_index MATCH 'entity_type : comment AND entity_id : "' || OLD.id || '"'
                        AND entity_type = 'comment' AND entity_id = OLD.id))
@@ -113,7 +114,7 @@ BEGIN
            AND entity_type = 'comment' AND entity_id = OLD.id
         UNION ALL
         SELECT s.rowid
-          FROM (SELECT 1 WHERE NOT EXISTS (
+          FROM (SELECT 1 WHERE OLD.deleted_at IS NULL AND NOT EXISTS (
                     SELECT 1 FROM search_index
                      WHERE search_index MATCH 'entity_type : comment AND entity_id : "' || OLD.id || '"'
                        AND entity_type = 'comment' AND entity_id = OLD.id))

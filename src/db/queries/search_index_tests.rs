@@ -361,8 +361,8 @@ fn a_row_the_index_has_lost_is_still_replaced() {
     assert_eq!(count("SELECT COUNT(*) FROM search_index"), 0);
 }
 
-/// The point of the migration: a save costs the same however much is stored.
-/// Counted in SQLite's own steps, which don't depend on the machine.
+/// The point of the migration: a save, a move to the trash and a restore cost
+/// the same however much is stored. Counted in SQLite's own steps, which don't depend on the machine.
 #[test]
 fn a_save_does_not_read_the_rest_of_the_index() {
     let steps = |documents: usize| {
@@ -386,8 +386,17 @@ fn a_save_does_not_read_the_rest_of_the_index() {
             }),
         )
         .unwrap();
-        conn.execute("UPDATE issues SET title = 'saved' WHERE id = ?1", [edited])
-            .unwrap();
+        update_issue(
+            &conn,
+            edited,
+            &UpdateIssue {
+                title: Some("saved".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        delete_issue(&conn, edited).unwrap();
+        restore_issue(&conn, edited).unwrap();
         conn.progress_handler(0, None::<fn() -> bool>).unwrap();
         count.load(std::sync::atomic::Ordering::Relaxed)
     };

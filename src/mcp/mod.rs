@@ -502,8 +502,8 @@ pub struct LificMcp {
     /// and for `lific tool` ([`Self::for_cli`]), whose claims are the
     /// account's.
     stdio_worker: Option<Arc<std::sync::Mutex<String>>>,
-    /// See [`Self::open_next_reader`].
-    next_reader: Arc<std::sync::Once>,
+    /// See [`Self::with_early_reader`]. `None` opens readers when asked for.
+    early_reader: Option<Arc<std::sync::Once>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -531,7 +531,7 @@ impl LificMcp {
             stdio_auth: None,
             bound_project: None,
             stdio_worker: None,
-            next_reader: Arc::default(),
+            early_reader: None,
         }
     }
 
@@ -541,6 +541,15 @@ impl LificMcp {
     /// pre-binding behavior exactly.
     pub fn with_bound_project(mut self, project: Option<String>) -> Self {
         self.bound_project = project;
+        self
+    }
+
+    /// The first write of a stdio session, usually its first briefing, turns
+    /// the session's only connection into the writer. With this, the reader
+    /// the next call needs opens then, beside the reply, and not when that
+    /// call arrives. For `lific mcp`; a single `lific tool` call has no next.
+    pub fn with_early_reader(mut self) -> Self {
+        self.early_reader = Some(Arc::default());
         self
     }
 
@@ -725,14 +734,12 @@ impl LificMcp {
         );
     }
 
-    /// The first write of a stdio session, usually its first briefing, turns
-    /// the session's only connection into the writer. Open the reader that
-    /// the next call needs now, beside the reply, not when the call arrives.
+    /// See [`Self::with_early_reader`].
     fn open_next_reader(&self) {
-        if self.stdio_worker.is_none() {
+        let Some(once) = &self.early_reader else {
             return;
-        }
-        self.next_reader.call_once(|| {
+        };
+        once.call_once(|| {
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 let db = self.db.clone();
                 runtime.spawn_blocking(move || {
