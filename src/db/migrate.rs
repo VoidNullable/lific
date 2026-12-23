@@ -416,6 +416,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "per-user dock pins",
         include_str!("../../migrations/085_dock_pins.sql"),
     ),
+    (
+        86,
+        "search row lookup",
+        include_str!("../../migrations/086_search_row_lookup.sql"),
+    ),
 ];
 
 /// The migration whose data step runs in Rust: it rewrites stored page

@@ -904,10 +904,8 @@ mod tests {
             "{edited}"
         );
 
-        // The last migration's tables are there but it was never stamped.
-        let half = reopen_error(
-            "DELETE FROM _migrations WHERE version = (SELECT max(version) FROM _migrations)",
-        );
+        // Migration 85's tables are there but it was never stamped.
+        let half = reopen_error("DELETE FROM _migrations WHERE version >= 85");
         assert!(half.contains("already exists"), "{half}");
     }
 
