@@ -20,7 +20,8 @@
   import { MENTION_RE } from "./mentions";
   import { ArrowDownWideNarrow, ArrowUp, ArrowUpWideNarrow, BookmarkCheck, Bot, ChevronDown, CornerDownLeft, MoreHorizontal, ShieldCheck, X } from "lucide-svelte";
   import { fly } from "svelte/transition";
-  import { tick, onDestroy, onMount } from "svelte";
+  import { tick, onDestroy, onMount, untrack } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import {
     commentTargetFromHash,
     routeWithCommentTarget,
@@ -104,6 +105,10 @@
   $effect(() => {
     if (panel?.visible) visited = true;
   });
+  // "C" reaches the composer from a keyboard. Touch has no such key, so a
+  // latest-first thread starts with it, next to the newest comment.
+  const coarsePointer = new MediaQuery("(pointer: coarse)");
+  const composerFirst = $derived(!panel && editable && latestFirst && coarsePointer.current);
   // Paging and reconciliation always use the original chronological order.
   const displayed = $derived(latestFirst ? [...comments].reverse() : comments);
 
@@ -447,11 +452,18 @@
 
   // Grow the textarea with its content; CSS min-height floors it.
   function resize() {
-    const el = editingId === null ? textareaEl : editTextareaEl;
+    grow(editingId === null ? textareaEl : editTextareaEl);
+  }
+  function grow(el: HTMLTextAreaElement | null) {
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }
+  // Changing the order can move the composer, which remounts its textarea.
+  $effect(() => {
+    const el = textareaEl;
+    untrack(() => grow(el));
+  });
 
   // ── LIF-262 / LIF-418: attachment uploads ────────────────
   //
@@ -753,60 +765,14 @@
 {/snippet}
 
 {#snippet conversation()}
+  {#if composerFirst}{@render composer()}{/if}
   {#if panel}
     <div class="cmt__messages">{@render messages()}</div>
   {:else}
     {@render messages()}
   {/if}
   {#if editable}
-    <div class="cmt__composer">
-      <AttachComposer composer={attach} footer={newFooter}>
-        <div class="cmt__input-wrap">
-        <textarea
-          bind:this={textareaEl}
-          bind:value={draft}
-          {placeholder}
-          class="cmt__input"
-          oninput={onInput}
-          onkeydown={(e) => onKeydown(e, "new")}
-          onclick={updateMentionContext}
-          onpaste={(e) => attach.handlePaste(e)}
-          onblur={() => setTimeout(() => (mentionOpen = false), 120)}
-        ></textarea>
-
-        {#if mentionOpen && mentionMatches.length > 0}
-          <ul class="mention-pop" role="listbox" aria-label="Mention a user">
-            {#each mentionMatches as cand, i (cand.user_id)}
-              <li>
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={i === mentionIndex}
-                  class="mention-pop__row"
-                  class:is-active={i === mentionIndex}
-                  onmousedown={(e) => {
-                    e.preventDefault();
-                    selectMention(cand);
-                  }}
-                  onmouseenter={() => (mentionIndex = i)}
-                >
-                  <span class="mention-pop__avatar" aria-hidden="true">
-                    {initialsOf(cand.display_name || cand.username)}
-                  </span>
-                  <span class="mention-pop__text">
-                    <span class="mention-pop__name">{cand.display_name || cand.username}</span>
-                    <span class="mention-pop__user">@{cand.username}</span>
-                  </span>
-                </button>
-              </li>
-            {/each}
-          </ul>
-        {:else if mentionOpen && candidates.length > 0}
-          <div class="mention-pop mention-pop--empty">No people match</div>
-        {/if}
-        </div>
-      </AttachComposer>
-    </div>
+    {#if !composerFirst}{@render composer()}{/if}
   {:else if isSignedOut()}
     <!-- LIF-583: where the composer would be for a signed-out reader. -->
     <div class="cmt__signin">
@@ -814,6 +780,57 @@
       <SignInButton label="Sign in to comment" />
     </div>
   {/if}
+{/snippet}
+
+{#snippet composer()}
+  <div class="cmt__composer" class:cmt__composer--first={composerFirst}>
+    <AttachComposer composer={attach} footer={newFooter}>
+      <div class="cmt__input-wrap">
+      <textarea
+        bind:this={textareaEl}
+        bind:value={draft}
+        {placeholder}
+        class="cmt__input"
+        oninput={onInput}
+        onkeydown={(e) => onKeydown(e, "new")}
+        onclick={updateMentionContext}
+        onpaste={(e) => attach.handlePaste(e)}
+        onblur={() => setTimeout(() => (mentionOpen = false), 120)}
+      ></textarea>
+
+      {#if mentionOpen && mentionMatches.length > 0}
+        <ul class="mention-pop" role="listbox" aria-label="Mention a user">
+          {#each mentionMatches as cand, i (cand.user_id)}
+            <li>
+              <button
+                type="button"
+                role="option"
+                aria-selected={i === mentionIndex}
+                class="mention-pop__row"
+                class:is-active={i === mentionIndex}
+                onmousedown={(e) => {
+                  e.preventDefault();
+                  selectMention(cand);
+                }}
+                onmouseenter={() => (mentionIndex = i)}
+              >
+                <span class="mention-pop__avatar" aria-hidden="true">
+                  {initialsOf(cand.display_name || cand.username)}
+                </span>
+                <span class="mention-pop__text">
+                  <span class="mention-pop__name">{cand.display_name || cand.username}</span>
+                  <span class="mention-pop__user">@{cand.username}</span>
+                </span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else if mentionOpen && candidates.length > 0}
+        <div class="mention-pop mention-pop--empty">No people match</div>
+      {/if}
+      </div>
+    </AttachComposer>
+  </div>
 {/snippet}
 
 {#snippet newFooter()}
@@ -836,7 +853,7 @@
         <kbd>{isMac ? "\u2318" : "Ctrl"}</kbd>
         <kbd><CornerDownLeft size={11} /></kbd>
       </span>
-      <button class="cmt__send" aria-label={submitting ? "Posting…" : "Comment"} disabled={!canSend} onclick={submit}>
+      <button class="cmt__send touch-target" aria-label={submitting ? "Posting…" : "Comment"} disabled={!canSend} onclick={submit}>
         {#if panel && !submitting}<ArrowUp size={18} />{:else}{submitting ? "Posting\u2026" : "Comment"}{/if}
       </button>
     </div>
@@ -867,7 +884,7 @@
       </button>
       <button
         type="button"
-        class="cmt__send"
+        class="cmt__send touch-target"
         onclick={saveEdit}
         disabled={editDraft.trim() === "" || editAttach.uploads.pending || updatingId === editingId}
       >
@@ -1202,6 +1219,10 @@
     position: relative;
   }
 
+  .cmt__composer--first {
+    margin-bottom: 1.5rem;
+  }
+
   .cmt__toolbar-left {
     display: flex;
     align-items: center;
@@ -1272,6 +1293,9 @@
     .cmt__kbd {
       display: none;
     }
+    /* Keeps the whole toolbar on one row at 390px. */
+    .cmt__toolbar,
+    .cmt__toolbar-left { column-gap: 0.5rem; }
   }
 
   .cmt__send {

@@ -48,6 +48,7 @@
     navigate,
     loading = false,
     error = "",
+    missing = false,
     onRetry,
     deleteNounLabel = "page",
     identifier,
@@ -133,6 +134,9 @@
     navigate: (path: string) => void;
     loading?: boolean;
     error?: string;
+    /** With `error`: the record is gone or closed to this reader. The two
+     *  read the same, and neither offers a retry. */
+    missing?: boolean;
     /** Re-run the route's load. If omitted, the error state hard-reloads. */
     onRetry?: () => void;
     /** Singular noun for the error title, e.g. "issue" / "page" / "plan". */
@@ -462,6 +466,15 @@
       </div>
     </div>
   </div>
+{:else if error && missing}
+  <ErrorState title={`Couldn't find ${identifier}`} message="It may have been deleted, or you may not have access to it.">
+    <button
+      class="touch-target text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
+      onclick={() => navigate(backRoute)}
+    >
+      Back to {backLabel.toLowerCase()}
+    </button>
+  </ErrorState>
 {:else if error}
   <ErrorState title={`Couldn't load this ${deleteNounLabel}`} message={error}>
     <button

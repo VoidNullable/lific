@@ -9,10 +9,11 @@
     type Module,
     type Label,
   } from "../lib/api";
-  import { ArrowLeft } from "lucide-svelte";
+  import { ArrowLeft, ChevronDown } from "lucide-svelte";
   import LabelEditor from "../lib/LabelEditor.svelte";
   import PriorityIcon from "../lib/PriorityIcon.svelte";
   import StatusIcon from "../lib/StatusIcon.svelte";
+  import { priorityLabel, statusLabel } from "../lib/issues/grouping";
   import ErrorState from "../lib/ErrorState.svelte";
   import AttachComposer from "../lib/attachments/AttachComposer.svelte";
   import AttachTrigger from "../lib/attachments/AttachTrigger.svelte";
@@ -434,7 +435,7 @@
   }
 
   function moduleName(id: number | null): string {
-    if (!id) return "None";
+    if (!id) return "No module";
     return modules.find((m) => m.id === id)?.name ?? "Unknown";
   }
 
@@ -575,9 +576,8 @@
               {@render sidebarField("Status")}
               <div class="relative">
                 <button
-                  class="flex items-center gap-2 text-body-sm rounded-md
-                         px-2 py-1 -mx-2 transition-colors w-full text-left
-                         hover:bg-[var(--bg-subtle)] cursor-pointer"
+                  class="prop-trigger"
+                  aria-label={`Status: ${statusLabel(status)}`}
                   aria-haspopup="menu"
                   aria-expanded={statusOpen}
                   onclick={(e) => {
@@ -589,7 +589,8 @@
                   }}
                 >
                   <StatusIcon {status} size={14} />
-                  <span class="capitalize text-[var(--text)]">{status}</span>
+                  <span class="text-[var(--text)]">{statusLabel(status)}</span>
+                  <ChevronDown size={12} class="text-[var(--text-faint)] shrink-0" />
                 </button>
                 {#if statusOpen}
                   <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
@@ -628,9 +629,8 @@
               {@render sidebarField("Priority")}
               <div class="relative">
                 <button
-                  class="flex items-center gap-2 text-body-sm rounded-md
-                         px-2 py-1 -mx-2 transition-colors w-full text-left
-                         hover:bg-[var(--bg-subtle)] cursor-pointer"
+                  class="prop-trigger"
+                  aria-label={`Priority: ${priorityLabel(priority)}`}
                   aria-haspopup="menu"
                   aria-expanded={priorityOpen}
                   onclick={(e) => {
@@ -641,10 +641,9 @@
                     labelsOpen = false;
                   }}
                 >
-                  <PriorityIcon {priority} />
-                  <span class={priorityTextClass(priority)}>
-                    {priority === "none" ? "No priority" : priority.charAt(0).toUpperCase() + priority.slice(1)}
-                  </span>
+                  {#if priority !== "none"}<PriorityIcon {priority} />{/if}
+                  <span class={priorityTextClass(priority)}>{priorityLabel(priority)}</span>
+                  <ChevronDown size={12} class="text-[var(--text-faint)] shrink-0" />
                 </button>
                 {#if priorityOpen}
                   <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
@@ -684,9 +683,8 @@
                 {@render sidebarField("Module")}
                 <div class="relative">
                   <button
-                    class="flex items-center gap-2 text-body-sm rounded-md
-                           px-2 py-1 -mx-2 transition-colors w-full text-left
-                           hover:bg-[var(--bg-subtle)] cursor-pointer"
+                    class="prop-trigger"
+                  aria-label={`Module: ${moduleName(moduleId)}`}
                     aria-haspopup="menu"
                   aria-expanded={moduleOpen}
                   onclick={(e) => {
@@ -697,9 +695,10 @@
                       labelsOpen = false;
                     }}
                   >
-                    <span class="min-w-0 break-words {moduleId ? 'text-[var(--text)]' : 'text-[var(--text-faint)]'}">
+                    <span class="min-w-0 break-words {moduleId ? 'text-[var(--text)]' : 'text-[var(--text-muted)]'}">
                       {moduleName(moduleId)}
                     </span>
+                    <ChevronDown size={12} class="text-[var(--text-faint)] shrink-0" />
                   </button>
                   {#if moduleOpen}
                     <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
@@ -751,6 +750,8 @@
               <LabelEditor
                 attached={selectedLabels}
                 all={labels}
+                hideEmptyWhenEditable
+                showAddText
                 onToggle={toggleLabel}
                 onCreate={createLabelInline}
                 bind:open={labelsOpen}
@@ -840,12 +841,66 @@
       case "urgent": return "text-[var(--error)]";
       case "high": return "text-[var(--warn)]";
       case "medium": return "text-[var(--accent)]";
+      case "none": return "text-[var(--text-muted)]";
       default: return "text-[var(--text)]";
     }
   }
 </script>
 
 <style>
+  /* The icon or text starts on the field label's left edge; the padding
+     only shows as the hover and focus shape around it. */
+  .prop-trigger {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: fit-content;
+    max-width: calc(100% + 1rem);
+    min-height: 1.75rem;
+    margin-inline: -0.5rem;
+    padding: 0.25rem 0.5rem;
+    border-radius: 0.375rem;
+    font-size: var(--text-body-sm);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 120ms;
+  }
+  .prop-trigger[aria-expanded="true"] {
+    background: var(--bg-subtle);
+  }
+  .prop-trigger:focus-visible,
+  .new-label-field :global(button[aria-label="Add label"]:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  @media (hover: hover) {
+    .prop-trigger:hover {
+      background: var(--bg-subtle);
+    }
+  }
+  /* Taller controls take their height from the gaps, so the column keeps
+     its length on a phone. */
+  @media (pointer: coarse) {
+    .issue-meta-aside { gap: 0.875rem; }
+    .issue-meta-field { gap: 0.125rem; }
+    .prop-trigger,
+    [role="menuitemradio"] { min-height: 2.75rem; }
+    .new-label-field :global(> .relative > .flex) { min-height: 2.75rem; }
+    .new-label-field :global(button[aria-label="Add label"]) { min-height: 2.75rem; }
+    /* Beside a label the add button is a small dashed square; only its
+       touch area grows. */
+    .new-label-field :global(button[aria-label="Add label"].border-dashed) {
+      position: relative;
+      min-width: 2rem;
+      min-height: 2rem;
+    }
+    .new-label-field :global(button[aria-label="Add label"].border-dashed::after) {
+      content: "";
+      position: absolute;
+      inset: -0.4375rem;
+    }
+  }
+
   /* Beside the form (md and up) the meta column is the screen's right edge
      and narrower than the 240px label picker, so the picker opens leftward
      instead of running off screen. Stacked below the form it keeps the
