@@ -89,16 +89,18 @@
 </script>
 
 {#if editing}
+  <!-- Same box as the title it replaces, so opening it moves nothing: inline,
+       or its margin collapses into the next one, with the line drawn outside. -->
   <!-- svelte-ignore a11y_autofocus -->
   <textarea
     bind:this={field}
     bind:value={draft}
     rows="1"
     aria-label="Title"
+    data-display-field
     class:page-title={size === "page"}
-    class="block w-full {sizeClass} font-display tracking-tight resize-none overflow-hidden
-           bg-transparent border-0 border-b-2 border-solid
-           border-b-[var(--accent)] outline-none
+    class="inline-block align-top w-full {sizeClass} font-display tracking-tight resize-none overflow-hidden
+           bg-transparent border-0 shadow-[0_2px_0_var(--accent)] outline-none
            text-[var(--text)] py-1 [overflow-wrap:anywhere]"
     onblur={commit}
     onkeydown={onKey}
@@ -136,6 +138,7 @@
 <style>
   .page-title, button.page-title:hover {
     display: block;
+    box-shadow: none;
     padding: 0;
     margin: 0;
     border: 0;

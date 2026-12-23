@@ -782,8 +782,8 @@
 
   // Revealed content settles in from just above; nothing animates on the way
   // out, so a collapse never delays the next click.
-  function reveal(node: Element) {
-    return fly(node, { y: -4, duration: motionReduced() ? 0 : 160, easing: expoOut });
+  function reveal(node: Element, still = false) {
+    return fly(node, { y: -4, duration: still || motionReduced() ? 0 : 160, easing: expoOut });
   }
 
   let progress = $derived(plan && plan.step_count > 0 ? plan.done_count / plan.step_count : 0);
@@ -867,7 +867,7 @@
         {/each}
       </div>
 
-      {#if plan.steps.length === 0 && !drafts[`add:${ROOT}`]}
+      {#if plan.steps.length === 0}
         <p class="py-2 text-body-sm text-[var(--text-muted)]">
           {canEdit ? "No steps yet. Add the first one, then nest sub-steps under it." : "No steps yet."}
         </p>
@@ -924,7 +924,7 @@
 
 {#snippet addField(parent: number, draft: Draft)}
   {@const noun = parent === ROOT ? "step" : "sub-step"}
-  <div role={parent === ROOT ? undefined : "listitem"} in:reveal>
+  <div role={parent === ROOT ? undefined : "listitem"} class={parent === ROOT ? "step-new-root" : ""} in:reveal={parent === ROOT}>
     {#each unsentUnder(parent) as [spot, failure] (spot)}
       <div class="step-new-problem">
         {@render problem(
@@ -1012,9 +1012,20 @@
       <div class="step-main">
         <div class="step-line {canEdit ? 'step-line-editable' : ''}">
           <div class="step-heading">
+            <!-- The title keeps its place, unseen, under the field: a wrapped
+                 title or a chip would otherwise move the rows below. -->
+            <button
+              class="step-title text-body {step.done ? 'step-title-done' : ''} {canEdit ? '' : 'cursor-default'} {titleDraft ? 'invisible' : ''}"
+              data-step-title={step.id}
+              ondblclick={() => { if (canEdit) startEditTitle(step); }}
+              onkeydown={(e) => { if (canEdit && e.key === "F2") { e.preventDefault(); startEditTitle(step); } }}
+              title={canEdit ? "Double-click to rename" : undefined}
+            >
+              {step.title}
+            </button>
             {#if titleDraft}
               <input
-                class="step-input text-body"
+                class="step-input step-rename text-body"
                 aria-label="Step title"
                 data-draft={`title:${step.id}`}
                 aria-invalid={titleDraft.error ? "true" : undefined}
@@ -1028,21 +1039,11 @@
                 }}
                 onblur={() => commitEditTitle(step.id, true)}
               />
-            {:else}
-              <button
-                class="step-title text-body {step.done ? 'step-title-done' : ''} {canEdit ? '' : 'cursor-default'}"
-                data-step-title={step.id}
-                ondblclick={() => { if (canEdit) startEditTitle(step); }}
-                onkeydown={(e) => { if (canEdit && e.key === "F2") { e.preventDefault(); startEditTitle(step); } }}
-                title={canEdit ? "Double-click to rename" : undefined}
-              >
-                {step.title}
-              </button>
             {/if}
 
             {#if prov}
               <button
-                class="step-chip text-micro {prov.tone === 'warn'
+                class="step-chip text-micro {titleDraft ? 'invisible' : ''} {prov.tone === 'warn'
                   ? 'text-[var(--warn-text)] bg-[color-mix(in_srgb,var(--warn)_14%,transparent)]'
                   : prov.tone === 'muted'
                     ? 'text-[var(--text-faint)] bg-[var(--bg-subtle)]'
@@ -1056,10 +1057,10 @@
           </div>
 
           <!-- row actions (LIF-234: hidden for viewers) -->
-          {#if canEdit && !titleDraft}
+          {#if canEdit}
             <!-- Wide column with a mouse: revealed over the line end on hover
                  or keyboard focus. Phones and narrow columns: one "…" menu. -->
-            <div class="step-actions">
+            <div class="step-actions {titleDraft ? 'invisible' : ''}">
               {#if !hasBody}
                 <button class="step-action" title="Add details" onclick={() => startEditDesc(step)}><AlignLeft size={13} /></button>
               {/if}
@@ -1073,7 +1074,7 @@
               <button class="step-action" title="More step actions" aria-haspopup="menu" onclick={(e) => openStepMenu(e, step)}><Ellipsis size={13} /></button>
             </div>
             <button
-              class="step-more"
+              class="step-more {titleDraft ? 'invisible' : ''}"
               title="Step actions"
               aria-label="Actions for {step.title}"
               aria-haspopup="menu"
@@ -1337,6 +1338,7 @@
   .step-main { flex: 1; min-width: 0; }
   .step-line { display: flex; align-items: flex-start; gap: 0.25rem; }
   .step-heading {
+    position: relative;
     flex: 1;
     min-width: 0;
     display: flex;
@@ -1375,9 +1377,14 @@
     background: transparent;
     outline: none;
     color: var(--text);
+    height: 1.375rem;
     line-height: 1.375rem;
-    border-bottom: 1px solid var(--accent);
+    /* Drawn, not laid out: a border would make the row a pixel taller. */
+    box-shadow: 0 1px 0 var(--accent);
   }
+  .step-rename { position: absolute; inset: 0 0 auto; }
+  /* The root field stands exactly where the Add step button was. */
+  .step-new-root { margin-top: 0.5rem; }
   .step-new .step-gutter { color: var(--accent); }
 
   .step-problem {
