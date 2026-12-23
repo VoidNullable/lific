@@ -692,9 +692,10 @@ impl LificMcp {
     }
 
     /// LIF-387: one borrowed read connection for a tool's whole pre-flight
-    /// (resolve the project, then its module or folder), instead of a fresh
-    /// checkout per resolver. Reads never block each other, so holding it
-    /// across the authz gates that follow costs nothing.
+    /// (resolve a module, then the relations), instead of a fresh checkout per
+    /// resolver. Give it back before an authz gate or another read: holding
+    /// two makes the pool open a connection, and parse the schema, that the
+    /// session has no other use for.
     pub(crate) fn read_conn(&self) -> Result<crate::db::ReadConn, String> {
         self.db.read().map_err(sanitize_error)
     }
@@ -2005,8 +2006,7 @@ mod surface_tests {
     /// read.
     #[test]
     fn every_tool_declares_its_annotations() {
-        let db = crate::db::open_memory().expect("test db");
-        let tools = LificMcp::new(db).tool_router.list_all();
+        let tools = LificMcp::declared_tools().list_all();
         assert!(tools.len() > 15);
         for tool in tools {
             let name = tool.name.as_ref();
@@ -2041,6 +2041,44 @@ mod surface_tests {
             .and_then(|tool| tool.annotations.clone())
             .expect("delete is annotated");
         assert_eq!(delete.destructive_hint, Some(true));
+    }
+
+    /// `tools/list` may leave out a hint only when MCP gives a missing one
+    /// the declared value, so every host still reads what the source says.
+    #[test]
+    fn published_annotations_mean_what_the_tools_declare() {
+        let db = crate::db::open_memory().expect("test db");
+        let published = LificMcp::new(db).tool_router;
+        for tool in LificMcp::declared_tools().list_all() {
+            let name = tool.name.as_ref();
+            let declared = tool.annotations.expect("annotated");
+            let hints = published
+                .get(name)
+                .and_then(|tool| tool.annotations.clone())
+                .unwrap_or_else(|| panic!("{name} publishes no annotations"));
+            assert_eq!(
+                hints.read_only_hint.unwrap_or(false),
+                declared.read_only_hint.unwrap_or(false),
+                "{name}"
+            );
+            assert_eq!(
+                hints.idempotent_hint.unwrap_or(false),
+                declared.idempotent_hint.unwrap_or(false),
+                "{name}"
+            );
+            assert_eq!(hints.destructive_hint, declared.destructive_hint, "{name}");
+            assert_eq!(hints.open_world_hint, declared.open_world_hint, "{name}");
+            assert_ne!(
+                hints.read_only_hint,
+                Some(false),
+                "{name} repeats a default"
+            );
+            assert_ne!(
+                hints.idempotent_hint,
+                Some(false),
+                "{name} repeats a default"
+            );
+        }
     }
 
     /// Agents read `upload_attachment`'s description to decide whether a file

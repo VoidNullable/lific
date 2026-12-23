@@ -11,8 +11,8 @@ const ISSUES = "https://github.com/VoidNullable/lific/issues";
 // The comparison snapshot and the separate remeasurement of Lific's catalog.
 const STAMP = "July 14, 2026";
 const STAMP_ISO = "2026-07-14";
-const LIFIC_MEASURED = "December 19, 2026";
-const UPDATED_ISO = "2026-12-22";
+const LIFIC_MEASURED = "December 23, 2026";
+const UPDATED_ISO = "2026-12-23";
 
 export const metadata: Metadata = {
   title: "Issue trackers with MCP support, compared · Lific",
@@ -60,7 +60,7 @@ const FAQS: { q: string; a: string }[] = [
   },
   {
     q: "How many context tokens does an issue tracker's MCP server cost?",
-    a: `Lific's 34 tool definitions took 7,673 tokens on ${LIFIC_MEASURED}. On ${STAMP}, Beads took 2,871 tokens (15 tools), Gitea 6,676 (53), a Vikunja community server 7,213 (53), and Plane 30,105 (139). We counted compact tools/list definitions with tiktoken o200k_base. Clients can load definitions on demand.`,
+    a: `Lific's 34 tool definitions took 6,600 tokens on ${LIFIC_MEASURED}. On ${STAMP}, Beads took 2,871 tokens (15 tools), Gitea 6,676 (53), a Vikunja community server 7,213 (53), and Plane 30,105 (139). We counted compact tools/list definitions with tiktoken o200k_base. Clients can load definitions on demand.`,
   },
 ];
 
@@ -482,7 +482,7 @@ export default function Compare() {
                   <>
                     34 tools: issues, nestable plans, features and
                     milestones, pages, comments, attachments, search, audit
-                    history. The full catalog is about 7.7k tokens
+                    history. The full catalog is about 6.6k tokens
                     (measured below).
                   </>,
                 ],
@@ -621,8 +621,8 @@ export default function Compare() {
                     Built in: <Cmd>lific mcp</Cmd>
                   </>,
                   <>34</>,
-                  <>7,673 tokens</>,
-                  <>3.8%</>,
+                  <>6,600 tokens</>,
+                  <>3.3%</>,
                 ],
               },
               {
@@ -713,8 +713,8 @@ export default function Compare() {
           </Body>
           <Body>
             Lific&apos;s tool names, descriptions and input schemas take
-            6,515 tokens. Annotations and output schemas account for the
-            remaining 1,158.
+            5,654 tokens. Annotations and output schemas account for the
+            remaining 946.
           </Body>
           <p className="mt-4 max-w-[75ch] text-caption leading-relaxed text-text-faint">
             Methodology: each server was launched over stdio (the others on{" "}
@@ -840,10 +840,10 @@ export default function Compare() {
                 ),
               },
               {
-                head: "34 tools in 3.8% of a 200k window.",
+                head: "34 tools in 3.3% of a 200k window.",
                 body: (
                   <>
-                    The complete catalog takes about 7.7k tokens as compact
+                    The complete catalog takes about 6.6k tokens as compact
                     JSON. Clients that fetch individual tools can start with less.
                   </>
                 ),
