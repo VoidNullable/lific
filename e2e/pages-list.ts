@@ -29,7 +29,7 @@
  * folder menu opens from the topbar and closes when a folder is picked.
  *
  * Run:  cd e2e && bun pages-list.ts
- * Binary: $LIFIC_BIN, else target/debug/lific (debug rust-embed reads
+ * Binary: $LIFIC_BIN, else target/debug/lific (a debug build reads
  * web/dist from disk, so build the web UI first).
  * Screenshots: $SHOTS, else /tmp/opencode/pages-list-e2e.
  */

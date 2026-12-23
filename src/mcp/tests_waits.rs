@@ -99,7 +99,7 @@ fn a_user_wait_is_added_shown_and_cleared_through_link_and_unlink() {
         "{blocked}"
     );
     assert!(!blocked.contains("WT-2"), "{blocked}");
-    assert!(board(&m).contains("WT-1 | todo | none | Waiting waiting_on:@blake"));
+    assert!(board(&m).contains("WT-1 | none | Waiting waiting_on:@blake"));
 
     let cleared = m.unlink_issues(Parameters(UnlinkIssuesInput {
         target: "WT-1".into(),

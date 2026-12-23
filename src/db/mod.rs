@@ -17,6 +17,19 @@ use crate::error::LificError;
 /// SQLite WAL mode supports unlimited concurrent readers.
 const READ_POOL_SIZE: usize = 8;
 
+/// How much of the database file a connection maps instead of copying pages
+/// into its own cache. Mapped pages belong to the system's file cache, which
+/// all connections share, though each counts them in the process's RSS.
+///
+/// Measured with 8 clients reading and writing a 310 MB database: 256 MB takes
+/// a fifth less CPU than 64 MB and leaves a third less private memory. Mapping
+/// all of it saves more memory but answers the median request slower, because
+/// SQLite drops a reader's whole map each time another connection has written.
+///
+/// Set before anything else on a connection: the next statement reads the
+/// schema, and without a map it copies that into the page cache.
+const MAP_BYTES: i64 = 256 * 1024 * 1024;
+
 /// Database pool with read/write splitting.
 ///
 /// SQLite allows concurrent reads but only one writer at a time.
@@ -231,6 +244,10 @@ impl DbPool {
                     None => open_write_connection(&self.path)?,
                 };
                 connection.pragma_update(None, "query_only", false)?;
+                // Another process may hold the write lock. Say so here:
+                // stamping the actor ignores errors, so a command would wait
+                // out the timeout there and then once more for its write.
+                connection.execute_batch("BEGIN IMMEDIATE; COMMIT")?;
                 let _ = self.writer.connection.set(Mutex::new(connection));
             }
         }
@@ -274,9 +291,9 @@ impl DbPool {
 
 fn open_write_connection(path: &Path) -> Result<Connection, LificError> {
     let conn = Connection::open(path)?;
+    conn.pragma_update(None, "mmap_size", MAP_BYTES)?;
     conn.execute_batch(
-        "PRAGMA mmap_size = 67108864;
-         PRAGMA journal_mode = WAL;
+        "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
@@ -286,6 +303,7 @@ fn open_write_connection(path: &Path) -> Result<Connection, LificError> {
     // on the write connection (used for many reads in CLI/tests too) keeps
     // every distinct static query compiled. See open_read_connection().
     conn.set_prepared_statement_cache_capacity(64);
+    compile_statements_once(&conn)?;
     // Copying the WAL back when the last connection closes means an fsync, at
     // the end of a command that may only have read. `Writer` decides instead.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
@@ -314,9 +332,9 @@ fn open_read_connection(path: &Path) -> Result<Connection, LificError> {
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
             | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )?;
+    conn.pragma_update(None, "mmap_size", MAP_BYTES)?;
     conn.execute_batch(
-        "PRAGMA mmap_size = 67108864;
-         PRAGMA journal_mode = WAL;
+        "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
@@ -327,7 +345,16 @@ fn open_read_connection(path: &Path) -> Result<Connection, LificError> {
     // recompilation (~2µs/statement → ~80ns cache hit); rusqlite's default
     // capacity is 16, which a read connection can exceed across endpoints.
     conn.set_prepared_statement_cache_capacity(64);
+    compile_statements_once(&conn)?;
     Ok(conn)
+}
+
+/// SQLite 3.47 and later plan a `LIMIT ?` around the number bound to it, and
+/// compile the statement again every time one is bound. That was a third of
+/// `get_briefing`. The planner stability guarantee keeps the first plan.
+fn compile_statements_once(conn: &Connection) -> Result<(), LificError> {
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
+    Ok(())
 }
 
 /// Hands out a distinct name to every test database. See the comment at the
@@ -540,6 +567,25 @@ mod tests {
         assert!(queries::list_projects(&conn).unwrap().is_empty());
     }
 
+    #[test]
+    fn binding_a_limit_does_not_compile_the_statement_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lific.db");
+        let writer = open_write_connection(&path).unwrap();
+        writer.execute_batch("CREATE TABLE t (n)").unwrap();
+        let reader = open_read_connection(&path).unwrap();
+        for conn in [&writer, &reader] {
+            let mut statement = conn.prepare("SELECT n FROM t LIMIT ?1").unwrap();
+            for limit in [1, 2, 3] {
+                assert!(!statement.exists([limit]).unwrap());
+            }
+            assert_eq!(
+                statement.get_status(rusqlite::StatementStatus::RePrepare),
+                0
+            );
+        }
+    }
+
     fn file_pool() -> (tempfile::TempDir, DbPool) {
         let dir = tempfile::tempdir().unwrap();
         let pool = open(&dir.path().join("lific.db")).unwrap();
@@ -744,6 +790,23 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_first_write_against_a_locked_database_fails_and_can_be_retried() {
+        let (dir, pool) = file_pool();
+        let other = Connection::open(dir.path().join("lific.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        pool.read()
+            .unwrap()
+            .busy_timeout(std::time::Duration::from_millis(10))
+            .unwrap();
+
+        let error = pool.write().expect_err("the database is locked");
+        assert!(error.to_string().contains("database is locked"), "{error}");
+
+        other.execute_batch("COMMIT").unwrap();
+        new_project(&pool.write().unwrap(), "ONE");
     }
 
     /// The `_actor_state` row outlives the process that stamped it.

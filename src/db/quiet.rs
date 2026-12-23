@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use tokio::sync::Notify;
 use tracing::warn;
 
-use super::DbPool;
+use super::{DbPool, MAP_BYTES};
 
 /// How long nobody may read or write before the pool counts as quiet. The
 /// answer comes within twice that. Reopening a reader takes 2 to 3 ms, so this
@@ -68,8 +68,8 @@ pub fn start_task(pool: DbPool) -> tokio::task::JoinHandle<()> {
 }
 
 impl DbPool {
-    /// Close every idle reader but the one used last, empty the page caches
-    /// of what stays open, and return freed memory to the system.
+    /// Close every idle reader but the one used last, let go of the pages held
+    /// by what stays open, and return freed memory to the system.
     fn settle(&self) {
         let cold = {
             let mut readers = self.readers.lock();
@@ -93,9 +93,15 @@ impl DbPool {
     }
 }
 
+/// Empty the page cache, and drop the map with its page tables. The next read
+/// maps the file again.
 fn release_pages(connection: &Connection) {
-    if let Err(error) = connection.execute_batch("PRAGMA shrink_memory") {
-        warn!(%error, "could not empty a page cache");
+    let released = connection
+        .execute_batch("PRAGMA shrink_memory")
+        .and_then(|()| connection.pragma_update(None, "mmap_size", 0))
+        .and_then(|()| connection.pragma_update(None, "mmap_size", MAP_BYTES));
+    if let Err(error) = released {
+        warn!(%error, "could not release a connection's pages");
     }
 }
 
@@ -138,6 +144,12 @@ mod tests {
         let kept = pool.read().unwrap();
         assert_eq!(unsafe { kept.handle() }, last);
         assert!(page_cache_bytes(&pool.write().unwrap()) < before);
+        for connection in [&*kept, &*pool.write().unwrap()] {
+            let map: i64 = connection
+                .pragma_query_value(None, "mmap_size", |row| row.get(0))
+                .unwrap();
+            assert_eq!(map, MAP_BYTES);
+        }
         assert!(queries::list_projects(&kept).unwrap().is_empty());
     }
 

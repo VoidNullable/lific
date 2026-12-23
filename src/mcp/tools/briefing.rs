@@ -75,7 +75,9 @@ impl Section {
 /// Render the header, the conventions page and the sections, then pop lines
 /// from the longest section (the later one on a tie) until the response fits
 /// the budget. The conventions page is never trimmed by this pass and does
-/// not count against [`BUDGET_CHARS`]: it carries its own cap.
+/// not count against [`BUDGET_CHARS`]: it carries its own cap. The issue URLs
+/// that only the structured result spells out do count: some clients give the
+/// agent that form instead of the text.
 fn fit_to_budget(
     header: &str,
     conventions: &str,
@@ -91,7 +93,14 @@ fn fit_to_budget(
                 .try_for_each(|section| section.render(output))
         })
         .map_err(|error| format!("failed to format briefing: {error}"))?;
-        if output.chars().count() <= budget {
+        let issue_urls: usize = sections
+            .iter()
+            .flat_map(|section| &section.items)
+            .filter(|item| item.kind == "issue")
+            .filter_map(|item| item.url.as_deref())
+            .map(|url| url.len() + "[]()".len())
+            .sum();
+        if output.chars().count() + issue_urls <= budget {
             return Ok(output);
         }
         let Some(longest) = sections
@@ -396,8 +405,8 @@ impl LificMcp {
             queries::get_project(&*self.read_conn()?, pid).map_err(|error| error.to_string())?
         };
         log.scope(Some(project.id));
-        let context = current_issue_link_context();
-        let context = context.as_deref();
+        let context = current_issue_link_context().map(|links| links.for_issue_rows());
+        let context = context.as_ref();
         let ident = project.identifier.as_str();
 
         // LIF-490: the caller's cursor is their own (a bot key's is separate
@@ -418,6 +427,9 @@ impl LificMcp {
             project_reference(context, ident),
             now.format("%Y-%m-%d %H:%M:%S"),
         );
+        if let Some(links) = context {
+            header.push_str(&links.issue_links_note([format!("{ident}-1").as_str()]));
+        }
         // LIF-524: the project's conventions page leads the briefing. A
         // project that never had one gets a one-line nudge instead.
         let (conventions_page, conventions_hint) = self.read(|conn| {

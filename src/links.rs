@@ -29,6 +29,8 @@ pub(crate) fn authority_is_allowlisted(
 #[derive(Debug, Clone)]
 pub(crate) struct IssueLinkContext {
     base_url: Url,
+    /// Print issue identifiers bare; see [`Self::for_issue_rows`].
+    bare_issues: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -173,7 +175,36 @@ impl IssueLinkContext {
     #[must_use]
     pub(crate) fn parse(base_url: &str) -> Option<Self> {
         let base_url = Url::parse(base_url).ok()?;
-        valid_base_url(&base_url).then_some(Self { base_url })
+        valid_base_url(&base_url).then_some(Self {
+            base_url,
+            bare_issues: false,
+        })
+    }
+
+    /// The same links for a reply that lists many issues. A link on every row
+    /// costs an agent more tokens than the row itself, and an issue's URL
+    /// follows from its identifier. So identifiers print bare and the reply
+    /// gives the pattern once, with [`Self::issue_links_note`]. Pages, plans
+    /// and comments keep their links: those need a number the row lacks.
+    #[must_use]
+    pub(crate) fn for_issue_rows(&self) -> Self {
+        Self {
+            bare_issues: true,
+            ..self.clone()
+        }
+    }
+
+    /// One line giving the URL of the first of `identifiers` as the pattern
+    /// for the rest, or nothing when no issue is listed.
+    #[must_use]
+    pub(crate) fn issue_links_note<'a>(
+        &self,
+        identifiers: impl IntoIterator<Item = &'a str>,
+    ) -> String {
+        identifiers
+            .into_iter()
+            .find_map(|identifier| self.issue_url(identifier))
+            .map_or_else(String::new, |url| format!("Issue links look like {url}\n"))
     }
 
     #[must_use]
@@ -198,7 +229,7 @@ impl IssueLinkContext {
     pub(crate) fn issue_markdown<'a>(&'a self, identifier: &'a str) -> MarkdownReference<'a> {
         MarkdownReference {
             label: LinkLabel::Text(identifier),
-            url: self.issue_url(identifier),
+            url: self.issue_url(identifier).filter(|_| !self.bare_issues),
         }
     }
 
@@ -522,6 +553,30 @@ mod tests {
                 "[LIF-42](https://tracker.example/lific/LIF/issues/LIF-42)"
             );
         }
+    }
+
+    #[test]
+    fn issue_rows_print_bare_identifiers_and_the_pattern_once() {
+        let rows = IssueLinkContext::parse("https://tracker.example/lific")
+            .unwrap()
+            .for_issue_rows();
+        assert_eq!(rows.issue_markdown("LIF-42").to_string(), "LIF-42");
+        assert_eq!(
+            rows.issue_links_note(["not an issue", "LIF-42", "LIF-43"]),
+            "Issue links look like https://tracker.example/lific/LIF/issues/LIF-42\n"
+        );
+        assert_eq!(rows.issue_links_note([]), "");
+        // What an identifier can't give keeps its link.
+        assert_eq!(
+            rows.page_markdown("LIF-DOC-3", 7).to_string(),
+            "[LIF-DOC-3](https://tracker.example/lific/LIF/pages/7)"
+        );
+        assert_eq!(
+            rows.issue_comment_markdown("LIF-42", 9).to_string(),
+            "[comment #9](https://tracker.example/lific/LIF/issues/LIF-42#comment-9)"
+        );
+        // Structured results still carry every URL.
+        assert!(rows.issue_url("LIF-43").is_some());
     }
 
     #[test]

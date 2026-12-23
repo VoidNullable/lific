@@ -1247,14 +1247,15 @@ pub struct Comment {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema,
 )]
-#[schemars(crate = "rmcp::schemars")]
+#[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "lowercase")]
 pub enum CommentKind {
     #[default]
     Comment,
-    /// Evidence recorded by update_issue on close.
-    Verification,
     Decision,
+    // Evidence recorded by update_issue on close. A doc comment here would
+    // reach every agent through the tool schema.
+    Verification,
 }
 
 impl CommentKind {
@@ -1291,12 +1292,12 @@ pub struct CreateComment {
     pub kind: CommentWriteKind,
 }
 
-/// Verification requires closing an issue.
+// Verification requires closing an issue.
 #[derive(
     Debug, Clone, Copy, Default, Serialize, Deserialize, rmcp::schemars::JsonSchema, clap::ValueEnum,
 )]
 #[serde(rename_all = "lowercase")]
-#[schemars(crate = "rmcp::schemars")]
+#[schemars(crate = "rmcp::schemars", inline)]
 pub enum CommentWriteKind {
     #[default]
     Comment,

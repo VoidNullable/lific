@@ -34,13 +34,21 @@ use text_change::TextInput;
 pub(crate) const NO_PROJECTS_NUDGE: &str = "No projects exist yet. Create one first: manage_resource(resource_type='project', action='create', name='My Project', identifier='PRO'). Then create issues with create_issue(project='PRO', ...).";
 
 impl LificMcp {
+    /// Every tool as its attributes declare it, before compaction.
+    pub(crate) fn declared_tools() -> ToolRouter<Self> {
+        Self::tool_router() + Self::planning_router()
+    }
+
     pub(crate) fn shared_tool_router() -> &'static ToolRouter<Self> {
         // Stateless HTTP creates a handler per request. Share immutable routes so
         // rmcp's thread-local schema cache doesn't retain a copy on each worker.
         // Calls still receive the current handler's database and session state.
         static ROUTER: LazyLock<ToolRouter<LificMcp>> = LazyLock::new(|| {
-            let mut router = LificMcp::tool_router() + LificMcp::planning_router();
+            let mut router = LificMcp::declared_tools();
             for route in router.map.values_mut() {
+                if let Some(annotations) = &mut route.attr.annotations {
+                    compact_annotations(annotations);
+                }
                 let mut schema = serde_json::Value::Object((*route.attr.input_schema).clone());
                 compact_schema(&mut schema, true);
                 if let serde_json::Value::Object(schema) = schema {
@@ -57,6 +65,18 @@ impl LificMcp {
             router
         });
         &ROUTER
+    }
+}
+
+/// Leave out the two hints whose `false` is what MCP already assumes when
+/// they are missing. `destructiveHint` and `openWorldHint` stay either way:
+/// clients disagree about what a missing one means.
+fn compact_annotations(annotations: &mut rmcp::model::ToolAnnotations) {
+    for hint in [
+        &mut annotations.read_only_hint,
+        &mut annotations.idempotent_hint,
+    ] {
+        hint.take_if(|value| !*value);
     }
 }
 
@@ -77,8 +97,18 @@ pub(crate) fn compact_schema(schema: &mut serde_json::Value, top: bool) {
     }
     map.remove("title");
     map.remove("format");
-    if map.get("default").is_some_and(serde_json::Value::is_null) {
+    map.remove("writeOnly");
+    if map
+        .get("default")
+        .is_some_and(|default| default.is_null() || default == "")
+    {
         map.remove("default");
+    }
+    if map.get("additionalProperties") == Some(&serde_json::Value::Bool(false)) {
+        map.remove("additionalProperties");
+    }
+    if let Some(serde_json::Value::Array(values)) = map.get_mut("enum") {
+        values.retain(|value| !value.is_null());
     }
     if let Some(serde_json::Value::Array(types)) = map.get("type") {
         let concrete: Vec<serde_json::Value> =
@@ -323,22 +353,33 @@ struct IssueLine<'a> {
     /// renders exactly as before.
     module: Option<&'a str>,
     context: Option<&'a IssueLinkContext>,
+    /// What the board column this line sits under is grouped by. The column
+    /// heading gives that value, so the line leaves it out.
+    grouped_by: Option<&'a str>,
+}
+
+/// The identifiers a list of issues prints, for its links note.
+fn identifiers(issues: &[models::Issue]) -> impl Iterator<Item = &str> {
+    issues.iter().map(|issue| issue.identifier.as_str())
 }
 
 impl Display for IssueLine<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let issue = self.issue;
-        write!(
-            formatter,
-            "{} | {} | {} | {}",
-            IssueReference {
+        Display::fmt(
+            &IssueReference {
                 context: self.context,
                 identifier: &issue.identifier,
             },
-            issue.status,
-            issue.priority,
-            issue.title
+            formatter,
         )?;
+        if self.grouped_by != Some("status") {
+            write!(formatter, " | {}", issue.status)?;
+        }
+        if self.grouped_by != Some("priority") {
+            write!(formatter, " | {}", issue.priority)?;
+        }
+        write!(formatter, " | {}", issue.title)?;
         issue.labels.split_first().map_or(Ok(()), |_| {
             write!(
                 formatter,
@@ -2123,7 +2164,7 @@ impl LificMcp {
             }
             return Ok(empty(self.empty_search_result()));
         }
-        let link_context = current_issue_link_context();
+        let link_context = current_issue_link_context().map(|links| links.for_issue_rows());
         let mut structured = outputs::SearchResults {
             results: Vec::with_capacity(results.len()),
             next_offset: has_more.then(|| offset.saturating_add(limit)),
@@ -2137,6 +2178,13 @@ impl LificMcp {
                 )?;
             }
             writeln!(output, "{} results:", results.len())?;
+            if let Some(links) = &link_context {
+                let issues = results
+                    .iter()
+                    .filter(|result| result.result_type != "comment")
+                    .filter_map(|result| result.identifier.as_deref());
+                output.write_str(&links.issue_links_note(issues))?;
+            }
             results.iter().try_for_each(|result| {
                 let identifier = result.identifier.as_deref().unwrap_or("");
                 // A comment hit has no title of its own; render it as a
@@ -2145,13 +2193,13 @@ impl LificMcp {
                 if result.result_type == "comment" {
                     let page_id = result.parent_page_id;
                     let parent = reference_with_context(
-                        link_context.as_deref(),
+                        link_context.as_ref(),
                         page_id.map_or(ReferenceKind::Issue(identifier), |page_id| {
                             ReferenceKind::Page(identifier, page_id)
                         }),
                     );
                     let comment = reference_with_context(
-                        link_context.as_deref(),
+                        link_context.as_ref(),
                         page_id.map_or(
                             ReferenceKind::IssueSearchComment(identifier, result.id),
                             |page_id| {
@@ -2167,7 +2215,7 @@ impl LificMcp {
                     // attached to, so the reader knows where to open it, and
                     // carries its numeric id for `/api/attachments/{id}`.
                     let parent = reference_with_context(
-                        link_context.as_deref(),
+                        link_context.as_ref(),
                         result
                             .parent_page_id
                             .map_or(ReferenceKind::Issue(identifier), |page_id| {
@@ -2186,7 +2234,7 @@ impl LificMcp {
                         "plan" => ReferenceKind::Plan(identifier, result.id),
                         _ => ReferenceKind::Issue(identifier),
                     };
-                    let reference = reference_with_context(link_context.as_deref(), kind);
+                    let reference = reference_with_context(link_context.as_ref(), kind);
                     structured.results.push(search_hit(result, reference.url()));
                     writeln!(
                         output,
@@ -2202,7 +2250,7 @@ impl LificMcp {
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Read issue, page or project history: who changed what, when and through which interface. Newest first."
+        description = "Read who changed what and when on an issue, page or project. Newest first."
     )]
     fn get_activity(&self, Parameters(input): Parameters<GetActivityInput>) -> String {
         let mut log = ReadLog::new("get_activity");
@@ -2384,7 +2432,7 @@ impl LificMcp {
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Resume with since='last': conventions, changes, plans, milestones, available and blocked work, human queue and pages. Advances your project briefing cursor.",
+        description = "Resume with since='last': conventions, changes, plans, milestones, available and blocked work, human queue, pages. Advances your briefing cursor.",
         output_schema = outputs::schema::<outputs::Briefing>()
     )]
     fn get_briefing(&self, Parameters(input): Parameters<GetBriefingInput>) -> StructuredReply {
@@ -2582,7 +2630,7 @@ No issues found."
             }
             Ok(names)
         })?;
-        let context = current_issue_link_context();
+        let context = current_issue_link_context().map(|links| links.for_issue_rows());
         let structured = outputs::IssueList {
             issues: issues
                 .iter()
@@ -2591,7 +2639,7 @@ No issues found."
                     title: issue.title.clone(),
                     status: issue.status.to_string(),
                     priority: issue.priority.to_string(),
-                    url: issue_reference(context.as_deref(), &issue.identifier).url(),
+                    url: issue_reference(context.as_ref(), &issue.identifier).url(),
                 })
                 .collect(),
             next_offset: has_more.then_some(offset + limit),
@@ -2601,6 +2649,9 @@ No issues found."
                 writeln!(output, "{header}")?;
             }
             writeln!(output, "{} issues:", issues.len())?;
+            if let Some(links) = &context {
+                output.write_str(&links.issue_links_note(identifiers(&issues)))?;
+            }
             issues.iter().try_for_each(|issue| {
                 write!(
                     output,
@@ -2610,7 +2661,8 @@ No issues found."
                         module: issue
                             .module_id
                             .and_then(|id| module_names.get(&id).map(String::as_str)),
-                        context: context.as_deref(),
+                        context: context.as_ref(),
+                        grouped_by: None,
                     }
                 )?;
                 // LIF-487: only issues that carry a task list pay for this.
@@ -3077,7 +3129,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Export an issue, page or whole project as Markdown. For project batches, continue at the returned offset."
+        description = "Export an issue, page or project as Markdown. Projects come in batches by offset."
     )]
     async fn export(&self, Parameters(input): Parameters<ExportInput>) -> String {
         let mut log = ReadLog::new("export");
@@ -3823,6 +3875,7 @@ No issues found."
                     issue: &issue,
                     module: None,
                     context: context.as_deref(),
+                    grouped_by: None,
                 },
             )?;
             if let Some((field, count)) = replaced {
@@ -3887,7 +3940,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Move an issue to another project. Old ID still resolves. Ends claims, keeps comments, relations, history and plan steps; reports dropped links and metadata."
+        description = "Move an issue to another project. Old ID still resolves. Ends claims; keeps comments, relations, history and plan steps."
     )]
     fn move_issue(&self, Parameters(input): Parameters<MoveIssueInput>) -> String {
         self.move_issue_inner(input).unwrap_or_else(error_response)
@@ -3951,6 +4004,7 @@ No issues found."
                     issue,
                     module: None,
                     context: context.as_deref(),
+                    grouped_by: None,
                 },
                 moved.previous_identifier,
             )?;
@@ -4011,7 +4065,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Update the first 500 matching issues atomically and return the count. Without filters all issues match, including closed ones."
+        description = "Update the first 500 matching issues atomically. Without filters all issues match, including closed ones."
     )]
     fn bulk_update(&self, Parameters(input): Parameters<BulkUpdateInput>) -> String {
         self.bulk_update_inner(input).unwrap_or_else(error_response)
@@ -4197,7 +4251,11 @@ No issues found."
         };
         let mut ordered: Vec<(&String, &Vec<&models::Issue>)> = groups.iter().collect();
         ordered.sort_by_key(|(key, _)| rank(key));
-        let context = current_issue_link_context();
+        let context = current_issue_link_context().map(|links| links.for_issue_rows());
+        let grouped_by = match group_by {
+            "priority" | "module" => group_by,
+            _ => "status",
+        };
         let max_per_column = input.max_per_column.filter(|n| *n >= 0);
         Ok(render_response(|output| {
             truncated
@@ -4208,6 +4266,9 @@ No issues found."
                     )
                 })
                 .transpose()?;
+            if let Some(links) = &context {
+                output.write_str(&links.issue_links_note(identifiers(&issues)))?;
+            }
             ordered.into_iter().try_for_each(|(group, items)| {
                 // Status grouping keeps closed groups as count-only stubs:
                 // header + stub on ONE line, replacing the item lines.
@@ -4235,7 +4296,8 @@ No issues found."
                         IssueLine {
                             issue,
                             module: None,
-                            context: context.as_deref(),
+                            context: context.as_ref(),
+                            grouped_by: Some(grouped_by),
                         }
                     )
                 })?;
@@ -4555,7 +4617,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Edit page text or update supplied fields, including folder and pin."
+        description = "Edit page text or fields."
     )]
     fn update_page(&self, Parameters(input): Parameters<UpdatePageInput>) -> String {
         self.update_page_inner(input).unwrap_or_else(error_response)
@@ -4652,7 +4714,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Delete an issue, page, plan, feature, milestone, project, module, label or folder. Project deletion permanently removes all contents."
+        description = "Delete a record. Deleting a project permanently removes its contents."
     )]
     fn delete(&self, Parameters(input): Parameters<DeleteInput>) -> String {
         self.delete_inner(input).unwrap_or_else(error_response)
@@ -4773,7 +4835,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List projects, modules, labels, folders, pages, issues, plans, features or milestones. Project rows include members, your role and issue counts.",
+        description = "List projects, modules, pages, plans or other records. Project rows include members, your role and issue counts.",
         output_schema = outputs::schema::<outputs::ResourceList>()
     )]
     fn list_resources(&self, Parameters(input): Parameters<ListResourcesInput>) -> StructuredReply {
@@ -5028,13 +5090,14 @@ No issues found."
                         "{} issues (use list_issues for filtering):",
                         issues.len()
                     )?;
+                    if let Some(links) = &context {
+                        output.write_str(&links.issue_links_note(identifiers(&issues)))?;
+                    }
                     issues.iter().try_for_each(|issue| {
                         writeln!(
                             output,
                             "- {} | {} | {}",
-                            issue_reference(context.as_deref(), &issue.identifier),
-                            issue.status,
-                            issue.title
+                            issue.identifier, issue.status, issue.title
                         )
                     })?;
                     append_pagination_hint(output, has_more, offset + limit)
@@ -5598,7 +5661,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Comment on an issue or page as the caller."
+        description = "Comment on an issue or page."
     )]
     fn add_comment(&self, Parameters(input): Parameters<AddCommentInput>) -> String {
         self.add_comment_inner(input).unwrap_or_else(error_response)
@@ -5679,7 +5742,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List comments on an issue or page in batches, newest first."
+        description = "List comments on an issue or page."
     )]
     fn list_comments(&self, Parameters(input): Parameters<ListCommentsInput>) -> String {
         let mut log = ReadLog::new("list_comments");
@@ -5845,7 +5908,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Edit comment text as author or admin. Use old_string and new_string for exact edits."
+        description = "Edit a comment."
     )]
     fn edit_comment(&self, Parameters(input): Parameters<EditCommentInput>) -> String {
         self.edit_comment_inner(input)
@@ -5952,7 +6015,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Delete a comment as author or admin."
+        description = "Delete a comment."
     )]
     fn delete_comment(&self, Parameters(input): Parameters<DeleteCommentInput>) -> String {
         self.delete_comment_inner(input)
@@ -6094,7 +6157,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Read a plan's steps as a full tree with IDs, descriptions, completion and linked issues."
+        description = "Read a plan's full tree with step IDs."
     )]
     fn get_plan(&self, Parameters(input): Parameters<GetPlanInput>) -> String {
         let mut log = ReadLog::new("get_plan");
@@ -6195,7 +6258,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Update, move or delete a step. Omit step_id to edit the plan or append a root step. Plan status never closes its anchor issue."
+        description = "Update, move or delete a step. Omit step_id to edit the plan. Plan status never closes its anchor issue."
     )]
     fn update_plan_step(&self, Parameters(input): Parameters<UpdatePlanStepInput>) -> String {
         self.update_plan_step_inner(input)
@@ -6668,7 +6731,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Read attachment text, images or binary content. HTTP may return a download URL."
+        description = "Read attachment text, images or binary content."
     )]
     fn get_attachment(
         &self,
@@ -9320,9 +9383,11 @@ mod tests {
             result.contains("… +2 more (use list_issues)"),
             "got: {result}"
         );
-        // Exactly two issue lines rendered.
-        let rendered = result.matches("| todo | ").count();
+        // Exactly two issue lines rendered. The heading gives the status, so
+        // the lines don't.
+        let rendered = result.matches(" | none | todo-").count();
         assert_eq!(rendered, 2, "got: {result}");
+        assert!(!result.contains("| todo |"), "got: {result}");
     }
 
     #[test]
@@ -9614,13 +9679,15 @@ mod tests {
         })
         .await;
 
+        // The comment's own link already gives its issue's URL.
         assert!(
             result.contains(
-                "- [comment #1](https://tracker.example/SRC/issues/SRC-1#comment-1) on [SRC-1](https://tracker.example/SRC/issues/SRC-1)"
+                "- [comment #1](https://tracker.example/SRC/issues/SRC-1#comment-1) on SRC-1 "
             ),
             "got: {result}"
         );
         assert!(!result.contains("[[comment"), "got: {result}");
+        assert!(!result.contains("Issue links"), "got: {result}");
     }
 
     // LIF-304: literal mode surfaces punctuation-heavy needles FTS tokenizes
@@ -10276,6 +10343,7 @@ mod tests {
                     issue: &issue,
                     module: None,
                     context: context.as_deref(),
+                    grouped_by: None,
                 }
             )
         });
@@ -14390,10 +14458,18 @@ mod tests {
         fn walk(value: &serde_json::Value, path: &str, found: &mut Vec<String>) {
             match value {
                 serde_json::Value::Object(map) => {
-                    for key in ["$schema", "format"] {
+                    for key in ["$schema", "format", "writeOnly"] {
                         if map.contains_key(key) {
                             found.push(format!("{path}: {key}"));
                         }
+                    }
+                    // The server refuses unknown names and suggests the right
+                    // one, and "" is only how serde spells "not sent".
+                    if map.get("additionalProperties") == Some(&serde_json::json!(false)) {
+                        found.push(format!("{path}: additionalProperties"));
+                    }
+                    if map.get("default") == Some(&serde_json::json!("")) {
+                        found.push(format!("{path}: empty default"));
                     }
                     if map.get("type").is_some_and(serde_json::Value::is_array) {
                         found.push(format!("{path}: type array"));

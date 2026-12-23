@@ -425,6 +425,37 @@ fn a_briefing_is_gated_like_list_issues_and_never_names_invisible_records() {
     assert!(pages.contains("- FGN-DOC-404: not found"), "{pages}");
 }
 
+/// Clients that hand the agent the structured result get a URL per issue that
+/// the text doesn't repeat, so those count against the budget too.
+#[test]
+fn the_budget_pass_counts_the_urls_of_the_structured_result() {
+    let url = format!("https://tracker.example/{}", "p".repeat(100));
+    let issue = outputs::BriefingItem {
+        kind: "issue".into(),
+        url: Some(url.clone()),
+        ..Default::default()
+    };
+    let mut sections = vec![Section {
+        key: "test",
+        items: vec![issue; 60],
+        heading: "linked".into(),
+        summary: None,
+        lines: vec!["y".repeat(80); 60],
+        total: 60,
+        total_is_floor: false,
+        more: "more()".into(),
+    }];
+    let out = fit_to_budget("header\n", "", &mut sections).unwrap();
+
+    let shown = sections[0].items.len();
+    assert!(shown > 20, "{shown}");
+    assert!(
+        out.chars().count() + shown * url.len() <= BUDGET_CHARS,
+        "{shown} rows, {} characters",
+        out.chars().count()
+    );
+}
+
 #[test]
 fn the_budget_pass_trims_the_longest_sections_and_notes_each_cut() {
     let make = |heading: &str, lines: usize| Section {
