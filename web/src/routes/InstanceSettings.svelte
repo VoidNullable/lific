@@ -117,32 +117,12 @@
   // ── Links to a section ──────────────────────────────────
   // `?section=archived`, like project settings. `?tab=webhooks` is the older
   // form, from when these were tabs.
-  let stopFollowing = () => {};
-  $effect(() => () => stopFollowing());
+  let sectionNav = $state<ReturnType<typeof SectionNav> | null>(null);
 
   function openLinkedSection() {
-    stopFollowing();
     const query = new URLSearchParams(window.location.hash.split("?")[1] ?? "");
     const id = query.get("section") ?? query.get("tab");
-    const target = sections.some((s) => s.id === id) ? document.getElementById(`settings-${id}`) : null;
-    if (!target || !scroller) return;
-    // The webhook section loads on its own and changes height above the last
-    // section, so hold the linked one in place until it settles or the reader
-    // takes over.
-    const root = scroller;
-    const place = () => target.scrollIntoView({ block: "start" });
-    const observer = new ResizeObserver(place);
-    observer.observe(root.firstElementChild!);
-    const timer = window.setTimeout(() => stopFollowing(), 3000);
-    const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
-    stopFollowing = () => {
-      observer.disconnect();
-      window.clearTimeout(timer);
-      for (const event of events) root.removeEventListener(event, stopFollowing);
-      stopFollowing = () => {};
-    };
-    for (const event of events) root.addEventListener(event, stopFollowing, { passive: true });
-    place();
+    if (id) void sectionNav?.jump(id, true);
   }
 </script>
 
@@ -203,24 +183,24 @@
         </header>
 
         <div class="@4xl:flex @4xl:gap-12">
-          <SectionNav {sections} {scroller} />
+          <SectionNav bind:this={sectionNav} {sections} {scroller} />
 
           <div class="flex-1 min-w-0 max-w-[780px] flex flex-col gap-12">
             <!-- A member change waiting for the password keeps these from
                  replacing it: there is one prompt. -->
             <fieldset class="contents" disabled={membersBusy || auth.held?.owner === "members"}>
-              <section id="settings-general" class="scroll-mt-20 @4xl:scroll-mt-6" aria-labelledby="settings-general-heading">
+              <section id="settings-general" aria-labelledby="settings-general-heading">
                 {@render sectionHead("general", "General", "Each field saves when you leave it.")}
                 <GeneralCard {form} {auth} />
               </section>
 
-              <section id="settings-signin" class="scroll-mt-20 @4xl:scroll-mt-6" aria-labelledby="settings-signin-heading">
+              <section id="settings-signin" aria-labelledby="settings-signin-heading">
                 {@render sectionHead("signin", "Sign-in", "Who can get in, and for how long.")}
                 <SignInCard {form} {auth} />
               </section>
             </fieldset>
 
-            <section id="settings-members" class="scroll-mt-20 @4xl:scroll-mt-6" aria-labelledby="settings-members-heading">
+            <section id="settings-members" aria-labelledby="settings-members-heading">
               {#if usersError}
                 {@render sectionHead("members", "Members", "Everyone with an account here.")}
                 <div class="{cardClass} flex flex-wrap items-center gap-3 px-4 py-4">
@@ -237,7 +217,7 @@
               {/if}
             </section>
 
-            <section id="settings-webhooks" class="scroll-mt-20 @4xl:scroll-mt-6" aria-labelledby="settings-webhooks-heading">
+            <section id="settings-webhooks" aria-labelledby="settings-webhooks-heading">
               {@render sectionHead(
                 "webhooks",
                 "Webhooks",
@@ -246,7 +226,7 @@
               <WebhookSettings scope={{ kind: "instance" }} userId={user.id} webAutoLogin={auth.passwordless} />
             </section>
 
-            <section id="settings-archived" class="scroll-mt-20 @4xl:scroll-mt-6" aria-labelledby="settings-archived-heading">
+            <section id="settings-archived" aria-labelledby="settings-archived-heading">
               {@render sectionHead(
                 "archived",
                 "Archived projects",

@@ -19,6 +19,6 @@ export const outlineButton =
 
 /** A question or prompt that opens inside a row: clear of the pinned section
  *  picker when it is scrolled into view. */
-export const openedClass = "scroll-mt-20 scroll-mb-4 mt-3 flex flex-col rounded-lg px-3.5 py-3 ";
+export const openedClass = "scroll-my-4 mt-3 flex flex-col rounded-lg px-3.5 py-3 ";
 
 export const cardClass = "@container rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]";
