@@ -1356,6 +1356,7 @@ mod create_relations;
 mod export_pages;
 mod names;
 mod planning;
+mod resource_fields;
 mod roles;
 
 fn resolve_module(conn: &rusqlite::Connection, project_id: i64, name: &str) -> Result<i64, String> {
@@ -4655,6 +4656,11 @@ No issues found."
                     queries::get_issue(conn, id)
                 })?;
                 require_role_mcp(&self.db, issue.project_id, models::Role::Maintainer)?;
+                resource_fields::check_delete_project(
+                    &*self.read_conn()?,
+                    &input,
+                    Some(issue.project_id),
+                )?;
                 let seq = self.write(|conn| {
                     queries::delete_issue(conn, issue.id)?;
                     // The tombstone's seq, not the pre-delete one (LIF-440).
@@ -4675,6 +4681,11 @@ No issues found."
                     queries::plans::get_plan(conn, id)
                 })?;
                 require_role_mcp(&self.db, plan.project_id, models::Role::Maintainer)?;
+                resource_fields::check_delete_project(
+                    &*self.read_conn()?,
+                    &input,
+                    Some(plan.project_id),
+                )?;
                 self.write(|conn| queries::plans::delete_plan(conn, plan.id))?;
                 self.emit(crate::realtime::RealtimeEvent::ProjectUpdated {
                     project_id: plan.project_id,
@@ -4687,6 +4698,11 @@ No issues found."
                     queries::get_page(conn, id)
                 })?;
                 require_page_role_mcp(&self.db, page.project_id, models::Role::Maintainer)?;
+                resource_fields::check_delete_project(
+                    &*self.read_conn()?,
+                    &input,
+                    page.project_id,
+                )?;
                 self.write(|conn| queries::delete_page(conn, page.id))?;
                 if let Some(project_id) = page.project_id {
                     self.emit(crate::realtime::RealtimeEvent::ProjectUpdated { project_id });
@@ -4697,6 +4713,7 @@ No issues found."
                 let id =
                     self.read(|conn| queries::resolve_project_identifier(conn, &input.identifier))?;
                 require_project_delete_role_mcp(&self.db, id)?;
+                resource_fields::check_delete_project(&*self.read_conn()?, &input, Some(id))?;
                 let (project, audience) =
                     self.write(|conn| queries::delete_project_with_audience(conn, id))?;
                 let event = crate::realtime::RealtimeEvent::ProjectDeleted {
@@ -4736,10 +4753,8 @@ No issues found."
                 self.emit(crate::realtime::RealtimeEvent::ProjectUpdated { project_id: pid });
                 Ok(format!("Deleted {} {reference}", input.resource_type))
             }
-            kind @ ("feature" | "milestone") => {
-                self.delete_feature_or_milestone(kind, &input.identifier)
-            }
-            other => Ok(format!(
+            kind @ ("feature" | "milestone") => self.delete_feature_or_milestone(kind, &input),
+            other => Err(format!(
                 "Unknown type '{other}'. Use issue, page, plan, feature, milestone, project, module, label, or folder."
             )),
         }
@@ -5245,6 +5260,8 @@ No issues found."
     }
 
     fn manage_resource_inner(&self, input: ManageResourceInput) -> Result<String, String> {
+        let input = resource_fields::without_blanks(input);
+        resource_fields::refuse_foreign(&input)?;
         let context = current_issue_link_context();
         match (input.resource_type.as_str(), input.action.as_str()) {
             ("project", "create") => {
@@ -5311,6 +5328,10 @@ No issues found."
                 };
                 let pid = resolve_project(&*self.read_conn()?, proj)?;
                 require_role_mcp(&self.db, pid, models::Role::Lead)?;
+                resource_fields::check_project_name(
+                    &self.read(|conn| queries::get_project(conn, pid))?,
+                    &input.current_name,
+                )?;
                 // LIF-524: `none` dismisses the briefing's suggestion; a
                 // template creates the conventions page a project lacks.
                 let conventions = match input.conventions.as_deref() {
@@ -5539,7 +5560,7 @@ No issues found."
                 self.emit(crate::realtime::RealtimeEvent::ProjectUpdated { project_id: pid });
                 Ok(format!("Updated folder: {}", f.name))
             }
-            (rt, act) => Ok(format!(
+            (rt, act) => Err(format!(
                 "Unsupported: {rt}/{act}. Types: project, module, label, folder. Actions: create, update."
             )),
         }
@@ -7367,6 +7388,9 @@ mod name_lookup_tests;
 
 #[cfg(test)]
 mod relation_visibility_tests;
+
+#[cfg(test)]
+mod resource_fields_tests;
 
 #[cfg(test)]
 mod roles_tests;

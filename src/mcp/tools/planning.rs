@@ -831,9 +831,9 @@ impl LificMcp {
     pub(super) fn delete_feature_or_milestone(
         &self,
         kind: &str,
-        identifier: &str,
+        input: &DeleteInput,
     ) -> Result<String, String> {
-        let identifier = normalized(identifier);
+        let identifier = normalized(&input.identifier);
         let (id, project_id) = self.read(|conn| {
             if kind == "feature" {
                 let id = features::resolve_feature_identifier(conn, &identifier)?;
@@ -844,6 +844,7 @@ impl LificMcp {
             }
         })?;
         require_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
+        resource_fields::check_delete_project(&*self.read_conn()?, input, Some(project_id))?;
         self.write(|conn| {
             if kind == "feature" {
                 features::delete_feature(conn, id)
