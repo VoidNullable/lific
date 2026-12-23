@@ -309,6 +309,7 @@ async function touch(page: Page) {
     up: () => send("touchEnd", []),
     cancel: () => send("touchCancel", []),
     move,
+    jump: (to: Point) => send("touchMove", [to]),
     swipe: async (from: Point, to: Point) => {
       await send("touchStart", [from]);
       await move(from, to);
@@ -365,8 +366,20 @@ async function expectFocus(page: Page, identifier: string, what: string) {
 /** Notes which cell is highlighted at the instant a held card is let go. */
 async function recordDrops(page: Page) {
   await page.evaluate(() => {
-    const note = () => {
+    const w = window as any;
+    w.log = [];
+    const say = (what: string) => w.log.push(`${Math.round(performance.now())} ${what}`);
+    new MutationObserver(() => {
+      const now = [
+        document.getElementById("dnd-action-dragged-el") ? "held" : "",
+        ...[...document.querySelectorAll("[data-drop-target]")].map((el) => el.closest("[data-board-column]")!.getAttribute("data-board-column")),
+        document.querySelector('[role="dialog"]') ? "preview open" : "",
+      ].filter(Boolean).join(", ");
+      if (now !== w.was) say((w.was = now) || "idle");
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-drop-target"] });
+    const note = (e: Event) => {
       if (!document.getElementById("dnd-action-dragged-el")) return;
+      say(e.type);
       (window as any).dropped = [...document.querySelectorAll("[data-drop-target]")]
         .map((el) => el.closest("[data-board-column]")!.getAttribute("data-board-column"));
     };
@@ -374,13 +387,40 @@ async function recordDrops(page: Page) {
     addEventListener("mouseup", note, true);
   });
   return async () => {
-    const cells = await page.evaluate(() => (window as any).dropped as string[]);
+    // Taken, not read: a drag that never started must not answer with the
+    // cell of the drop before it.
+    const cells = await page.evaluate(() => {
+      const cells = (window as any).dropped as string[];
+      delete (window as any).dropped;
+      return cells;
+    });
     assert.equal(cells?.length, 1, `one cell is highlighted at the drop: ${cells}`);
     return cells[0];
   };
 }
 
-/** A card lands where the highlight was, however the board moves under it. */
+/** Runs `step`, and on failure says where the card is on screen and on the
+ *  server, and what the page did on the way there. */
+async function tracing(page: Page, issue: { id: number; identifier: string }, what: string, step: () => Promise<void>) {
+  await page.evaluate(() => ((window as any).log = []));
+  try {
+    await step();
+  } catch (err) {
+    const screen = await page.evaluate((id) => ({
+      url: location.href,
+      cards: [...document.querySelectorAll(`[data-board-card="${id}"]`)].map((el) => el.closest("[data-board-column]")?.getAttribute("data-board-column") ?? "in the air"),
+      preview: document.querySelector('[role="dialog"]')?.textContent?.trim().slice(0, 80) ?? null,
+      toasts: [...document.querySelectorAll('[role="status"], [role="alert"]')].map((el) => el.textContent?.trim()).filter(Boolean),
+      log: (window as any).log,
+    }), issue.identifier).catch((e) => String(e));
+    const server = await api(page, "GET", `/issues/${issue.id}`).then((i) => `${i.status}, ${i.priority}`, String);
+    console.error(`${what} failed. Server: ${server}. Screen:`, JSON.stringify(screen, null, 1));
+    throw err;
+  }
+}
+
+/** A card lands where the highlight was, however the board moves under it.
+ *  DROPS sets how many times to try; the default suits the ordinary run. */
 async function dropScenario(browser: Browser, base: string, projectId: number, errors: string[]) {
   const phone = await browser.newContext({ viewport: { width: 390, height: 720 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });
   const page = await signIn(phone, base, "mia", PASSWORD);
@@ -395,13 +435,44 @@ async function dropScenario(browser: Browser, base: string, projectId: number, e
   await cardAt("__all__::backlog").waitFor();
   const landed = await recordDrops(page);
   await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+  // Saves answer late, so the reset below races the client's own answer, and
+  // another issue keeps changing, so realtime updates arrive mid-drag.
+  const other = await api(page, "POST", "/issues", { project_id: projectId, title: "Busy neighbour", status: "todo" });
+  let answerAfter = 0;
+  await page.route(`**/api/issues/${issue.id}`, async (route) => {
+    const response = await route.fetch();
+    if (route.request().method() === "PUT") await new Promise((r) => setTimeout(r, answerAfter));
+    await route.fulfill({ response }).catch(() => {});
+  });
+  const drops = Number(process.env.DROPS ?? 36);
   const seen: Record<string, number> = {};
-  for (let i = 0; i < 36; i++) {
+  let retries = 0;
+  for (let i = 0; i < drops; i++) await tracing(page, issue, `drop ${i}`, async () => {
+    answerAfter = [0, 150, 700][i % 5] ?? 0;
     await page.locator('[data-column-tab="backlog"]').tap();
     await expectColumn(page, "backlog", `drop ${i} starts on backlog`);
     const from = middle((await cardAt("__all__::backlog").boundingBox())!);
-    await finger.down(from);
-    await page.locator("[data-held]").waitFor();
+    // A stalled page can see the finger rest past the preview's 425 ms, or
+    // move before the hold's 150 ms. Those preview or scroll, and must
+    // change nothing.
+    for (let attempt = 0; ; attempt++) {
+      await finger.down(from);
+      await page.waitForTimeout(200);
+      await finger.jump({ x: from.x + 24, y: from.y + 8 });
+      await page.locator('#dnd-action-dragged-el, [role="dialog"]').first().waitFor({ timeout: 2_000 }).catch(() => {});
+      if (await page.locator("#dnd-action-dragged-el").count()) break;
+      await finger.up();
+      await page.waitForTimeout(500);
+      assert.equal((await api(page, "GET", `/issues/${issue.id}`)).status, "backlog", "a preview or a scroll moves nothing");
+      if (await page.getByRole("dialog").count()) {
+        await page.keyboard.press("Escape");
+        await page.getByRole("dialog").waitFor({ state: "detached" });
+      }
+      assert.equal(await cardAt("__all__::backlog").count(), 1, "the card is still in backlog");
+      retries++;
+      assert.ok(attempt < 20, "a held card can be dragged");
+    }
+    void api(page, "PUT", `/issues/${other.id}`, { title: `Busy neighbour ${i}` }).catch(() => {});
     // Thirds: beside the edge, at the edge while the board turns, and back
     // from the edge into the middle.
     const edge = { x: i % 3 === 0 ? 350 : 382, y: from.y + 20 };
@@ -417,7 +488,8 @@ async function dropScenario(browser: Browser, base: string, projectId: number, e
     await expectStoredStatus(page, issue.id, status, `drop ${i} lands on its highlight`);
     await reset({});
     await cardAt("__all__::backlog").waitFor({ state: "attached" });
-  }
+  });
+  await page.unroute(`**/api/issues/${issue.id}`);
   assert.ok(Object.keys(seen).length >= 3, `the drops covered several columns: ${JSON.stringify(seen)}`);
 
   // Resting at the edge turns the board a column at a time.
@@ -433,7 +505,7 @@ async function dropScenario(browser: Browser, base: string, projectId: number, e
   assert.ok(Date.now() - at > 600, "the board pauses on each column");
   await finger.up();
   await phone.close();
-  console.log(`ok   36 throttled touch drops landed on their highlight: ${JSON.stringify(seen)}`);
+  console.log(`ok   ${drops} throttled touch drops landed on their highlight: ${JSON.stringify(seen)}, ${retries} holds that did not lift tried again`);
 
   const desk = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const wide = await signIn(desk, base, "mia", PASSWORD);
@@ -533,6 +605,46 @@ async function dropScenario(browser: Browser, base: string, projectId: number, e
   await wide.keyboard.press("Escape");
   await expectFocus(wide, issue.identifier, "closing a preview whose card moved");
   console.log("ok   a closed preview gives focus back to its card");
+  // A save the server refuses puts the card back. One it accepts stays, even
+  // when the board can't fetch what changed and hears nothing in realtime.
+  await wide.unroute(`**/api/issues/${slow.id}`);
+  await reset2(wide);
+  await wide.routeWebSocket(/\/api\/events\/ws/, (ws) => ws.close());
+  read = await open();
+  await tracing(wide, issue, "a refused save", async () => {
+    await wide.route(`**/api/issues/${issue.id}`, (route) =>
+      route.request().method() === "PUT" ? route.fulfill({ status: 503, json: { error: "Busy" } }) : route.continue());
+    await drop("__all__::done", read);
+    await wide.getByText(`Couldn't update ${issue.identifier}`).first().waitFor();
+    await expectPlacement(wide, () => cardColumn(wide, issue.identifier), "backlog", "a refused save");
+    await wide.unroute(`**/api/issues/${issue.id}`);
+  });
+  await tracing(wide, issue, "a save without an update", async () => {
+    await wide.route(/\/changes\?/, (route) => route.fulfill({ status: 503, json: { error: "Busy" } }));
+    await drop("__all__::done", read);
+    await stored("done", "urgent", "saved without an update");
+    await expectPlacement(wide, () => cardColumn(wide, issue.identifier), "done", "a save without an update");
+    await wide.unroute(/\/changes\?/);
+  });
+  await reset2(wide);
+  read = await open();
+
+  // Let go over the picture at the top of an empty column.
+  await tracing(wide, issue, "an empty column", async () => {
+    await wide.getByRole("textbox", { name: "Search issues" }).fill("Drop me");
+    const start = middle((await cardAt("__all__::backlog", wide).boundingBox())!);
+    const label = middle((await wide.locator('[data-board-column="__all__::active"]').getByText("All quiet").boundingBox())!);
+    await wide.mouse.move(start.x, start.y);
+    await wide.mouse.down();
+    await wide.mouse.move(label.x, label.y - 25, { steps: 12 });
+    await wide.locator('[data-board-column="__all__::active"] [data-drop-target]').waitFor();
+    await wide.mouse.up();
+    assert.equal(await read(), "__all__::active");
+    await stored("active", "urgent", "a drop on an empty column's picture");
+    await cardAt("__all__::active", wide).waitFor();
+    await wide.getByRole("textbox", { name: "Search issues" }).fill("");
+  });
+  console.log("ok   refused saves return, accepted ones stay, and empty columns take a card anywhere");
   await desk.close();
 }
 
@@ -882,7 +994,7 @@ async function main(): Promise<number> {
     console.error("status move test deadline exceeded");
     server?.kill("SIGKILL");
     process.exit(1);
-  }, 480_000);
+  }, 480_000 + Number(process.env.DROPS ?? 0) * 12_000);
 
   try {
     cli(config, db, [

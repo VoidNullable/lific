@@ -22,7 +22,7 @@
 // loop. Bursts coalesce; duplicates are idempotent (upsert-if-newer);
 // gaps are impossible because the cursor only ever moves by applying rows.
 
-import { getProjectChanges, getProjectIndex, type Project } from "../api";
+import { getProjectChanges, getProjectIndex, type Issue, type Project } from "../api";
 import type { ChangesPage, IssueRow, PageRow, SyncEvent } from "./types";
 import { failureOf, isGone, type LoadFailure } from "./failure";
 import { onReadModelAccountChange, onReadModelProjects, readModelAccount, readModelScope } from "./account";
@@ -349,6 +349,17 @@ export class ProjectReadModel {
     if (pagesDirty) this.pages = pages;
     if (page.cursor > this.cursor) this.cursor = page.cursor;
     this.persist();
+  }
+
+  /** Take a saved write's own answer into the replica, so a view that falls
+   *  back to it keeps the change even when the catch-up pull fails. The row
+   *  keeps its old `seq` and the cursor stays put: the next delta still
+   *  delivers the full row. */
+  acknowledge(issue: Pick<Issue, "id" | "seq" | "status" | "priority" | "module_id" | "updated_at">): void {
+    const row = this.issues.get(issue.id);
+    if (!this.inScope() || !row || issue.seq === undefined || issue.seq <= row.seq) return;
+    const { status, priority, module_id, updated_at } = issue;
+    this.issues = new Map(this.issues).set(row.id, { ...row, status, priority, module_id, updated_at });
   }
 
   /** Handle one realtime envelope. Returns whether it scheduled a pull, so
