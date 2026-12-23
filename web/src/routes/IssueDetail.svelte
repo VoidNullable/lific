@@ -91,6 +91,9 @@
   let currentUser = $state<AuthUser | null>(null);
   let loading = $state(true);
   let error = $state("");
+  // Deleted, never existed or private: one answer, so neither gives the
+  // others away.
+  let missing = $state(false);
   // Bumped on every routed navigation. Anything in flight from before the
   // bump belongs to an issue the reader has left, and is discarded.
   let loadGen = 0;
@@ -203,6 +206,7 @@
     if (gen !== loadGen || read !== issueRead) return;
     if (!res.ok) {
       error = res.error;
+      missing = res.status === 404 || res.status === 403;
       loading = false;
       return;
     }
@@ -635,6 +639,7 @@
   {navigate}
   {loading}
   {error}
+  {missing}
   deleteNounLabel="issue"
   onRetry={() => loadIssue(issueIdentifier, false, ++loadGen)}
   identifier={issue?.identifier ?? issueIdentifier}
