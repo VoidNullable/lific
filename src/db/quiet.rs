@@ -15,9 +15,10 @@ use tracing::warn;
 
 use super::{DbPool, MAP_BYTES};
 
-/// How long nobody may read or write before the pool counts as quiet. The
-/// answer comes within twice that. Reopening a reader takes 2 to 3 ms, so this
-/// only has to be longer than the pauses inside a piece of work.
+/// How long a reader may go unused before it closes, and the whole pool before
+/// it counts as quiet. Both are noticed within twice that. Reopening a reader
+/// takes 2 to 3 ms, so this only has to be longer than the pauses inside a
+/// piece of work.
 const QUIET: Duration = Duration::from_secs(10);
 
 /// Whether the pool has been used since [`start_task`] last looked.
@@ -39,44 +40,51 @@ impl Activity {
         self.used.swap(false, Ordering::Relaxed)
     }
 
-    /// Wait for use, then for [`QUIET`] without any.
-    async fn quiet_again(&self) {
+    async fn begun(&self) {
         while !self.take() {
             self.started.notified().await;
-        }
-        loop {
-            tokio::time::sleep(QUIET).await;
-            if !self.take() {
-                return;
-            }
         }
     }
 }
 
-/// Settle the pool after every spell of use. Nothing wakes up while the
-/// process stays idle.
+/// Close readers that a burst opened and nobody needs any more, and settle the
+/// pool after every spell of use. Nothing wakes up while the process is idle.
 pub fn start_task(pool: DbPool) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            pool.use_since_quiet.quiet_again().await;
-            let pool = pool.clone();
-            if let Err(error) = tokio::task::spawn_blocking(move || pool.settle()).await {
-                warn!(%error, "releasing idle database memory failed to run to completion");
-            }
+            pool.use_since_quiet.begun().await;
+            while !pool.look_after_a_while().await {}
         }
     })
 }
 
 impl DbPool {
-    /// Close every idle reader but the one used last, let go of the pages held
-    /// by what stays open, and return freed memory to the system.
-    fn settle(&self) {
-        let cold = {
-            let mut readers = self.readers.lock();
-            let keep = readers.pop();
-            std::mem::replace(&mut *readers, Vec::from_iter(keep))
-        };
-        drop(cold);
+    /// Wait for [`QUIET`], then release what went unused. Returns whether
+    /// nobody used the pool in that time.
+    async fn look_after_a_while(&self) -> bool {
+        tokio::time::sleep(QUIET).await;
+        let quiet = !self.use_since_quiet.take();
+        let cold = self
+            .readers
+            .take_cold(if quiet { Duration::ZERO } else { QUIET });
+        if quiet || !cold.is_empty() {
+            let pool = self.clone();
+            let released = tokio::task::spawn_blocking(move || {
+                drop(cold);
+                if quiet {
+                    pool.release_pages();
+                }
+                crate::memory::return_freed();
+            });
+            if let Err(error) = released.await {
+                warn!(%error, "releasing idle database memory failed to run to completion");
+            }
+        }
+        quiet
+    }
+
+    /// Let go of the pages held by the connections that stay open.
+    fn release_pages(&self) {
         for idle in [&self.readers, &self.first] {
             if let Some(connection) = idle.pop() {
                 release_pages(&connection);
@@ -89,7 +97,6 @@ impl DbPool {
         {
             release_pages(&connection);
         }
-        crate::memory::return_freed();
     }
 }
 
@@ -125,20 +132,26 @@ mod tests {
         now
     }
 
-    #[test]
-    fn settling_keeps_one_reader_and_the_writer_with_empty_page_caches() {
+    /// A pool on a file, its writer open, and `count` readers just returned.
+    fn after_a_burst(count: usize) -> (tempfile::TempDir, DbPool) {
         let dir = tempfile::tempdir().unwrap();
         let pool = open(&dir.path().join("lific.db")).unwrap();
         drop(pool.write().unwrap());
-        let burst: Vec<ReadConn> = (0..5).map(|_| pool.read().unwrap()).collect();
+        let burst: Vec<ReadConn> = (0..count).map(|_| pool.read().unwrap()).collect();
         for connection in &burst {
             queries::list_projects(connection).unwrap();
         }
-        let last = unsafe { burst[4].handle() };
         drop(burst);
-        let before = page_cache_bytes(&pool.write().unwrap());
+        (dir, pool)
+    }
 
-        pool.settle();
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_pool_keeps_one_reader_and_the_writer_without_their_pages() {
+        let (_dir, pool) = after_a_burst(5);
+        let last = unsafe { pool.read().unwrap().handle() };
+        let before = page_cache_bytes(&pool.write().unwrap());
+        assert!(!pool.look_after_a_while().await, "it was used just now");
+        assert!(pool.look_after_a_while().await);
 
         assert_eq!(pool.readers.lock().len(), 1);
         let kept = pool.read().unwrap();
@@ -154,27 +167,37 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_pool_is_quiet_ten_seconds_after_its_last_use_and_not_before() {
-        let pool = crate::db::open_memory().unwrap();
-        let start = tokio::time::Instant::now();
-        let working = async {
-            for _ in 0..3 {
+    async fn readers_nobody_needs_close_while_others_stay_in_use() {
+        let (_dir, pool) = after_a_burst(5);
+        let steady = async {
+            for _ in 0..20 {
                 drop(pool.read().unwrap());
-                tokio::time::sleep(QUIET / 2).await;
+                tokio::time::sleep(QUIET / 10).await;
             }
-            drop(pool.write().unwrap());
-            start.elapsed()
         };
-        let quiet = async {
-            pool.use_since_quiet.quiet_again().await;
-            start.elapsed()
+        let looks = async {
+            assert!(!pool.look_after_a_while().await);
+            assert!(!pool.look_after_a_while().await);
         };
-        let (last_use, quiet) = tokio::join!(working, quiet);
-        assert!(quiet >= last_use + QUIET, "{quiet:?} after {last_use:?}");
-        assert!(
-            quiet <= last_use + 2 * QUIET,
-            "{quiet:?} after {last_use:?}"
-        );
+        tokio::join!(steady, looks);
+        assert_eq!(pool.readers.lock().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn readers_in_use_together_stay_open() {
+        let (_dir, pool) = after_a_burst(5);
+        let together = async {
+            for _ in 0..8 {
+                drop((0..3).map(|_| pool.read().unwrap()).collect::<Vec<_>>());
+                tokio::time::sleep(QUIET / 3).await;
+            }
+        };
+        let looks = async {
+            assert!(!pool.look_after_a_while().await);
+            assert!(!pool.look_after_a_while().await);
+        };
+        tokio::join!(together, looks);
+        assert_eq!(pool.readers.lock().len(), 3);
     }
 
     #[tokio::test(start_paused = true)]
@@ -191,7 +214,9 @@ mod tests {
             entity_label: None,
         });
         assert_eq!(pool.flush_agent_reads().unwrap(), 1);
-        let waited = tokio::time::timeout(100 * QUIET, pool.use_since_quiet.quiet_again()).await;
-        assert!(waited.is_err(), "nothing was used, so nothing went quiet");
+        let begun = tokio::time::timeout(100 * QUIET, pool.use_since_quiet.begun()).await;
+        assert!(begun.is_err(), "nobody used it");
+        drop(pool.read().unwrap());
+        pool.use_since_quiet.begun().await;
     }
 }
