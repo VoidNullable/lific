@@ -26,7 +26,7 @@
   href="#/login"
   data-sign-in
   onclick={go}
-  class="inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-body-sm font-medium transition-colors
+  class="touch-target shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-body-sm font-medium transition-colors
          {variant === 'primary'
     ? 'text-[var(--btn-success-text)] bg-[var(--btn-success)] hover:bg-[var(--btn-success-hover)]'
     : 'text-[var(--text-muted)] border border-[var(--border)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]'}
