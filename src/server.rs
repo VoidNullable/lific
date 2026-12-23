@@ -589,22 +589,30 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
     // signup policy from TOML. Once seeded, the DB row is authoritative
     // and admins edit it live via the UI/CLI (LIF-210).
     {
-        let conn = pool.write()?;
-        db::queries::settings::ensure(&conn, cfg.auth.allow_signup)?;
+        // Both writes happen once in an instance's life. Looking first lets an
+        // ordinary start get by without a write connection.
+        let conn = pool.read()?;
+        let first_start = !db::queries::settings::is_seeded(&conn)?
+            || db::queries::access_losses::any_unlogged(&conn)?;
+        drop(conn);
+        if first_start {
+            let conn = pool.write()?;
+            db::queries::settings::ensure(&conn, cfg.auth.allow_signup)?;
 
-        // LIF-518: name, once, everyone the 3.0 upgrade left without a role
-        // in a project they could reach before.
-        let losses = db::queries::access_losses::take_unlogged(&conn)?;
-        if !losses.is_empty() {
-            warn!(
-                users_projects = losses.len(),
-                "project roles are now enforced on every instance. These users could reach \
-                 these projects before and hold no role in them now. Restore anyone who \
-                 needs access with `lific member add --project <PROJECT> --user <name> --role \
-                 maintainer`; `lific doctor` lists whoever is still left out."
-            );
-            for line in db::queries::access_losses::summarize(&losses) {
-                warn!("lost project access: {line}");
+            // LIF-518: name, once, everyone the 3.0 upgrade left without a role
+            // in a project they could reach before.
+            let losses = db::queries::access_losses::take_unlogged(&conn)?;
+            if !losses.is_empty() {
+                warn!(
+                    users_projects = losses.len(),
+                    "project roles are now enforced on every instance. These users could reach \
+                     these projects before and hold no role in them now. Restore anyone who \
+                     needs access with `lific member add --project <PROJECT> --user <name> --role \
+                     maintainer`; `lific doctor` lists whoever is still left out."
+                );
+                for line in db::queries::access_losses::summarize(&losses) {
+                    warn!("lost project access: {line}");
+                }
             }
         }
 
@@ -616,8 +624,7 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
         // stale or toggled flag must not turn a reachable instance into
         // passwordless admin. On a genuinely local instance with an https
         // public_url on a private network, keep the loud warning.
-        let auto_login = db::queries::settings::get(&conn)?.web_auto_login;
-        drop(conn);
+        let auto_login = db::queries::settings::get(&*pool.read()?)?.web_auto_login;
         if auto_login && let Some(exposure) = reachability.public_exposure() {
             return Err(format!(
                 "refusing to start: single-user web auto-login is enabled while \
@@ -676,9 +683,12 @@ pub async fn run(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
     crate::retention::start_retention_task(pool.clone(), cfg.retention.trash_days);
     crate::webhooks::start(pool.clone(), crate::webhooks::Policy::from_config(cfg));
 
-    // LIF-541: MCP reads are buffered in memory; write them out every few
-    // seconds.
+    // LIF-541: MCP reads are buffered in memory; write them out a few seconds
+    // later.
     db::agent_reads::start_flush_task(pool.clone());
+
+    // Give back what a burst of requests left in memory once it is over.
+    db::quiet::start_task(pool.clone());
 
     // Return long-idle active issues to todo once a day (LIF-494). The
     // threshold is an instance setting read on each run; 0 turns it off.
