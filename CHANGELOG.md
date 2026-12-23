@@ -1,5 +1,70 @@
 # Changelog
 
+## v4.0.0 (unreleased)
+
+You can now agree on what a delivery has to prove, and Lific won't mark it complete until those checks pass. Milestones and features are optional: a project that ignores them works as it did. Agents edit text through fewer tools and can no longer replace a whole description or page without saying which revision they read. The web UI has new navigation and issue, page and Insights views. Read Before you upgrade first. A 3.1.1 binary can't open the upgraded database, and some agents connected by 3.1.1 have more access than you intended.
+
+### Before you upgrade
+
+- Stop the server and every agent session that opens the database, then run `lific dump` **with 3.1.1**, before installing 4.0. Most 4.0 commands migrate the database as soon as they open it, and `lific dump` is one of them. That backup is the only way back to 3.1.1.
+- Upgrade every copy of Lific that opens the same database together, including the ones your agents launch. With multi-instance MCP, upgrade all the servers it connects to.
+- `edit_issue` and `edit_page` are gone. Use `update_issue` and `update_page` with `old_string` and `new_string`. Refresh your MCP clients' tool lists and review their tool permissions: an update tool can change status, assignment and other fields too.
+- Over MCP, replacing a whole issue description, page or comment now needs `overwrite=true` and the current `expected_seq`. REST and the ordinary CLI commands are unchanged.
+- 3.1.1 could set up a local agent without a key. That agent runs as the operator, with access to every project. 4.0 stops making these entries but doesn't repair old ones. [Check your clients](https://lific.dev/docs/agent-setup#upgrading-from-311).
+- In a published project, anyone can read its features and milestones, including failed checks, notes, evidence files and who recorded each result.
+- 4.0 writes project archives in format 4, which 3.x can't import. Archives from 2.9 through 3.1.1 still import into 4.0.
+- Reload open Lific tabs. Close and reopen the installed phone app.
+
+The [upgrade guide](https://lific.dev/docs/upgrading#v40) has the commands.
+
+### Milestones and features
+
+- A milestone holds a goal and the issues you choose for it, directly or through a plan or feature. Activating it records the starting scope, so you can later see what was added, removed and delivered since.
+- Acceptance checks are separate from the work. Each result keeps its note, link or file, who recorded it and when. A failed check stays in the history after it passes. A milestone can't be completed while a required check is failed or pending, and closing its last issue doesn't complete it.
+- A feature describes something your project does today and links the issues and plans that changed it, across modules.
+- Both are available in the web UI, REST and MCP (`get_milestone`, `manage_milestone`, `get_feature`, `manage_feature`). Project archives carry them. An active milestone appears in Overview, Insights and `get_briefing`.
+
+### Agents and MCP
+
+- `get_briefing` separates issues an agent can pick up (Todo, unassigned and unblocked) from backlog ideas and work meant for a person. The agent queues on Home and Overview use the same rule, so backlog issues no longer appear in them.
+- `list_comments` shows each comment's ID and revision, which `edit_comment` needs. Issue and page edits report the new revision and how many matches were replaced.
+- The tool list is 34 tools and 7,673 tokens (`o200k_base`), down from 7,862 in 3.0.3, with four planning tools added and two edit tools removed. Checks on `dev.lific/toolSurface` should expect 6.
+- An agent skill in the repository teaches claiming, handoffs and verification: `npx skills add VoidNullable/lific --skill lific`.
+- `list_resources` and `manage_resource` refuse filters and fields that don't apply to the type you asked for, instead of ignoring them. Listing pages without a project covers every page you can read. <!-- pending merge: MCP resource checks -->
+
+### CLI
+
+- `lific tool` calls any MCP tool from a shell, so scripts can reach plans, attachments, activity and boards. Local calls need no running server, and `--backend http` uses a remote one. (PR #131 by [@solar0x](https://github.com/solar0x))
+- `lific connect --stdio` works with Claude Code, Codex and OpenCode, which can carry a key. It refuses other clients, and stops when it can't tell which person should own the agent.
+- `lific connect --dry-run` shows just the Lific entry, with credentials hidden, and doesn't open the database. If a client file can't be written, the previous key keeps working.
+- `lific doctor` checks client configurations that are symlinks or contain comments or trailing commas. ([#133](https://github.com/VoidNullable/lific/issues/133), reported by [@jannschu](https://github.com/jannschu); PR #138 by [@mirfalltnixein](https://github.com/mirfalltnixein)) <!-- pending merge: PR #138 -->
+
+### Signing in
+
+<!-- pending merge: PR #139; drop this section if it does not land -->
+- MCP clients that listen on a different local port each time can sign in with OAuth. Lific ignores the port on `localhost`, `127.0.0.1` and `[::1]` redirects and still compares the rest of the address exactly. (PR #139 by [@mirfalltnixein](https://github.com/mirfalltnixein))
+
+### Web UI
+
+- Pinned projects sit in a dock that follows your account across browsers and devices. A project's views are grouped under Issues, Planning and Library. On a phone they are in a bar at the bottom of the screen.
+- Issue lists give titles more room, with editing controls on hover or in the row's menu. Graph now keeps your search and filters when you switch to it from List or Board. The statistics sidebar beside the list is gone.
+- Issues open with the text first and other fields under **Details**. Unfinished blockers appear below the title. The paperclip lists every file, including those in older comments.
+- Pages have a centered writing column, a heading outline in the margin and comments in a side panel. The page list uses the full width, with `Space` for a preview.
+- Insights shows issues opened, done and cancelled each week and lists the issues behind each number. It also shows time to done, current blockers and how a milestone's scope changed.
+- **Hide blocked** in the Inbox leaves out issues another issue is holding up.
+- An unfinished new issue is saved as a draft for your account and project.
+- Graph, Overview, label and module counts, and the totals shown before you archive or delete a project cover the whole project, however large.
+- The Board's drop highlight stays lined up with its column. (PR #137 by [@elvstejd](https://github.com/elvstejd)) <!-- pending merge: PR #137 -->
+- Selected text is highlighted inside inline code, issue references and attachments in the editor. (PR #136 by [@rthery](https://github.com/rthery)) <!-- pending merge: PR #136 -->
+- Deleting a plan step asks first and says how many steps go with it. Steps can be reordered, and a failed edit keeps the plan on screen. <!-- pending merge: plan editing -->
+- Dependency lines in Graph go around cards they don't connect. <!-- pending merge: graph routing -->
+- Search a project's files by name. <!-- pending merge: file search -->
+- Filtering project activity by person or agent searches the whole history. <!-- pending merge: activity filter -->
+- Type a view's name, such as `board` or `settings`, in the command palette to open it. <!-- pending merge: command palette -->
+- Instance settings has a section index. Turning off sign-in or making someone an administrator explains the effect and asks you to confirm. <!-- pending merge: instance settings -->
+- On a phone, tapping a status above the Board brings that column into view. <!-- pending merge: phone board -->
+- Home puts urgent issues first in **Needs you**, and Home and Assigned show what each issue is waiting on. <!-- pending merge: Home and Assigned -->
+
 ## v3.1.1 (2026-12-17)
 
 On macOS, `lific service restart` could report success and leave Lific stopped. If that happened after an upgrade, run `lific service restart` again with 3.1.1.
