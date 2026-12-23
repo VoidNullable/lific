@@ -57,6 +57,8 @@
     type SeenIssue,
   } from "../lib/seenStore"; // LIF-153
   import IssueCard from "../lib/issues/IssueCard.svelte";
+  import BoardColumnTabs from "../lib/issues/BoardColumnTabs.svelte";
+  import { ColumnPager } from "../lib/issues/columnPager.svelte";
   import BulkActionBar, {
     type BulkMenu,
   } from "../lib/issues/BulkActionBar.svelte";
@@ -636,6 +638,33 @@
    *  takes drops, so closing an issue from the Open board stays one drag. */
   function outOfScope(status: string): boolean {
     return !scopeAdmitsStatus(view.issueSubTab, status);
+  }
+
+  // ── Phone board: jump between columns ────────────────
+  // The same breakpoint as the columns' snap panels.
+  const phone = new MediaQuery("(width < 48rem)");
+  const pager = new ColumnPager(() => phone.current);
+  /** The columns a phone can jump to. Hidden, filtered and out-of-scope
+   *  ones have nothing to show; View brings a hidden column back. */
+  let jumpColumns = $derived(
+    visibleStatuses
+      .filter((s) => !outOfScope(s))
+      .map((status) => ({ status, count: subTabIssues.filter((i) => i.status === status).length })),
+  );
+
+  function jumpToColumn(status: string) {
+    // The label promises the column, so a collapsed one opens.
+    if (view.isColumnCollapsed(status)) view.toggleColumnCollapsed(projectIdentifier, status);
+    pager.jump(status);
+  }
+
+  $effect(() => {
+    void [phone.current, visibleStatuses, view.issueSubTab, view.collapsedColumns];
+    tick().then(() => pager.settle());
+  });
+
+  function showHiddenColumns() {
+    for (const status of view.hiddenStatuses) view.toggleStatusVisibility(projectIdentifier, status);
   }
 
   let boardItems = $state<Record<string, Issue[]>>({});
@@ -1809,45 +1838,57 @@
     selectionBusy={bulkBusy}
     onSelectAll={selectAll}
     onClearSelection={clearSelection}
-    boardLeading={layout === "board" ? boardColumns : undefined}
+    boardLeading={layout !== "board" ? undefined : !phone.current ? boardColumns : jumpColumns.length > 1 ? columnTabs : undefined}
+  />
+{/snippet}
+
+<!-- Phones show one column at a time, so the strip jumps between them. -->
+{#snippet columnTabs()}
+  <BoardColumnTabs
+    columns={jumpColumns}
+    current={pager.current ?? jumpColumns[0].status}
+    onJump={jumpToColumn}
   />
 {/snippet}
 
 <!-- Board column visibility, rendered by the Topbar's toolbar tier. Visible
      columns sit raised; hidden ones sit recessed in the track. -->
 {#snippet boardColumns()}
-  <div
-    class="flex items-center gap-0.5 p-0.5 rounded-lg
-           bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]"
-    role="group"
-    aria-label="Visible columns"
-  >
-    {#each STATUSES as status (status)}
-      {@const visible = !view.hiddenStatuses.has(status)}
-      {@const count = subTabIssues.filter((i) => i.status === status).length}
-      <Tooltip
-        content={`${visible ? "Hide" : "Show"} the ${status} column`}
-        placement="bottom"
-      >
-        <button
-          class="flex items-center gap-1.5 h-7 px-2 pointer-coarse:h-9 pointer-coarse:min-w-11
-                 pointer-coarse:justify-center rounded-md
-                 text-caption font-medium transition-[background,color,box-shadow]
-                 {visible
-            ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
-            : 'text-[var(--text-faint)] hover:text-[var(--text-muted)]'}"
-          aria-pressed={visible}
-          onclick={() => view.toggleStatusVisibility(projectIdentifier, status)}
+  <div class="flex items-center gap-2">
+    <span class="text-caption text-[var(--text-muted)]" aria-hidden="true">Columns</span>
+    <div
+      class="flex items-center gap-0.5 p-0.5 rounded-lg
+             bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]"
+      role="group"
+      aria-label="Visible columns"
+    >
+      {#each STATUSES as status (status)}
+        {@const visible = !view.hiddenStatuses.has(status)}
+        {@const count = subTabIssues.filter((i) => i.status === status).length}
+        <Tooltip
+          content={`${visible ? "Hide" : "Show"} the ${status} column`}
+          placement="bottom"
         >
-          <span class={visible ? "" : "opacity-50"}><StatusIcon {status} size={12} /></span>
-          <span class="capitalize hidden @4xl:inline">{status}</span>
-          <span class="sr-only @4xl:hidden">{status}</span>
-          <span class="tabular-nums text-micro {visible ? 'text-[var(--text-muted)]' : 'text-[var(--text-faint)]'}">
-            {count}
-          </span>
-        </button>
-      </Tooltip>
-    {/each}
+          <button
+            class="flex items-center gap-1.5 h-7 px-2 pointer-coarse:h-9 pointer-coarse:min-w-11
+                   pointer-coarse:justify-center rounded-md
+                   text-caption font-medium transition-[background,color,box-shadow]
+                   {visible
+              ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
+              : 'text-[var(--text-faint)] hover:text-[var(--text-muted)]'}"
+            aria-pressed={visible}
+            onclick={() => view.toggleStatusVisibility(projectIdentifier, status)}
+          >
+            <span class={visible ? "" : "opacity-50"}><StatusIcon {status} size={12} /></span>
+            <span class="capitalize hidden @4xl:inline">{status}</span>
+            <span class="sr-only @4xl:hidden">{status}</span>
+            <span class="tabular-nums text-micro {visible ? 'text-[var(--text-muted)]' : 'text-[var(--text-faint)]'}">
+              {count}
+            </span>
+          </button>
+        </Tooltip>
+      {/each}
+    </div>
   </div>
 {/snippet}
 
@@ -1857,7 +1898,8 @@
   <!-- ── BOARD LAYOUT ──────────────────────────────────────────
        Horizontally-scrolling kanban. Columns are statuses (filterable
        to one via the Status filter, or toggled in/out via the visibility
-       pills below). Within a column, cards honor the active sort.
+       pills above, or View on a phone). Within a column, cards honor the
+       active sort.
        v1 = click-card-to-open; drag-and-drop tracked in LIF-100. -->
   <div class="h-full flex flex-col">
     <!-- Board body. Column visibility lives in the Topbar's toolbar tier
@@ -1946,6 +1988,7 @@
                  {collapsed ? 'w-10' : 'w-[85vw] md:w-[300px]'}
                  {boardLanes ? 'h-[380px]' : 'h-full'}"
           data-board-column={cell}
+          data-board-rail={collapsed || undefined}
         >
           {#if collapsed}
             <!-- Collapsed rail: slim drop target. The dndzone IS the
@@ -2133,6 +2176,7 @@
                       <IssueCard
                         {issue}
                         {labels}
+                        draggable={canEdit}
                         onOpen={(i) =>
                           navigate(`/${projectIdentifier}/issues/${i.identifier}`)}
                         onPeek={peekIssue}
@@ -2146,7 +2190,19 @@
         </div>
       {/snippet}
 
-      {#if boardLanes}
+      {#if visibleStatuses.length === 0}
+        <!-- Every column the filter allows is hidden, which would leave a
+             blank board with no way to tell why. -->
+        <div class="flex-1 flex flex-col items-center justify-center gap-3 px-6 text-center">
+          <p class="text-[var(--text)] text-heading font-medium">All columns are hidden</p>
+          <button
+            class="touch-target text-body-sm font-medium text-[var(--accent)] hover:underline underline-offset-2"
+            onclick={showHiddenColumns}
+          >
+            Show hidden columns
+          </button>
+        </div>
+      {:else if boardLanes}
         <!-- Swimlanes on: vertically-stacked bands, each its own
              horizontally-scrolling column row (mobile: each lane gets its
              own snap-scroll row, stacked one after another — no nested
@@ -2176,7 +2232,6 @@
                 <span class="text-caption font-semibold uppercase tracking-widest text-[var(--text-muted)] truncate">
                   {lane.label}
                 </span>
-                        draggable={canEdit}
                 <span class="text-caption text-[var(--text-faint)] tabular-nums">
                   {lane.issues.length}
                 </span>
@@ -2187,6 +2242,7 @@
                     class="flex overflow-x-auto pb-3
                            max-md:snap-x max-md:snap-mandatory max-md:scroll-smooth
                            max-md:[mask-image:linear-gradient(to_right,transparent,black_16px,black_calc(100%-16px),transparent)]"
+                    use:pager.row
                   >
                     {#each visibleStatuses as status (status)}
                       {@render column(lane.key, status)}
@@ -2204,6 +2260,7 @@
             class="h-full flex overflow-x-auto overflow-y-hidden
                    max-md:snap-x max-md:snap-mandatory max-md:scroll-smooth
                    max-md:[mask-image:linear-gradient(to_right,transparent,black_16px,black_calc(100%-16px),transparent)]"
+            use:pager.row
           >
             {#each visibleStatuses as status (status)}
               {@render column(NO_LANE, status)}

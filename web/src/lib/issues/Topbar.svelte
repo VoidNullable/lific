@@ -2,7 +2,7 @@
   // Issue list, board and graph toolbar. One row: the scope picker (All,
   // Recent, Open or Closed issues, with counts), the view switch where
   // there is room, then search, Filter, View and New. Below that, a board
-  // keeps its column pills, and active filters spell themselves out as
+  // keeps its column strip, and active filters spell themselves out as
   // removable chips.
   //
   // On a phone the row keeps the scope picker, Filter (which carries issue
@@ -30,7 +30,7 @@
   import FilterChips from "./FilterChips.svelte";
   import SavedViews from "./SavedViews.svelte";
   import type { SortField } from "./sort";
-  import type { GroupBy, Density, LaneBy } from "./grouping";
+  import { STATUSES, statusLabel, type GroupBy, type Density, type LaneBy } from "./grouping";
   import type { IssueListState } from "./state.svelte";
   import { toggleShortcutHelp } from "../shortcutHelpState.svelte";
   import { menuItems } from "../dock/views";
@@ -100,8 +100,8 @@
     onSelectAll?: () => void;
     /** Clear the selection and leave selection mode. */
     onClearSelection?: () => void;
-    /** Board only: the column-visibility pills, on their own strip under
-     *  the toolbar. */
+    /** Board only: the column strip under the toolbar. It hides and shows
+     *  columns, or jumps between them on a phone. */
     boardLeading?: import("svelte").Snippet;
   } = $props();
 
@@ -670,6 +670,24 @@
             {/if}
 
             {#if layout === "board"}
+              <!-- The phone's strip jumps to a column, so hiding one is here. -->
+              <div class="md:hidden" role="group" aria-label="Show columns" data-column-visibility>
+                <div class={menuHead}>Show columns</div>
+                {#each STATUSES as status (status)}
+                  {@const shown = !view.hiddenStatuses.has(status)}
+                  <button
+                    class="{menuRow} hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]
+                           {shown ? 'text-[var(--text)]' : 'text-[var(--text-muted)]'}"
+                    role="checkbox"
+                    aria-checked={shown}
+                    onclick={() => view.toggleStatusVisibility(projectIdentifier, status)}
+                  >
+                    <StatusIcon {status} size={14} />
+                    <span class="flex-1">{statusLabel(status)}</span>
+                    {#if shown}<Check size={13} class="text-[var(--accent)]" />{/if}
+                  </button>
+                {/each}
+              </div>
               <div class={menuHead}>Swimlanes</div>
               {@render laneRow("none", "None", null)}
               {@render laneRow("module", "Module", Layers)}
@@ -843,8 +861,7 @@
     {/if}
   </div>
 
-  <!-- Board column visibility, unchanged from before the toolbar became
-       one row. It pans sideways on a narrow board. -->
+  <!-- The board's columns. The strip pans sideways on a narrow board. -->
   {#if boardLeading}
     <div
       bind:this={columns}
