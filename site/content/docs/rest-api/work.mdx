@@ -49,7 +49,7 @@ curl -X POST "$LIFIC/api/issues" \
 
 ### GET `/api/issues/attention`
 
-What is waiting on you, across every project you can see: `{"assigned": [...], "human": [...], "waiting": [...]}`, each an `Issue` array of open issues (not `done` or `cancelled`), most recently updated first, at most 50. `assigned` names you, `human` is marked for any person, and `waiting` has a [wait](#waits) on you. An issue can be in `waiting` and one of the others. For an agent's key, "you" is the person who connected it. The web home page shows this.
+What is waiting on you, across every project you can see: `{"assigned": [...], "human": [...], "waiting": [...]}`, each an `Issue` array of open issues (not `done` or `cancelled`), highest priority first and then most recently updated, at most 50. `assigned` names you, `human` is marked for any person, and `waiting` has a [wait](#waits) on you. An issue can be in `waiting` and one of the others. For an agent's key, "you" is the person who connected it. The web home page shows this.
 
 `hide_blocked=true` leaves out of `assigned` and `human` the issues that another issue [blocks](/docs/concepts/issues#ready-and-blocked-work), before the limit of 50. Blockers in projects you can't see count, and so does a `cancelled` one. An issue with a wait on you always stays. Date waits and claims hide nothing. The response adds `hidden`, `{"assigned": [...], "human": [...]}`, listing every issue left out as `{id, updated_at}` with no limit.
 

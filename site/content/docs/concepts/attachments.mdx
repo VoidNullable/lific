@@ -94,7 +94,7 @@ An attachment has optional alt text for screen readers, set with `PATCH /api/att
 
 An attachment with no links is an orphan. A sweep runs every hour and removes orphans that were uploaded more than 24 hours ago, then deletes the file from disk unless another attachment has the same contents. The day of grace covers an upload whose issue or comment has not been saved yet.
 
-An attachment becomes an orphan when an upload is never used, when every reference to it is edited out, or when everything that linked to it is permanently removed. The Files view of a project lists orphans uploaded by its members and how long each has left, and `GET /api/projects/{id}/attachments/orphans` returns the same list.
+An attachment becomes an orphan when an upload is never used, when every reference to it is edited out, or when everything that linked to it is permanently removed. When a project has orphans uploaded by its members, its Files view lists them under **Pending cleanup** with how long each has left, and `GET /api/projects/{id}/attachments/orphans` returns the same list.
 
 ## Deleting
 

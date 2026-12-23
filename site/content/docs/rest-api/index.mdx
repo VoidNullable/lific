@@ -9,7 +9,7 @@ Every Lific server answers JSON over HTTP on the same address as its web UI. The
 
 Paths in this reference are complete: they already start with `/api`, `/oauth` or `/.well-known`. Put your server's address in front of them, the same address you open in a browser. There is no version prefix.
 
-Create an API key under **Settings → API keys** in the web UI, or with `lific key create --user <you>` on the server, then send it as a bearer token:
+Create an API key on the server with `lific key create --name <label> --user <you>`, then send it as a bearer token:
 
 ```bash
 LIFIC=https://lific.example.com
