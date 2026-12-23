@@ -413,6 +413,7 @@ pub fn map_issue(
         priority,
         labels,
         comments: mapped_comments,
+        target_date: None,
     }
 }
 

@@ -620,7 +620,7 @@ pub enum Command {
         action: FolderAction,
     },
 
-    /// Import issues from an external tracker (GitHub, Linear, Jira).
+    /// Import issues from another tracker (GitHub, Linear, Jira, Beads).
     ///
     /// Each importer records a stable `source` marker per issue so re-running
     /// is idempotent: already-imported issues are skipped, never duplicated.
@@ -711,6 +711,30 @@ pub enum ImportAction {
         /// Lific status for closed issues.
         #[arg(long = "map-closed", default_value = "done")]
         map_closed: String,
+
+        /// Username who should own the import bot (defaults to the sole human
+        /// / sole admin; required when several users exist).
+        #[arg(long)]
+        user: Option<String>,
+
+        /// Report what would be imported without writing anything.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+    },
+
+    /// Import issues from a Beads export, with their dependencies.
+    ///
+    /// Write the file with `bd export -o issues.jsonl` in the Beads
+    /// workspace. The whole file is checked before anything is written.
+    /// Importing a later export adds only the new issues and their links.
+    Beads {
+        /// The JSONL file written by `bd export`.
+        #[arg(long)]
+        file: PathBuf,
+
+        /// Destination Lific project identifier.
+        #[arg(long)]
+        project: String,
 
         /// Username who should own the import bot (defaults to the sole human
         /// / sole admin; required when several users exist).

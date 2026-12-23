@@ -482,3 +482,84 @@ fn tool_refuses_a_bad_call_before_making_it_and_never_waits() {
         "claim takes true or false",
     );
 }
+
+/// LIF-652: only the prerequisite is ready after a Beads import, and
+/// finishing it releases the issue that depended on it.
+#[test]
+fn a_beads_export_imports_with_its_blocker_and_can_be_repeated() {
+    let tmp = private_tempdir();
+    let export = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/import/fixtures/beads_two_issues.jsonl"
+    );
+    let run = |args: &[&str]| {
+        doctor_command(tmp.path())
+            .arg("--json")
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_slice(&run(args)).unwrap() };
+    run(&[
+        "init",
+        "--here",
+        "--no-service",
+        "--auth-mode",
+        "login-free",
+        "--name",
+        "Ada Lovelace",
+    ]);
+    run(&[
+        "project",
+        "create",
+        "--name",
+        "Trial",
+        "--identifier",
+        "TRY",
+    ]);
+
+    let import = ["import", "beads", "--file", export, "--project", "TRY"];
+    let dry = json(&[&import[..], &["--dry-run"]].concat());
+    assert_eq!(dry["issues_created"], 2);
+    assert_eq!(dry["relations_created"], 1);
+    let real = json(&import);
+    assert_eq!(real["issues_created"], dry["issues_created"]);
+    assert_eq!(real["relations_created"], dry["relations_created"]);
+    let again = json(&import);
+    assert_eq!(again["issues_created"], 0);
+    assert_eq!(again["issues_skipped_existing"], 2);
+
+    let ready = || {
+        String::from_utf8(run(&[
+            "issue",
+            "list",
+            "--project",
+            "TRY",
+            "--workable",
+            "--status",
+            "todo",
+        ]))
+        .unwrap()
+    };
+    assert!(ready().contains("Define the export format"));
+    assert!(!ready().contains("Write the export reader"));
+    run(&["issue", "update", "TRY-1", "--status", "done"]);
+    assert!(!ready().contains("Define the export format"));
+    assert!(ready().contains("Write the export reader"));
+
+    let broken = tmp.path().join("broken.jsonl");
+    std::fs::write(&broken, "{\"id\":\"demo-1\"}\n").unwrap();
+    doctor_command(tmp.path())
+        .args(["import", "beads", "--project", "TRY", "--file"])
+        .arg(&broken)
+        .assert()
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains(
+            "line 1: demo-1 has no `created_at`",
+        ))
+        .stderr(predicate::str::contains("Nothing was imported."));
+}
