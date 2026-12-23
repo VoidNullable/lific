@@ -24,6 +24,7 @@
   import type { IssueAssignee, Label, Module } from "../api";
   import { safeLabelColor } from "../labelColors";
   import { currentUser } from "../userState";
+  import { sheetDrag } from "../actions/sheetdrag";
   import PersonAvatar from "./PersonAvatar.svelte";
   import {
     ASSIGNEE_FILTER_HUMAN,
@@ -131,9 +132,13 @@
              sm:max-w-[640px] sm:max-h-[82dvh] sm:border sm:rounded-xl
              sm:shadow-[0_16px_48px_rgba(0,0,0,0.28)]"
     >
-      <!-- Grab-handle affordance (phones only; the scrim is the close
-           gesture, this just signals "sheet"). Mirrors PeekPanel. -->
-      <div class="sm:hidden flex justify-center pt-2 pb-0.5 shrink-0">
+      <!-- The handle and title row drag the sheet down to close it, while it
+           is a bottom sheet. Mirrors PeekPanel. -->
+      <div
+        class="shrink-0"
+        use:sheetDrag={{ sheet: () => (matchMedia("(width < 40rem)").matches ? panel : null), onDismiss: close }}
+      >
+      <div class="sm:hidden flex justify-center pt-2 pb-0.5">
         <div class="h-1 w-9 rounded-full bg-[var(--border)]"></div>
       </div>
 
@@ -167,6 +172,7 @@
         >
           <X size={15} />
         </button>
+      </div>
       </div>
 
       <!-- Body -->

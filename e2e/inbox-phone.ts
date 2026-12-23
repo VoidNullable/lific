@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Locator, type Page } from "playwright";
 import { EMPTY, POPULATED, startFixture, type Fixture } from "./dock-fixture";
 
 const bin = process.env.LIFIC_BIN ?? resolve(import.meta.dir, "../target/debug/lific");
@@ -65,6 +65,40 @@ async function checkBar(page: Page, what: string) {
     return out;
   });
   assert.deepEqual(problems, [], what);
+}
+
+/** A sheet's handle follows the finger, springs back from a short pull,
+ *  closes past the threshold, and leaves the sheet's own scrolling alone. */
+async function checkDrag(page: Page, dialog: Locator, open: () => Promise<void>, what: string) {
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+  const top = () => dialog.evaluate((el) => el.getBoundingClientRect().top);
+  const pull = async (x: number, y: number, by: number) => {
+    await touch("touchStart", x, y);
+    for (let i = 1; i <= 10; i++) { await touch("touchMove", x, y + (by * i) / 10); await Bun.sleep(30); }
+    await Bun.sleep(200);
+  };
+  await open();
+  const box = (await dialog.boundingBox())!;
+  const x = box.x + box.width / 2, handle = box.y + 10;
+  await pull(x, handle, 60);
+  assert.ok(Math.abs((await top()) - box.y - 60) <= 1, `${what}: the sheet follows the finger`);
+  await touch("touchEnd");
+  await eventually(`${what}: a short pull springs back`, async () => (await top()) === box.y);
+  await pull(x, handle, -60);
+  assert.equal(await top(), box.y, `${what}: the sheet does not rise`);
+  await touch("touchEnd");
+  // A swipe on the content scrolls the content and leaves the sheet.
+  const y = box.y + box.height - 40;
+  await pull(x, y, -120);
+  await touch("touchEnd");
+  assert.equal(await top(), box.y, `${what}: scrolling moved the sheet`);
+  await pull(x, handle, Math.round(box.height * 0.28) + 20);
+  assert.equal(await dialog.count(), 1, `${what}: the sheet waits for release`);
+  await touch("touchEnd");
+  await dialog.waitFor({ state: "detached" });
+  await cdp.detach();
 }
 
 /** The chosen tab is whole, clear of the faded edges, which show only where
@@ -230,11 +264,30 @@ try {
     await sheet(page).waitFor({ state: "detached" });
     assert.ok(await filter(page).evaluate((el) => el === document.activeElement), "focus returns to Filter");
 
+    await checkDrag(page, sheet(page), async () => { await filter(page).tap(); await sheet(page).waitFor(); }, `${p.name}, Inbox filters`);
+    assert.ok(await filter(page).evaluate((el) => el === document.activeElement), "focus returns to Filter after a drag");
+
     // Set everything. The control counts it, one line names it, and the
     // first issue still starts in the top half.
     await filter(page).tap();
+    // No switch moves anything in the sheet, on or off.
+    const places = () => sheet(page).evaluate((el) =>
+      [el, ...el.querySelectorAll("h2, h3, [role=switch], [role=switch] > *, [role=group] button")].map((c) => {
+        const r = c.getBoundingClientRect();
+        return [r.x, r.y, r.width, r.height].map((n) => Math.round(n * 10) / 10).join(" ");
+      }).join("\n"));
+    const still = await places();
+    for (const name of [/^Hide blocked/, /^Only urgent/, /^Only overdue/]) {
+      const control = sheet(page).getByRole("switch", { name });
+      for (const on of ["true", "false"]) {
+        await control.tap();
+        await eventually(`${name} is ${on}`, async () => (await control.getAttribute("aria-checked")) === on);
+        await Bun.sleep(100);
+        assert.equal(await places(), still, `${p.name}: ${name} turned ${on} moved the sheet`);
+      }
+    }
     await sheet(page).getByRole("switch", { name: /^Hide blocked/ }).tap();
-    await sheet(page).getByText("4 hidden. Issues waiting on you stay.").waitFor();
+    await sheet(page).getByText("4 hidden").waitFor();
     await sheet(page).getByRole("group", { name: "Sort by" }).getByRole("button", { name: "Oldest" }).tap();
     await sheet(page).getByRole("group", { name: "Group by" }).getByRole("button", { name: "Priority" }).tap();
     await sheet(page).getByRole("group", { name: "Project" }).getByRole("button", { name: long.name }).tap();
@@ -476,6 +529,19 @@ try {
     }
     await p.context().close();
   }
+  // ── The issue list's Filters sheet drags the same way, motion on or off ──
+  for (const motion of ["reduce", "no-preference"] as const) {
+    const p = await open(PHONE);
+    await p.emulateMedia({ reducedMotion: motion });
+    await p.goto(`${base}/#/${POPULATED}/issues`);
+    const filters = p.getByRole("dialog", { name: "Filters" });
+    await checkDrag(p, filters, async () => { await p.locator("[data-filter-trigger]").tap(); await filters.waitFor(); }, `issue list, ${motion}`);
+    await p.goto(`${base}/#/inbox`);
+    await filter(p).waitFor();
+    await checkDrag(p, sheet(p), async () => { await filter(p).tap(); await sheet(p).waitFor(); }, `Inbox, ${motion}`);
+    await p.context().close();
+  }
+
   // ── The Later menu and long text ──
   // Text without spaces wraps in the pane, ids stay whole, and opening Later
   // from the pane or a row never slides anything sideways.
