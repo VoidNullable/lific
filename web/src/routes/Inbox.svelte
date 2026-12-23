@@ -331,12 +331,16 @@
   const capped = $derived(attention ? anyCapped(attention, ATTENTION_LIMIT) : false);
   const filtered = $derived(query.trim() !== "" || projectFilter !== null || pressingOnly || overdueOnly);
 
+  /** What the reading pane shows. It may have left the list since. */
   const activeEntry = $derived(entries.find((e) => e.issue.id === activeId) ?? null);
-  const checkedEntries = $derived(entries.filter((e) => checked.has(e.issue.id)));
+  // Keys and bulk actions only ever change rows on screen.
+  const cursorEntry = $derived(order.find((e) => e.issue.id === activeId) ?? null);
+  const checkedEntries = $derived(order.filter((e) => checked.has(e.issue.id)));
 
-  // Drop checks for rows that left the list.
+  // A row that leaves the screen (a search, a filter, a collapsed group, a
+  // change made elsewhere) leaves the selection, so it can't return checked.
   $effect(() => {
-    const live = new Set(entries.map((e) => e.issue.id));
+    const live = new Set(order.map((e) => e.issue.id));
     if ([...checked].some((id) => !live.has(id))) checked = new Set([...checked].filter((id) => live.has(id)));
   });
 
@@ -391,7 +395,7 @@
   }
 
   function markAllRead() {
-    const list = visible.filter(unreadOf).map((e) => e.issue);
+    const list = order.filter(unreadOf).map((e) => e.issue);
     if (list.length === 0) return;
     const before = readState;
     readIssues(list);
@@ -561,23 +565,37 @@
 
   function moveCursor(delta: number) {
     if (order.length === 0) return;
+    // Enter belongs to the cursor now, not to the last thing clicked.
+    if (delta !== 0) (document.activeElement as HTMLElement | null)?.blur();
     const i = order.findIndex((e) => e.issue.id === activeId);
     const next = i < 0 ? (delta >= 0 ? 0 : order.length - 1) : Math.max(0, Math.min(order.length - 1, i + delta));
-    activeId = order[next].issue.id;
+    const { id, identifier } = order[next].issue;
+    activeId = id;
     requestAnimationFrame(() => {
-      listEl?.querySelector(`[data-identifier="${order[next].issue.identifier}"]`)?.scrollIntoView({ block: "nearest" });
+      listEl?.querySelector(`[data-identifier="${identifier}"]`)?.scrollIntoView({ block: "nearest" });
     });
+  }
+
+  /** Tabbing to a row moves the cursor there, so keys act on the row in focus. */
+  function onListFocus(e: FocusEvent) {
+    const link = e.target as HTMLElement;
+    if (!link.matches("[data-identifier] a:focus-visible")) return;
+    const identifier = link.closest<HTMLElement>("[data-identifier]")!.dataset.identifier;
+    activeId = order.find((entry) => entry.issue.identifier === identifier)?.issue.id ?? activeId;
   }
 
   /** Bulk actions take the checked rows; single-key actions the cursor row. */
   function actionTargets(): InboxEntry[] {
     if (checkedEntries.length) return checkedEntries;
-    return activeEntry ? [activeEntry] : [];
+    return cursorEntry ? [cursorEntry] : [];
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (sheetOpen || shortcutsSuppressed() || e.metaKey || e.ctrlKey || e.altKey) return;
+    // The search field and the pickers handle some of these keys themselves.
+    if (e.defaultPrevented || sheetOpen || shortcutsSuppressed() || e.metaKey || e.ctrlKey || e.altKey) return;
     const key = e.key;
+    // Enter presses the button or link in focus; on a row's link it opens the row.
+    if (key === "Enter" && document.activeElement?.matches("button, a[href]") && !document.activeElement.matches("[data-identifier] a")) return;
     if (key === "/") {
       e.preventDefault();
       if (compact) bar?.openSearch();
@@ -590,23 +608,23 @@
     } else if (key === "k" || key === "ArrowUp") {
       e.preventDefault();
       moveCursor(-1);
-    } else if ((key === "Enter" || key === "o") && activeEntry) {
+    } else if ((key === "Enter" || key === "o") && cursorEntry) {
       e.preventDefault();
-      open(activeEntry);
+      open(cursorEntry);
     } else if (key === "u") {
       toggleRead(actionTargets());
     } else if (key === "e") {
       void setStatus(actionTargets(), "done");
     } else if (key === "l" && today) {
       void later(actionTargets(), addDays(today, 1));
-    } else if (key === "x" && activeEntry) {
-      toggleCheck(activeEntry.issue.id, e.shiftKey);
+    } else if (key === "x" && cursorEntry) {
+      toggleCheck(cursorEntry.issue.id, e.shiftKey);
     } else if (key === "A" && e.shiftKey) {
       markAllRead();
     } else if (/^[1-6]$/.test(key)) {
       setTab(TABS[Number(key) - 1].key);
     } else if (key === "Escape") {
-      if (checked.size) checked = new Set();
+      if (checkedEntries.length) checked = new Set();
       else if (filtered) clearFilters();
     }
   }
@@ -712,7 +730,7 @@
          and the pane scroll on their own under a fixed header. -->
     <div
       class="flex-1 min-h-0 flex flex-col
-             {paneMode ? '' : 'overflow-y-auto scroll-pt-12'} {!paneMode && checked.size > 0 ? 'scroll-pb-16' : ''}"
+             {paneMode ? '' : 'overflow-y-auto scroll-pt-12'} {!paneMode && checkedEntries.length > 0 ? 'scroll-pb-16' : ''}"
       data-testid="inbox-scroller"
       bind:this={scrollerEl}
     >
@@ -771,7 +789,7 @@
           <button
             type="button"
             class="tool-btn"
-            disabled={!visible.some(unreadOf)}
+            disabled={!order.some(unreadOf)}
             onclick={markAllRead}
             aria-label="Mark all read"
             title="Mark everything shown as read (Shift A)"
@@ -828,7 +846,7 @@
         bind:this={bar}
         bind:sheetOpen
         state={filterState}
-        canMarkRead={visible.some(unreadOf)}
+        canMarkRead={order.some(unreadOf)}
         onMarkAllRead={markAllRead}
         onSearchDone={() => moveCursor(0)}
       />
@@ -888,8 +906,9 @@
            padding keeps the j/k cursor out from under it. -->
       <div
         class="@container flex-1 min-w-0 flex flex-col
-               {paneMode ? 'overflow-y-auto' : ''} {paneMode && checked.size > 0 ? 'scroll-pb-16' : ''}"
+               {paneMode ? 'overflow-y-auto' : ''} {paneMode && checkedEntries.length > 0 ? 'scroll-pb-16' : ''}"
         bind:this={listEl}
+        onfocusin={onListFocus}
       >
         <div class="flex-1">
         {#if loading}
@@ -970,7 +989,7 @@
                         unread={unreadOf(entry)}
                         active={entry.issue.id === activeId}
                         checked={checked.has(entry.issue.id)}
-                        selecting={checked.size > 0}
+                        selecting={checkedEntries.length > 0}
                         {paneMode}
                         showProject={view.group !== "project"}
                         {today}
@@ -998,7 +1017,7 @@
         </div>
 
         <!-- Bulk actions for checked rows -->
-        {#if checked.size > 0}
+        {#if checkedEntries.length > 0}
           <div class="sticky bottom-0 z-30 flex justify-center px-2 pt-1 pb-3 pointer-events-none">
             <div
               class="bulk-in pointer-events-auto max-w-full flex items-center gap-0.5 p-1 pl-3 rounded-xl
@@ -1007,7 +1026,7 @@
               role="toolbar"
               aria-label="Selected issues"
             >
-              <span class="font-medium tabular-nums text-[var(--text)] pr-1.5 whitespace-nowrap">{checked.size}<span class="bulk-count-label">{" selected"}</span></span>
+              <span class="font-medium tabular-nums text-[var(--text)] pr-1.5 whitespace-nowrap">{checkedEntries.length}<span class="bulk-count-label">{" selected"}</span></span>
               <button type="button" class="bulk-btn" onclick={selectAllShown}>
                 {order.every((e) => checked.has(e.issue.id)) ? "None" : "All"}
               </button>
@@ -1020,7 +1039,7 @@
               >
                 {#if checkedEntries.some(unreadOf)}<MailOpen size={13} /><span class="bulk-label">Read</span>{:else}<Mail size={13} /><span class="bulk-label">Unread</span>{/if}
               </button>
-              {#if today}
+              {#if today && view.tab !== "later"}
                 <button type="button" class="bulk-btn" aria-label="Put off until tomorrow" onclick={() => void later(checkedEntries, addDays(today, 1))}>
                   <Clock size={13} /><span class="bulk-label">Tomorrow</span>
                 </button>

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type Locator, type Page } from "playwright";
 import { EMPTY, POPULATED, startFixture, type Fixture } from "./dock-fixture";
 
 const bin = process.env.LIFIC_BIN ?? resolve(import.meta.dir, "../target/debug/lific");
@@ -65,6 +65,40 @@ async function checkBar(page: Page, what: string) {
     return out;
   });
   assert.deepEqual(problems, [], what);
+}
+
+/** A sheet's handle follows the finger, springs back from a short pull,
+ *  closes past the threshold, and leaves the sheet's own scrolling alone. */
+async function checkDrag(page: Page, dialog: Locator, open: () => Promise<void>, what: string) {
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+  const top = () => dialog.evaluate((el) => el.getBoundingClientRect().top);
+  const pull = async (x: number, y: number, by: number) => {
+    await touch("touchStart", x, y);
+    for (let i = 1; i <= 10; i++) { await touch("touchMove", x, y + (by * i) / 10); await Bun.sleep(30); }
+    await Bun.sleep(200);
+  };
+  await open();
+  const box = (await dialog.boundingBox())!;
+  const x = box.x + box.width / 2, handle = box.y + 10;
+  await pull(x, handle, 60);
+  assert.ok(Math.abs((await top()) - box.y - 60) <= 1, `${what}: the sheet follows the finger`);
+  await touch("touchEnd");
+  await eventually(`${what}: a short pull springs back`, async () => (await top()) === box.y);
+  await pull(x, handle, -60);
+  assert.equal(await top(), box.y, `${what}: the sheet does not rise`);
+  await touch("touchEnd");
+  // A swipe on the content scrolls the content and leaves the sheet.
+  const y = box.y + box.height - 40;
+  await pull(x, y, -120);
+  await touch("touchEnd");
+  assert.equal(await top(), box.y, `${what}: scrolling moved the sheet`);
+  await pull(x, handle, Math.round(box.height * 0.28) + 20);
+  assert.equal(await dialog.count(), 1, `${what}: the sheet waits for release`);
+  await touch("touchEnd");
+  await dialog.waitFor({ state: "detached" });
+  await cdp.detach();
 }
 
 /** The chosen tab is whole, clear of the faded edges, which show only where
@@ -230,11 +264,30 @@ try {
     await sheet(page).waitFor({ state: "detached" });
     assert.ok(await filter(page).evaluate((el) => el === document.activeElement), "focus returns to Filter");
 
+    await checkDrag(page, sheet(page), async () => { await filter(page).tap(); await sheet(page).waitFor(); }, `${p.name}, Inbox filters`);
+    assert.ok(await filter(page).evaluate((el) => el === document.activeElement), "focus returns to Filter after a drag");
+
     // Set everything. The control counts it, one line names it, and the
     // first issue still starts in the top half.
     await filter(page).tap();
+    // No switch moves anything in the sheet, on or off.
+    const places = () => sheet(page).evaluate((el) =>
+      [el, ...el.querySelectorAll("h2, h3, [role=switch], [role=switch] > *, [role=group] button")].map((c) => {
+        const r = c.getBoundingClientRect();
+        return [r.x, r.y, r.width, r.height].map((n) => Math.round(n * 10) / 10).join(" ");
+      }).join("\n"));
+    const still = await places();
+    for (const name of [/^Hide blocked/, /^Only urgent/, /^Only overdue/]) {
+      const control = sheet(page).getByRole("switch", { name });
+      for (const on of ["true", "false"]) {
+        await control.tap();
+        await eventually(`${name} is ${on}`, async () => (await control.getAttribute("aria-checked")) === on);
+        await Bun.sleep(100);
+        assert.equal(await places(), still, `${p.name}: ${name} turned ${on} moved the sheet`);
+      }
+    }
     await sheet(page).getByRole("switch", { name: /^Hide blocked/ }).tap();
-    await sheet(page).getByText("4 hidden. Issues waiting on you stay.").waitFor();
+    await sheet(page).getByText("4 hidden").waitFor();
     await sheet(page).getByRole("group", { name: "Sort by" }).getByRole("button", { name: "Oldest" }).tap();
     await sheet(page).getByRole("group", { name: "Group by" }).getByRole("button", { name: "Priority" }).tap();
     await sheet(page).getByRole("group", { name: "Project" }).getByRole("button", { name: long.name }).tap();
@@ -302,6 +355,260 @@ try {
   await page.getByTestId("inbox-pane").waitFor();
   assert.equal(await page.getByTestId("inbox-bar").count(), 0, "desktop keeps its own toolbar");
   for (const title of ["Project", "Sort by", "Group by"]) await page.getByTitle(title, { exact: true }).waitFor();
+
+  // ── Keys and bulk actions only change rows on screen ──
+  // A small inbox again: the two fixture issues and three more in PAY.
+  for (const i of (await api("GET", `/issues?project_id=${long.id}&limit=200`)) as { id: number }[]) await api("PUT", `/issues/${i.id}`, { status: "done" });
+  const { vat, sdk, receipt } = fixture.ids.issues;
+  const mine = [retry, pilot, vat, sdk, receipt];
+  const reset = async () => {
+    for (const i of mine) {
+      await api("PUT", `/issues/${i.id}`, { status: "todo", assignees: ["ada"] });
+      for (const w of (await api("GET", `/issues/${i.id}`)).waits ?? []) await api("DELETE", `/issues/${i.id}/waits/${w.id}`);
+    }
+  };
+  /** What an action could have changed on the server. */
+  const saved = async () => Object.fromEntries(await Promise.all(mine.map(async (i) => {
+    const issue = await api("GET", `/issues/${i.id}`);
+    return [i.identifier, `${issue.status}${(issue.waits ?? []).length ? " put off" : ""}`];
+  }))) as Record<string, string>;
+  for (const width of [900, 1440]) {
+    await reset();
+    const p = await open({ name: `keys-${width}`, width, height: 900, scale: "md", theme: "light" }, false);
+    await p.goto(`${base}/#/inbox`);
+    const list = p.getByTestId("inbox-scroller").locator("[data-identifier]");
+    const bulk = p.getByTestId("inbox-bulk");
+    const search = p.getByRole("searchbox", { name: "Search the inbox" });
+    // Out of the field too, so the next key is a shortcut again.
+    const clearSearch = async () => { await search.fill(""); await search.blur(); };
+    const at = () => p.url().split("#")[1];
+    const readStamp = () => p.evaluate(() => localStorage.getItem("lific_inbox_read"));
+    const five = () => eventually("five rows", async () => (await list.count()) === 5);
+    const cursor = () => p.locator('[data-identifier][data-active="true"]');
+    await five();
+    /** Every key that acts on an issue, with nothing on screen to act on. */
+    const nothingHappens = async (what: string) => {
+      const before = await saved(), read = await readStamp(), url = at();
+      for (const key of ["e", "l", "u", "x", "o", "Enter", "Shift+A"]) await p.keyboard.press(key);
+      await Bun.sleep(400);
+      assert.deepEqual(await saved(), before, `${width}, ${what}: a hidden issue changed`);
+      assert.equal(await readStamp(), read, `${width}, ${what}: a hidden issue changed its read state`);
+      assert.equal(at(), url, `${width}, ${what}: a hidden issue opened`);
+      assert.equal(await bulk.count(), 0, `${width}, ${what}: a hidden issue was selected`);
+    };
+    const group = p.locator("h2 button[aria-expanded]").first();
+
+    // The cursor's row hidden by each tab that is empty, a search and a group.
+    await p.keyboard.press("j");
+    await cursor().waitFor();
+    for (const n of ["2", "3", "4", "5", "6"]) {
+      await p.keyboard.press("1");
+      await five();
+      await p.keyboard.press("j");
+      await p.keyboard.press(n);
+      if (n === "3") { await five(); continue; }
+      await p.getByTestId("inbox-empty").waitFor();
+      await nothingHappens(`tab ${n}`);
+    }
+    await p.keyboard.press("1");
+    await five();
+    await p.keyboard.press("j");
+    await search.fill("no such issue");
+    await p.getByTestId("inbox-empty").waitFor();
+    await search.blur();
+    await nothingHappens("search");
+    await clearSearch();
+    await five();
+    await p.keyboard.press("j");
+    await group.click();
+    await eventually("a collapsed group", async () => (await list.count()) === 0);
+    await group.blur();
+    await nothingHappens("collapsed group");
+    await group.click();
+    await five();
+
+    // A row that leaves the selection's screen leaves the selection.
+    const selectAll = async () => {
+      await p.keyboard.press("j");
+      await p.keyboard.press("x");
+      await bulk.waitFor();
+      if (await bulk.getByRole("button", { name: "All", exact: true }).count()) await bulk.getByRole("button", { name: "All", exact: true }).click();
+      await bulk.getByText("5 selected").waitFor();
+    };
+    const only = (state: string) => ({ ...Object.fromEntries(mine.map((i) => [i.identifier, "todo"])), [vat.identifier]: state });
+    await selectAll();
+    await group.click();
+    await bulk.waitFor({ state: "detached" });
+    await group.click();
+    await five();
+    assert.equal(await bulk.count(), 0, "a collapsed selection does not come back");
+    for (const [how, act, want] of [
+      ["Mark done", () => bulk.getByRole("button", { name: "Mark done" }).click(), "done"],
+      ["E", () => p.keyboard.press("e"), "done"],
+      ["Put off", () => bulk.getByRole("button", { name: "Put off until tomorrow" }).click(), "todo put off"],
+      ["L", () => p.keyboard.press("l"), "todo put off"],
+    ] as const) {
+      await reset();
+      await five();
+      await selectAll();
+      await search.fill("VAT");
+      await bulk.getByText("1 selected").waitFor();
+      assert.equal(await list.count(), 1);
+      await search.blur();
+      await act();
+      await eventually(`${how} changes the issue on screen`, async () => (await saved())[vat.identifier] === want);
+      await Bun.sleep(300);
+      assert.deepEqual(await saved(), only(want), `${width}, ${how}: only the issue on screen changes`);
+      await clearSearch();
+      await eventually("the rest are back", async () => (await list.count()) === 4);
+      assert.equal(await bulk.count(), 0, `${how}: hidden rows do not come back selected`);
+      if (want === "todo put off") {
+        await p.keyboard.press("6");
+        await eventually("the put-off row", async () => (await list.count()) === 1);
+        await p.keyboard.press("j");
+        await p.keyboard.press("x");
+        await bulk.waitFor();
+        assert.equal(await bulk.getByRole("button", { name: "Put off until tomorrow" }).count(), 0, "nothing to put off twice");
+        await p.keyboard.press("1");
+      }
+    }
+    await reset();
+    await five();
+    await selectAll();
+    await search.fill("VAT");
+    await bulk.getByText("1 selected").waitFor();
+    await bulk.getByRole("button", { name: /^Mark (un)?read$/ }).click();
+    await clearSearch();
+    await five();
+    const unread = await p.locator('[data-identifier][data-unread="true"]').count();
+    assert.ok(unread === 1 || unread === 4, `${width}: read state changed for ${unread} of 5 rows`);
+
+    // A live change elsewhere takes a row from the cursor and the selection.
+    await p.getByRole("button", { name: "Clear selection" }).click().catch(() => {});
+    await selectAll();
+    await api("PUT", `/issues/${sdk.id}`, { assignees: [] });
+    await bulk.getByText("4 selected").waitFor();
+    await bulk.getByRole("button", { name: "Mark done" }).click();
+    await eventually("the four on screen close", async () => Object.values(await saved()).filter((s) => s === "done").length === 4);
+    assert.equal((await saved())[sdk.identifier], "todo", `${width}: an issue that left was closed`);
+
+    // Enter: from search it only moves to the first match; then it opens it.
+    await reset();
+    await five();
+    await search.fill("VAT");
+    await eventually("one match", async () => (await list.count()) === 1);
+    await search.press("Enter");
+    await eventually("the cursor is on the match", async () => (await cursor().getAttribute("data-identifier")) === vat.identifier);
+    await Bun.sleep(200);
+    assert.equal(at(), "/inbox", "Enter in search opens nothing");
+    await clearSearch();
+    await five();
+    // On a control it presses that control; on a row it tabbed to, that row.
+    await p.getByRole("tab", { name: /^Assigned/ }).focus();
+    await p.keyboard.press("Enter");
+    await eventually("Enter presses the tab", async () => (await p.locator('[data-tab="assigned"]').getAttribute("aria-selected")) === "true");
+    assert.equal(at(), "/inbox");
+    const third = list.nth(2), name = await third.getAttribute("data-identifier");
+    await p.keyboard.press("Tab");
+    await third.getByRole("link").focus();
+    await eventually("the cursor follows focus", async () => (await cursor().getAttribute("data-identifier")) === name);
+
+    if (width === 1440) {
+      // The pane may outlive its row; its own buttons still act on it.
+      await p.keyboard.press("6");
+      await p.getByTestId("inbox-empty").waitFor();
+      const shown = p.getByTestId("inbox-pane");
+      await shown.getByText(name!).first().waitFor();
+      await nothingHappens("pane only");
+      await shown.getByRole("button", { name: /done/i }).click();
+      await eventually("the pane closes its issue", async () => (await saved())[name!] === "done");
+      assert.equal(Object.values(await saved()).filter((s) => s === "done").length, 1);
+    } else {
+      await p.keyboard.press("Enter");
+      await p.waitForURL(`**/issues/${name}`);
+    }
+    await p.context().close();
+  }
+  // ── The issue list's Filters sheet drags the same way, motion on or off ──
+  for (const motion of ["reduce", "no-preference"] as const) {
+    const p = await open(PHONE);
+    await p.emulateMedia({ reducedMotion: motion });
+    await p.goto(`${base}/#/${POPULATED}/issues`);
+    const filters = p.getByRole("dialog", { name: "Filters" });
+    await checkDrag(p, filters, async () => { await p.locator("[data-filter-trigger]").tap(); await filters.waitFor(); }, `issue list, ${motion}`);
+    await p.goto(`${base}/#/inbox`);
+    await filter(p).waitFor();
+    await checkDrag(p, sheet(p), async () => { await filter(p).tap(); await sheet(p).waitFor(); }, `Inbox, ${motion}`);
+    await p.context().close();
+  }
+
+  // ── The Later menu and long text ──
+  // Text without spaces wraps in the pane, ids stay whole, and opening Later
+  // from the pane or a row never slides anything sideways.
+  await reset();
+  await api("POST", `/issues/${retry.id}/waits`, { user: "ada", note: "refund_".repeat(30) });
+  await api("PUT", `/issues/${retry.id}`, { title: "RefundRequestIdentifier".repeat(8), priority: "urgent" });
+  const longest = await api("POST", "/issues", { project_id: long.id, title: "PilotStoreAgreement".repeat(9), status: "todo", priority: "urgent", assignees: ["ada"] });
+  const slid = (page: Page) => page.evaluate(() =>
+    [...document.querySelectorAll("*")].filter((el) => el.scrollLeft !== 0).map((el) => `${el.tagName}.${el.className} by ${el.scrollLeft}`));
+  const whole = async (page: Page, what: string) => {
+    const menu = page.getByRole("menu").filter({ hasText: "Put off until" });
+    await menu.waitFor();
+    await Bun.sleep(200);
+    assert.deepEqual(await slid(page), [], `${what}: opening Later scrolled sideways`);
+    const m = (await menu.boundingBox())!, v = page.viewportSize()!;
+    assert.ok(m.x >= 0 && m.x + m.width <= v.width && m.y >= 0 && m.y + m.height <= v.height, `${what}: the menu at ${JSON.stringify(m)} leaves the window`);
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "detached" });
+  };
+  for (const scale of ["md", "lg"]) {
+    const p = await open({ name: `later-${scale}`, width: 1440, height: 900, scale, theme: "light" }, false);
+    await p.goto(`${base}/#/inbox`);
+    const shown = p.getByTestId("inbox-pane");
+    for (const width of [1100, 1200, 1280, 1366, 1440, 1536, 1600, 1728, 1920]) {
+      await p.setViewportSize({ width, height: 900 });
+      for (const issue of [retry, longest]) {
+        await p.locator(`[data-identifier="${issue.identifier}"]`).getByRole("link").click();
+        const id = shown.locator("header").getByText(issue.identifier, { exact: true });
+        await id.waitFor();
+        assert.equal(await id.evaluate((el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getClientRects().length; }), 1, `${width}, ${scale}: ${issue.identifier} breaks in two`);
+        const past = await shown.evaluate((el) => {
+          const edge = el.getBoundingClientRect().right;
+          return [...el.querySelectorAll("h2, h2 *, li *, button")].filter((c) => {
+            const r = document.createRange();
+            r.selectNodeContents(c);
+            return r.getBoundingClientRect().right > edge;
+          }).map((c) => c.textContent!.trim().slice(0, 30));
+        });
+        assert.deepEqual(past, [], `${width}, ${scale}: text past the pane`);
+        await shown.getByRole("button", { name: "Later", exact: true }).click();
+        if (width === 1100 && issue === retry) await shot(p, { name: `later-${scale}` }, "pane");
+        await whole(p, `${width}, ${scale}, pane`);
+      }
+    }
+    // From a row's hover actions, first and last.
+    for (const row of [p.locator("[data-identifier]").first(), p.locator("[data-identifier]").last()]) {
+      await row.hover();
+      await row.getByRole("button", { name: "Put off until later" }).click();
+      await whole(p, `${scale}, row`);
+    }
+    await p.context().close();
+  }
+  for (const size of [SMALL, PHONE]) {
+    const p = await open(size);
+    await p.goto(`${base}/#/inbox`);
+    const buttons = p.getByRole("button", { name: /^Actions for / });
+    await buttons.first().waitFor();
+    for (const last of [false, true]) {
+      await (last ? buttons.last() : buttons.first()).tap();
+      await p.getByRole("menuitem", { name: "Put off until…" }).tap();
+      await p.getByLabel("Pick a day").waitFor();
+      if (last) await shot(p, size, "later");
+      await whole(p, `${size.name}, row`);
+    }
+    await p.context().close();
+  }
+
   assert.deepEqual(errors, []);
   console.log("ok  Inbox on phones: first row, Filter sheet, active filters, search, tabs, steady rows, 0, 2 and 60 issues");
 } finally {
