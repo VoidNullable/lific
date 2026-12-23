@@ -57,6 +57,12 @@
 //!    bookkeeping, notably creating or updating the `-shm` file needed to read a
 //!    WAL database, which is what lets doctor see data that has not been
 //!    checkpointed yet.
+//!
+//!    **integrity** follows the database check: SQLite's full
+//!    `integrity_check`. A damaged search index = fail, naming it and saying
+//!    that the records are sound; `--repair` rebuilds it, before migrations
+//!    run. Any other damage = fail with the way back, and then `--repair`
+//!    changes nothing and runs no migrations. Not checked (locked) = warn.
 //! 3. **backups** — only when enabled. Dir missing = warn (server creates it);
 //!    dir present but unwritable = fail; no backups yet = warn; otherwise pass
 //!    with the most-recent backup age vs the configured interval.
@@ -94,6 +100,7 @@ use crate::cli::service::{self, Manager, StatusReport};
 use crate::config::Config;
 
 mod client_configs;
+mod integrity;
 
 /// How long read-only inspection waits for a competing lock before reporting
 /// the database as busy. Bounded so `doctor` stays a fast command even when the
@@ -243,7 +250,8 @@ fn connect_base(cfg: &Config) -> String {
 /// configuration is reported and every configuration-dependent check is
 /// skipped, so doctor never diagnoses defaults the operator did not choose.
 /// `database_override` names a target independently of config, and `repair`
-/// explicitly opts into applying migrations.
+/// explicitly opts into applying migrations and rebuilding a damaged search
+/// index.
 pub async fn run(
     resolution: Result<crate::config::ResolvedConfig, crate::config::ConfigError>,
     explicit_config: bool,
@@ -440,7 +448,11 @@ async fn build_report(
     if let Some(path) = database_override {
         cfg.database.path = path.to_owned();
     }
-    let mut checks = vec![config_check, check_database(&cfg, database_mode)];
+    let mut checks = vec![config_check];
+    checks.extend(check_database_and_integrity(
+        &cfg.database.path,
+        database_mode,
+    ));
     checks.extend(check_project_access(&cfg.database.path));
     checks.extend(
         cfg.server
@@ -466,19 +478,20 @@ fn unconfigured_checks(
     database_mode: DatabaseCheckMode,
 ) -> Vec<Check> {
     let database = match database_override {
-        Some(path) => check_database_at(path, database_mode),
-        None => Check::new(
+        Some(path) => check_database_and_integrity(path, database_mode),
+        None => vec![Check::new(
             "database",
             Status::Skipped,
             format!("{CONFIG_UNRESOLVED} (pass --db PATH to inspect one anyway)"),
-        ),
+        )],
     };
     // Reads only the named database, so it runs whenever that was inspected.
     let project_access = match database_override {
-        Some(path) if database.status != Status::Fail => check_project_access(path),
+        Some(path) if database[0].status != Status::Fail => check_project_access(path),
         _ => None,
     };
-    let mut checks = vec![config_check, database];
+    let mut checks = vec![config_check];
+    checks.extend(database);
     checks.extend(project_access);
     checks.extend([
         Check::new("backups", Status::Skipped, CONFIG_UNRESOLVED),
@@ -718,8 +731,23 @@ enum DatabaseCheckMode {
     Repair,
 }
 
+#[cfg(test)]
 fn check_database(cfg: &Config, mode: DatabaseCheckMode) -> Check {
     check_database_at(&cfg.database.path, mode)
+}
+
+/// The `database` check, then `integrity` when there is a database to check.
+fn check_database_and_integrity(path: &Path, mode: DatabaseCheckMode) -> Vec<Check> {
+    // A search index is repaired before migrations run, because one that writes
+    // issues or pages would fail on it. A damaged database isn't migrated.
+    let integrity = integrity::check(path, mode);
+    let mode = match &integrity {
+        Some(check) if check.status == Status::Fail => DatabaseCheckMode::ReadOnly,
+        _ => mode,
+    };
+    let mut checks = vec![check_database_at(path, mode)];
+    checks.extend(integrity);
+    checks
 }
 
 fn check_database_at(path: &Path, mode: DatabaseCheckMode) -> Check {

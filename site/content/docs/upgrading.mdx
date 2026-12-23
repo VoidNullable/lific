@@ -93,6 +93,7 @@ Seven migrations take a 3.1.1 database from schema 79 to 86. They add tables for
    The output should include `"schema_version": 79`. If it says 86, a 4.0 binary has already migrated the database, and 3.1.1 will refuse that backup.
 3. Copy `lific.toml` too. The dump holds the database, attachments and archived projects, but not the configuration.
 4. Replace every copy of Lific that opens this database, including any your agents start from another path. Then start the service.
+5. Run `lific doctor`. The SQLite in 3.1.1 and earlier could, in rare cases, damage a database that two processes write to, and 4.0 is the first version that checks for it. If it names a damaged search index, `lific doctor --repair` rebuilds it.
 
 A 3.1.1 binary refuses the migrated database and names both schema versions. To go back, follow [If the upgrade fails](#if-the-upgrade-fails). Anything written after the backup is lost.
 
