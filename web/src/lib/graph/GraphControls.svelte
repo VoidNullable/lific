@@ -3,11 +3,15 @@
   // <Controls> plugin, but it carries its own visual language; this panel
   // reuses the app's button styling instead. Must render as a child of
   // <SvelteFlow> so useSvelteFlow() finds the store context.
-  import { Panel, useSvelteFlow, useUpdateNodeInternals, useNodes, type Node } from "@xyflow/svelte";
+  import { Panel, useSvelteFlow, useUpdateNodeInternals, useNodes, type Node, type Viewport } from "@xyflow/svelte";
   import { Plus, Minus, Maximize } from "lucide-svelte";
 
-  const { zoomIn, zoomOut, fitView } = useSvelteFlow();
-  const FIT = { padding: 0.15, duration: 200 };
+  let { view }: {
+    /** The view that shows the whole graph, lines included. */
+    view: () => Viewport;
+  } = $props();
+
+  const { zoomIn, zoomOut, setViewport } = useSvelteFlow();
 
   // Belt-and-suspenders re-measure after mount: edge anchor points need each
   // node's handle bounds, which normally arrive via a ResizeObserver pass.
@@ -52,7 +56,7 @@
              text-[var(--text-muted)] hover:text-[var(--text)]
              hover:bg-[var(--bg-subtle)] transition-colors"
       aria-label="Fit graph to view"
-      onclick={() => fitView(FIT)}
+      onclick={() => setViewport(view(), { duration: 200 })}
     >
       <Maximize size={15} />
     </button>

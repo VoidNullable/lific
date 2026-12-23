@@ -304,11 +304,14 @@
   let linkedLayout = $derived(
     layoutGraph(
       linkedIssues.map((i) => i.id),
-      visibleRelations
-        .filter((r) => r.relation_type === "blocks")
-        .map((r) => ({ source: r.source_id, target: r.target_id })),
+      visibleRelations.map((r) => ({
+        id: relationKey(r),
+        source: r.source_id,
+        target: r.target_id,
+        blocks: r.relation_type === "blocks",
+        arrow: edgeStyle(r.relation_type).marker,
+      })),
       DAG_OPTS,
-      visibleRelations.map((r) => ({ source: r.source_id, target: r.target_id })),
     ),
   );
   let unlinkedLayout = $derived(
@@ -370,6 +373,7 @@
       const { style, marker } = edgeStyle(r.relation_type);
       return {
         id: relationKey(r),
+        type: "routed",
         source: String(r.source_id),
         target: String(r.target_id),
         style,
@@ -416,6 +420,7 @@
   // starts, so its bottom edge is the floor. Below the pointer when it fits,
   // otherwise above it.
   let graphEl = $state<HTMLDivElement | null>(null);
+  let toolbarEl = $state<HTMLDivElement | null>(null);
   $effect(() => {
     if (!menu || !menuEl) return;
     const el = menuEl;
@@ -726,6 +731,8 @@
           <GraphCanvas
             initialNodes={flowNodes}
             initialEdges={flowEdges}
+            links={linkedLayout.links}
+            topInset={() => toolbarEl ? toolbarEl.offsetTop + toolbarEl.offsetHeight : 0}
             {editable}
             {onconnect}
             {onconnectend}
@@ -745,7 +752,7 @@
       {/key}
 
       <!-- ── View switcher + filters (floating, works on all canvases) ── -->
-      <div class="graph-toolbar absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2 max-w-[calc(100%-1.5rem)]">
+      <div bind:this={toolbarEl} class="graph-toolbar absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2 max-w-[calc(100%-1.5rem)]">
         <div
           class="inline-flex p-0.5 rounded-lg bg-[var(--surface)] border border-[var(--border)]
                  shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
