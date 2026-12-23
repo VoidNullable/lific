@@ -39,6 +39,7 @@
     "dock-menus": "bun dock-menus.ts",
     "dock-pins": "bun dock-pins.ts",
     "modules": "bun modules.ts",
+    "settings": "bun settings.ts",
     "instance-settings": "bun instance-settings.ts",
     "inbox-phone": "bun inbox-phone.ts",
     "issue-writing": "bun issue-writing.ts",

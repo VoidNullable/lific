@@ -263,6 +263,7 @@ in
             bun run dock-menus
             bun run dock-pins
             bun run modules
+            bun run settings
             bun run instance-settings
             bun run inbox-phone
             bun run issue-writing
