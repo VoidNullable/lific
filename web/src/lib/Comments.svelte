@@ -466,6 +466,7 @@
     if (menuId === null || commentKeyboardAction("menu", e.key, e.metaKey || e.ctrlKey) !== "close-menu") return;
     e.preventDefault();
     e.stopPropagation();
+    section?.querySelector<HTMLElement>(`#comment-${menuId} .cmt__menu-button`)?.focus();
     menuId = null;
     confirmDeleteId = null;
   }
@@ -590,6 +591,7 @@
 
   async function confirmDelete(id: number) {
     if (deletingId !== null || !onDelete) return;
+    const next = displayed[displayed.findIndex((c) => c.id === id) + 1]?.id;
     deletingId = id;
     const deleted = await onDelete(id);
     deletingId = null;
@@ -598,6 +600,22 @@
       menuId = null;
       confirmDeleteId = null;
     }
+    await tick();
+    // Only focus the deletion itself dropped: the reader may have moved on.
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const target = deleted
+      ? section?.querySelector<HTMLElement>(`#comment-${next} .cmt__menu-button`) ?? textareaEl
+      : section?.querySelector<HTMLElement>(`#comment-${id} .cmt__delete`);
+    target?.focus();
+  }
+
+  /** Swap the menu between its actions and the delete question, keeping
+   *  focus inside it. */
+  async function askDelete(id: number | null) {
+    const menu = section?.querySelector<HTMLElement>(".cmt__menu");
+    confirmDeleteId = id;
+    await tick();
+    menu?.querySelector<HTMLElement>(id === null ? "button:last-child" : ".cmt__menu-confirm button")?.focus();
   }
 
   // LIF-159 — palette "Add comment" action: scroll the composer into
@@ -745,14 +763,14 @@
                       {#if confirmDeleteId === comment.id}
                         <p>Delete this comment?</p>
                         <div class="cmt__menu-confirm">
-                          <button type="button" onclick={() => (confirmDeleteId = null)} disabled={deletingId === comment.id}>Cancel</button>
+                          <button type="button" onclick={() => askDelete(null)} disabled={deletingId === comment.id}>Cancel</button>
                           <button type="button" class="cmt__delete" onclick={() => confirmDelete(comment.id)} disabled={deletingId === comment.id}>
                             {deletingId === comment.id ? "Deleting…" : "Delete"}
                           </button>
                         </div>
                       {:else}
                         <button type="button" role="menuitem" onclick={() => startEdit(comment)} disabled={updatingId !== null || deletingId !== null}>Edit</button>
-                        <button type="button" role="menuitem" onclick={() => (confirmDeleteId = comment.id)} disabled={updatingId !== null || deletingId !== null}>Delete</button>
+                        <button type="button" role="menuitem" onclick={() => askDelete(comment.id)} disabled={updatingId !== null || deletingId !== null}>Delete</button>
                       {/if}
                     </div>
                   {/if}
