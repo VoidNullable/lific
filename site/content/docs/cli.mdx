@@ -582,10 +582,12 @@ The command installs no hook itself. [Git hooks](/docs/git-hooks) shows the hook
 Writes one backup archive of the whole instance: a consistent copy of the database, every attachment, and a `manifest.json`. It is safe to run while the server is running. The archive is named after the database file, such as `lific_YYYYMMDD_HHMMSS.tar.gz`, is readable only by its owner, and uses the same format as the automatic backups.
 
 ```shell
-lific dump [--out <PATH>]
+lific dump [--out <PATH>] [--allow-damaged]
 ```
 
 `--out` names a file, or a directory to write the archive into. By default it goes in the current directory. Point an external backup tool at the output, or run `dump` as its pre-backup step.
+
+`dump` checks the copy of the database first. If it is damaged, `dump` writes nothing and exits with an error, because `lific restore` would refuse the archive. The error names the damaged tables; [`lific doctor`](#doctor) says what to do. `--allow-damaged` writes the archive anyway, so you have a copy of everything as it is. Unpack that one with `tar -xzf`.
 
 ### restore
 
@@ -663,7 +665,7 @@ Without `--config`, `doctor` uses the usual [file discovery](/docs/configuration
 The `integrity` check reads the whole database for damage, beside a running server if there is one. It fails when it finds any:
 
 - A damaged search index can stop you from saving and searching, but your issues, pages, comments and files are not affected. `lific doctor --repair` rebuilds the index and changes nothing else in the database, apart from pending migrations. If it is interrupted, run it again.
-- Lific can't repair any other damage, and then `--repair` changes nothing. The check names the damaged tables. Restore the newest backup from before the damage. `lific restore` refuses a backup that has the damage in it.
+- Lific can't repair any other damage, and then `--repair` changes nothing. The check names the damaged tables. Restore the newest backup. Automatic backups stop while the database is damaged, and the ones you have are kept. `lific restore` refuses a backup that has the damage in it, which one from 3.x may.
 
 It warns when another process keeps the database locked, because it can't tell then.
 

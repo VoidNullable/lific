@@ -363,6 +363,11 @@ pub enum Command {
         /// used inside it). Defaults to the current working directory.
         #[arg(long)]
         out: Option<PathBuf>,
+
+        /// Write the archive even if the database is damaged. `lific restore`
+        /// refuses such an archive; unpack it with `tar -xzf` to get at the data.
+        #[arg(long)]
+        allow_damaged: bool,
     },
 
     /// Restore the data set from a `lific dump` archive.
@@ -1913,7 +1918,10 @@ mod tests {
     fn parse_dump_defaults() {
         let cli = Cli::try_parse_from(["lific", "dump"]).unwrap();
         match cli.command {
-            Command::Dump { out } => assert!(out.is_none()),
+            Command::Dump { out, allow_damaged } => {
+                assert!(out.is_none());
+                assert!(!allow_damaged);
+            }
             _ => panic!("expected Dump"),
         }
     }
@@ -1922,7 +1930,7 @@ mod tests {
     fn parse_dump_with_out() {
         let cli = Cli::try_parse_from(["lific", "dump", "--out", "/tmp/backups"]).unwrap();
         match cli.command {
-            Command::Dump { out } => assert_eq!(out, Some(PathBuf::from("/tmp/backups"))),
+            Command::Dump { out, .. } => assert_eq!(out, Some(PathBuf::from("/tmp/backups"))),
             _ => panic!("expected Dump"),
         }
     }

@@ -17,11 +17,39 @@ const SEARCH_INDEXES: [&str; 2] = ["search_index", "attachments_fts"];
 
 /// What is damaged, by table.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Damage {
+pub(crate) struct Damage {
     /// Search indexes that FTS5 can rebuild.
     search: Vec<String>,
     /// Everything else, including the tables a search index is stored in.
     other: Vec<String>,
+}
+
+impl Damage {
+    pub(crate) fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Every damaged table.
+    pub(crate) fn tables(&self) -> impl Iterator<Item = &String> {
+        self.other.iter().chain(&self.search)
+    }
+}
+
+/// What is damaged and which command comes next, in one sentence.
+impl std::fmt::Display for Damage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let tables = self.tables().map(String::as_str).collect::<Vec<_>>();
+        let (what, next) = if self.other.is_empty() {
+            ("search index", "`lific doctor --repair` to rebuild it")
+        } else {
+            ("database", "`lific doctor` for what to do")
+        };
+        write!(
+            f,
+            "the {what} is damaged ({}); run {next}",
+            tables.join(", ")
+        )
+    }
 }
 
 /// Check the database at `path`, and rebuild a damaged search index in repair
@@ -119,15 +147,16 @@ fn beyond_repair(damage: Damage) -> Check {
         "integrity",
         Status::Fail,
         "the database has damage Lific can't repair, and nothing was changed. Stop Lific, then \
-         restore the newest backup from before the damage with `lific restore <archive> --force`. \
-         A backup taken since has the same damage and won't restore. Without a good one, \
-         `lific project-archive export` may still save your projects. Damaged:",
+         restore the newest backup with `lific restore <archive> --force`. No backup is written \
+         while the database is damaged, but one that an older version wrote may have the damage \
+         and won't restore. Without a good one, `lific project-archive export` may still save \
+         your projects, and `lific dump --allow-damaged` keeps everything as it is. Damaged:",
     )
     .with_entries(damage.other.into_iter().chain(damage.search).collect())
 }
 
 /// Every damaged table, or why that can't be told.
-fn find_damage(connection: &Connection) -> Result<Damage, String> {
+pub(crate) fn find_damage(connection: &Connection) -> Result<Damage, String> {
     let mut damage = Damage::default();
     if is_sound(connection, None)? {
         return Ok(damage);

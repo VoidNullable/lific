@@ -238,10 +238,41 @@ fn try_schedule_lock(path: &Path) -> std::io::Result<Option<File>> {
 }
 
 /// How long until the next backup is due. Zero when there is no backup yet or
-/// the newest is at least an interval old.
+/// the newest is at least an interval old. A refused backup counts too, or
+/// every command would try again.
 fn time_until_due(plan: &Plan) -> Duration {
+    let refused = refusal(&plan.dir, plan.db_stem()).map(|(age, _)| age);
     newest_backup_age(&plan.dir, plan.db_stem())
+        .into_iter()
+        .chain(refused)
+        .min()
         .map_or(Duration::ZERO, |age| plan.interval.saturating_sub(age))
+}
+
+/// Notes that the last backup was refused, and why. It lives beside the
+/// archives, like the schedule, because any process may have made the attempt.
+fn refusal_path(dir: &Path, db_stem: &str) -> PathBuf {
+    dir.join(format!(".{db_stem}.backup.refused"))
+}
+
+/// How long ago the last backup was refused, and why, if it was.
+fn refusal(dir: &Path, db_stem: &str) -> Option<(Duration, String)> {
+    let path = refusal_path(dir, db_stem);
+    let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let age = SystemTime::now().duration_since(modified).ok()?;
+    Some((age, std::fs::read_to_string(&path).ok()?))
+}
+
+/// When the last automatic backup was refused because the database is damaged:
+/// how long ago, and why. `None` once one was written again.
+pub fn last_refusal(cfg: &Config) -> Option<(Duration, String)> {
+    refusal(&cfg.backup_dir(), db_stem(&cfg.database.path))
+}
+
+/// Make a refused backup due again, because the database was repaired or
+/// replaced.
+pub fn forget_refusal(cfg: &Config) {
+    let _ = std::fs::remove_file(refusal_path(&cfg.backup_dir(), db_stem(&cfg.database.path)));
 }
 
 /// Age of the newest backup artifact for `db_stem` in `dir`, by mtime.
@@ -349,8 +380,21 @@ fn run_backup(
     let filename = dump::archive_filename(db_stem, &dump::archive_timestamp());
     let backup_path = backup_dir.join(&filename);
 
-    match dump::write_dump(db_path, &backup_path) {
-        Ok(manifest) => {
+    match dump::write_dump(db_path, &backup_path, false) {
+        Ok(dump::Dumped::Refused(damage)) => {
+            // Returning here also skips rotation: the archives that are left
+            // are from before the damage, and nothing may push them out.
+            error!(
+                "no backup was written: {damage}. Older backups are kept until one can be written"
+            );
+            let refusal = refusal_path(backup_dir, db_stem);
+            if let Err(e) = std::fs::write(&refusal, damage.to_string()) {
+                warn!(path = %refusal.display(), error = %e, "could not note the refused backup");
+            }
+            return false;
+        }
+        Ok(dump::Dumped::Written(manifest, _)) => {
+            let _ = std::fs::remove_file(refusal_path(backup_dir, db_stem));
             let size = std::fs::metadata(&backup_path).map_or(0, |m| m.len());
             info!(
                 path = %backup_path.display(),

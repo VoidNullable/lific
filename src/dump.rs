@@ -24,6 +24,7 @@ use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::cli::doctor::{Damage, find_damage};
 use crate::error::LificError;
 
 mod gzip;
@@ -304,6 +305,19 @@ fn copy_snapshot(source: &rusqlite::Connection, dest: &TempFile) -> Result<(), L
     Ok(())
 }
 
+/// Check a staged snapshot for the damage a restore would refuse it for.
+fn damage_in(snapshot: &TempFile) -> Result<Damage, LificError> {
+    let path = resolve_parent_dir(snapshot.path())
+        .map_err(|e| LificError::Internal(format!("resolve staging directory: {e}")))?;
+    let conn = rusqlite::Connection::open_with_flags(
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|e| LificError::Internal(format!("open SQLite staging file: {e}")))?;
+    find_damage(&conn)
+        .map_err(|e| LificError::Internal(format!("check the database snapshot: {e}")))
+}
+
 /// Resolve symlinks in `path`'s directory, keeping its final component as is.
 ///
 /// SQLite's `SQLITE_OPEN_NOFOLLOW` refuses a symlink in any component of the
@@ -493,8 +507,14 @@ fn refresh_activity(file: &File) -> std::io::Result<()> {
 /// take it away. A file deleted during the copy may end up in the archive
 /// without a row, which a restore accepts.
 ///
-/// Returns the [`Manifest`] that was written, so callers can log/print it.
-pub fn write_dump(db_path: &Path, out_path: &Path) -> Result<Manifest, LificError> {
+/// A damaged database makes an archive that no restore accepts, so the snapshot
+/// is checked first and nothing is written, unless `allow_damaged` asks for the
+/// archive all the same.
+pub fn write_dump(
+    db_path: &Path,
+    out_path: &Path,
+    allow_damaged: bool,
+) -> Result<Dumped, LificError> {
     let mut run = DumpRun::start(db_path, out_path)?;
     let settled = loop {
         run.copy_files()?;
@@ -502,7 +522,14 @@ pub fn write_dump(db_path: &Path, out_path: &Path) -> Result<Manifest, LificErro
             break settled;
         }
     };
-    run.finish(settled)
+    run.finish(settled, allow_damaged)
+}
+
+/// What [`write_dump`] did.
+pub enum Dumped {
+    Written(Manifest, Damage),
+    /// Nothing was published.
+    Refused(Damage),
 }
 
 /// Most files [`DumpRun::settle`] holds open. When more arrived during the
@@ -648,7 +675,7 @@ impl<'a> DumpRun<'a> {
 
     /// Add what [`Self::settle`] held, the database and the manifest, then
     /// publish the archive.
-    fn finish(mut self, settled: Settled) -> Result<Manifest, LificError> {
+    fn finish(mut self, settled: Settled, allow_damaged: bool) -> Result<Dumped, LificError> {
         let Settled { snapshot, held } = settled;
         // The database first: the write-ahead log can't be reset while the
         // snapshot is pinned.
@@ -657,6 +684,10 @@ impl<'a> DumpRun<'a> {
         copy_snapshot(&snapshot, &tmp_db)?;
         drop(snapshot);
         self.touch()?;
+        let damage = damage_in(&tmp_db)?;
+        if !damage.is_none() && !allow_damaged {
+            return Ok(Dumped::Refused(damage));
+        }
 
         for (kind, name, file) in held {
             self.append(kind, &name, file)?;
@@ -709,7 +740,7 @@ impl<'a> DumpRun<'a> {
         // The rename is only durable once the directory entry is on disk.
         sync_dir(self.parent)
             .map_err(|e| LificError::Internal(format!("sync dump destination: {e}")))?;
-        Ok(manifest)
+        Ok(Dumped::Written(manifest, damage))
     }
 
     /// The files of `kind` on disk that the archive does not hold, as names
@@ -1141,12 +1172,18 @@ fn schema_version(conn: &rusqlite::Connection) -> i64 {
 pub struct DumpResult {
     pub archive_path: PathBuf,
     pub manifest: Manifest,
+    /// What is wrong with the database in the archive, if it was allowed.
+    pub damage: Damage,
 }
 
 /// Run `lific dump`: resolve the output path (file or directory), snapshot the
 /// DB at `db_path`, and write the archive. `out` may be `None` (current dir), a
 /// directory (default filename inside it), or a full target file path.
-pub fn run_dump(db_path: &Path, out: Option<&Path>) -> Result<DumpResult, LificError> {
+pub fn run_dump(
+    db_path: &Path,
+    out: Option<&Path>,
+    allow_damaged: bool,
+) -> Result<DumpResult, LificError> {
     // Migrates an older database first, and stays open so the write-ahead log
     // has an owner while the dump reads it.
     let _pool = crate::db::open(db_path)?;
@@ -1179,11 +1216,17 @@ pub fn run_dump(db_path: &Path, out: Option<&Path>) -> Result<DumpResult, LificE
             .map_err(|e| LificError::Internal(format!("create output dir: {e}")))?;
     }
 
-    let manifest = write_dump(db_path, &archive_path)?;
-    Ok(DumpResult {
-        archive_path,
-        manifest,
-    })
+    match write_dump(db_path, &archive_path, allow_damaged)? {
+        Dumped::Written(manifest, damage) => Ok(DumpResult {
+            archive_path,
+            manifest,
+            damage,
+        }),
+        Dumped::Refused(damage) => Err(LificError::Conflict(format!(
+            "no archive was written, because `lific restore` would refuse it: {damage}. \
+             To keep a copy of everything as it is, run `lific dump --allow-damaged`"
+        ))),
+    }
 }
 
 // ── restore (CLI) ────────────────────────────────────────────
@@ -2470,6 +2513,17 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
+    fn written(dumped: Dumped) -> Manifest {
+        match dumped {
+            Dumped::Written(manifest, _) => manifest,
+            Dumped::Refused(damage) => panic!("refused: {damage}"),
+        }
+    }
+
+    fn write_dump(db_path: &Path, out_path: &Path) -> Result<Manifest, LificError> {
+        super::write_dump(db_path, out_path, false).map(written)
+    }
+
     /// Scratch directory for one test. The guard removes it on Drop, which
     /// also runs while a failed assertion unwinds, so nothing is left for a
     /// later run to trip over.
@@ -2918,7 +2972,7 @@ mod tests {
         // an archive no restore accepts.
         remove(&db_path, &during_copy);
         let after = upload(&db_path, b"uploaded after the snapshot");
-        run.finish(settled).unwrap();
+        written(run.finish(settled, false).unwrap());
 
         let restored = temp_dir("dump_live_dst");
         let restored_db = restored.path().join(ARCHIVE_DB_NAME);
@@ -2956,7 +3010,7 @@ mod tests {
         run.copy_files().unwrap();
         let settled = run.settle().unwrap().unwrap();
         assert!(settled.held.is_empty());
-        let manifest = run.finish(settled).unwrap();
+        let manifest = written(run.finish(settled, false).unwrap());
         assert_eq!(manifest.attachment_count, 2 + MAX_HELD_FILES as u64 + 1);
         inspect_archive(&out, &RestoreLimits::default()).unwrap();
     }
@@ -3168,7 +3222,7 @@ mod tests {
         let dir = dir_tmp.path();
         let target = dir.join("dumps");
         fs::create_dir_all(&target).unwrap();
-        let res = run_dump(&db_path, Some(&target)).unwrap();
+        let res = run_dump(&db_path, Some(&target), false).unwrap();
         assert_eq!(res.archive_path.parent().unwrap(), target);
         let fname = res.archive_path.file_name().unwrap().to_string_lossy();
         assert!(fname.starts_with("lific_"));
