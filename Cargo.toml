@@ -1,6 +1,6 @@
 [package]
 name = "lific"
-version = "3.1.1"
+version = "4.0.0"
 edition = "2024"
 description = "Local-first issue tracker for coding agents. Claim work and resume a project over MCP. One binary with SQLite and a web UI."
 license = "Apache-2.0"
