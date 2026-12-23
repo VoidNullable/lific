@@ -17,6 +17,19 @@ use crate::error::LificError;
 /// SQLite WAL mode supports unlimited concurrent readers.
 const READ_POOL_SIZE: usize = 8;
 
+/// How much of the database file a connection maps instead of copying pages
+/// into its own cache. Mapped pages belong to the system's file cache, which
+/// all connections share, though each counts them in the process's RSS.
+///
+/// Measured with 8 clients reading and writing a 310 MB database: 256 MB takes
+/// a fifth less CPU than 64 MB and leaves a third less private memory. Mapping
+/// all of it saves more memory but answers the median request slower, because
+/// SQLite drops a reader's whole map each time another connection has written.
+///
+/// Set before anything else on a connection: the next statement reads the
+/// schema, and without a map it copies that into the page cache.
+const MAP_BYTES: i64 = 256 * 1024 * 1024;
+
 /// Database pool with read/write splitting.
 ///
 /// SQLite allows concurrent reads but only one writer at a time.
@@ -274,9 +287,9 @@ impl DbPool {
 
 fn open_write_connection(path: &Path) -> Result<Connection, LificError> {
     let conn = Connection::open(path)?;
+    conn.pragma_update(None, "mmap_size", MAP_BYTES)?;
     conn.execute_batch(
-        "PRAGMA mmap_size = 67108864;
-         PRAGMA journal_mode = WAL;
+        "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
@@ -314,9 +327,9 @@ fn open_read_connection(path: &Path) -> Result<Connection, LificError> {
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
             | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )?;
+    conn.pragma_update(None, "mmap_size", MAP_BYTES)?;
     conn.execute_batch(
-        "PRAGMA mmap_size = 67108864;
-         PRAGMA journal_mode = WAL;
+        "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
