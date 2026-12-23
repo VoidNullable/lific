@@ -37,6 +37,9 @@ magick "$tmp/logo.png" -define webp:lossless=true -define webp:method=6 web/publ
 cp web/public/logo.webp site/public/logo.webp
 cp web/public/logo.webp promo/public/logo.webp
 
+# The app draws her as a mask, at this size, on its empty lists.
+png lizzy-sleeping 1000 web/public/LizzySleep2.png
+
 png lockup-on-dark 564 docs/assets/readme-logo-dark.png
 png lockup-on-light 564 docs/assets/readme-logo-light.png
 git status --short
