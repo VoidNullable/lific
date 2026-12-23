@@ -87,7 +87,8 @@ pub(super) fn read(
 
     // The original trend retains historical closes. Only resolve a link
     // or start time when the issue is still live in this project. The
-    // first Active may predate the left edge of the chart.
+    // first Active may predate the left edge of the chart. The `+` keeps
+    // SQLite from looking for it through the whole project's history.
     let mut stmt = conn.prepare_cached(&format!(
         "WITH closed AS (
              SELECT a.id, a.ts, a.entity_id, a.new_value {LATEST_CLOSE}
@@ -96,7 +97,7 @@ pub(super) fn read(
                 CASE WHEN i.status = 'done' THEN unixepoch(c.ts) - (
                     SELECT unixepoch(first.ts) FROM audit_log first
                     WHERE first.entity_type = 'issue' AND first.entity_id = i.id
-                      AND first.project_id = ?1 AND first.field = 'status'
+                      AND +first.project_id = ?1 AND first.field = 'status'
                       AND first.new_value = 'active' AND first.id < c.id
                     ORDER BY first.id LIMIT 1
                 ) END
