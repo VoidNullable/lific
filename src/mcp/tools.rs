@@ -34,13 +34,21 @@ use text_change::TextInput;
 pub(crate) const NO_PROJECTS_NUDGE: &str = "No projects exist yet. Create one first: manage_resource(resource_type='project', action='create', name='My Project', identifier='PRO'). Then create issues with create_issue(project='PRO', ...).";
 
 impl LificMcp {
+    /// Every tool as its attributes declare it, before compaction.
+    pub(crate) fn declared_tools() -> ToolRouter<Self> {
+        Self::tool_router() + Self::planning_router()
+    }
+
     pub(crate) fn shared_tool_router() -> &'static ToolRouter<Self> {
         // Stateless HTTP creates a handler per request. Share immutable routes so
         // rmcp's thread-local schema cache doesn't retain a copy on each worker.
         // Calls still receive the current handler's database and session state.
         static ROUTER: LazyLock<ToolRouter<LificMcp>> = LazyLock::new(|| {
-            let mut router = LificMcp::tool_router() + LificMcp::planning_router();
+            let mut router = LificMcp::declared_tools();
             for route in router.map.values_mut() {
+                if let Some(annotations) = &mut route.attr.annotations {
+                    compact_annotations(annotations);
+                }
                 let mut schema = serde_json::Value::Object((*route.attr.input_schema).clone());
                 compact_schema(&mut schema, true);
                 if let serde_json::Value::Object(schema) = schema {
@@ -57,6 +65,18 @@ impl LificMcp {
             router
         });
         &ROUTER
+    }
+}
+
+/// Leave out the two hints whose `false` is what MCP already assumes when
+/// they are missing. `destructiveHint` and `openWorldHint` stay either way:
+/// clients disagree about what a missing one means.
+fn compact_annotations(annotations: &mut rmcp::model::ToolAnnotations) {
+    for hint in [
+        &mut annotations.read_only_hint,
+        &mut annotations.idempotent_hint,
+    ] {
+        hint.take_if(|value| !*value);
     }
 }
 
@@ -77,8 +97,18 @@ pub(crate) fn compact_schema(schema: &mut serde_json::Value, top: bool) {
     }
     map.remove("title");
     map.remove("format");
-    if map.get("default").is_some_and(serde_json::Value::is_null) {
+    map.remove("writeOnly");
+    if map
+        .get("default")
+        .is_some_and(|default| default.is_null() || default == "")
+    {
         map.remove("default");
+    }
+    if map.get("additionalProperties") == Some(&serde_json::Value::Bool(false)) {
+        map.remove("additionalProperties");
+    }
+    if let Some(serde_json::Value::Array(values)) = map.get_mut("enum") {
+        values.retain(|value| !value.is_null());
     }
     if let Some(serde_json::Value::Array(types)) = map.get("type") {
         let concrete: Vec<serde_json::Value> =
@@ -2202,7 +2232,7 @@ impl LificMcp {
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Read issue, page or project history: who changed what, when and through which interface. Newest first."
+        description = "Read who changed what and when on an issue, page or project. Newest first."
     )]
     fn get_activity(&self, Parameters(input): Parameters<GetActivityInput>) -> String {
         let mut log = ReadLog::new("get_activity");
@@ -2384,7 +2414,7 @@ impl LificMcp {
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Resume with since='last': conventions, changes, plans, milestones, available and blocked work, human queue and pages. Advances your project briefing cursor.",
+        description = "Resume with since='last': conventions, changes, plans, milestones, available and blocked work, human queue, pages. Advances your briefing cursor.",
         output_schema = outputs::schema::<outputs::Briefing>()
     )]
     fn get_briefing(&self, Parameters(input): Parameters<GetBriefingInput>) -> StructuredReply {
@@ -3074,7 +3104,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Export an issue, page or whole project as Markdown. For project batches, continue at the returned offset."
+        description = "Export an issue, page or project as Markdown. Projects come in batches by offset."
     )]
     async fn export(&self, Parameters(input): Parameters<ExportInput>) -> String {
         let mut log = ReadLog::new("export");
@@ -3878,7 +3908,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Move an issue to another project. Old ID still resolves. Ends claims, keeps comments, relations, history and plan steps; reports dropped links and metadata."
+        description = "Move an issue to another project. Old ID still resolves. Ends claims; keeps comments, relations, history and plan steps."
     )]
     fn move_issue(&self, Parameters(input): Parameters<MoveIssueInput>) -> String {
         self.move_issue_inner(input).unwrap_or_else(error_response)
@@ -4002,7 +4032,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Update the first 500 matching issues atomically and return the count. Without filters all issues match, including closed ones."
+        description = "Update the first 500 matching issues atomically. Without filters all issues match, including closed ones."
     )]
     fn bulk_update(&self, Parameters(input): Parameters<BulkUpdateInput>) -> String {
         self.bulk_update_inner(input).unwrap_or_else(error_response)
@@ -4547,7 +4577,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Edit page text or update supplied fields, including folder and pin."
+        description = "Edit page text or fields."
     )]
     fn update_page(&self, Parameters(input): Parameters<UpdatePageInput>) -> String {
         self.update_page_inner(input).unwrap_or_else(error_response)
@@ -4644,7 +4674,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Delete an issue, page, plan, feature, milestone, project, module, label or folder. Project deletion permanently removes all contents."
+        description = "Delete a record. Deleting a project permanently removes its contents."
     )]
     fn delete(&self, Parameters(input): Parameters<DeleteInput>) -> String {
         self.delete_inner(input).unwrap_or_else(error_response)
@@ -4765,7 +4795,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List projects, modules, labels, folders, pages, issues, plans, features or milestones. Project rows include members, your role and issue counts.",
+        description = "List projects, modules, pages, plans or other records. Project rows include members, your role and issue counts.",
         output_schema = outputs::schema::<outputs::ResourceList>()
     )]
     fn list_resources(&self, Parameters(input): Parameters<ListResourcesInput>) -> StructuredReply {
@@ -5592,7 +5622,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Comment on an issue or page as the caller."
+        description = "Comment on an issue or page."
     )]
     fn add_comment(&self, Parameters(input): Parameters<AddCommentInput>) -> String {
         self.add_comment_inner(input).unwrap_or_else(error_response)
@@ -5673,7 +5703,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List comments on an issue or page in batches, newest first."
+        description = "List comments on an issue or page."
     )]
     fn list_comments(&self, Parameters(input): Parameters<ListCommentsInput>) -> String {
         let mut log = ReadLog::new("list_comments");
@@ -5839,7 +5869,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Edit comment text as author or admin. Use old_string and new_string for exact edits."
+        description = "Edit a comment."
     )]
     fn edit_comment(&self, Parameters(input): Parameters<EditCommentInput>) -> String {
         self.edit_comment_inner(input)
@@ -5946,7 +5976,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Delete a comment as author or admin."
+        description = "Delete a comment."
     )]
     fn delete_comment(&self, Parameters(input): Parameters<DeleteCommentInput>) -> String {
         self.delete_comment_inner(input)
@@ -6088,7 +6118,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Read a plan's steps as a full tree with IDs, descriptions, completion and linked issues."
+        description = "Read a plan's full tree with step IDs."
     )]
     fn get_plan(&self, Parameters(input): Parameters<GetPlanInput>) -> String {
         let mut log = ReadLog::new("get_plan");
@@ -6189,7 +6219,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Update, move or delete a step. Omit step_id to edit the plan or append a root step. Plan status never closes its anchor issue."
+        description = "Update, move or delete a step. Omit step_id to edit the plan. Plan status never closes its anchor issue."
     )]
     fn update_plan_step(&self, Parameters(input): Parameters<UpdatePlanStepInput>) -> String {
         self.update_plan_step_inner(input)
@@ -6662,7 +6692,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Read attachment text, images or binary content. HTTP may return a download URL."
+        description = "Read attachment text, images or binary content."
     )]
     fn get_attachment(
         &self,
@@ -14426,10 +14456,18 @@ mod tests {
         fn walk(value: &serde_json::Value, path: &str, found: &mut Vec<String>) {
             match value {
                 serde_json::Value::Object(map) => {
-                    for key in ["$schema", "format"] {
+                    for key in ["$schema", "format", "writeOnly"] {
                         if map.contains_key(key) {
                             found.push(format!("{path}: {key}"));
                         }
+                    }
+                    // The server refuses unknown names and suggests the right
+                    // one, and "" is only how serde spells "not sent".
+                    if map.get("additionalProperties") == Some(&serde_json::json!(false)) {
+                        found.push(format!("{path}: additionalProperties"));
+                    }
+                    if map.get("default") == Some(&serde_json::json!("")) {
+                        found.push(format!("{path}: empty default"));
                     }
                     if map.get("type").is_some_and(serde_json::Value::is_array) {
                         found.push(format!("{path}: type array"));

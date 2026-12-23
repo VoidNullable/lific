@@ -27,7 +27,7 @@ When MCP is reached over HTTP and the server knows its public origin, the output
 
 ## Tool annotations
 
-Every tool carries MCP annotations, so a client can decide which calls to run without asking. All tools set `openWorldHint: false`: they touch only this Lific instance.
+Every tool carries MCP annotations, so a client can decide which calls to run without asking. All tools set `openWorldHint: false`: they touch only this Lific instance. A tool that leaves out `readOnlyHint` or `idempotentHint` has it `false`, the MCP default.
 
 | Annotation | Tools |
 | --- | --- |

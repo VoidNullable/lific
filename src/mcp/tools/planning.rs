@@ -33,7 +33,7 @@ mod tests_action_fields;
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetFeatureInput {
-    #[schemars(description = "Feature ID like PRO-FEAT-1")]
+    #[schemars(description = "PRO-FEAT-1")]
     pub identifier: String,
 }
 
@@ -53,27 +53,23 @@ pub struct ManageFeatureInput {
     pub action: String,
     #[schemars(description = "PRO-FEAT-1; omit on create")]
     pub identifier: Option<String>,
-    #[schemars(description = "Project ID for create unless repo-bound")]
     pub project: Option<String>,
     #[schemars(description = "Required on create")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Emoji or lucide:Name; \"\" clears")]
     pub emoji: Option<String>,
-    #[schemars(description = "Current behavior in Markdown")]
+    #[schemars(description = "Current behavior")]
     pub description: Option<String>,
-    #[schemars(description = "Home module name; \"\" clears without moving issues")]
+    #[schemars(description = "Name; \"\" clears. Does not move issues")]
     pub module: Option<String>,
     #[schemars(description = "Update: active or archived")]
     pub status: Option<String>,
-    #[schemars(description = "Issue IDs")]
     pub issues: Option<Vec<String>>,
     #[schemars(description = "Plan IDs; excludes their issues")]
     pub plans: Option<Vec<String>>,
     #[serde(default, skip_serializing)]
-    #[schemars(
-        description = "Create only: reuse this unique key when retrying to replay the result"
-    )]
+    #[schemars(description = "Create only. Unique key; reuse when retrying")]
     pub op_key: Option<String>,
 }
 
@@ -86,16 +82,14 @@ pub struct ManageMilestoneInput {
     pub action: String,
     #[schemars(description = "PRO-MS-1; omit on create")]
     pub identifier: Option<String>,
-    #[schemars(description = "Project ID for create unless repo-bound")]
     pub project: Option<String>,
-    #[schemars(description = "Required on create. Check title for add_check/update_check")]
+    #[schemars(description = "Required on create. For checks, the check's title")]
     pub title: Option<String>,
     pub goal: Option<String>,
     #[schemars(description = "How to verify the check")]
     pub description: Option<String>,
-    #[schemars(description = "YYYY-MM-DD; \"\" clears")]
+    #[schemars(description = "Dates: YYYY-MM-DD; \"\" clears")]
     pub start_date: Option<String>,
-    #[schemars(description = "YYYY-MM-DD; \"\" clears. Informational only")]
     pub target_date: Option<String>,
     #[schemars(description = "Issue IDs; remove drops them from all scope sources")]
     pub issues: Option<Vec<String>>,
@@ -103,9 +97,9 @@ pub struct ManageMilestoneInput {
     pub plans: Option<Vec<String>>,
     #[schemars(description = "Feature IDs; excludes their issues unless chosen")]
     pub features: Option<Vec<String>>,
-    #[schemars(description = "Include only these issue IDs from one plan or feature being added")]
+    #[schemars(description = "Only these issue IDs from the one plan or feature being added")]
     pub choose: Option<Vec<String>>,
-    #[schemars(description = "C1 or PRO-MS-1-C1")]
+    #[schemars(description = "C1")]
     pub check: Option<String>,
     #[schemars(description = "Must pass to complete (default true on add_check)")]
     pub required: Option<bool>,
@@ -119,7 +113,7 @@ pub struct ManageMilestoneInput {
     pub attachment_id: Option<i64>,
     #[serde(default, skip_serializing)]
     #[schemars(
-        description = "Unique key for create, add_check, activate, complete, cancel or record; reuse when retrying to replay the result"
+        description = "Unique key for create, add_check, activate, complete, cancel or record; reuse when retrying"
     )]
     pub op_key: Option<String>,
 }
@@ -1133,7 +1127,7 @@ impl LificMcp {
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Create or update a feature. Link or unlink same-project issues and plans without moving them. One-off fixes need only an issue."
+        description = "Create or update a feature. Link or unlink same-project issues and plans without moving them."
     )]
     pub(super) fn manage_feature(
         &self,
@@ -1160,7 +1154,7 @@ impl LificMcp {
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Manage an agreed milestone, its project scope and checks. Only create goals set by the user or project. activate records starting scope; complete is explicit and requires an active milestone and passing required checks."
+        description = "Manage a milestone, its scope and checks. Only create goals set by the user or project. activate records starting scope; complete needs an active milestone and passing required checks."
     )]
     pub(super) fn manage_milestone(
         &self,
