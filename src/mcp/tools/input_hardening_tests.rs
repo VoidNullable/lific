@@ -803,6 +803,35 @@ async fn a_missing_field_names_where_it_was_missing() {
     );
 }
 
+/// LIF-588: `call` returns `Err` only for `isError: true`.
+#[tokio::test]
+async fn a_filter_list_resources_cannot_apply_is_flagged_as_an_error() {
+    let (m, _guard) = mcp();
+    seed_project(&m, "Wire", "WIR");
+    let mut session = wire::Session::start(m.clone()).await;
+    for (arguments, expected) in [
+        (
+            json!({"resource_type": "module", "project": "WIR", "status": "paused"}),
+            "`status` does not filter resource_type='module'",
+        ),
+        (
+            json!({"resource_type": "page", "folder": "Specs"}),
+            "`folder` needs `project`",
+        ),
+        (
+            json!({"resource_type": "plan", "project": "WIR", "status": "open"}),
+            "invalid plan status 'open'",
+        ),
+        (json!({"resource_type": "widget"}), "Unknown type 'widget'"),
+    ] {
+        let error = session
+            .call("list_resources", arguments.clone())
+            .await
+            .expect_err("a filter that cannot apply must be refused");
+        assert!(error.contains(expected), "{arguments}: {error}");
+    }
+}
+
 #[tokio::test]
 async fn camel_case_edit_keys_survive_unknown_field_rejection() {
     let (m, _guard) = mcp();

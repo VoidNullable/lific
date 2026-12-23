@@ -1356,6 +1356,7 @@ mod create_relations;
 mod export_pages;
 mod names;
 mod planning;
+mod resource_filters;
 mod roles;
 
 fn resolve_module(conn: &rusqlite::Connection, project_id: i64, name: &str) -> Result<i64, String> {
@@ -4761,6 +4762,7 @@ No issues found."
         input: ListResourcesInput,
         log: &mut ReadLog,
     ) -> Result<(String, outputs::ResourceList), String> {
+        let input = resource_filters::checked(input)?;
         let context = current_issue_link_context();
         let listed =
             |items: Vec<outputs::ResourceRow>, next_offset: Option<i64>| outputs::ResourceList {
@@ -5224,9 +5226,7 @@ No issues found."
                 let (text, items) = self.list_features_or_milestones(kind, &input, log)?;
                 Ok((text, listed(items, None)))
             }
-            other => Ok(empty(format!(
-                "Unknown type '{other}'. Use project, module, label, folder, page, issue, plan, feature, or milestone."
-            ))),
+            other => Err(resource_filters::unknown_type(other)),
         }
     }
 
@@ -7370,6 +7370,9 @@ mod relation_visibility_tests;
 
 #[cfg(test)]
 mod roles_tests;
+
+#[cfg(test)]
+mod tests_resource_filters;
 
 #[cfg(test)]
 mod tests_decisions;
