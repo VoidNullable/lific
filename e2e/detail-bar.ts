@@ -40,9 +40,10 @@ function recorder() {
   type Box = [number, number, number, number];
   const w = window as unknown as { __bar: { start(direct: boolean): void; stop(): unknown } };
   let on = false;
-  // Until the router has the new address, frames still show the old page.
+  // Until the page for the new address is drawn, frames still show the old
+  // one: its file may be on its way.
   let routed = false;
-  addEventListener("hashchange", () => { routed = true; });
+  const arrived = () => document.querySelector<HTMLElement>("[data-dock-shell]")?.dataset.route === location.hash.slice(1);
   let frames: { t: number; trail: string; parts: Record<string, Box> }[] = [];
   const box = (el: Element): Box => {
     const r = el.getBoundingClientRect();
@@ -54,7 +55,7 @@ function recorder() {
   };
   const sample = () => {
     const main = document.querySelector("main");
-    if (!main || !routed) return;
+    if (!main || !(routed ||= arrived())) return;
     const parts: Record<string, Box> = { panel: box(main) };
     const slot = main.parentElement!.previousElementSibling;
     if (slot?.querySelector('nav[aria-label="Breadcrumb"]')) {

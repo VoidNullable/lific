@@ -32,6 +32,9 @@
     sameItem, stepMove, wrapFits, zoneAt, type DropResult, type DropZone, type FolderNode, type TreeNode,
   } from "./sidebarTree";
   import ProjectIcon from "./ProjectIcon.svelte";
+  import { loadIcons } from "./projectIcons";
+  import { whenQuiet } from "./parts/quiet";
+  import { peekPart } from "./parts/peek";
   import GitHubLink from "./GitHubLink.svelte";
   import MobileNav from "./MobileNav.svelte";
   import CommandPalette from "./CommandPalette.svelte";
@@ -53,8 +56,7 @@
   import DockFlyout from "./dock/DockFlyout.svelte";
   import MobileHeader from "./dock/MobileHeader.svelte";
   import MobileDock from "./dock/MobileDock.svelte";
-  import { peekState } from "./issues/peek.svelte";
-  import PeekPanel from "./issues/PeekPanel.svelte"; // LIF-248: hoisted here so it's available on every route
+  import { closePeek, peekState } from "./issues/peek.svelte";
   import { contextMenuState, openContextMenu, closeContextMenu } from "./contextMenuState.svelte";
   import { toast } from "./toast/toast.svelte";
   import ContextMenu from "./ContextMenu.svelte"; // LIF-248
@@ -92,6 +94,18 @@
   // Projects owns the full-screen phone switcher. The three compact
   // section menus are shared between the phone dock and the desktop rail.
   let navOpen = $state(false);
+
+  // LIF-248: the issue preview, hoisted here so it's available on every route.
+  // It brings the Markdown renderer with it, so it comes after the page.
+  let Peek = $state.raw(peekPart.ready()?.default ?? null);
+  $effect(() => {
+    if (Peek) return;
+    if (peekState.open) {
+      peekPart.need().then((module) => (Peek = module.default), closePeek);
+    } else {
+      whenQuiet(() => void peekPart.load().then((module) => (Peek = module.default), () => {}));
+    }
+  });
   let mobileNav = $state<{ openAt: (p: Project | null) => void; navigateTo: (path: string) => void } | null>(null);
 
   // Saved widths remain physical CSS pixels. Only the default and minimum
@@ -294,11 +308,15 @@
   let {
     navigate,
     route,
+    ready = true,
     children,
     onProjectChange = $bindable(),
   }: {
     navigate: (path: string) => void;
     route: string;
+    /** False while the first page is still arriving: the shell loads what it
+     *  needs meanwhile, but never shows without something in it. */
+    ready?: boolean;
     children: import("svelte").Snippet;
     onProjectChange?: () => void;
   } = $props();
@@ -777,7 +795,7 @@
   async function loadUser() {
     if (signedOut) {
       await refreshProjects();
-      loading = false;
+      await showShell();
       return;
     }
     const revision = getUserRevision();
@@ -802,7 +820,15 @@
     }
     void refreshCounts(true);
     await refreshProjects();
+    await showShell();
+  }
+
+  /** The dock's own icons first; the rest are behind the project menu. */
+  async function showShell() {
+    await loadIcons([activeProjectRecord, ...shortcuts].map((p) => p?.emoji));
+    if (destroyed) return;
     loading = false;
+    whenQuiet(() => void loadIcons(projects.map((p) => p.emoji)));
   }
 
   async function refreshProjects() {
@@ -1407,7 +1433,7 @@
   {/if}
 {/snippet}
 
-{#if loading}
+{#if loading || !ready}
   <div class="min-h-dvh flex items-center justify-center">
     <div
       class="size-6 rounded-full border-2 border-[var(--border)]
@@ -1420,7 +1446,7 @@
        own token, distinct from --surface (which is reserved for cards
        INSIDE the content), so in-content elements never merge with the
        chrome surrounding them. -->
-  <div class="h-dvh flex overflow-hidden bg-[var(--chrome)]" data-dock-shell use:visibleViewport>
+  <div class="h-dvh flex overflow-hidden bg-[var(--chrome)]" data-dock-shell data-route={route} use:visibleViewport>
     <!-- Desktop project navigation. The folder tree lives in the switcher,
          so a change of project never shifts the rail or the set of folders. -->
     <aside
@@ -1877,7 +1903,7 @@
        singletons driven by module stores, so mounting them here vs. deep
        inside a route makes no visual difference; it just makes them
        reachable from everywhere. -->
-  <PeekPanel {navigate} />
+  {#if Peek}<Peek {navigate} />{/if}
   <ContextMenu />
 {/if}
 

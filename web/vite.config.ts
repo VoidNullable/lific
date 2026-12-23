@@ -30,6 +30,33 @@ function readCargoVersion(): string {
 }
 const APP_VERSION = readCargoVersion();
 
+// Every page is a file of its own (src/lib/parts/routes.ts). Left alone, the
+// bundler also makes one for each set of pages that share something, down to
+// single icons. These gather the pieces that travel together.
+const WRITING = /\/web\/src\/lib\/(attachments|editor|detail|commentState|Markdown|QuoteSelection|mermaid|imageSize|tableCells)/;
+const SHARED = /\/web\/src\/|\/node_modules\/lucide-svelte\//;
+const CHUNKS = [
+  // What every page needs, in the entry.
+  { name: "app", tags: ["$initial" as const], priority: 3 },
+  // Links to issues are on every page; the renderer that also uses them isn't.
+  { name: "references", test: /\/web\/src\/lib\/references\.ts$/, priority: 3 },
+  // Small pieces several pages share.
+  {
+    name: "common",
+    test: (id: string) => SHARED.test(id) && !WRITING.test(id),
+    minShareCount: 2,
+    maxModuleSize: 10_000,
+    priority: 2,
+  },
+  // Reading and writing Markdown: the renderer, composer and attachments.
+  {
+    name: "writing",
+    test: (id: string) => WRITING.test(id) && !id.includes("/editor/cm/"),
+    minShareCount: 2,
+    priority: 1,
+  },
+];
+
 export default defineConfig({
   plugins: [iconData(), tailwindcss(), svelte()],
   define: {
@@ -38,6 +65,7 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rolldownOptions: { output: { codeSplitting: { groups: CHUNKS } } },
   },
   server: {
     // Keep the dev server local by default. Set VITE_HOST=0.0.0.0 when remote
