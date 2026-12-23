@@ -40,6 +40,16 @@ export function hasProjectDraft(d: ProjectDraft): boolean {
   );
 }
 
+/** Whether two drafts hold the same entries. An identifier still following the
+ *  name is left out: its suggestion moves on once the first one is taken. */
+export function sameProjectDraft(a: ProjectDraft, b: ProjectDraft): boolean {
+  const entered = (d: ProjectDraft) =>
+    JSON.stringify([
+      d.name, d.identifierTouched ? d.identifier : null, d.description, d.emoji, d.leadUserId, d.groupId, d.conventions,
+    ]);
+  return entered(a) === entered(b);
+}
+
 export function readProjectDraft(account: string): ProjectDraft | null {
   try {
     const stored = JSON.parse(sessionStorage.getItem(KEY + account) ?? "null");
