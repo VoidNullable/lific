@@ -37,11 +37,11 @@
   } from "../api";
   import { safeLabelColor } from "../labelColors";
   import { deriveCanEdit } from "../projectRole.svelte";
-  import { peekState, closePeek, notifyPeekSync, peekSelection } from "./peek.svelte";
+  import { peekState, closePeek, notifyPeekSync, openPeek, peekBack, peekSelection } from "./peek.svelte";
   import { sheetDrag } from "../actions/sheetdrag"; // swipe-down dismiss (mobile sheet)
   import { updateIssueWithUndo } from "./state.svelte";
   import { toast } from "../toast/toast.svelte";
-  import { STATUSES, PRIORITIES } from "./grouping";
+  import { STATUSES, PRIORITIES, statusLabel } from "./grouping";
   import { projectCodeOf } from "../references";
   import StatusIcon from "../StatusIcon.svelte";
   import PriorityIcon from "../PriorityIcon.svelte";
@@ -50,16 +50,22 @@
   import CopyIdButton from "../CopyIdButton.svelte";
   import ClaimChip from "./ClaimChip.svelte"; // LIF-525
   import { liveClaim } from "./claims";
+  import { describeDue, holdsOf } from "./holds";
+  import WaitIcon from "./WaitIcon.svelte";
+  import PersonAvatar from "./PersonAvatar.svelte";
+  import { assignmentKind, describeAssignment } from "./assignees";
+  import { RELATION_KINDS, relationsOf } from "./relations";
+  import { startAutoRefresh } from "../autoRefresh.svelte";
   import { now } from "../now.svelte";
-  import { serverNow } from "../serverClock.svelte";
+  import { ensureServerClock, serverDay, serverNow } from "../serverClock.svelte";
   import InlineTitle from "../InlineTitle.svelte";
   import Markdown from "../Markdown.svelte";
   import Select from "../Select.svelte";
   import { formatDate } from "../format";
   import { motionReduced } from "../theme";
   import { fly, fade } from "svelte/transition";
-  import { tick } from "svelte";
-  import { X, ArrowUpRight, MessageSquare, Layers, SquareCheckBig } from "lucide-svelte";
+  import { tick, untrack } from "svelte";
+  import { X, ArrowLeft, ArrowUpRight, CalendarDays, MessageSquare, Layers, SquareCheckBig, User } from "lucide-svelte";
 
   let {
     navigate,
@@ -82,6 +88,9 @@
   let selectIssue = $derived(peekState.open && editable && issue ? peekSelection(issue.id) : undefined);
   let permissionsChecked = $state(false);
   let permissionsFailed = $state(false);
+  /** May the reader edit, by project, so following a relation and coming
+   *  back doesn't take the controls away while the role is read again. */
+  const roles = new Map<number, boolean>();
 
   // Guards against a stale fetch (for a since-superseded identifier)
   // landing after a newer one — "opening another issue while open swaps
@@ -91,25 +100,47 @@
 
   $effect(() => {
     const ident = peekState.identifier;
-    if (!ident) {
-      issue = null;
-      return;
-    }
-    loadIssue(ident);
+    if (!peekState.open || !ident) return;
+    untrack(() => {
+      const reopened = issue?.identifier === ident && permissionsChecked;
+      if (peekState.trail.length === 0 && !returning) roles.clear();
+      // What was read last time may have finished since.
+      if (reopened) resetBlockers();
+      void loadIssue(ident, reopened);
+    });
   });
 
-  async function loadIssue(identifier: string) {
+  $effect(() => {
+    if (!peekState.open) return;
+    return startAutoRefresh({
+      refresh: () => (issue ? loadIssue(issue.identifier, true) : undefined),
+      isBusy: () => loading || !permissionsChecked || saving > 0 || editingInPanel(),
+      shouldRefresh: (event) =>
+        event.type === "resync.required" ||
+        (typeof event.issue_id === "number" &&
+          (event.issue_id === issue?.id || [...blockerIssues.values()].some((b) => b.id === event.issue_id))) ||
+        (event.type.startsWith("project.") && event.project_id === issue?.project_id),
+    });
+  });
+
+  /** A refresh must not close an open menu or a title being typed. */
+  function editingInPanel(): boolean {
+    return !!sheetEl?.querySelector("textarea, input, [data-peek-property] [aria-expanded='true']");
+  }
+
+  /** `background` re-reads the issue on screen in place: no skeleton, and
+   *  the reader's role is kept. */
+  async function loadIssue(identifier: string, background = false) {
     const token = ++loadToken;
-    loading = true;
-    error = "";
-    editable = false;
-    permissionsChecked = false;
-    permissionsFailed = false;
-    commentCount = null;
-    commentCountIsPartial = false;
+    if (!background) {
+      loading = true;
+      error = "";
+    }
     const res = await resolveIssue(identifier);
     if (token !== loadToken) return;
     if (!res.ok) {
+      // A refresh that failed on the way leaves what is on screen.
+      if (background && res.status !== 404) return;
       // Covers both "deleted underneath us" and "never existed" — the
       // panel shows a quiet error instead of stale content.
       error = res.error;
@@ -117,8 +148,22 @@
       loading = false;
       return;
     }
+    if (!background) {
+      resetBlockers();
+      allBlockers = false;
+      commentCount = null;
+      commentCountIsPartial = false;
+      // Until this read answers, only what was already learned about this
+      // same project counts.
+      const known = roles.get(res.data.project_id);
+      permissionsChecked = known !== undefined;
+      permissionsFailed = false;
+      editable = known ?? false;
+    }
     issue = res.data;
     loading = false;
+    const blockersRead = loadBlockers(res.data);
+    if (!background) void settlePlace(blockersRead);
 
     // Peek can open an issue from another project without changing the route.
     // Its capability must not borrow the background page's singleton role.
@@ -126,18 +171,131 @@
       listModules(res.data.project_id),
       listLabels(res.data.project_id),
       listComments(res.data.id),
-      getMyProjectRole(res.data.project_id),
+      background ? null : getMyProjectRole(res.data.project_id),
     ]);
     if (token !== loadToken) return;
-    permissionsChecked = true;
-    permissionsFailed = !roleRes.ok;
-    editable = roleRes.ok && deriveCanEdit({ role: roleRes.data.role, isAdmin: roleRes.data.is_admin });
+    if (roleRes) {
+      permissionsChecked = true;
+      permissionsFailed = !roleRes.ok;
+      editable = roleRes.ok && deriveCanEdit({ role: roleRes.data.role, isAdmin: roleRes.data.is_admin });
+      if (roleRes.ok) roles.set(res.data.project_id, editable);
+      else roles.delete(res.data.project_id);
+    }
     if (modRes.ok) modules = modRes.data;
     if (lblRes.ok) labels = lblRes.data;
     if (cmtRes.ok) {
       commentCount = cmtRes.data.items.length;
       commentCountIsPartial = cmtRes.data.hasMore;
     }
+  }
+
+  // ── What holds it ────────────────────────────────────
+  // An issue names its blockers but not their status, so each is read after
+  // the preview is already on screen.
+
+  const MAX_BLOCKERS = 3;
+  let blockerIssues = $state<Map<string, Issue>>(new Map());
+  let blockersReady = $state(false);
+  let allBlockers = $state(false);
+  let blockerRead = 0;
+
+  function resetBlockers() {
+    blockerRead++;
+    blockerIssues = new Map();
+    blockersReady = false;
+  }
+
+  async function loadBlockers(source: Issue) {
+    const read = ++blockerRead;
+    const ids = [...new Set(source.blocked_by ?? [])];
+    if (!ids.every((id) => blockerIssues.has(id))) blockersReady = false;
+    const found = await Promise.all(ids.map((id) => resolveIssue(id)));
+    if (read !== blockerRead) return;
+    const next = new Map<string, Issue>();
+    found.forEach((res, i) => {
+      const other = res.ok ? res.data : blockerIssues.get(ids[i]);
+      if (other) next.set(ids[i], other);
+    });
+    blockerIssues = next;
+    blockersReady = true;
+  }
+
+  const clock = $derived(now());
+  $effect(() => {
+    if (peekState.open && (issue?.claim || issue?.waits?.length)) ensureServerClock(clock);
+  });
+  const holds = $derived(issue ? holdsOf(issue, blockerIssues, blockersReady, serverDay(clock)) : null);
+  const shownBlockers = $derived(
+    allBlockers ? (holds?.blockers ?? []) : (holds?.blockers.slice(0, MAX_BLOCKERS) ?? []),
+  );
+  const moreBlockers = $derived((holds?.blockers.length ?? 0) - shownBlockers.length);
+  const due = $derived(issue ? describeDue(issue, clock) : null);
+  // Blockers are listed above with their status.
+  const otherRelations = $derived.by(() => {
+    const shown = issue;
+    if (!shown) return [];
+    return RELATION_KINDS.filter((kind) => kind.field !== "blocked_by")
+      .map((kind) => ({ kind, ids: relationsOf(shown, kind) }))
+      .filter(({ ids }) => ids.length > 0);
+  });
+
+  const WAIT_TONE = {
+    holding: "text-[var(--warn-text)]",
+    due: "text-[var(--accent)]",
+    overdue: "text-[var(--error)]",
+  } as const;
+
+  // ── Following a relation ─────────────────────────────
+  // A linked issue opens in the same panel, with a way back to this one at
+  // the same scroll position. Modified clicks keep the browser's meaning.
+
+  let bodyEl = $state<HTMLElement | null>(null);
+  let backEl = $state<HTMLButtonElement | null>(null);
+  let returning: { from: string; scrollTop: number } | null = null;
+
+  function openRelation(e: MouseEvent, id: string) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    openPeek(id);
+  }
+
+  /** The button goes away with the click, so focus moves to what it added. */
+  async function showAllBlockers() {
+    const next = holds?.blockers[MAX_BLOCKERS]?.id;
+    allBlockers = true;
+    await tick();
+    if (next) sheetEl?.querySelector<HTMLElement>(`[data-peek-relation="${CSS.escape(next)}"]`)?.focus({ preventScroll: true });
+  }
+
+  function goBack() {
+    const from = peekState.identifier;
+    const place = peekBack();
+    returning = place && from ? { from, scrollTop: place.scrollTop } : null;
+  }
+
+  /** Put scroll and focus where they belong once another issue is shown. */
+  async function settlePlace(blockersRead: Promise<void>) {
+    const back = returning;
+    returning = null;
+    const token = loadToken;
+    await tick();
+    if (!bodyEl || token !== loadToken) return;
+    bodyEl.scrollTop = back?.scrollTop ?? 0;
+    const landed = bodyEl.scrollTop;
+    const origin = () =>
+      back ? sheetEl?.querySelector<HTMLElement>(`[data-peek-relation="${CSS.escape(back.from)}"]`) : null;
+    const lostFocus = () => {
+      const active = document.activeElement;
+      return !active || active === document.body || active === sheetEl || active === backEl;
+    };
+    if (lostFocus()) (origin() ?? backEl ?? sheetEl)?.focus({ preventScroll: true });
+    if (!back) return;
+    // The link back may be a blocker, listed only once its status is read.
+    await blockersRead;
+    await tick();
+    if (!bodyEl || token !== loadToken) return;
+    if (bodyEl.scrollTop === landed) bodyEl.scrollTop = back.scrollTop;
+    if (lostFocus()) origin()?.focus({ preventScroll: true });
   }
 
   // ── Mutations ─────────────────────────────────────────
@@ -157,11 +315,14 @@
   // confirmed until the next unrelated remount. ProjectMembers.svelte's
   // role picker has the identical fix for the identical reason.
   let resyncTick = $state(0);
+  let saving = 0;
 
   async function applyMeta(patch: Record<string, unknown>, prevPatch: Record<string, unknown>) {
     if (!issue || !editable) return;
     const id = issue.id;
     const identifier = issue.identifier;
+    loadToken++; // a refresh already on its way predates this write
+    saving++;
     await updateIssueWithUndo({
       id,
       identifier,
@@ -170,11 +331,13 @@
       modules,
       onApplied: (applied) => {
         if (issue && issue.id === id) {
+          if (permissionsChecked) loadToken++;
           issue = { ...issue, ...(applied as Partial<Issue>) };
         }
         notifyPeekSync(id, applied);
       },
     });
+    saving--;
     resyncTick++;
   }
 
@@ -193,7 +356,10 @@
   async function saveTitle(next: string) {
     if (!issue || !editable) return;
     const id = issue.id;
+    loadToken++;
+    saving++;
     const res = await updateIssue(id, { title: next });
+    saving--;
     if (res.ok) {
       if (issue && issue.id === id) issue = res.data;
       notifyPeekSync(id, { title: next });
@@ -231,12 +397,8 @@
   // (on a phone they are why the sheet was opened). Show more reveals the
   // rest in place.
   let descEl = $state<HTMLDivElement | null>(null);
-  let descExpanded = $state(false);
+  const descExpanded = $derived(peekState.descExpanded);
   let descClamped = $state(false);
-  $effect(() => {
-    peekState.identifier;
-    descExpanded = false;
-  });
   $effect(() => {
     const el = descEl;
     if (!el) return;
@@ -376,6 +538,22 @@
     <!-- Header: identifier + copy + close. Stays put while the body below
          scrolls. -->
     <div class="flex items-center gap-2 px-[1.125rem] md:px-5 pt-1 pb-1 md:pt-4">
+      {#if peekState.trail.length > 0}
+        {@const label = `Back to ${peekState.trail[peekState.trail.length - 1].identifier}`}
+        <button
+          bind:this={backEl}
+          class="size-7 -ml-1.5 pointer-coarse:size-11 pointer-coarse:-ml-3 shrink-0
+                 flex items-center justify-center rounded-md
+                 text-[var(--text-muted)] hover:text-[var(--text)]
+                 hover:bg-[var(--bg-subtle)] transition-colors"
+          aria-label={label}
+          title={label}
+          data-peek-back
+          onclick={goBack}
+        >
+          <ArrowLeft size={16} />
+        </button>
+      {/if}
       {#if issue}
         <!-- `label` echoes the visible identifier so the accessible name is
              "Copy LIF-42", keeping the pill's visible text inside its name
@@ -416,7 +594,12 @@
     </div>
 
     <!-- Body: its own scroll region, independent of the list behind it. -->
-    <div class="flex-1 min-h-0 overflow-y-auto px-[1.125rem] md:px-5 pt-1 pb-4">
+    <div
+      bind:this={bodyEl}
+      class="flex-1 min-h-0 overflow-y-auto px-[1.125rem] md:px-5 pt-1 pb-4"
+      data-peek-body
+      onscroll={() => (peekState.scrollTop = bodyEl?.scrollTop ?? 0)}
+    >
       {#if loading && !issue}
         <!-- LIF-281: body skeleton mirroring the loaded layout below so the
              panel doesn't reflow when the issue lands — the header/footer
@@ -480,7 +663,7 @@
             <button
               class="mt-1 text-body-sm font-medium text-[var(--accent)] hover:underline underline-offset-2"
               aria-expanded={descExpanded}
-              onclick={() => (descExpanded = !descExpanded)}
+              onclick={() => (peekState.descExpanded = !descExpanded)}
             >
               {descExpanded ? "Show less" : "Show more"}
             </button>
@@ -498,7 +681,7 @@
              stuck on an optimistic value nothing ever confirmed. -->
         {#snippet property(name: string, value: import("svelte").Snippet)}
           <div class="min-h-[2.875rem] flex items-center gap-3 border-t border-[var(--border)]" data-peek-property={name}>
-            <span class="text-body-sm text-[var(--text-muted)]">{name}</span>
+            <span class="shrink-0 text-body-sm text-[var(--text-muted)]">{name}</span>
             <span class="flex-1"></span>
             {@render value()}
           </div>
@@ -611,6 +794,101 @@
             {/if}
           {/snippet}
           {@render property("Module", moduleField)}
+
+          <!-- Who has it, when it is due and what still holds it. Each row
+               is there only when it has something to say. -->
+          {#if assignmentKind(issue) !== "agents"}
+            {#snippet assigneeField()}
+              <span class="min-w-0 py-2 flex items-center gap-2 text-body-sm font-medium text-[var(--text)]">
+                {#if issue!.assignees?.length}
+                  <span class="shrink-0 inline-flex -space-x-1">
+                    {#each issue!.assignees.slice(0, 3) as person (person.user_id)}
+                      <PersonAvatar {person} size="xs" ring />
+                    {/each}
+                  </span>
+                {:else}
+                  <User size={15} class="shrink-0 text-[var(--text-faint)]" />
+                {/if}
+                <span class="min-w-0 [overflow-wrap:anywhere]">{describeAssignment(issue!)}</span>
+              </span>
+            {/snippet}
+            {@render property("Assigned to", assigneeField)}
+          {/if}
+
+          {#if due}
+            {#snippet dueField()}
+              <span class="flex items-center gap-2 text-body-sm font-medium {due!.tone || 'text-[var(--text)]'}">
+                <CalendarDays size={15} class="shrink-0 {due!.tone ? '' : 'text-[var(--text-faint)]'}" />
+                {due!.value}
+              </span>
+            {/snippet}
+            {@render property("Due", dueField)}
+          {/if}
+
+          {#each holds?.waits ?? [] as { wait, state, headline } (wait.id)}
+            <div
+              class="min-h-[2.875rem] py-2.5 flex items-start gap-2 border-t border-[var(--border)] text-body-sm"
+              data-peek-wait={state}
+            >
+              <span class="shrink-0 h-[1lh] inline-flex items-center {WAIT_TONE[state]}"><WaitIcon {wait} {state} size={15} /></span>
+              <div class="min-w-0 [overflow-wrap:anywhere]">
+                <p class={state === "overdue" ? "font-medium text-[var(--error)]" : "text-[var(--text)]"}>{headline}</p>
+                {#if wait.note}<p class="text-[var(--text-muted)]">{wait.note}</p>{/if}
+              </div>
+            </div>
+          {/each}
+
+          {#if holds && (shownBlockers.length > 0 || holds.hidden || holds.checking)}
+            <div class="relation-row" data-peek-blockers>
+              <span class="relation-label">Blocked by</span>
+              <ul class="min-w-0 flex flex-col items-start m-0 p-0 list-none">
+                {#each shownBlockers as { id, other } (id)}
+                  <li class="max-w-full">
+                    <a
+                      href={`#/${projectCodeOf(id)}/issues/${id}`}
+                      class="relation-link"
+                      title={other ? `${id}: ${other.title} (${statusLabel(other.status)})` : id}
+                      data-peek-relation={id}
+                      onclick={(e) => openRelation(e, id)}
+                    >
+                      {#if other}<span class="shrink-0"><StatusIcon status={other.status} size={14} /></span>{/if}
+                      <span class="shrink-0 font-mono text-caption">{id}</span>
+                      {#if other}<span class="truncate text-[var(--text-muted)]">{other.title}</span>{/if}
+                    </a>
+                  </li>
+                {/each}
+                {#if holds.hidden}<li class="relation-text" data-peek-hidden>An issue you can't see</li>{/if}
+                {#if moreBlockers > 0}
+                  <li>
+                    <button class="relation-link text-[var(--text-muted)]" onclick={showAllBlockers}>
+                      {moreBlockers} more
+                    </button>
+                  </li>
+                {/if}
+                {#if holds.checking}<li class="relation-text text-[var(--text-faint)]" data-peek-checking>Checking status</li>{/if}
+              </ul>
+            </div>
+          {/if}
+
+          {#each otherRelations as { kind, ids } (kind.field)}
+            <div class="relation-row" data-peek-relations={kind.field}>
+              <span class="relation-label">{kind.label}</span>
+              <ul class="min-w-0 flex flex-wrap justify-end gap-x-3 m-0 p-0 list-none">
+                {#each ids as id (id)}
+                  <li>
+                    <a
+                      href={`#/${projectCodeOf(id)}/issues/${id}`}
+                      class="relation-link font-mono text-caption"
+                      data-peek-relation={id}
+                      onclick={(e) => openRelation(e, id)}
+                    >
+                      {id}
+                    </a>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/each}
         </div>
 
         <!-- LIF-525: the worker holding it right now. -->
@@ -630,28 +908,6 @@
                   : "border-color: var(--border);"}
               >
                 {lbl}
-              </span>
-            {/each}
-          </div>
-        {/if}
-
-        <!-- Relations: free on the wire (resolveIssue already returns
-             these arrays), so shown whenever present. -->
-        {#if (issue.blocked_by && issue.blocked_by.length > 0) || (issue.blocks && issue.blocks.length > 0) || (issue.relates_to && issue.relates_to.length > 0)}
-          <div class="flex flex-wrap items-center gap-1.5 mb-4 text-caption">
-            {#each issue.blocked_by ?? [] as rel}
-              <span class="font-mono text-[var(--error)] bg-[var(--error-bg)] px-1.5 py-0.5 rounded" title="Blocked by {rel}">
-                ⛔ {rel}
-              </span>
-            {/each}
-            {#each issue.blocks ?? [] as rel}
-              <span class="font-mono text-[var(--accent)] bg-[var(--accent-subtle)] px-1.5 py-0.5 rounded" title="Blocks {rel}">
-                → {rel}
-              </span>
-            {/each}
-            {#each issue.relates_to ?? [] as rel}
-              <span class="font-mono text-[var(--text-muted)] bg-[var(--bg-subtle)] px-1.5 py-0.5 rounded" title="Related to {rel}">
-                {rel}
               </span>
             {/each}
           </div>
@@ -694,3 +950,60 @@
     {/if}
   </div>
 {/if}
+
+<style>
+  .relation-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-height: 2.875rem;
+    padding-block: 0.4375rem;
+    border-top: 1px solid var(--border);
+    font-size: var(--text-body-sm);
+  }
+  .relation-label {
+    flex-shrink: 0;
+    line-height: 2rem;
+    color: var(--text-muted);
+  }
+  .relation-link,
+  .relation-text {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2rem;
+    max-width: 100%;
+  }
+  .relation-link {
+    color: var(--text);
+    text-decoration: none;
+    border-radius: 0.25rem;
+    cursor: pointer;
+  }
+  .relation-link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  @media (hover: hover) {
+    .relation-link:hover {
+      color: var(--accent);
+    }
+  }
+  @media (pointer: coarse) {
+    .relation-row {
+      padding-block: 0;
+    }
+    .relation-label {
+      line-height: 2.8125rem;
+    }
+    .relation-link,
+    .relation-text {
+      min-height: 2.8125rem;
+      min-width: 2.75rem;
+    }
+    [data-peek-relations] .relation-link {
+      justify-content: flex-end;
+    }
+  }
+</style>
