@@ -2,7 +2,7 @@
 
 ## v4.0.0 (2026-12-22)
 
-![Lific 4](https://raw.githubusercontent.com/VoidNullable/lific/v4.0.0/docs/assets/lific-4.0.png)
+![Lific 4](https://raw.githubusercontent.com/VoidNullable/lific/v4.0.0/docs/assets/brand/4.0/banner.png)
 
 You can now agree on what a delivery has to prove, and Lific won't mark it complete until those checks pass. Milestones and features are optional: a project that ignores them works as it did. Agents edit text through fewer tools and can no longer replace a whole description or page without saying which revision they read. The web UI has new navigation and issue, page and Insights views. Read Before you upgrade first. A 3.1.1 binary can't open the upgraded database, and some agents connected by 3.1.1 have more access than you intended.
 

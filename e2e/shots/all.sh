@@ -4,7 +4,7 @@
 #
 #   LIFIC_BIN=target/debug/lific e2e/shots/all.sh
 #
-# Build web/dist and the server first. Needs magick, pngquant, and
+# Build web/dist and the server first. Needs magick, pngquant, ffmpeg, and
 # node_modules in e2e/ and promo/. Look at each image before committing it.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -24,20 +24,23 @@ picture() { # composition, file, options
   pngquant --force --speed 1 --quality 90-100 --output "$file" "$file"
 }
 tmp=$(mktemp -d)
+brand=docs/assets/brand
 
 # What a link shows: lific.dev, GitHub (uploaded in the repository's settings)
 # and anywhere that wants 16:9.
 picture LinkPreview site/public/og.png --scale=2
-picture LinkPreview docs/assets/social-preview.png --width=1280 --height=640
+picture LinkPreview $brand/social-preview.png --width=1280 --height=640
 picture LinkPreview LificHero.png --width=1920 --height=1080
 
-# The 4.0 release: the changelog's banner, the Discord gallery and the loop.
-release=docs/assets/release-4.0
-mkdir -p $release
-picture Banner4 docs/assets/lific-4.0.png
-picture Emblem4 $release/emblem.png
-for card in Milestones Agents Insights Dock; do picture ${card}4 $release/${card,,}.png; done
-remotion render Loop4 "$root/$release/loop.mp4" --codec=h264 --crf=14 --pixel-format=yuv420p --color-space=bt709 --muted
+# The 4.0 release: the changelog's banner, the Discord gallery and the loop,
+# as a video and as a GIF for places that only play those by themselves.
+picture Banner4 $brand/4.0/banner.png
+picture Banner4 $brand/4.0/banner-dark.png --props='{"dark":true}'
+picture Emblem4 $brand/4.0/emblem.png
+for card in Milestones Agents Insights Dock; do picture ${card}4 $brand/4.0/${card,,}.png; done
+# JPEG frames, Remotion's default, would darken the green.
+remotion render Loop4 "$root/$brand/4.0/loop.mp4" --image-format=png --codec=h264 --crf=14 --pixel-format=yuv420p --color-space=bt709 --muted
+ffmpeg -v error -y -i $brand/4.0/loop.mp4 -vf "fps=30,scale=960:-1:flags=lanczos:in_color_matrix=bt709:in_range=tv,format=rgb24,split[a][b];[a]palettegen=max_colors=96:stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" $brand/4.0/loop.gif
 
 # The two terminal windows are drawn, not captured.
 still AgentsStill "$tmp/agents.png" --frame=150 --props='{"freeze":true}'
