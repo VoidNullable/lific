@@ -976,7 +976,7 @@
 
 {#snippet sectionHead(text: string, extra: import("svelte").Snippet | null = null)}
   <div
-    class="group-head sticky top-0 z-10 flex items-center gap-2 h-9 px-3 sm:px-5 border-b border-[var(--border)]
+    class="group-head sticky top-0 z-10 flex items-center gap-2 h-9 pr-3 sm:pr-5 border-b border-[var(--border)]
            text-caption text-[var(--text-muted)]"
   >
     <span class="font-medium text-[var(--text)]">{text}</span>
@@ -988,15 +988,14 @@
     <!-- The bulk bar floats over the list's foot; the padding lets the last
          rows scroll out from under it. -->
     <div
-      class="flex-1 overflow-y-auto min-h-0 @container scroll-pt-10 {view.selected.size > 0 && canEdit ? 'pb-32 scroll-pb-32' : ''}"
+      class="list flex-1 overflow-y-auto min-h-0 @container scroll-pt-10 {view.selected.size > 0 && canEdit ? 'pb-32 scroll-pb-32' : ''}"
       bind:this={listEl}
       data-testid="pages-list"
     >
       {#if loading}
         <div class="flex flex-col">
           {#each [0, 1, 2, 3, 4, 5] as i (i)}
-            <div class="flex items-center gap-3 px-5 min-h-[3.4rem] border-b border-[var(--border)]">
-              <Skeleton variant="circle" class="size-4 shrink-0" />
+            <div class="page-loading flex items-center gap-3 pr-5 min-h-[3.4rem] border-b border-[var(--border)]">
               <div class="flex-1 flex flex-col gap-1.5">
                 <Skeleton variant="bar" class="h-3.5 w-full max-w-[280px]" />
                 <Skeleton variant="bar" class="h-2.5 w-4/5 max-w-[420px]" />
@@ -1056,7 +1055,7 @@
                   {#if view.selected.has(page.id)}
                     <SquareCheck size={15} aria-label="Selected" />
                   {:else}
-                    <Pin size={14} aria-label="Pinned" />
+                    <Pin size={15} aria-label="Pinned" />
                   {/if}
                   <span class="truncate">{page.title || "Untitled"}</span>
                   {#if changedIds.has(page.id)}<span class="size-1.5 rounded-full bg-[var(--accent)] shrink-0"></span>{/if}
@@ -1155,7 +1154,7 @@
               {@const folded = hasHeading(group) && collapsed.has(group.key)}
               {#if hasHeading(group)}
                 <div
-                  class="group group-head sticky top-0 z-10 flex items-center gap-2 h-9 px-3 sm:px-6
+                  class="group group-head sticky top-0 z-10 flex items-center gap-2 h-9 pr-3 sm:pr-6
                          text-caption text-[var(--text-muted)]
                          {dragId !== null && group.folderId !== undefined && dropTarget === group.folderId ? 'outline outline-1 outline-dashed outline-[var(--accent)]' : ''}"
                   role="presentation"
@@ -1171,14 +1170,11 @@
                     void dropOn(group.folderId);
                   }}
                 >
-                  <button class="shrink-0 grid place-items-center size-8 -mx-2 rounded hover:bg-[var(--surface)]"
+                  <button class="fold absolute grid place-items-center h-8 rounded hover:bg-[var(--surface)]"
                     aria-label="{folded ? 'Expand' : 'Collapse'} {group.label}" aria-expanded={!folded}
                     onclick={() => toggleGroup(group.key)}>
                     <ChevronDown size={15} class={folded ? "-rotate-90" : ""} />
                   </button>
-                  {#if group.labelColor}
-                    <span class="size-2 rounded-full shrink-0" style="background: {group.labelColor}"></span>
-                  {/if}
                   {#if typeof group.folderId === "number" && group.folderId !== scope}
                     <button class="font-medium text-body-sm text-[var(--text)] hover:underline truncate h-full"
                       title={group.label} onclick={() => setScope(group.folderId as number)}>
@@ -1187,6 +1183,10 @@
                   {:else}
                     <button class="font-medium text-body-sm text-[var(--text)] truncate h-full"
                       aria-expanded={!folded} onclick={() => toggleGroup(group.key)}>{group.label}</button>
+                  {/if}
+                  <!-- After the name, so the name starts where the titles do. -->
+                  {#if group.labelColor}
+                    <span class="size-2 rounded-full shrink-0" style="background: {group.labelColor}"></span>
                   {/if}
                   <span class="tabular-nums text-[var(--text-faint)]">{group.pages.length}</span>
                   {#if canEdit && group.folderId !== undefined && !view.selecting}
@@ -1201,7 +1201,7 @@
                 </div>
               {/if}
               {#if !folded && group.pages.length === 0}
-                <p class="px-5 sm:pl-12 py-3 text-caption text-[var(--text-faint)] border-b border-[var(--border)]">
+                <p class="folder-empty pr-5 py-3 text-caption text-[var(--text-faint)] border-b border-[var(--border)]">
                   No pages directly in this folder.
                 </p>
               {/if}
@@ -1303,6 +1303,20 @@
 {/if}
 
 <style>
+  /* One column of titles: folder names, page titles, pins and the
+     Conventions link all start at --title-x, in every grouping. Chevrons,
+     checkboxes and the changed dot share the gutter before it. */
+  .list > :global(*) {
+    --gutter-x: 1.7rem;
+    --gutter-gap: 0.45rem;
+    --title-x: calc(var(--gutter-x) + 15px + var(--gutter-gap));
+    --gutter-mid: calc(var(--gutter-x) + 7.5px);
+  }
+  @container (width < 40rem) {
+    .list > :global(*) { --gutter-x: 1rem; --gutter-gap: 0.35rem; }
+  }
+  .group-head, .folder-empty, .page-loading { padding-left: var(--title-x); }
+  .fold { left: calc(var(--gutter-mid) - 0.875rem); width: 1.75rem; }
   .group-head {
     background: color-mix(in oklab, var(--bg) 58%, var(--chrome));
   }
@@ -1314,12 +1328,12 @@
   .quick-links {
     gap: 1rem;
     justify-content: space-between;
-    padding-inline: 1.7rem;
+    padding-inline: var(--gutter-x) 1.7rem;
     border-bottom: 1px solid var(--border);
   }
   .pins { gap: 1.25rem; overflow-x: auto; scrollbar-width: thin; }
   .quick-links a {
-    gap: 0.45rem;
+    gap: var(--gutter-gap);
     min-height: max(2.85rem, 44px);
     flex: none;
     color: var(--text);
@@ -1331,9 +1345,9 @@
   .pins :global(svg) { flex: none; color: var(--accent); }
   .pins a.current, .pins a.selected { color: var(--accent); }
   .quick-links .conventions { font-size: var(--text-caption); color: var(--text-muted); }
-  @container (max-width: 40rem) {
-    .quick-links { padding-inline: 1rem; gap: 0.65rem; }
-    .quick-links a { gap: 0.35rem; min-height: 44px; }
+  @container (width < 40rem) {
+    .quick-links { padding-right: 1rem; gap: 0.65rem; }
+    .quick-links a { min-height: 44px; }
   }
   @keyframes composer-in {
     from {

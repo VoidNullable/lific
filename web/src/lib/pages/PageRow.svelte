@@ -71,11 +71,6 @@
   oncontextmenu={(e) => onContextMenu(page, e)}
   use:longpress={{ onLongPress: (e) => onLongPress(page, e), enabled: !selecting }}
 >
-  {#if changed}
-    <span class="changed" data-testid="page-changed" title="Updated since your last visit">
-      <span class="sr-only">Updated since your last visit</span>
-    </span>
-  {/if}
   {#if canEdit}
     <button class="select" role="checkbox" aria-checked={selected} aria-label="Select {page.identifier}"
       onclick={() => onToggleSelect(page)}>
@@ -83,6 +78,11 @@
     </button>
   {/if}
   <div class="description">
+    {#if changed}
+      <span class="changed" data-testid="page-changed" title="Updated since your last visit">
+        <span class="sr-only">Updated since your last visit</span>
+      </span>
+    {/if}
     <a {href} data-page-title draggable="false" onfocus={() => onFocus(page.id)}>
       {page.title || "Untitled"}
     </a>
@@ -133,7 +133,7 @@
     align-items: center;
     column-gap: 1.2rem;
     min-height: 2.875rem;
-    padding: 0.565rem 1.7rem;
+    padding: 0.565rem 1.7rem 0.565rem var(--title-x);
     cursor: pointer;
     user-select: none;
     color: var(--text);
@@ -141,14 +141,14 @@
   :global(.page-row) + .page-row::before {
     content: "";
     position: absolute;
-    inset: 0 1.7rem auto;
+    inset: 0 1.7rem auto var(--title-x);
     height: 1px;
     background: color-mix(in srgb, var(--border) 56%, transparent);
   }
   .focused { box-shadow: inset 2px 0 var(--accent); }
   .selected { background: var(--accent-subtle); }
   .dragging { opacity: 0.45; }
-  .description { min-width: 0; }
+  .description { position: relative; min-width: 0; }
   .description a {
     display: block;
     color: inherit;
@@ -184,8 +184,8 @@
   .links { gap: 0.25rem; }
   .changed {
     position: absolute;
-    left: 0.7rem;
-    top: 1rem;
+    left: calc(var(--gutter-mid) - var(--title-x) - 0.175rem);
+    top: calc(var(--text-body) * 0.67 - 0.175rem);
     width: 0.35rem;
     height: 0.35rem;
     border-radius: 50%;
@@ -193,7 +193,7 @@
   }
   .select, .tools button { display: grid; place-items: center; width: 2rem; height: 2rem; }
   .select, .tools { position: absolute; top: 50%; transform: translateY(-50%); }
-  .select { left: 0; width: 1.7rem; }
+  .select { left: calc(var(--gutter-mid) - 0.875rem); width: 1.75rem; }
   .select span {
     display: grid;
     place-items: center;
@@ -223,9 +223,8 @@
     }
   }
   @container (width < 40rem) {
-    .page-row { padding: 0.45rem 3.1rem 0.45rem 1.05rem; grid-template-columns: minmax(0, 1fr); row-gap: 0.1rem; }
-    :global(.page-row) + .page-row::before { inset-inline: 1rem; }
-    .changed { left: 0.32rem; }
+    .page-row { padding: 0.45rem 3.1rem 0.45rem var(--title-x); grid-template-columns: minmax(0, 1fr); row-gap: 0.1rem; }
+    :global(.page-row) + .page-row::before { right: 1rem; }
     .details { flex-wrap: wrap; row-gap: 0.3rem; }
     .meta { min-width: 0; justify-content: flex-start; flex-wrap: wrap; gap: 0.4rem; line-height: 1.35; }
     .when { display: contents; }
@@ -235,7 +234,8 @@
     .tools { right: 0.32rem; top: 0; transform: none; opacity: 1; pointer-events: auto; }
     .tools button:not(:last-child), .page-row:not(.selecting) .select { display: none; }
     .tools button, .select { width: 44px; height: 44px; }
-    .selecting { padding-inline: 2.9rem 1rem; }
+    .select { left: calc(var(--gutter-mid) - 22px); }
+    .selecting { padding-right: 1rem; }
   }
   @media (hover: none) {
     .page-row:not(.selecting) .select, .tools button:not(:last-child) { display: none; }

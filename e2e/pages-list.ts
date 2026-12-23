@@ -156,6 +156,35 @@ async function waitForRows(page: Page, expected: number[], what: string) {
 const row = (page: Page, id: number) => page.locator(`[data-testid="pages-list"] [data-testid="page-row"][data-page-id="${id}"]`);
 
 /** A plain click on the row, away from its link and buttons. */
+/** Every page title starts where its folder's name starts, the boxes and the
+ *  changed dot sit under the chevrons, and nothing in the gutter covers the
+ *  title. */
+async function assertOneTitleColumn(page: Page, what: string) {
+  const at = await page.getByTestId("pages-list").evaluate((list) => {
+    const textLeft = (el: Element) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect().left;
+    };
+    const mid = (el: Element) => { const r = el.getBoundingClientRect(); return r.left + r.width / 2; };
+    return {
+      names: [...list.querySelectorAll("[data-group] button.truncate")].map((el) => [el.textContent!.trim(), textLeft(el)] as const),
+      titles: [...list.querySelectorAll('[data-testid="page-row"] a')].map((el) => [el.textContent!.trim(), textLeft(el)] as const),
+      chevrons: [...list.querySelectorAll("[data-group] button.fold > svg")].map(mid),
+      boxes: [...list.querySelectorAll('[data-testid="page-row"] [role="checkbox"] > span')].filter((el) => el.getClientRects().length).map(mid),
+      dots: [...list.querySelectorAll('[data-testid="page-changed"]')].map(mid),
+      links: [...list.querySelectorAll(".quick-links a > span:first-of-type")].slice(0, 1).map(textLeft),
+    };
+  });
+  assert.ok(at.titles.length, `${what}: there are titles to compare`);
+  const x = at.titles[0][1];
+  for (const [name, left] of [...at.names, ...at.titles]) assert.ok(Math.abs(left - x) < 1, `${what}: "${name}" starts at ${left}, not ${x}`);
+  for (const left of at.links) assert.ok(Math.abs(left - x) < 1, `${what}: the first link above the list starts at ${left}, not ${x}`);
+  const gutter = [...at.chevrons, ...at.boxes, ...at.dots];
+  for (const mid of gutter) assert.ok(Math.abs(mid - gutter[0]) < 1.5 && mid < x - 8, `${what}: gutter marks at ${gutter}, titles at ${x}`);
+  return x;
+}
+
 async function clickRow(page: Page, id: number, button: "left" | "right" = "left") {
   await row(page, id).click({ button, position: { x: 55, y: 5 } });
 }
@@ -294,6 +323,53 @@ async function desktop(browser: Browser, base: string, errors: string[]): Promis
   assert.equal(await page.getByRole("tab").count(), 0, "there are no sub-tabs");
   await shot(page, "01-browse");
   console.log("ok   All pages lists each live page once, pins in the strip, a header per folder");
+
+  // Nesting reads the right way round, and no state moves the titles.
+  const titleX = await assertOneTitleColumn(page, "folder groups");
+  await row(page, P.internals.id).hover();
+  assert.equal(await assertOneTitleColumn(page, "hover"), titleX);
+  await shot(page, "01-hover");
+  await page.keyboard.press("Escape");
+  await row(page, P.internals.id).getByRole("checkbox").click();
+  assert.equal(await assertOneTitleColumn(page, "selecting"), titleX);
+  await shot(page, "01-selecting");
+  await page.getByRole("button", { name: "Exit selection" }).click();
+  for (const group of ["No grouping", "Label", "Status", "Folder"]) {
+    await view.click();
+    // "Status" is also a sort; Group by comes first.
+    await options.getByRole("button", { name: group, exact: true }).first().click();
+    await page.keyboard.press("Escape");
+    assert.equal(await assertOneTitleColumn(page, group), titleX, `${group} keeps the title column`);
+    await shot(page, `01-group-${group.split(" ")[0].toLowerCase()}`);
+  }
+  await waitForRows(page, live, "folder groups again");
+  // Someone else's edit marks the row without moving its title.
+  const seenKey = `lific:seen:pages:${PROJ}`;
+  await page.route("**/api/projects/*/pages/meta", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const m of body.pages) m.updated_by = null;
+    await route.fulfill({ response, json: body });
+  });
+  const setSeen = (at: string) => page.evaluate(([key, id, at]) => {
+    const seen = JSON.parse(localStorage.getItem(key) ?? "{}");
+    localStorage.setItem(key, JSON.stringify({ ...seen, [id]: at }));
+  }, [seenKey, String(P.internals.id), at] as const);
+  await setSeen("2020-01-01T00:00:00Z");
+  await page.reload();
+  await row(page, P.internals.id).getByTestId("page-changed").waitFor();
+  assert.equal(await assertOneTitleColumn(page, "changed"), titleX);
+  const drift = await row(page, P.internals.id).evaluate((el) => {
+    const mid = (r: DOMRect) => r.top + r.height / 2;
+    return mid(el.querySelector('[data-testid="page-changed"]')!.getBoundingClientRect()) - mid(el.querySelector("a")!.getBoundingClientRect());
+  });
+  assert.ok(Math.abs(drift) < 1.5, `the changed dot is level with the title (off by ${drift}px)`);
+  await shot(page, "01-changed");
+  await page.unroute("**/api/projects/*/pages/meta");
+  await setSeen("2999-01-01T00:00:00Z");
+  await page.reload();
+  await waitForRows(page, live, "folder groups after the reload");
+  console.log("ok   titles line up with folder names in every grouping, on hover and while selecting");
 
   // Dragging over the picker must expose even empty folders without
   // opening a permanent column. Put the page back before the other cases.
@@ -555,6 +631,7 @@ async function phone(browser: Browser, base: string, s: Seed, errors: string[]) 
   const overflow = () =>
     page.evaluate(() => document.scrollingElement!.scrollWidth - window.innerWidth);
   assert.ok((await overflow()) <= 0, `the phone does not scroll sideways (by ${await overflow()}px)`);
+  const titleX = await assertOneTitleColumn(page, "phone");
   await shot(page, "11-phone-browse");
 
   const tree = page.getByTestId("folder-tree");
@@ -622,6 +699,8 @@ async function main(): Promise<number> {
   const deadline = setTimeout(() => {
     console.error("pages-list test deadline exceeded");
     server?.kill("SIGKILL");
+  assert.equal(await assertOneTitleColumn(page, "phone selecting"), titleX, "selecting leaves the titles in place");
+  await shot(page, "14-phone-selecting");
     process.exit(1);
   }, 300_000);
 
