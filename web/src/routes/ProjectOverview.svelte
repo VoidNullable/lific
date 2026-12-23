@@ -58,7 +58,8 @@
   import CopyIdButton from "../lib/CopyIdButton.svelte";
   import SubTabs from "../lib/SubTabs.svelte";
   import TimeAgo from "../lib/TimeAgo.svelte";
-  import ErrorState from "../lib/ErrorState.svelte";
+  import ProjectLoadError from "../lib/ProjectLoadError.svelte";
+  import { PROJECT_NOT_FOUND, isGone, projectFailure } from "../lib/sync/failure";
   import Skeleton from "../lib/Skeleton.svelte";
   import Mascot from "../lib/Mascot.svelte";
   import { ageLabel, daysSince } from "../lib/issues/importance";
@@ -125,6 +126,8 @@
   async function load(ident: string, initial = true) {
     const request = ++loadId;
     function fail(message: string) {
+      // A refresh that failed on the way leaves what is on screen.
+      if (!initial && project && message !== PROJECT_NOT_FOUND) return;
       error = message;
       loading = false;
     }
@@ -138,7 +141,7 @@
     if (request !== loadId || ident !== projectIdentifier) return;
     if (!projRes.ok) return fail(projRes.error);
     const found = projRes.data.find((p) => p.identifier === ident);
-    if (!found) return fail(`Project ${ident} not found`);
+    if (!found) return fail(PROJECT_NOT_FOUND);
     if (initial) {
       loadProjectRole(found.id);
       visitSince = recordProjectVisit(found.id);
@@ -166,7 +169,7 @@
     // A slow load for a project the user already left must not paint over
     // the one they are looking at now.
     if (request !== loadId || ident !== projectIdentifier) return;
-    if (!indexRes.ok) return fail(indexRes.error);
+    if (!indexRes.ok) return fail(isGone(indexRes.status) ? PROJECT_NOT_FOUND : indexRes.error);
     if (!labelsRes.ok) return fail(labelsRes.error);
     if (!modulesRes.ok) return fail(modulesRes.error);
     if (!plansRes.ok) return fail(plansRes.error);
@@ -655,20 +658,14 @@
         {/each}
       </div>
     {:else if error || !project}
-      <ErrorState title="Couldn't load this project" message={error}>
-        <button
-          class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-          onclick={() => load(projectIdentifier)}
-        >
-          Try again
-        </button>
-        <button
-          class="text-body-sm text-[var(--text-muted)] border border-[var(--border)] px-3 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
-          onclick={() => navigate("/")}
-        >
-          Back to home
-        </button>
-      </ErrorState>
+      <ProjectLoadError
+        failure={projectFailure(error, null) ?? { message: "", missing: false }}
+        title="Couldn't load this project"
+        project={projectIdentifier}
+        {navigate}
+        onretry={() => load(projectIdentifier)}
+        back={{ label: "Back to home", path: "/" }}
+      />
     {:else}
       <!-- ── IDENTITY ─────────────────────────────────────────── -->
       <header class="ov-identity">

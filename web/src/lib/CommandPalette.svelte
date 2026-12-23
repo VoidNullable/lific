@@ -562,6 +562,8 @@
 
   let results = $state<PaletteResult[]>([]);
   let searching = $state(false);
+  /** The last server search failed, so an empty list proves nothing. */
+  let searchFailed = $state(false);
   let searchGen = 0;
 
   // Universal actions, available from every view. The first three are the
@@ -1399,6 +1401,7 @@
       return;
     }
 
+    searchFailed = fts?.ok === false;
     const remoteResults: PaletteResult[] = [...idHits];
 
     if (fts?.ok) {
@@ -1666,6 +1669,8 @@
   };
 
   let fetchedPreview = $state<Record<string, PreviewDetail>>({});
+  /** The route whose preview could not be read; moving away clears it. */
+  let previewFailed = $state("");
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Markdown flattened to a few readable sentences. */
@@ -1747,9 +1752,10 @@
     const r = p.r;
     previewTimer = setTimeout(async () => {
       previewTimer = null;
+      previewFailed = "";
       if (r.kind === "issue" && r.identifier) {
         const res = await resolveIssue(r.identifier);
-        if (!res.ok) return;
+        if (!res.ok) { previewFailed = r.route; return; }
         fetchedPreview[r.route] = {
           status: res.data.status,
           priority: res.data.priority,
@@ -1760,7 +1766,7 @@
         };
       } else if (r.kind === "page") {
         const res = await getPage(Number(r.route.split("/").pop()));
-        if (!res.ok) return;
+        if (!res.ok) { previewFailed = r.route; return; }
         fetchedPreview[r.route] = { labels: res.data.labels, text: plainText(res.data.content ?? "") };
       }
     }, 150);
@@ -1990,6 +1996,8 @@
           <p class="px-4 py-6 text-center text-body-sm text-[var(--text-faint)]">
             {searching
               ? "Searching…"
+              : query.trim() && searchFailed && mode.type === "root"
+                ? "Couldn't search. Check your connection and type again."
               : query.trim()
                 ? `Nothing matches “${query.trim()}”`
                 : "Nothing here"}
@@ -2247,7 +2255,7 @@
           {d?.text || preview.description}
         </p>
       {:else if preview.pending}
-        <p class="text-body-sm text-[var(--text-faint)]">Loading…</p>
+        <p class="text-body-sm text-[var(--text-faint)]">{previewFailed === r.route ? "Couldn't load a preview." : "Loading…"}</p>
       {/if}
     {:else if selectedItem?.t === "action"}
       {@const a = selectedItem.a}

@@ -20,6 +20,7 @@
     type Label,
   } from "./api";
   import { startAutoRefresh } from "./autoRefresh.svelte";
+  import { isGone } from "./sync/failure";
   import { Tag, Trash2, Plus, ArrowRight, Search } from "lucide-svelte";
   import ColorPicker from "./ColorPicker.svelte";
   import Skeleton from "./Skeleton.svelte";
@@ -100,6 +101,9 @@
     const [lr, index] = await Promise.all([listLabels(id), getProjectIndex(id)]);
     if (request !== requestId || id !== projectId) return;
     loading = false;
+    const failed = !lr.ok ? lr : !index.ok ? index : null;
+    // A refresh that failed on the way leaves what is on screen.
+    if (failed && !initial && !loadError && !isGone(failed.status)) return;
     if (!lr.ok) { loadError = lr.error; return; }
     if (!index.ok) { loadError = index.error; return; }
     const m = new Map<string, { issues: number; pages: number }>();

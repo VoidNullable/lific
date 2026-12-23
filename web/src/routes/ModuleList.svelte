@@ -32,7 +32,8 @@
   import IconPicker from "../lib/IconPicker.svelte";
   import ProgressRing from "../lib/ProgressRing.svelte";
   import Mascot from "../lib/Mascot.svelte";
-  import ErrorState from "../lib/ErrorState.svelte";
+  import ProjectLoadError from "../lib/ProjectLoadError.svelte";
+  import { PROJECT_NOT_FOUND, failureOf, projectFailure, type LoadFailure } from "../lib/sync/failure";
   import Skeleton from "../lib/Skeleton.svelte";
   import SubTabs from "../lib/SubTabs.svelte";
   import { EMPTY_TALLY, progressOf, summaryLine, tallyByModule } from "../lib/modules/progress";
@@ -70,9 +71,15 @@
    *  which the sync wire shape carries, so no adaptation is needed. */
   let issues = $derived(model?.issueList ?? []);
   let projectLoading = $state(true);
+  /** The project `modules` belongs to. */
+  let loadedFor = $state<string | null>(null);
   /** Cold start only — a warm project shows its counts immediately. */
-  let loading = $derived(model === null ? projectLoading : model.coldStart);
+  let loading = $derived(
+    model === null ? projectLoading : model.coldStart || loadedFor !== projectIdentifier,
+  );
   let error = $state("");
+  let modulesFailure = $state<LoadFailure | null>(null);
+  let failure = $derived(projectFailure(error, model) ?? modulesFailure);
 
   // Inline create. Live alongside the existing modules in the list —
   // pressing the toolbar "+ Module" button opens a row at the top of
@@ -122,6 +129,7 @@
   async function loadData(ident: string, applyTabFallback = false) {
     projectLoading = true;
     error = "";
+    modulesFailure = null;
     creating = false;
 
     // LIF-442: attach to the read model synchronously on a revisit so the
@@ -142,7 +150,7 @@
     } else {
       cacheProjects(projRes.data);
       const found = projRes.data.find((p) => p.identifier === ident);
-      if (!found) { error = `Project ${ident} not found`; projectLoading = false; return; }
+      if (!found) { error = PROJECT_NOT_FOUND; projectLoading = false; return; }
       if (ident !== projectIdentifier) return;
       project = found;
       model = ensureProjectModel(found.id);
@@ -161,6 +169,7 @@
     if (ident !== projectIdentifier) return;
     if (modRes.ok) {
       modules = modRes.data;
+      loadedFor = ident;
       if (
         applyTabFallback
         && modRes.data.length > 0
@@ -168,6 +177,8 @@
       ) {
         activeTab = "all";
       }
+    } else {
+      modulesFailure = failureOf(modRes);
     }
 
     projectLoading = false;
@@ -318,7 +329,7 @@
 
     <!-- Right zone: action -->
     <div class="ml-auto flex items-center gap-1.5 shrink-0">
-      {#if canEdit}
+      {#if canEdit && !failure}
         <button
           class="flex items-center gap-1 text-body-sm font-medium
                  text-[var(--btn-success-text)] bg-[var(--btn-success)]
@@ -345,7 +356,7 @@
      so an open or collapsed sidebar reflows the tile grid. -->
 <div class="h-full flex flex-col">
   <div class="flex-1 min-h-0 overflow-y-auto @container">
-    {#if loading}
+    {#if loading && !failure}
       <!-- LIF-281: structural skeleton mirroring the loaded layout — the
            centred column, sub tabs, the one-line summary, then an Active
            status group of bento tiles. Replaces a bare centered
@@ -383,21 +394,8 @@
           </div>
         </section>
       </div>
-    {:else if error}
-      <ErrorState title="Couldn't load modules" message={error}>
-        <button
-          class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-          onclick={() => loadData(projectIdentifier)}
-        >
-          Try again
-        </button>
-        <button
-          class="text-body-sm text-[var(--text-muted)] border border-[var(--border)] px-3 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
-          onclick={() => navigate(`/${projectIdentifier}/overview`)}
-        >
-          Project overview
-        </button>
-      </ErrorState>
+    {:else if failure}
+      <ProjectLoadError {failure} title="Couldn't load modules" project={projectIdentifier} {navigate} onretry={() => loadData(projectIdentifier, loadSubTab("modules", projectIdentifier, MODULE_TAB_IDS) === null)} />
     {:else if modules.length === 0 && !creating}
       <!-- Empty state — mascot + charming copy + green CTA, matching the
            issue-list empty state vocabulary. -->

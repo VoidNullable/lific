@@ -21,6 +21,7 @@
     type Module,
   } from "../lib/api";
   import { toIssue } from "../lib/sync/adapt";
+  import { isGone } from "../lib/sync/failure";
   import { groupByOpenStatus, serverTime } from "../lib/workspace/issues";
   import { EMPTY_TALLY, progressOf, tallyByModule } from "../lib/modules/progress";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
@@ -197,7 +198,7 @@
     if (id !== moduleId) return;
     if (!res.ok) {
       error = res.error;
-      missing = res.status === 404 || res.status === 403;
+      missing = isGone(res.status);
       loading = false;
       return;
     }
@@ -211,11 +212,18 @@
   async function loadMembers(module: Module) {
     const res = await getProjectIndex(module.project_id);
     if (module.id !== moduleId) return;
-    if (!res.ok) { error = res.error; return; }
+    if (!res.ok) {
+      // A refresh that failed on the way leaves what is on screen.
+      if (mod && !isGone(res.status)) return;
+      error = res.error;
+      missing = isGone(res.status);
+      return;
+    }
     issues = res.data.issues
       .filter((i) => i.module_id === module.id)
       .map((i) => toIssue(i, module.project_id));
     error = "";
+    missing = false;
   }
 
   $effect(() => startAutoRefresh({
