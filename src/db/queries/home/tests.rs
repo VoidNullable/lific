@@ -760,6 +760,47 @@ fn closes_land_on_their_local_day_however_the_history_looks() {
     }
 }
 
+/// Counted in SQLite's own steps, which don't depend on the machine.
+#[test]
+fn home_does_not_read_history_that_is_not_about_status() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let steps = |edits: i64| {
+        let pool = crate::db::open_memory().unwrap();
+        let conn = pool.write().unwrap();
+        let pid = project(&conn, "BIG");
+        let id = issue(&conn, pid, "Edited", Priority::None, 5);
+        set_status(&conn, id, "done");
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?3)
+             INSERT INTO audit_log(transport, entity_type, entity_id, project_id, action, field)
+             SELECT 'web', 'issue', ?1, ?2, 'update', 'description' FROM n",
+            params![id, pid, edits],
+        )
+        .unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        conn.progress_handler(
+            1,
+            Some(move || {
+                seen.fetch_add(1, Ordering::Relaxed);
+                false
+            }),
+        )
+        .unwrap();
+        overview(&conn, &input(now())).unwrap();
+        conn.progress_handler(0, None::<fn() -> bool>).unwrap();
+        count.load(Ordering::Relaxed)
+    };
+    let (few, many) = (steps(20), steps(3_000));
+    assert!(
+        many < few * 2,
+        "{few} steps with 20 edits, {many} with 3,000"
+    );
+}
+
 #[test]
 fn timestamps_parse_the_same_with_and_without_the_short_path() {
     for ts in [

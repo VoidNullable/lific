@@ -72,6 +72,7 @@ The [upgrade guide](https://lific.dev/docs/upgrading#v40) has the commands.
 ### Fixes
 
 - Saving an issue, page or comment takes the same time however much the database holds. Each save used to read all its text: 22 ms on one with 3,900 issues and 1,000 pages, now under 1.5.
+- Home, Agent activity and Insights ask much less of the server on a large tracker. With 3,900 issues and 27,700 history entries, Home takes 2.5 ms of processor time instead of 23, Agent activity 1.8 instead of 10.6, and the weekly totals in Insights 1.3 instead of 2.6.
 - Editing a plan step, milestone or feature no longer replaces text someone else saved in the meantime. You see that it changed and choose which version to keep. Unsaved plan text is kept until you close the tab.
 - Text you type while a comment is posting stays in the box, and typing right after a paste no longer lands in the wrong place.
 - Inbox shortcuts and bulk actions change only the issues on screen.

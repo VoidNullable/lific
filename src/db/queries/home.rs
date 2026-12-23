@@ -521,8 +521,8 @@ fn each_status_change(
     mut each: impl FnMut(StatusChange),
 ) -> Result<(), LificError> {
     let mut stmt = conn.prepare_cached(
-        // The `+` keeps SQLite from reading the history of every issue ever
-        // through the entity index instead of just this period's.
+        // Reads only `idx_audit_status`. The `+` keeps SQLite from going
+        // through the history of every issue ever by the entity index.
         "SELECT a.entity_id, a.project_id, a.actor_user_id, a.new_value IS 'done', a.ts
            FROM audit_log a
           WHERE a.ts >= ?1 AND +a.entity_type = 'issue' AND a.field = 'status'",
