@@ -78,11 +78,11 @@ Newest first. Each section lists what changed for someone upgrading past that ve
 
 ### v4.0
 
-Six migrations take a 3.1.1 database from schema 79 to 85. They add tables for features, milestones and pinned projects. Your issues, pages, plans and comments stay as they are, and no features or milestones are created for you.
+Six migrations take a 3.1.1 database from schema 79 to 85. They add tables for features, milestones and pinned projects. Your issues, pages, plans and comments stay as they are, and API keys and browser sessions keep working. No features or milestones are created for you.
 
 #### Back up with 3.1.1, then upgrade everything together
 
-1. Close the coding agents that use this database. A client connected over stdio runs its own `lific mcp` process, separate from the service. Stop the service.
+1. Close the coding agents that use this database. A client connected over stdio runs its own `lific mcp` process, separate from the service. Stop the service. A 3.1.1 process left running can keep writing to the upgraded database.
 2. With 3.1.1 still installed, run:
 
    ```shell
@@ -113,7 +113,7 @@ Restart each client, or refresh its tool list. The [tool surface version](/docs/
 - The client was not Claude Code, Codex or OpenCode. For example, a stdio entry for Cursor never carried a key.
 - Lific could not tell which person should own the agent, or the name given to `--user` was wrong.
 
-4.0 refuses both, but leaves existing entries alone. [Check each client](/docs/agent-setup#upgrading-from-311) after upgrading.
+4.0 refuses both, but existing entries keep working with the same access, and `lific doctor` doesn't report them. [Check each client](/docs/agent-setup#upgrading-from-311) after upgrading.
 
 #### What a published project shows
 
