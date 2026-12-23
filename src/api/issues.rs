@@ -33,12 +33,9 @@ pub(super) async fn list_issues(
     }
     // Cross-project list: filter instead of denying (LIF-197 scope item 2).
     let visible = authz::readable_project_ids(&db, &identity)?;
-    let mut issues = with_read(&db, |conn| {
-        let mut issues = crate::db::queries::list_issues(conn, &q)?;
-        crate::db::queries::retain_visible_relations(conn, &mut issues, visible.as_ref());
-        Ok(issues)
-    })?;
-    issues = filter_visible(issues, &visible, |i| Some(i.project_id));
+    let issues = with_read(&db, |conn| crate::db::queries::list_issues(conn, &q))?;
+    let mut issues = filter_visible(issues, &visible, |i| Some(i.project_id));
+    retain_visible_relations(&db, &identity, &mut issues)?;
     Ok(Json(issues))
 }
 
@@ -1694,6 +1691,24 @@ mod tests {
             "a hidden issue this one blocks does not hold it: {}",
             scoped[0].1
         );
+
+        // Publishing the project doesn't tell strangers about the private one.
+        db.write()
+            .unwrap()
+            .execute(
+                "UPDATE projects SET is_public = 1 WHERE id = (SELECT project_id FROM issues WHERE id = ?1)",
+                rusqlite::params![{
+                    let conn = db.read().unwrap();
+                    crate::db::queries::resolve_identifier(&conn, &visible).unwrap()
+                }],
+            )
+            .unwrap();
+        for (surface, body) in reads(None).await {
+            assert!(
+                !body.contains("hidden_blocker") && !body.contains(&hidden),
+                "{surface} told a signed-out reader: {body}"
+            );
+        }
 
         let full = reads(identity_of(admin)).await;
         assert!(

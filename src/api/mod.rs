@@ -865,6 +865,8 @@ where
 
 /// LIF-488: drop relation identifiers into projects the caller cannot view
 /// before issues are returned. See [`queries::retain_visible_relations`].
+/// A signed-out reader of a published project isn't told that something
+/// private holds an issue.
 fn retain_visible_relations(
     db: &DbPool,
     identity: &Option<crate::resolve_caller::ResolvedIdentity>,
@@ -873,6 +875,11 @@ fn retain_visible_relations(
     let visible = crate::authz::readable_project_ids(db, identity)?;
     with_read(db, |conn| {
         queries::retain_visible_relations(conn, issues, visible.as_ref());
+        if identity.is_none() {
+            for issue in issues.iter_mut() {
+                issue.hidden_blocker = false;
+            }
+        }
         Ok(())
     })
 }
