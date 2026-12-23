@@ -17,6 +17,7 @@
   import ErrorState from "../lib/ErrorState.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
   import SubTabs from "../lib/SubTabs.svelte";
+  import TimeAgo from "../lib/TimeAgo.svelte";
   import { loadSubTab, saveSubTab } from "../lib/subtab";
   import { getContext, onDestroy } from "svelte";
   import { fly } from "svelte/transition";
@@ -292,9 +293,7 @@
         {#if plan.anchor_identifier}<span>· anchor {plan.anchor_identifier}</span>{/if}
       </div>
     </div>
-    <div class="text-caption text-[var(--text-muted)] tabular-nums shrink-0">
-      {plan.done_count}/{plan.step_count}
-    </div>
+    <TimeAgo date={plan.updated_at} class="text-caption text-[var(--text-muted)] tabular-nums shrink-0" />
   </button>
 {/snippet}
 
@@ -312,7 +311,7 @@
   <div class="flex-1 overflow-y-auto">
     {#if loading}
       <!-- LIF-281: mirrors the plan row (34px ring + title/identifier
-           + done/total fraction, hairline dividers) inside the exact loaded
+           + last change, hairline dividers) inside the exact loaded
            wrapper, so nothing shifts when the list lands. -->
       <div class="max-w-[860px] mx-auto px-4 sm:px-6 py-5 sm:py-6">
         <div class="mb-2 flex items-center gap-1.5">
@@ -327,7 +326,7 @@
                 <Skeleton variant="bar" class="h-3.5 w-1/2" />
                 <Skeleton variant="bar" class="h-2.5 w-24" />
               </div>
-              <Skeleton variant="bar" class="h-3 w-8 shrink-0" />
+              <Skeleton variant="bar" class="h-3 w-12 shrink-0" />
             </div>
           {/each}
         </div>

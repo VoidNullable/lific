@@ -236,6 +236,11 @@ async function creating(browser: Browser, touch: boolean) {
   assert.equal(writes.length, 2, "a double click on Create creates one plan");
   assert.equal(await count(), before + 2);
 
+  // The list says when each plan last changed; the ring already has progress.
+  await page.goto(`${f.base}/#/${POPULATED}/plans`);
+  const listed = page.locator(".plan-row").filter({ hasText: "Refund texts" });
+  assert.equal(await listed.first().locator("time").textContent(), "just now");
+  assert.doesNotMatch((await listed.first().textContent())!, /\d+\/\d+/);
   await context.close();
   console.log(`ok creating (${size})`);
 }
