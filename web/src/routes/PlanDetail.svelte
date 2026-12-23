@@ -83,6 +83,7 @@
   let activity = $state<Activity[]>([]);
   let loading = $state(true);
   let error = $state("");
+  let missing = $state(false);
   let notice = $state("");
   let saving = $state(false);
   let savedAt = $state<number | null>(null);
@@ -146,7 +147,12 @@
     deletingId = null;
     const res = await getPlan(id);
     if (request !== loadRequest) return;
-    if (!res.ok) { error = res.error; loading = false; return; }
+    if (!res.ok) {
+      error = res.error;
+      missing = res.status === 404 || res.status === 403;
+      loading = false;
+      return;
+    }
     plan = res.data;
     loadProjectRole(plan.project_id); // LIF-234
     recordRecent({ type: "plan", routeId: String(plan.id), identifier: plan.identifier, title: plan.title, project: projectIdentifier }); // LIF-237
@@ -631,9 +637,10 @@
   {navigate}
   {loading}
   {error}
+  {missing}
   deleteNounLabel="plan"
   onRetry={() => load(planId)}
-  identifier={plan?.identifier ?? `PLAN-${planId}`}
+  identifier={plan?.identifier ?? ""}
   backRoute={`/${projectIdentifier}/plans`}
   backLabel="Plans"
   breadcrumbSegments={[
@@ -643,7 +650,7 @@
     // pages: the title already reads as the heading directly below, while the
     // identifier had nowhere else to surface. `copy` stays unset until the
     // plan loads so nobody copies the `PLAN-3` placeholder.
-    { label: plan?.identifier ?? `PLAN-${planId}`, mono: true, copy: plan?.identifier },
+    { label: plan?.identifier ?? "Plan", mono: true, copy: plan?.identifier },
   ]}
   editable={canEdit}
   title={plan?.title ?? ""}

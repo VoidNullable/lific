@@ -189,7 +189,8 @@
       intervalMs: 0,
       shouldRefresh: (event) =>
         event.type === "resync.required" ||
-        (typeof event.issue_id === "number" && event.issue_id === issue?.id) ||
+        (typeof event.issue_id === "number" &&
+          (event.issue_id === issue?.id || [...related.values()].some((other) => other.id === event.issue_id))) ||
         (event.type.startsWith("project.") &&
           typeof event.project_id === "number" &&
           event.project_id === issue?.project_id),
@@ -230,9 +231,11 @@
     loading = false;
   }
 
-  /** Fetch the linked issues so relations read as titles, not bare ids. */
+  /** Fetch the linked issues so relations read as titles, not bare ids. Every
+   *  blocker is read, because an unread one counts as holding the issue. */
   async function loadRelated(source: Issue, gen: number) {
-    const ids = [...new Set(RELATION_KINDS.flatMap((k) => relationsOf(source, k)))].slice(0, 40);
+    const linked = RELATION_KINDS.flatMap((k) => relationsOf(source, k)).slice(0, 40);
+    const ids = [...new Set([...(source.blocked_by ?? []), ...linked])];
     if (ids.length === 0) {
       related = new Map();
       return;

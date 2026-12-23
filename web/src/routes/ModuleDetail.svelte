@@ -148,6 +148,7 @@
   let issues = $state.raw<Issue[]>([]);
   let loading = $state(true);
   let error = $state("");
+  let missing = $state(false);
 
   // Editing
   let editingName = $state(false);
@@ -191,7 +192,12 @@
 
     const res = await getModule(id);
     if (id !== moduleId) return;
-    if (!res.ok) { error = res.error; loading = false; return; }
+    if (!res.ok) {
+      error = res.error;
+      missing = res.status === 404 || res.status === 403;
+      loading = false;
+      return;
+    }
     loadProjectRole(res.data.project_id);
     await loadMembers(res.data);
     if (id !== moduleId) return;
@@ -537,6 +543,15 @@
       </div>
     </div>
   </div>
+{:else if error && missing}
+  <ErrorState title="Couldn't find this module" message="It may have been deleted, or you may not have access to it.">
+    <button
+      class="touch-target text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
+      onclick={() => navigate(`/${projectIdentifier}/modules`)}
+    >
+      Back to modules
+    </button>
+  </ErrorState>
 {:else if error}
   <ErrorState title="Couldn't load this module" message={error}>
     <button

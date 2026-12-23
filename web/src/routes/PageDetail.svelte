@@ -94,6 +94,7 @@
   let folders = $state<Folder[]>([]);
   let loading = $state(true);
   let error = $state("");
+  let missing = $state(false);
 
   if (!isSignedOut()) {
     void me().then((res) => {
@@ -170,6 +171,7 @@
     if (gen !== loadGen) return;
     if (!res.ok) {
       error = res.error;
+      missing = res.status === 404 || res.status === 403;
       loading = false;
       return;
     }
@@ -422,6 +424,7 @@
   {navigate}
   {loading}
   {error}
+  {missing}
   deleteNounLabel="page"
   onRetry={() => loadPage(pageId)}
   identifier={page?.identifier ?? ""}

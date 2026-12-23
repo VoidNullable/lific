@@ -78,6 +78,7 @@
   let feature = $state<Feature | null>(null);
   let loading = $state(true);
   let error = $state("");
+  let missing = $state(false);
   let activity = $state<Activity[]>([]);
   let places = $state<Map<number, StepPlace[]>>(new Map());
   let alsoLinkedTo = $state<Record<number, string[]>>({});
@@ -123,7 +124,8 @@
     const res = await resolveFeature(identifier);
     if (gen !== generation) return;
     if (!res.ok) {
-      error = res.status === 404 ? `${identifier} doesn't exist, or it was deleted.` : res.error;
+      error = res.error;
+      missing = res.status === 404 || res.status === 403;
       loading = false;
       return;
     }
@@ -392,6 +394,7 @@
   {navigate}
   {loading}
   {error}
+  {missing}
   deleteNounLabel="feature"
   onRetry={() => load(featureIdentifier)}
   identifier={feature?.identifier ?? featureIdentifier}

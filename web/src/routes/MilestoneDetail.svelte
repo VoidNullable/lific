@@ -126,7 +126,7 @@
     if (mine !== request) return;
     if (!res.ok) {
       error = res.error;
-      notFound = res.status === 404;
+      notFound = res.status === 404 || res.status === 403;
       loading = false;
       return;
     }
@@ -416,8 +416,8 @@
       </div>
     {:else if error && !milestone}
       <ErrorState
-        title={notFound ? `There’s no ${milestoneIdentifier}` : "Couldn’t load this milestone"}
-        message={notFound ? "It may have been deleted, or the link has a typo." : error}
+        title={notFound ? `Couldn't find ${milestoneIdentifier}` : "Couldn’t load this milestone"}
+        message={notFound ? "It may have been deleted, or you may not have access to it." : error}
       >
         {#if !notFound}
           <button

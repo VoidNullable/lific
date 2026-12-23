@@ -467,7 +467,7 @@
     </div>
   </div>
 {:else if error && missing}
-  <ErrorState title={`Couldn't find ${identifier}`} message="It may have been deleted, or you may not have access to it.">
+  <ErrorState title={`Couldn't find ${identifier || `this ${deleteNounLabel}`}`} message="It may have been deleted, or you may not have access to it.">
     <button
       class="touch-target text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
       onclick={() => navigate(backRoute)}
