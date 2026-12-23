@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 /**
- * The lific.dev landing page's screenshots of the web app.
+ * Every published screenshot of the web app: the lific.dev landing page's,
+ * the README's, and the board behind the link preview.
  *
  * Self-terminating: spawns the debug binary on a free port with a scratch
  * config and DB, seeds the page's story (project APP, a two-person team and
@@ -12,9 +13,13 @@
  *
  * Run:  cd e2e && bun run shots:landing [shot ...]
  *   Needs target/debug/lific (or $LIFIC_BIN), web/dist and magick.
- *   OUT (default site/public) receives the .webp files; RAW, when set, also
- *   receives each uncropped view as a PNG, for checking a layout change.
- *   Shot names (home, phone, board, activity, issue, plan) limit the run.
+ *   Images land in site/public, docs/assets and promo/public. OUT, when set,
+ *   receives all of them instead; RAW also receives each uncropped view as a
+ *   PNG, for checking a layout change. Shot names (home, phone, board, cards,
+ *   activity, issue, evidence, plan, hero) limit the run.
+ *
+ * The hero shot is the backdrop of promo/'s Hero composition. Render that
+ * afterwards for LificHero.png and site/public/og.png (see Hero.tsx).
  *
  * The two terminal images on the page (agents-session, everyone-agent) are
  * not the web app; they come from the AgentsStill and EveryoneSplit
@@ -30,7 +35,10 @@ import { Database } from "bun:sqlite";
 
 const ROOT = resolve(import.meta.dir, "..", "..");
 const BIN = process.env.LIFIC_BIN ?? join(ROOT, "target", "debug", "lific");
-const OUT = process.env.OUT ?? join(ROOT, "site", "public");
+const OUT = process.env.OUT;
+const SITE = OUT ?? join(ROOT, "site", "public");
+const README = OUT ?? join(ROOT, "docs", "assets");
+const PROMO = OUT ?? join(ROOT, "promo", "public");
 const RAW = process.env.RAW;
 const ONLY = new Set(process.argv.slice(2));
 const want = (n: string) => ONLY.size === 0 || ONLY.has(n);
@@ -363,20 +371,39 @@ function span(left: number, top: number, rightEdge: number, bottomEdge: number):
 }
 
 let scratchDir = "";
-/** Write a PNG as name.webp in OUT and report its size, for the width and height in the page's markup. */
-function publish(png: string, name: string) {
-  const out = join(OUT, `${name}.webp`);
+/** Write a PNG as name.webp in a folder and report its size, for the width and height in the page's markup. */
+function publish(png: string, name: string, dir = SITE) {
+  const out = join(dir, `${name}.webp`);
   execFileSync("magick", [png, "-quality", "88", "-define", "webp:method=6", out]);
   console.log(`${name}.webp ${execFileSync("magick", ["identify", "-format", "%wx%h", out], { encoding: "utf8" })}`);
 }
 /** Screenshot a clip of the viewport (all of it when RAW is set, as name.full.png) and publish the clip. */
-async function shot(page: Page, name: string, clip: Clip) {
+async function shot(page: Page, name: string, clip: Clip, dir = SITE) {
   await page.mouse.move(1, 1);
   await settle(page);
   if (RAW) await page.screenshot({ path: join(RAW, `${name}.full.png`) });
   const png = join(RAW ?? scratchDir, `${name}.png`);
   await page.screenshot({ path: png, clip });
-  publish(png, name);
+  publish(png, name, dir);
+  return png;
+}
+/** Lay element screenshots out as one rounded panel, for the README's strip of board cards. */
+async function panel(browser: Browser, name: string, width: number, columns: string[][], stacked: boolean) {
+  const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2 });
+  const page = await ctx.newPage();
+  const cells = columns.map((shots) => `<div>${shots.map((png) => `<img src="data:image/png;base64,${png}">`).join("")}</div>`).join("");
+  await page.setContent(`<!doctype html><style>
+    body { margin: 0; background: transparent }
+    #panel { display: grid; grid-template-columns: repeat(${stacked ? 1 : columns.length}, minmax(0, 1fr)); overflow: hidden; border-radius: 12px; background: #0d1110 }
+    #panel > div { padding: 6px 8px 8px }
+    #panel > div + div { border-${stacked ? "top" : "left"}: 1px solid #39413f }
+    img { display: block; width: 100% }
+  </style><div id="panel">${cells}</div>`);
+  await page.evaluate(() => Promise.all([...document.images].map((i) => i.decode())));
+  const png = join(RAW ?? scratchDir, `${name}.png`);
+  await page.locator("#panel").screenshot({ path: png, omitBackground: true });
+  publish(png, name, README);
+  await ctx.close();
 }
 
 async function capture(browser: Browser, s: Seeded) {
@@ -389,6 +416,11 @@ async function capture(browser: Browser, s: Seeded) {
     page.on("console", (m: any) => { if (m.type() === "error") errors.push(`console: ${m.text()}`); });
     return { ctx, page, go: async (hash: string) => { await page.goto(`${base}/#${hash}`); await settle(page, 900); } };
   };
+
+  // Board preferences are kept per account (web/src/lib/issues/persistence.ts).
+  const me = (await web("blake", "GET", "/auth/me")).id;
+  const hideColumns = (page: Page, statuses: string[]) =>
+    page.evaluate(([key, value]) => localStorage.setItem(key, value), [`lific:board:hidden-statuses:private:${me}:APP`, JSON.stringify(statuses)]);
 
   // Home, without the sidebar: what waits on Blake, what agents can take,
   // and what one of them holds right now. Two columns need 1280px.
@@ -403,14 +435,15 @@ async function capture(browser: Browser, s: Seeded) {
 
   // The same morning on a phone: Blake ticks the agent's checklist. The
   // board and the activity come after it in the story, so they run it too.
-  if (want("phone") || want("board") || want("activity")) {
+  const board = want("board") || want("cards");
+  if (want("phone") || board || want("activity")) {
     const ctx = await browser.newContext({ viewport: { width: 360, height: 700 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, colorScheme: "dark", reducedMotion: "reduce", timezoneId: TZ });
     const page = await signIn(ctx, "blake");
     await page.goto(`${base}/#/APP/issues/${s.ids.date}`);
     await settle(page, 1200);
     await page.locator(".cm-content input.cm-md-task").nth(1).tap();
+    await page.getByRole("button", { name: /^Activity/ }).tap();
     await page.getByText("changed description").first().waitFor();
-    await page.locator("h1, [data-testid='issue-title']").first().tap().catch(() => {});
     await settle(page, 800);
     const screen = join(RAW ?? scratchDir, "humans-phone.screen.png");
     await page.screenshot({ path: screen });
@@ -426,17 +459,44 @@ async function capture(browser: Browser, s: Seeded) {
   }
 
   // Blake closes the issue he just answered, from the web app.
-  if (want("board") || want("activity")) {
+  if (board || want("activity")) {
     await web("blake", "PUT", `/issues/${s.nums.date}`, { status: "done" });
     const { ctx, page, go } = await desktop(1500, 800);
-    if (want("board")) {
-      await page.evaluate(() => localStorage.setItem("lific:board:hidden-statuses:APP", JSON.stringify(["backlog", "cancelled"])));
+    if (board) {
+      await hideColumns(page, ["backlog", "cancelled"]);
       await go("/APP/board");
       const columns = page.locator("div.snap-start");
       if ((await columns.count()) !== 3) throw new Error(`board: expected Todo, Active and Done, found ${await columns.count()} columns`);
       const first = await box(columns.first()), last = await box(columns.last());
       // Same shape as the terminal image it sits beside (703 x 502 next to 1029 x 502).
-      await shot(page, "everyone-board", span(first.x, first.y, right(last), first.y + (right(last) - first.x) * 502 / 1029));
+      if (want("board")) {
+        const png = await shot(page, "everyone-board", span(first.x, first.y, right(last), first.y + (right(last) - first.x) * 502 / 1029));
+        publish(png, "readme-board", README);
+      }
+      if (want("cards")) {
+        await page.mouse.move(1, 1);
+        const cards: string[][] = [];
+        for (const [i, id] of [s.ids.limits, s.ids.retry, s.ids.conflict].entries()) {
+          const column = columns.nth(i);
+          const card = column.locator("article", { hasText: id });
+          await card.scrollIntoViewIfNeeded();
+          // Cards rest on fractions of a pixel. Snap each to a whole one, so the three line up in the strip.
+          await card.evaluate((e) => {
+            const r = e.getBoundingClientRect();
+            e.style.translate = `${Math.round(r.x) - r.x}px ${Math.round(r.y) - r.y}px`;
+          });
+          const [c, b] = [await box(column), await box(card)];
+          const k = { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.ceil(b.height) };
+          // One card stands for its column here, so the heading drops its count and buttons.
+          await column.getByText(/^(todo|active|done)$/i).first().evaluate((name) => {
+            for (let e = name.nextElementSibling; e; e = e.nextElementSibling) (e as HTMLElement).style.visibility = "hidden";
+          });
+          const head = span(k.x, c.y, right(k), c.y + 40);
+          cards.push([(await page.screenshot({ clip: head })).toString("base64"), (await page.screenshot({ clip: k })).toString("base64")]);
+        }
+        await panel(browser, "readme-cards", 900, cards, false);
+        await panel(browser, "readme-cards-mobile", 300, cards, true);
+      }
     }
     if (want("activity")) {
       await go("/APP/activity");
@@ -459,29 +519,48 @@ async function capture(browser: Browser, s: Seeded) {
     await ctx.close();
   }
 
-  // APP-42's discussion and evidence beside the plan that closing it advanced.
-  // The two sit side by side at one height, so both clips are this tall.
-  const TEAMS_HEIGHT = 468;
-  if (want("issue")) {
-    const { ctx, page, go } = await desktop(1180, 900);
+  // APP-42's history beside the plan that closing it advanced. The two sit
+  // side by side at one height, so both clips are this tall.
+  const TEAMS_HEIGHT = 380;
+  if (want("issue") || want("evidence")) {
+    const { ctx, page, go } = await desktop(1000, 900);
     await go(`/APP/issues/${s.ids.conflict}`);
     const discussion = await box(page.getByRole("region", { name: "Discussion" }));
-    const thread = await box(page.locator(".cmt__thread"));
-    if (bottom(thread) + 12 > discussion.y - 20 + TEAMS_HEIGHT) throw new Error("issue: the discussion no longer fits TEAMS_HEIGHT");
-    await shot(page, "teams-activity", span(discussion.x - 28, discussion.y - 20, right(discussion) + 28, discussion.y - 20 + TEAMS_HEIGHT));
+    if (want("evidence")) {
+      // The closed issue from its title down to the agent's test results.
+      const title = await box(page.getByRole("button", { name: "Conflict resolution", exact: true }));
+      const thread = await box(page.locator(".cmt__thread"));
+      await shot(page, "readme-activity", span(discussion.x - 28, title.y - 24, right(discussion) + 28, bottom(thread) + 20), README);
+    }
+    if (want("issue")) {
+      await page.getByRole("button", { name: /^Activity/ }).click();
+      const history = await box(page.locator(".cmt__history"));
+      if (bottom(history) + 12 > discussion.y - 20 + TEAMS_HEIGHT) throw new Error("issue: the history no longer fits TEAMS_HEIGHT");
+      await shot(page, "teams-activity", span(discussion.x - 28, discussion.y - 20, right(discussion) + 28, discussion.y - 20 + TEAMS_HEIGHT));
+    }
     await ctx.close();
   }
   if (want("plan")) {
     const { ctx, page, go } = await desktop(1100, 900);
     await go(`/APP/plans/${s.plan}`);
-    // Fold the empty "Add details" line under every step that has nothing to say.
-    for (const title of ["Schema migration for pending ops", "Write-ahead op queue", "Detect conflicting ops", "Last-write-wins merge", "Retry with exponential backoff", "Feature flag and rollout notes"]) {
-      await page.locator("div.group", { hasText: title }).first().locator('button[title="Collapse"]').click();
-    }
     const title = await box(page.getByRole("button", { name: "Ship offline sync", exact: true }));
-    const lastStep = await box(page.locator("div.group", { hasText: "Feature flag and rollout notes" }));
+    const lastStep = await box(page.getByRole("list", { name: "Steps" }).getByRole("listitem").filter({ hasText: "Feature flag and rollout notes" }));
     if (bottom(lastStep) + 16 > title.y - 18 + TEAMS_HEIGHT) throw new Error("plan: the steps no longer fit TEAMS_HEIGHT");
     await shot(page, "teams-plan", span(lastStep.x - 28, title.y - 18, right(lastStep) + 28, title.y - 18 + TEAMS_HEIGHT));
+    await ctx.close();
+  }
+
+  // The whole window on the board, behind the logo in the link preview.
+  // Two more projects fill the dock, so this runs after every other shot.
+  if (want("hero")) {
+    await web("blake", "PUT", `/projects/${s.project}`, { emoji: "📱" });
+    for (const [name, identifier, emoji] of [["Website", "WEB", "🌐"], ["Infrastructure", "INFRA", "🛠️"]]) await web("blake", "POST", "/projects", { name, identifier, emoji });
+    const { ctx, page, go } = await desktop(1600, 1000);
+    await hideColumns(page, ["cancelled"]);
+    await go("/APP/board");
+    await page.mouse.move(1, 1);
+    await page.screenshot({ path: join(PROMO, "board.png") });
+    console.log("board.png 3200x2000");
     await ctx.close();
   }
   if (errors.length) console.warn("page errors:\n" + errors.join("\n"));
@@ -516,7 +595,7 @@ async function framePhone(browser: Browser, screen: string, chrome: string) {
 // ── main ─────────────────────────────────────────────────────────────────
 async function main(): Promise<number> {
   for (const p of [BIN, join(ROOT, "web", "dist", "index.html")]) if (!existsSync(p)) { console.error(`missing ${p}`); return 1; }
-  mkdirSync(OUT, { recursive: true });
+  for (const dir of [SITE, README, PROMO]) mkdirSync(dir, { recursive: true });
   if (RAW) mkdirSync(RAW, { recursive: true });
   const scratch = mkdtempSync(join(tmpdir(), "lific-landing-shots-"));
   scratchDir = scratch;
