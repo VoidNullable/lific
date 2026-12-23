@@ -29,11 +29,10 @@ import { TUI, ToolLine, Typed, SessionChip } from "./PlanSync";
  * both, the project activity feed records each change as it lands,
  * with who did it and through which door.
  *
- * The landing page uses a still, cut into three windows:
+ * The landing page uses the agent's window from a still; its board and
+ * activity are screenshots of the app. e2e/shots/all.sh runs this:
  *   bunx remotion still EveryoneSplit /tmp/opencode/everyone-still.png --frame=130 --props='{"freeze":true}'
  *   magick /tmp/opencode/everyone-still.png -crop 703x502+36+30 +repage -quality 90 ../site/public/everyone-agent.webp
- *   magick /tmp/opencode/everyone-still.png -crop 1029x502+767+30 +repage -quality 90 ../site/public/everyone-board.webp
- *   magick /tmp/opencode/everyone-still.png -crop 1760x153+36+552 +repage -quality 90 ../site/public/everyone-activity.webp
  * The animated loop still renders: bunx remotion render EveryoneSplit out.mp4 --muted
  */
 
@@ -385,7 +384,7 @@ export const EveryoneSplit: React.FC<{ freeze?: boolean }> = ({ freeze = false }
           gap: 16,
         }}
       >
-        <SessionChip at={2}>agent session &middot; thursday, 9:02 am</SessionChip>
+        <SessionChip at={2}>agent session &middot; 9:02 am</SessionChip>
         <ToolLine at={T0} size={22}>
           lific_get_plan [plan=APP-PLAN-2]
         </ToolLine>

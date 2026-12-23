@@ -53,7 +53,7 @@ export function ForAgents() {
               width={1400}
               height={270}
               loading="lazy"
-              alt="An agent session on Thursday at 9:01 am: lific_get_briefing for project APP since the last session, then the reply 'Since the last session, APP-42 closed and APP-48 went active. Ship offline sync is 5/7 done. Step 4 is APP-43; APP-44 waits on you. Starting APP-43.'"
+              alt="An agent session at 9:01 am: lific_get_briefing for project APP since the last session, then the reply 'Since the last session, APP-42 closed and APP-48 went active. Ship offline sync is 5/7 done. Step 4 is APP-43; APP-44 waits on you. Starting APP-43.'"
               className="block h-auto w-full min-w-[720px]"
             />
           </div>

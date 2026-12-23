@@ -19,8 +19,8 @@ export function ForHumans() {
             <Window title="localhost:3456" className="min-w-0">
               <img
                 src="/humans-home.webp"
-                width={2100}
-                height={1906}
+                width={2048}
+                height={1768}
                 loading="lazy"
                 alt="Lific Home in the morning, greeting Blake. Needs you lists APP-51 Pick the launch date as assigned to him, APP-52 Sign the vendor contract as for anyone, and APP-44 Approve retry limits as waiting on him. Beside it, the agent queue ranks three issues agents can take, and Claimed now shows Blake's OpenCode holding APP-43 for another hour. Below, charts of open work by age and over the last 90 days."
                 className="block h-auto w-full"
@@ -35,7 +35,7 @@ export function ForHumans() {
             width={696}
             height={1388}
             loading="lazy"
-            alt="APP-51 Pick the launch date on a phone. The agent's checklist offers Dec 8 (after the beta), Dec 15 (gives docs a week) and Jan 5, with Dec 15 ticked. Activity shows Blake changed the description just now via web, after the OpenCode agent created the issue and assigned it to him via mcp."
+            alt="APP-51 Pick the launch date on a phone. The agent's checklist offers Jan 12 (after the beta), Jan 19 (gives docs a week) and Feb 2, with Jan 19 ticked. The Activity tab shows Blake edited the description just now via web, after his OpenCode agent opened the issue and assigned it to him via mcp."
             className="relative z-10 order-2 mx-auto mt-6 block h-auto w-[220px] max-w-none drop-shadow-[0_24px_40px_rgb(0_0_0/0.55)] md:-ml-4 md:mt-[calc((100vw-3rem)*0.22)] md:w-[250px] lg:-ml-6 lg:mt-[213px] lg:w-[300px] xl:mt-[229px]"
           />
         </div>

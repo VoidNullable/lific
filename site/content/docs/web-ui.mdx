@@ -71,8 +71,6 @@ Lific remembers which issues, plans and modules you last chose to see in each pr
 | Plans | Active, Done, Archived, All |
 | Modules | Active, Backlog, Archive, All |
 
-Use **All pages** to switch folders or see drafts and archived pages. See [Write pages](#write-pages).
-
 ## Work through your Inbox
 
 **Inbox** (`/inbox`) is one feed of the open issues that need you, across every project you can see: issues assigned to you, issues marked for any person, and issues waiting on you. Each row names every reason it is there. Tabs with counts split it into **All**, **Unread**, **Assigned**, **For anyone**, **Waiting** and **Later**. Read state is kept per device, in this browser.
@@ -81,7 +79,7 @@ On wide screens a reading pane shows the selected issue's description and latest
 
 **Hide blocked** leaves out issues you can't act on yet because another issue [blocks](/docs/concepts/issues#ready-and-blocked-work) them, and shows how many it hid. An issue comes back when its last blocker is done. Issues waiting on you always stay. The setting is off until you turn it on, is remembered for your account in this browser, and applies to the Inbox count too. **Home** and **Assigned to me** still show everything.
 
-Search the inbox, filter it by project, sort it by priority, newest or oldest, and group it by project, priority, reason or last update. On a phone, open **Filter** for all of these, **Hide blocked** and a switch for urgent or high issues. Tap an active filter above the list to change it, or its **×** to clear it. Tick rows to mark them read, put them off until tomorrow or mark them done together. The keys are shown in a hint bar along the bottom: `J`/`K` move, `Enter` or `O` opens, `U` marks read or unread, `E` marks done, `L` puts off until tomorrow, `X` selects, `Shift+A` marks everything shown as read, `1` to `6` switch tabs and `/` searches.
+Search the inbox, filter it by project, sort it by priority, newest or oldest, and group it by project, priority, reason or last update. On a phone, open **Filter** for all of these, **Hide blocked** and a switch for urgent or high issues. Tap an active filter above the list to change it, or its **×** to clear it. Tick rows to mark them read, put them off until tomorrow or mark them done together. Only ticked rows you can see are changed: a row hidden by a tab, search, filter or folded group is no longer ticked. The keys are shown in a hint bar along the bottom: `J`/`K` move, `Enter` or `O` opens, `U` marks read or unread, `E` marks done, `L` puts off until tomorrow, `X` selects, `Shift+A` marks everything shown as read, `1` to `6` switch tabs and `/` searches.
 
 **Assigned to me** (`/assigned`) lists the open issues that name you across projects, grouped by status and sorted by priority, then by recent change.
 
@@ -103,7 +101,7 @@ To keep an arrangement, save it as a named view. A view stores the layout (list 
 
 On the board, split the columns into swimlanes by module or by priority, collapse columns you are not using, and hide statuses you do not want to see. Drag a card to another column to change its status, or to another lane to change its module or priority; a toast offers **Undo**. The `+` on a column header opens the new-issue form with that status filled in, and `C` opens the same form from the board.
 
-On a phone, the board shows one column at a time. Swipe to the next one, or tap a status above the board to jump to it. To hide a column, open **⋯** and use **Show columns**. Hold a card briefly before you drag it. Keep holding without moving to preview the issue instead.
+On a phone, the board shows one column at a time. Swipe to the next one, or tap a status above the board to jump to it. When you come back to the board from an issue or another view, it opens on the column you left. To hide a column, open **⋯** and use **Show columns**. Hold a card briefly before you drag it. At the edge of the screen, the board turns one column at a time. Keep holding without moving to preview the issue instead.
 
 ### Create issues from the list
 
@@ -222,7 +220,7 @@ Until the page has text, the tab shows the four templates at full length. A main
 
 A [plan](/docs/concepts/plans) is a checklist of steps, nested as deeply as you like, for work that spans several sessions. Open a plan and choose **Add step**. Type a title and press `Enter`; the field stays open for the next step. Tick steps off as they finish. Hover over a step for its actions, or tap **⋯** beside it on a phone: add a note or sub-step, or use **Move up** and **Move down** to reorder it among its neighbors.
 
-**Delete step…** says how many sub-steps go with it and asks before deleting anything. If a change can't be saved, your text stays on the step with **Try again**.
+**Delete step…** says how many sub-steps go with it and asks before deleting anything. If someone else changed the text you are editing, Lific shows you theirs. Choose **Save mine** or **Keep theirs**. Text you haven't saved stays until you save it, cancel it or close the browser tab.
 
 Set the plan's status to active, done or archived in its details, beside the steps on a wide screen and behind the progress line under the title on a phone.
 
@@ -236,15 +234,15 @@ A [module](/docs/concepts/modules-and-labels) groups issues by area. Open **Plan
 
 ## Features and milestones
 
-[Features and milestones](/docs/concepts/features-and-milestones) are optional. Both are under **Planning**, on a computer and on a phone.
-
-To create the first one, open **Planning**, choose **Features** or **Milestones** where it shows a **+**, type a name and choose **Create**. Its page opens so you can fill in the rest. Once the project has one, the same row opens the list, where **New feature** or **New milestone** (`C`) adds another. You need to be able to edit the project.
+[Features and milestones](/docs/concepts/features-and-milestones) are optional. To create the first one, open **Planning**, choose **Features** or **Milestones** where it shows a **+**, type a name and choose **Create**. Its page opens so you can fill in the rest. Once the project has one, the same row opens the list, where **New feature** or **New milestone** (`C`) adds another. You need to be able to edit the project.
 
 From an issue or plan, open **⋯** and choose **Link to a feature…** or **Add to a milestone…**. You can create a new one there too. An issue then shows the link under its title, and a plan shows it in its details.
 
 A feature's page holds its statement of what it does today, its home module, every plan linked to it (finished ones included), and its open and closed work. Link plans and issues from there, and unlink with Undo.
 
 A milestone's page shows its goal, a delivery line of the work in scope, and its acceptance checks. **Add work** adds an issue, a plan (choosing which of its issues to include) or a feature (choosing issues explicitly). **Activate** records the starting scope; after that, added and removed work is marked. Open a check to see its latest result, note, link and file, record a new result, or read earlier ones. While a required check has failed or is pending, **Complete** is locked and leads to that check. A link to a milestone with `?check=2` opens that check.
+
+If someone else changes a name, goal, date or check wording while you edit it, your version isn't saved until you choose **Save mine** or the current text.
 
 With an active milestone, the project **Overview** shows it under the header: its goal and target, delivery, blocked work and outstanding checks, each linking to its evidence. With several, tabs switch between them.
 
@@ -295,7 +293,7 @@ Press `?` to see every shortcut, grouped into Global, Issue list, Board, Pages, 
 | `/` | Focus search |
 | `Esc` | Clear focus or selection, or close what is open |
 
-On an issue or page, `E` puts the caret in the body and `C` goes to the comment box. `Esc` closes the open panel or takes you back to the list. On an issue, `S`, `P`, `M`, `L` and `D` open the status, priority, module, label and due date pickers.
+On an issue or page, `E` puts the caret in the body and `C` goes to the comment box. `Esc` closes the open panel or takes you back to the list.
 
 Shortcuts do not fire while you are typing in a field. The peek panel, command palette, shortcut list, context menus and the phone's Projects screen take over the keyboard while they are open.
 
@@ -318,22 +316,23 @@ A copy control sits beside identifiers in the breadcrumb trail, on board cards a
 
 **Overview** is the project's home page. Five numbers lead it: open issues and their change this week, what is in progress, what closed in the last four weeks, what an agent can pick up, and what waits on a person. A bar of every issue by status sits under them. Click a status, a number or a label to open the issue list filtered to it. A **Work** list ranks open issues with tabs for **Needs attention**, **In progress**, **Ready for agents**, **For a person** and **Blocked**; blocked issues name their blocker. Below that come the open count over 90 days, opened against closed for the last four weeks, each module's progress, active plans, pinned and recent pages, recent activity, who has been working, and open issues per label. The overview refreshes as changes arrive and says what agents and people opened and closed since your last visit. **Export** in the top bar downloads the project as Markdown for reading.
 
-**Settings** (`/APP/settings`) is at the foot of the project's sidebar, or behind the gear at the top of a phone. Its section index follows the scroll:
+**Settings** (`/APP/settings`) is at the foot of the project's sidebar, or behind the gear at the top of a phone. Use the index beside the sections to jump to one. On a phone, it is a menu at the top:
 
 - **General**: icon, name, description, identifier (changed in the Danger zone), lead, and the folder the project sits in in your own project list. Only a lead or an administrator can change the project's fields; the folder is yours to set.
 - **Labels**: maintainers create, edit and merge labels here. Modules are managed in **Modules**.
 - **Members**: the lead manages members and their viewer, maintainer or lead roles. [Projects](/docs/concepts/projects#members-and-roles) explains what each role can do.
 - **Public access** publishes the project: anyone with a link to it, signed in or not, can read its issues, pages, plans, comments and files, and only members can change them. See [Public projects](/docs/public-projects).
-- **Import and export**: a Markdown export for everyone, **Copy to another Lific instance** for the lead (one file with the whole project and its history; see [Project archives](/docs/project-archives)), and an import of issues from GitHub.
-- **Danger zone**: changing the identifier, and [archiving](/docs/archiving-projects) or deleting the project.
+- **Webhooks**: [events for another service](#send-changes-to-another-service).
+- **Import and export**: a Markdown export and an import of issues from GitHub. Under **Copy to another Lific instance**, **Download transfer file** saves the project and its history in one file and leaves the project where it is; see [Project archives](/docs/project-archives).
+- **Danger zone**: changing the identifier, which first tells you which links and references will stop working, and [archiving](/docs/archiving-projects) or deleting the project.
 
-Members, Danger zone and the GitHub import appear for the project's lead or an instance administrator, and so do Public access and the project archive.
+Everyone sees General, Labels and the Markdown export. The rest appears for the project's lead or an instance administrator.
 
-Signed-out visitors to a published project see the same app, read-only, with a **Sign in** button where a member would see an edit control. A signed-in account without a role sees the project read-only too.
+Signed-out visitors to a published project see the same app, read-only, with **Sign in** at the top of every view. A signed-in account without a role sees the project read-only too.
 
 **New project** opens a form laid out like a project's overview header: pick the icon, type the name and a description, then the identifier, the lead and your folder, and a conventions template. The identifier is suggested from the name, never starts with a digit, and steps around ones already in use; one the server would refuse is named before you submit. You lead the project unless you pick someone else. `Cmd/Ctrl+Enter` creates it. **Back** keeps what you typed for as long as the browser tab is open; **Cancel** discards it and offers **Undo**. On wide screens a preview shows its sidebar row and links as you type. Administrators also get a link to import a project archive.
 
-**Library → Activity** is the project's full change history. Each entry shows who made the change and whether it came from the web, API, MCP or CLI. Choose a person or agent under **Actors** to see only their changes, back to the start of the project. Expand an entry for exact local and UTC times and the old and new values.
+**Library → Activity** is the project's full change history. Each entry links to the records it names and shows who made the change and whether it came from the web, API, MCP or CLI. Choose a person or agent under **Actors** to see only their changes, back to the start of the project. Expand an entry for exact local and UTC times and the old and new values.
 
 ### Insights
 
@@ -363,14 +362,14 @@ Choose **Send test**, then **Refresh** under **Recent deliveries** to see the re
 
 Settings has an **Account** tab for everyone and an **Instance** tab for administrators.
 
-**Account** is split into **Profile**, **Appearance**, **Agents** and **Security**, with a section index that follows the scroll. Each setting is a row with a one-line explanation beside its control.
+**Account** is split into **Profile**, **Appearance**, **Agents** and **Security**, with the same kind of index as project settings.
 
 - **Profile**: your display name and email. Your username is fixed.
 - **Appearance**, kept in this browser: the Light, Dark or System theme, accent color, density, text size and motion. The theme is also in the menu at the bottom of the dock, and a change in one tab applies to your other open tabs.
 - **Agents**: the agent accounts you own; see [Connect an AI tool](#connect-an-ai-tool).
 - **Security**: change your password, sign this browser out, or sign out everywhere.
 
-**Instance** has five sections, with the same kind of index:
+**Instance** has five sections:
 
 - **General**: the instance's name and a message, both shown on the sign-in screen.
 - **Sign-in**: whether anyone can create an account, which email domains may sign up (blank allows any), how long sessions last, and **Single-user mode**. With **Skip web sign-in**, every visitor becomes an administrator without a password, so use it only on a private instance; see [Self-hosting](/docs/self-hosting#authentication).
@@ -412,10 +411,8 @@ Actions that only take access away never ask: signing out, removing an administr
 A browser that supports installing web apps can add Lific to your home screen and open it in its own window. It still needs a connection to your server; there is no offline mode.
 
 - The [bar along the bottom](#the-bottom-bar-on-a-phone) opens every view. The phone's back button closes an open menu, or steps back through Projects, before it leaves the page.
-- The board shows one column at a time; swipe, or tap a status to [jump to it](#triage-issues).
-- Less-used list controls (saved views, sort and display) move into one menu.
-- Move pages with **Move to folder…** in a page's menu (press and hold the row) instead of dragging, and move projects and folders through their **⋯** menus in **Projects**.
-- **Details** opens an issue's fields from the bottom of the screen.
+- [The board](#triage-issues) shows one column at a time.
+- Move pages, projects and folders from their **⋯** menus instead of dragging.
 - Opening a link to an issue, page, plan or module as the first page puts its list behind it, so Back goes to the list instead of leaving the app.
 
 ## Staying current

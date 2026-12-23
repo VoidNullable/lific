@@ -24,7 +24,7 @@
  * runs this and then renders that, for every image in one command.
  *
  * The two terminal images on the page (agents-session, everyone-agent) are
- * not the web app; they come from the AgentsStill and EveryoneSplit
+ * not the web app; all.sh renders them, too. They come from the AgentsStill and EveryoneSplit
  * compositions in promo/.
  */
 import { chromium, type Browser, type Locator, type Page } from "playwright";
@@ -279,9 +279,9 @@ async function seed(project: number): Promise<Seeded> {
     description: md(`
     The store listing needs a date before I can file the submission. Tick one:
 
-    - [ ] Dec 8 (after the beta)
-    - [ ] Dec 15 (gives docs a week)
-    - [ ] Jan 5`) });
+    - [ ] Jan 12 (after the beta)
+    - [ ] Jan 19 (gives docs a week)
+    - [ ] Feb 2`) });
   issue(90, "contract", "ada", { title: "Sign the vendor contract", priority: "low", module: "Launch", labels: ["ops"], assignees: ["human"],
     description: "The push notification vendor sent the renewal. Needs a signature from someone with authority to sign." });
 
@@ -465,7 +465,7 @@ async function capture(browser: Browser, s: Seeded) {
     await settle(page, 1200);
     await page.locator(".cm-content input.cm-md-task").nth(1).tap();
     await page.getByRole("button", { name: /^Activity/ }).tap();
-    await page.getByText("changed description").first().waitFor();
+    await page.getByText(/edited the description/).first().waitFor();
     await settle(page, 800);
     const screen = join(RAW ?? scratchDir, "humans-phone.screen.png");
     await page.screenshot({ path: screen });

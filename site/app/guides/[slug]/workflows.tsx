@@ -331,7 +331,7 @@ git diff --name-only HEAD...export-ui`}</Snippet>
     example: (
       <figure>
         <img className="h-auto w-full rounded-xl border border-border" src="/teams-activity.webp"
-          width={1404} height={936}
+          width={1472} height={760}
           alt="OpenCode closed APP-42 via MCP. Cursor edited its description and Ada changed its priority on the web." />
         <figcaption className="mt-3 text-body-sm text-text-muted">
           APP-42’s Activity tab. OpenCode’s test results are in a comment, one tab over.
