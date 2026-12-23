@@ -40,7 +40,9 @@ export function getRecents(): RecentEntry[] {
     const raw = localStorage.getItem(KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as RecentEntry[]) : [];
+    // Earlier versions could store an entry without its project, which leads
+    // nowhere and has nothing to look up.
+    return Array.isArray(parsed) ? (parsed as RecentEntry[]).filter((e) => e?.project && e.identifier) : [];
   } catch {
     return [];
   }
@@ -48,8 +50,10 @@ export function getRecents(): RecentEntry[] {
 
 /** Record (or bump) a visit. Dedupes on (type, routeId) — revisiting an
  *  item moves it to the front rather than duplicating — and caps the list
- *  at CAP so it never grows unbounded across a long session. */
+ *  at CAP so it never grows unbounded across a long session. A read that
+ *  lands after its route is gone has no project any more: not a visit. */
 export function recordRecent(entry: Omit<RecentEntry, "ts">): void {
+  if (!entry.project) return;
   try {
     const rest = getRecents().filter(
       (e) => !(e.type === entry.type && e.routeId === entry.routeId),
