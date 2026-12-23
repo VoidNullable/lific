@@ -194,6 +194,13 @@ pub(crate) fn purge_expired(conn: &Connection) -> Result<usize, LificError> {
     )?)
 }
 
+/// Whether [`purge_expired`] has anything to delete.
+pub(crate) fn any_expired(conn: &Connection) -> Result<bool, LificError> {
+    Ok(conn
+        .prepare("SELECT 1 FROM op_keys WHERE created_at <= datetime('now', ?1)")?
+        .exists([ttl_modifier()])?)
+}
+
 fn ttl_modifier() -> String {
     format!("-{TTL_HOURS} hours")
 }

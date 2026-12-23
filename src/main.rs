@@ -978,6 +978,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
                 .with_writer(std::io::stderr)
                 .init();
 
+            let repository = RepositoryLookup::start();
             let pool = db::open(&cfg.database.path)?;
             info!(path = %cfg.database.path.display(), "database ready");
 
@@ -998,7 +999,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             // LIF-451: a stdio session launched inside a bound repository
             // defaults project-scoped tools to that project. Resolved once,
             // here, because the working directory cannot change mid-session.
-            let bound_project = stdio_bound_project(&pool, token_user.as_ref());
+            let bound_project = stdio_bound_project(&pool, token_user.as_ref(), repository);
             if let Some(ref identifier) = bound_project {
                 info!(project = %identifier, "stdio session bound to project");
             }
@@ -1125,9 +1126,10 @@ async fn cmd_tool(
         outcome?
     } else {
         cfg.require_existing_database()?;
+        let repository = RepositoryLookup::start();
         let pool = db::open(&cfg.database.path)?;
         let (token_user, stdio_auth) = stdio_identity(&pool)?;
-        let bound_project = stdio_bound_project(&pool, token_user.as_ref());
+        let bound_project = stdio_bound_project(&pool, token_user.as_ref(), repository);
         let server =
             mcp::LificMcp::for_cli(pool.clone(), stdio_auth).with_bound_project(bound_project);
         // A panic in a tool ends only the task that ran it, so its call
@@ -1171,6 +1173,22 @@ async fn cmd_tool(
     Ok(())
 }
 
+/// The working directory's repository identity, worked out by git on a thread
+/// of its own while the database opens.
+struct RepositoryLookup(
+    std::thread::JoinHandle<Result<Vec<repo_identity::Alias>, repo_identity::RepoIdentityError>>,
+);
+
+impl RepositoryLookup {
+    /// `None` when the session has no working directory left to look at.
+    fn start() -> Option<Self> {
+        let dir = std::env::current_dir().ok()?;
+        Some(Self(std::thread::spawn(move || {
+            repo_identity::compute(&dir)
+        })))
+    }
+}
+
 /// LIF-451: the project this stdio session's working directory is bound to.
 ///
 /// Every failure is an unbound session, not an error: `lific mcp` is routinely
@@ -1181,12 +1199,17 @@ async fn cmd_tool(
 fn stdio_bound_project(
     pool: &db::DbPool,
     token_user: Option<&db::models::AuthUser>,
+    repository: Option<RepositoryLookup>,
 ) -> Option<String> {
-    use db::queries::repo_bindings::{Resolution, resolve};
+    use db::queries::repo_bindings::{Resolution, any, resolve};
     use repo_identity::AliasKind;
 
-    let dir = std::env::current_dir().ok()?;
-    let aliases = match repo_identity::compute(&dir) {
+    let conn = pool.read().ok()?;
+    // Without a single binding git's answer changes nothing; don't wait for it.
+    if let Ok(false) = any(&conn) {
+        return None;
+    }
+    let aliases = match repository?.0.join().ok()? {
         Ok(aliases) => aliases,
         Err(e) => {
             info!(error = %e, "no repository identity here; session is unbound");
@@ -1204,7 +1227,6 @@ fn stdio_bound_project(
         })
         .collect();
 
-    let conn = pool.read().ok()?;
     match resolve(&conn, &aliases) {
         Ok(Resolution::One(binding)) => {
             // A LIFIC_TOKEN-scoped agent session must not have a project it

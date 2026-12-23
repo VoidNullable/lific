@@ -134,6 +134,11 @@ pub fn start_op_key_expiry_task(pool: DbPool) -> tokio::task::JoinHandle<()> {
 }
 
 pub(crate) fn expire_op_keys_once(pool: &DbPool) {
+    // Nothing has expired nearly every time, and this runs as a session
+    // starts: look on a reader before taking the writer from the first call.
+    if let Ok(false) = pool.read().and_then(|conn| op_keys::any_expired(&conn)) {
+        return;
+    }
     match pool.write() {
         Ok(conn) => expire_op_keys(&conn),
         Err(e) => warn!(error = %e, "could not acquire write connection for op key expiry"),
@@ -318,5 +323,22 @@ mod tests {
         sweep_once(&pool, 0);
         assert_eq!(issue_rows(&pool, id), 1);
         assert!(agent_read_rows(&pool).is_empty());
+    }
+
+    /// A stdio session sweeps as it starts, and its first call may be holding
+    /// the writer.
+    #[test]
+    fn a_session_with_no_expired_key_never_waits_for_the_writer() {
+        let (pool, _) = seeded();
+        let held = pool.write().unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        let sweeping = pool.clone();
+        std::thread::spawn(move || {
+            expire_op_keys_once(&sweeping);
+            let _ = done.send(());
+        });
+        let swept = finished.recv_timeout(std::time::Duration::from_secs(20));
+        drop(held);
+        swept.expect("the sweep waited for the writer");
     }
 }
