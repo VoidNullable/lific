@@ -216,7 +216,7 @@ impl AuthConfig {
 /// condition, and gives the recovery path — no shock all-caps language, no
 /// internal jargon like "credential-less request".
 pub fn login_free_caution() -> &'static str {
-    "LIFIC is running in login-free mode: anyone who can reach it can administer \
+    "Lific is running in login-free mode: anyone who can reach it can administer \
      it. Keep it on a machine only you and trusted people can reach. To switch \
      to passwords, set [auth] required = true and run lific init again."
 }
