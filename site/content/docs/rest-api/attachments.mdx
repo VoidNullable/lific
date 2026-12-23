@@ -173,6 +173,7 @@ Every file linked anywhere in the project, for a file manager. **Viewer.**
 
 | Parameter | Meaning |
 | --- | --- |
+| `search` | Text the filename must contain, ignoring case, at most 255 characters. `%`, `_` and `*` are ordinary characters. |
 | `mime_class` | `image`, `video`, `audio`, `text`, `pdf`, `archive` or `other`. |
 | `uploader` | A username. |
 | `entity_type` | Only files linked from an `issue`, `page` or `comment`. |
@@ -180,7 +181,7 @@ Every file linked anywhere in the project, for a file manager. **Viewer.**
 | `order` | `asc` or `desc`. Defaults to `desc`, except `asc` for `filename`. |
 | `limit`, `offset` | Default 50, at most 500. |
 
-Returns `items`, `has_more`, and `total_count` and `total_bytes` for everything matching the filters, not only this page. Each item has `id`, `filename`, `mime`, `mime_class`, `size_bytes`, `uploader_id`, `uploader`, `uploader_display_name`, `created_at` and `entities`: the places in **this** project that use it, each with `entity_type`, `entity_id`, `identifier`, `title` and `page_id`.
+The filters combine, and all of them apply before paging. Returns `items`, `has_more`, and `total_count` and `total_bytes` for everything matching the filters, not only this page. `uploaders` lists everyone who uploaded a file in the project, whatever the filters: the names `uploader` accepts. Each item has `id`, `filename`, `mime`, `mime_class`, `size_bytes`, `width`, `height`, `has_thumbnail`, `uploader_id`, `uploader`, `uploader_display_name`, `created_at` and `entities`: the places in **this** project that use it, each with `entity_type`, `entity_id`, `identifier`, `title` and `page_id`.
 
 ## GET `/api/projects/{id}/attachments/orphans`
 

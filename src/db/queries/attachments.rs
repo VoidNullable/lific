@@ -737,6 +737,48 @@ fn listing_order_clause(sort: Option<&str>, order: Option<&str>) -> Result<Strin
     ))
 }
 
+/// Longest accepted filename search. Stored names stop at 255 characters, and
+/// the bound keeps the pattern well under SQLite's own limit.
+const MAX_FILENAME_SEARCH: usize = 255;
+
+/// `GLOB` pattern for "contains `needle`, ignoring case".
+///
+/// `LIKE` and `lower()` only fold ASCII, so `ÜBERSICHT.pdf` would not answer
+/// to `übersicht`. Spelling each character as a class of its case variants
+/// folds every script, and a class also makes GLOB's own wildcards literal.
+fn filename_pattern(needle: &str) -> String {
+    fn single(mut chars: impl Iterator<Item = char>) -> Option<char> {
+        let first = chars.next()?;
+        chars.next().is_none().then_some(first)
+    }
+    let mut pattern = String::from("*");
+    for c in needle.chars() {
+        let mut variants = vec![c];
+        let upper = single(c.to_uppercase());
+        for variant in [
+            upper,
+            single(c.to_lowercase()),
+            upper.and_then(|u| single(u.to_lowercase())),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !variants.contains(&variant) {
+                variants.push(variant);
+            }
+        }
+        if variants.len() == 1 && !matches!(c, '*' | '?' | '[') {
+            pattern.push(c);
+        } else {
+            pattern.push('[');
+            pattern.extend(variants);
+            pattern.push(']');
+        }
+    }
+    pattern.push('*');
+    pattern
+}
+
 type NamedParams = Vec<(&'static str, Box<dyn rusqlite::ToSql>)>;
 
 /// Bind a `NamedParams` for one `query_map` call.
@@ -766,12 +808,21 @@ pub fn list_project_attachments(
             .parse::<AttachmentEntity>()
             .map_err(LificError::BadRequest)?;
     }
+    let search = query.search.as_deref().filter(|s| !s.trim().is_empty());
+    if search.is_some_and(|s| s.chars().count() > MAX_FILENAME_SEARCH) {
+        return Err(LificError::BadRequest(format!(
+            "search is too long. Use at most {MAX_FILENAME_SEARCH} characters."
+        )));
+    }
     let order_clause = listing_order_clause(query.sort.as_deref(), query.order.as_deref())?;
 
     let (limit, offset) = super::page(query.limit, query.offset);
     let fetch = super::over_fetch(limit);
 
     let mut conditions = vec![project_link_exists(query.entity_type.is_some())];
+    if search.is_some() {
+        conditions.push("a.filename GLOB :search".to_string());
+    }
     if query.mime_class.is_some() {
         conditions.push(format!("({MIME_CLASS_SQL}) = :mime_class"));
     }
@@ -786,6 +837,9 @@ pub fn list_project_attachments(
         if let Some(entity_type) = query.entity_type.clone() {
             params.push((":entity_type", Box::new(entity_type)));
         }
+        if let Some(search) = search {
+            params.push((":search", Box::new(filename_pattern(search))));
+        }
         if let Some(class) = query.mime_class.clone() {
             params.push((":mime_class", Box::new(class)));
         }
@@ -798,7 +852,8 @@ pub fn list_project_attachments(
     let sql = format!(
         "SELECT a.id, a.filename, a.mime, ({MIME_CLASS_SQL}) AS mime_class, a.size_bytes,
                 a.uploader_id, COALESCE(a.imported_author, u.username),
-                COALESCE(a.imported_author, u.display_name), a.created_at
+                COALESCE(a.imported_author, u.display_name), a.created_at,
+                a.width, a.height
          FROM attachments a
          LEFT JOIN users u ON u.id = a.uploader_id
          WHERE {where_clause}
@@ -811,10 +866,16 @@ pub fn list_project_attachments(
 
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(bind(&params).as_slice(), |row| {
+        let mime: String = row.get(2)?;
+        let width: Option<i64> = row.get(9)?;
+        let height: Option<i64> = row.get(10)?;
         Ok(ProjectAttachment {
             id: row.get(0)?,
             filename: row.get(1)?,
-            mime: row.get(2)?,
+            has_thumbnail: crate::storage::expects_thumbnail(&mime, width, height),
+            mime,
+            width,
+            height,
             mime_class: row.get(3)?,
             size_bytes: row.get(4)?,
             uploader_id: row.get(5)?,
@@ -840,6 +901,25 @@ pub fn list_project_attachments(
             Ok((row.get(0)?, row.get(1)?))
         })?;
 
+    // Independent of the filters, so a chosen uploader never hides the others
+    // and a name is offered before any of its rows has been loaded.
+    let uploaders_sql = format!(
+        "SELECT MIN(name) FROM (
+             SELECT COALESCE(a.imported_author, u.username) AS name
+             FROM attachments a
+             LEFT JOIN users u ON u.id = a.uploader_id
+             WHERE {}
+         )
+         WHERE name IS NOT NULL
+         GROUP BY lower(name)
+         ORDER BY lower(name)",
+        project_link_exists(false)
+    );
+    let mut stmt = conn.prepare(&uploaders_sql)?;
+    let uploaders = stmt
+        .query_map(&[(":project_id", &project_id)], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+
     let ids: Vec<i64> = items.iter().map(|item| item.id).collect();
     let mut entities = linked_entities_in_project(conn, project_id, &ids)?;
     for item in &mut items {
@@ -851,6 +931,7 @@ pub fn list_project_attachments(
         has_more: page.has_more,
         total_count,
         total_bytes,
+        uploaders,
     })
 }
 
@@ -2375,6 +2456,149 @@ mod tests {
         assert_eq!(second.items.len(), 1);
         assert!(!second.has_more);
         assert_eq!(second.items[0].filename, "small.txt");
+    }
+
+    fn search_names(conn: &Connection, project: i64, search: &str) -> Vec<String> {
+        let page = list_project_attachments(
+            conn,
+            project,
+            &ProjectAttachmentQuery {
+                search: Some(search.into()),
+                sort: Some("filename".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(usize::try_from(page.total_count).unwrap(), page.items.len());
+        page.items.into_iter().map(|a| a.filename).collect()
+    }
+
+    #[test]
+    fn project_listing_search_is_literal_and_ignores_case_in_every_script() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let project = seed_named_project(&conn, "SRC");
+        let issue = seed_issue_in(&conn, project, "target");
+        let names = [
+            "100%_done.png",
+            "100X_done.png",
+            "100%-done.png",
+            "ÜBERSICHT Straße.pdf",
+            "отчёт.txt",
+            "ΣΊΣΥΦΟΣ.txt",
+            "結果 レポート.png",
+            "a*b?[c]^d.log",
+            "axbyc.log",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            attach_to_issue(&conn, issue, &format!("s{i}"), name, "image/png", 1, None);
+        }
+
+        for (search, expected) in [
+            ("100%_DONE", vec!["100%_done.png"]),
+            ("0%", vec!["100%-done.png", "100%_done.png"]),
+            ("_", vec!["100%_done.png", "100X_done.png"]),
+            ("übersicht", vec!["ÜBERSICHT Straße.pdf"]),
+            ("STRAßE", vec!["ÜBERSICHT Straße.pdf"]),
+            ("ОТЧЁТ", vec!["отчёт.txt"]),
+            ("σίσυφος", vec!["ΣΊΣΥΦΟΣ.txt"]),
+            ("レポート", vec!["結果 レポート.png"]),
+            ("*", vec!["a*b?[c]^d.log"]),
+            ("B?[C]^", vec!["a*b?[c]^d.log"]),
+            ("[a-z]", vec![]),
+            ("missing", vec![]),
+        ] {
+            assert_eq!(search_names(&conn, project, search), expected, "{search}");
+        }
+        assert_eq!(
+            search_names(&conn, project, "  ").len(),
+            names.len(),
+            "a blank search is no search"
+        );
+        let too_long = ProjectAttachmentQuery {
+            search: Some("é".repeat(256)),
+            ..Default::default()
+        };
+        assert!(list_project_attachments(&conn, project, &too_long).is_err());
+        assert!(search_names(&conn, project, &"é".repeat(255)).is_empty());
+    }
+
+    #[test]
+    fn project_listing_search_covers_every_page_and_combines_with_filters() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let project = seed_named_project(&conn, "BIG");
+        let elsewhere = seed_named_project(&conn, "OTH");
+        let issue = seed_issue_in(&conn, project, "target");
+        let other_issue = seed_issue_in(&conn, elsewhere, "other");
+        let alice = seed_user(&conn, "alice");
+        let bob = seed_user(&conn, "Bob");
+        let carol = seed_user(&conn, "carol");
+        // The oldest row, so the default order puts it on the last page.
+        attach_to_issue(&conn, issue, "n", "Needle.PNG", "image/png", 7, Some(bob));
+        let tx = conn.unchecked_transaction().unwrap();
+        for i in 0..3000 {
+            let (name, mime) = if i % 10 == 0 {
+                (format!("replay-{i:04}.log"), "text/plain")
+            } else {
+                (format!("shot-{i:04}.png"), "image/png")
+            };
+            attach_to_issue(&conn, issue, &format!("b{i}"), &name, mime, 1, Some(alice));
+        }
+        tx.commit().unwrap();
+        attach_to_issue(
+            &conn,
+            other_issue,
+            "o",
+            "needle.png",
+            "image/png",
+            9,
+            Some(carol),
+        );
+
+        let found = list_project_attachments(
+            &conn,
+            project,
+            &ProjectAttachmentQuery {
+                search: Some("needle".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!((found.total_count, found.total_bytes), (1, 7));
+        assert_eq!(found.items[0].filename, "Needle.PNG");
+        assert!(!found.has_more);
+        assert_eq!(
+            found.uploaders,
+            ["alice", "Bob"],
+            "every uploader in this project, and nobody from another one"
+        );
+
+        let query = |offset| ProjectAttachmentQuery {
+            search: Some("REPLAY".into()),
+            mime_class: Some("text".into()),
+            uploader: Some("alice".into()),
+            sort: Some("filename".into()),
+            limit: Some(200),
+            offset: Some(offset),
+            ..Default::default()
+        };
+        let first = list_project_attachments(&conn, project, &query(0)).unwrap();
+        let second = list_project_attachments(&conn, project, &query(200)).unwrap();
+        assert_eq!((first.items.len(), first.has_more), (200, true));
+        assert_eq!((second.items.len(), second.has_more), (100, false));
+        assert_eq!((first.total_count, first.total_bytes), (300, 300));
+        assert_eq!((second.total_count, second.total_bytes), (300, 300));
+        assert_eq!(first.items[199].filename, "replay-1990.log");
+        assert_eq!(second.items[0].filename, "replay-2000.log");
+
+        let mismatch = ProjectAttachmentQuery {
+            uploader: Some("bob".into()),
+            ..query(0)
+        };
+        let none = list_project_attachments(&conn, project, &mismatch).unwrap();
+        assert_eq!((none.total_count, none.total_bytes), (0, 0));
+        assert_eq!(none.uploaders, ["alice", "Bob"]);
     }
 
     #[test]

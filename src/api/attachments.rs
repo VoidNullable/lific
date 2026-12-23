@@ -575,8 +575,8 @@ pub(crate) fn resolve_entity_project_conn(
 
 /// `GET /api/projects/{id}/attachments` — the project files manager listing
 /// (LIF-418): every attachment linked to any issue, page, or comment in the
-/// project, paginated, filterable by `mime_class` / `uploader` /
-/// `entity_type`, sortable by `created_at` (default, newest first) / `size` /
+/// project, paginated, searchable by filename (`search`), filterable by
+/// `mime_class` / `uploader` / `entity_type`, sortable by `created_at` (default, newest first) / `size` /
 /// `filename`, with a `total_count` + `total_bytes` header for the whole
 /// filtered set.
 ///
