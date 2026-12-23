@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::db::models::*;
@@ -110,6 +112,25 @@ pub fn list_pages(
     .items)
 }
 
+/// Which pages a listing covers.
+enum PageScope<'a> {
+    /// Workspace pages only.
+    Workspace,
+    Project {
+        project_id: i64,
+        folder_id: Option<i64>,
+    },
+    /// Pages of these projects; `None` is every project and the workspace.
+    Readable(Option<&'a HashSet<i64>>),
+}
+
+/// How a listing names the label it filters by.
+enum PageLabel<'a> {
+    Name(&'a str),
+    /// One label per project: ids, because each project spells its own.
+    Ids(&'a [i64]),
+}
+
 /// [`list_pages`] as a [`Page`](super::Page) (the pagination kind, not the
 /// document kind). An absent `limit` still means "everything", and such a read
 /// reports `has_more: false` because there is nothing past everything. A
@@ -121,6 +142,76 @@ pub fn list_pages_page(
     project_id: Option<i64>,
     folder_id: Option<i64>,
     label: Option<&str>,
+    status: Option<&str>,
+    order_by: Option<&str>,
+    order: Option<&str>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<super::Page<Page>, LificError> {
+    let scope = match project_id {
+        Some(project_id) => PageScope::Project {
+            project_id,
+            folder_id,
+        },
+        None => PageScope::Workspace,
+    };
+    let label = label.map(PageLabel::Name);
+    select_pages(conn, scope, label, status, order_by, order, limit, offset)
+}
+
+/// LIF-590: one page of every page a caller may read, across projects.
+/// `readable` is [`crate::authz::readable_project_ids`]: `None` lists all
+/// projects and the workspace, a set lists those projects only. It is applied
+/// in the query, so `has_more` and offsets never count a hidden page.
+#[allow(clippy::too_many_arguments)]
+pub fn list_readable_pages(
+    conn: &Connection,
+    readable: Option<&HashSet<i64>>,
+    label_ids: Option<&[i64]>,
+    status: Option<&str>,
+    order_by: Option<&str>,
+    order: Option<&str>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<super::Page<Page>, LificError> {
+    let scope = PageScope::Readable(readable);
+    let label = label_ids.map(PageLabel::Ids);
+    select_pages(conn, scope, label, status, order_by, order, limit, offset)
+}
+
+/// The projects with at least one labeled live page, for resolving a label
+/// name across projects without asking the ones that cannot match.
+pub fn projects_with_labeled_pages(conn: &Connection) -> Result<Vec<i64>, LificError> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT pg.project_id FROM page_labels pl
+         JOIN pages pg ON pg.id = pl.page_id
+         WHERE pg.deleted_at IS NULL AND pg.project_id IS NOT NULL",
+    )?;
+    let ids = stmt.query_map([], |row| row.get(0))?;
+    Ok(ids.collect::<Result<_, _>>()?)
+}
+
+/// Bind `ids` as further parameters and return the `(?n, ...)` list that
+/// names them.
+fn bind_ids<'a>(
+    params: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
+    ids: impl IntoIterator<Item = &'a i64>,
+) -> String {
+    let names: Vec<String> = ids
+        .into_iter()
+        .map(|id| {
+            params.push(Box::new(*id));
+            format!("?{}", params.len())
+        })
+        .collect();
+    format!("({})", names.join(", "))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_pages(
+    conn: &Connection,
+    scope: PageScope,
+    label: Option<PageLabel>,
     status: Option<&str>,
     order_by: Option<&str>,
     order: Option<&str>,
@@ -145,28 +236,40 @@ pub fn list_pages_page(
     let mut conditions: Vec<String> = vec!["pg.deleted_at IS NULL".to_string()];
     let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
 
-    match (project_id, folder_id) {
-        (Some(pid), Some(fid)) => {
+    match scope {
+        PageScope::Project {
+            project_id,
+            folder_id,
+        } => {
             conditions.push(format!("pg.project_id = ?{}", param_values.len() + 1));
-            param_values.push(Box::new(pid));
-            conditions.push(format!("pg.folder_id = ?{}", param_values.len() + 1));
-            param_values.push(Box::new(fid));
+            param_values.push(Box::new(project_id));
+            if let Some(folder_id) = folder_id {
+                conditions.push(format!("pg.folder_id = ?{}", param_values.len() + 1));
+                param_values.push(Box::new(folder_id));
+            }
         }
-        (Some(pid), None) => {
-            conditions.push(format!("pg.project_id = ?{}", param_values.len() + 1));
-            param_values.push(Box::new(pid));
+        PageScope::Workspace => conditions.push("pg.project_id IS NULL".to_string()),
+        PageScope::Readable(Some(ids)) => {
+            let ids = bind_ids(&mut param_values, ids);
+            conditions.push(format!("pg.project_id IN {ids}"));
         }
-        (None, _) => {
-            conditions.push("pg.project_id IS NULL".to_string());
-        }
+        PageScope::Readable(None) => {}
     }
 
-    if let Some(label_name) = label {
+    if let Some(label) = label {
         sql.push_str(
             " JOIN page_labels pl ON pl.page_id = pg.id JOIN labels l ON l.id = pl.label_id",
         );
-        conditions.push(format!("l.name = ?{}", param_values.len() + 1));
-        param_values.push(Box::new(label_name.to_string()));
+        match label {
+            PageLabel::Name(name) => {
+                conditions.push(format!("l.name = ?{}", param_values.len() + 1));
+                param_values.push(Box::new(name.to_string()));
+            }
+            PageLabel::Ids(ids) => {
+                let ids = bind_ids(&mut param_values, ids);
+                conditions.push(format!("l.id IN {ids}"));
+            }
+        }
     }
 
     if let Some(status_filter) = status {

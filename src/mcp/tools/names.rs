@@ -127,6 +127,28 @@ pub(super) fn stored_label_name(
     }
 }
 
+/// LIF-590: the label `name` resolves to in each project whose pages are
+/// being listed. Every project resolves it as [`stored_label_name`] would, so
+/// a cross-project listing matches what the per-project ones would.
+pub(super) fn page_label_ids(
+    conn: &Connection,
+    readable: Option<&std::collections::HashSet<i64>>,
+    name: &str,
+) -> Result<Vec<i64>, LificError> {
+    let mut ids = Vec::new();
+    for project_id in queries::projects_with_labeled_pages(conn)? {
+        if readable.is_some_and(|readable| !readable.contains(&project_id)) {
+            continue;
+        }
+        match label_id(conn, project_id, name) {
+            Ok(id) => ids.push(id),
+            Err(LificError::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(ids)
+}
+
 pub(super) fn stored_label_names(
     conn: &Connection,
     project_id: i64,

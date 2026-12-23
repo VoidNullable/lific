@@ -130,7 +130,7 @@ Some failures happen before a tool runs:
 - The remote stdio proxy returns JSON-RPC error `-32603` when it cannot reach the server.
 - The multi-instance proxy returns JSON-RPC error `-32602` for a call it cannot route.
 
-An unrecognized `resource_type` or `action` in `list_resources`, `manage_resource` or `delete` returns a line naming the accepted values.
+An unrecognized `resource_type` or `action` in `list_resources`, `manage_resource` or `delete` is a failed tool result (`isError: true`) naming the accepted values.
 
 ### Lists are paged
 

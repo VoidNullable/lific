@@ -352,14 +352,13 @@ fn list_resources_empty_replies_and_errors() {
             json!({"resource_type": resource_type, "items": []})
         );
     }
-    // An unknown type answers with guidance, not an error, so it carries an
-    // empty list too.
+    // LIF-588: an unknown type is a failed call, so it carries no list.
     let unknown = resources(&m, "widget", Some("STR"));
-    assert!(unknown.starts_with("Unknown type 'widget'"), "{unknown}");
-    assert_eq!(
-        checked(&m, "list_resources", &unknown),
-        json!({"resource_type": "widget", "items": []})
+    assert!(
+        unknown.starts_with("Error: Unknown type 'widget'"),
+        "{unknown}"
     );
+    assert!(unknown.structured.is_none());
 
     let failed = resources(&m, "module", Some("NOPE"));
     assert!(failed.starts_with("Error: "), "{failed}");
