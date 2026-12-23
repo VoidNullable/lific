@@ -51,6 +51,10 @@
   import { projectCodeOf } from "../lib/references";
   import InboxRow from "../lib/inbox/InboxRow.svelte";
   import InboxPane from "../lib/inbox/InboxPane.svelte";
+  import InboxBar from "../lib/inbox/InboxBar.svelte";
+  import Skeleton from "../lib/Skeleton.svelte";
+  import { edgeFade } from "../lib/inbox/edgeFade";
+  import type { InboxFilterState } from "../lib/inbox/filters";
   import {
     LATER_NOTE,
     addDays,
@@ -139,13 +143,20 @@
   let scrollerEl = $state<HTMLElement | null>(null);
   let headEl = $state<HTMLElement | null>(null);
 
-  // The tab strip scrolls sideways on phones: keep the chosen tab in view,
-  // including one picked with the number keys or a stat button.
+  // The tab strip scrolls sideways on phones: keep the chosen tab in view
+  // and clear of the faded edge, including one picked with the number keys
+  // or a stat button, and again once the first counts have widened the tabs.
   $effect(() => {
     const tab = view.tab;
-    tablistEl
-      ?.querySelector<HTMLElement>(`[data-tab="${tab}"]`)
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    void loading;
+    const strip = tablistEl;
+    const el = strip?.querySelector<HTMLElement>(`[data-tab="${tab}"]`);
+    if (!strip || !el) return;
+    const clear = 40;
+    const left = el.getBoundingClientRect().left - strip.getBoundingClientRect().left + strip.scrollLeft;
+    const right = left + el.offsetWidth;
+    if (left - clear < strip.scrollLeft) strip.scrollLeft = left - clear;
+    else if (right + clear > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right + clear - strip.clientWidth;
   });
 
   // The reading pane needs room: from lg up, and only when it is turned on.
@@ -157,6 +168,34 @@
     return () => mq.removeEventListener("change", on);
   });
   const paneMode = $derived(wide && view.pane);
+
+  // Under the phone header, or in a pane under 32rem, the title and stats go
+  // and the pickers move into InboxBar's Filter sheet.
+  const PHONE = "(width < 48rem)";
+  let phone = $state(typeof window !== "undefined" && window.matchMedia(PHONE).matches);
+  let narrowPane = $state(false);
+  let rootEl = $state<HTMLElement | null>(null);
+  let bar = $state<ReturnType<typeof InboxBar> | null>(null);
+  let sheetOpen = $state(false);
+  $effect(() => {
+    const mq = window.matchMedia(PHONE);
+    const on = () => (phone = mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  });
+  $effect(() => {
+    const root = rootEl;
+    if (!root) return;
+    const observer = new ResizeObserver(() => {
+      narrowPane = root.clientWidth < 32 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  });
+  const compact = $derived(!wide && (phone || narrowPane));
+  $effect(() => {
+    if (!compact) sheetOpen = false;
+  });
 
   const today = $derived(serverDay(now()));
   $effect(() => ensureServerClock(now()));
@@ -537,11 +576,12 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (shortcutsSuppressed() || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (sheetOpen || shortcutsSuppressed() || e.metaKey || e.ctrlKey || e.altKey) return;
     const key = e.key;
     if (key === "/") {
       e.preventDefault();
-      searchEl?.focus();
+      if (compact) bar?.openSearch();
+      else searchEl?.focus();
       return;
     }
     if (key === "j" || key === "ArrowDown") {
@@ -592,6 +632,31 @@
       .sort((a, b) => a.label.localeCompare(b.label)),
   ]);
 
+  const filterState: InboxFilterState = {
+    get query() { return query; },
+    set query(v) { query = v; },
+    get project() { return projectFilter; },
+    set project(v) { projectFilter = v; },
+    get sort() { return view.sort; },
+    set sort(v) { view.sort = v; },
+    get group() { return view.group; },
+    set group(v) { view.group = v; },
+    get pressing() { return pressingOnly; },
+    set pressing(v) { pressingOnly = v; },
+    get overdue() { return overdueOnly; },
+    set overdue(v) { overdueOnly = v; },
+    get hideBlocked() { return hideBlocked; },
+    set hideBlocked(v) { setHideBlocked(v); },
+    get hidden() { return hiddenTotal; },
+    get pressingCount() { return stats.pressing; },
+    get overdueCount() { return stats.overdue; },
+    get projects() {
+      return projectOptions.map((o) => ({ ...o, emoji: o.value === null ? null : projectEmoji.get(o.value) }));
+    },
+    sorts: SORTS,
+    groups: GROUPS,
+  };
+
   const EMPTY: Record<InboxTab, { title: string; body: string }> = {
     all: { title: "Inbox zero", body: "Nothing needs you right now." },
     unread: { title: "All caught up", body: "Everything here has been read." },
@@ -626,8 +691,8 @@
 {#snippet sortSelected(o: { label: string })}{@render selectText(o, "Sort ")}{/snippet}
 {#snippet groupSelected(o: { label: string })}{@render selectText(o, "Group ")}{/snippet}
 
-<div class="@container/inbox h-full flex flex-col min-h-0">
-  {#if loading}
+<div class="@container/inbox h-full flex flex-col min-h-0" bind:this={rootEl}>
+  {#if loading && !compact}
     <div class="max-w-[960px] w-full mx-auto px-6 md:px-8 py-8 md:py-10">
       <WorkspaceSkeleton groups={[3, 2, 2]} />
     </div>
@@ -653,6 +718,10 @@
     >
     <!-- Header: title, the inbox at a glance, and the toolbar. -->
     <div class="shrink-0" bind:this={headEl}>
+      {#if compact}
+        <!-- The app header above already names the page. -->
+        <h1 class="sr-only">Inbox</h1>
+      {:else}
       <div class="inbox-head px-4 sm:px-6 pb-3 flex items-start sm:items-end gap-4">
         <div class="flex-1 min-w-0">
           <h1 class="font-display text-title tracking-tight text-[var(--text)] leading-none flex items-baseline gap-2.5">
@@ -723,15 +792,16 @@
           {/if}
         </div>
       </div>
+      {/if}
     </div>
 
       <!-- Tabs -->
+      <div class="shrink-0 border-b border-[var(--border)] {paneMode ? '' : 'sticky top-0 z-20 bg-[var(--bg)]'}">
+      <div class="overflow-x-auto overscroll-x-contain no-scrollbar" use:edgeFade bind:this={tablistEl}>
       <div
-        class="shrink-0 px-4 sm:px-6 flex items-end gap-1 overflow-x-auto no-scrollbar border-b border-[var(--border)]
-               {paneMode ? '' : 'sticky top-0 z-20 bg-[var(--bg)]'}"
+        class="w-max flex items-end gap-1 {compact ? 'tabs-compact' : 'px-4 sm:px-6'}"
         role="tablist"
         aria-label="Inbox views"
-        bind:this={tablistEl}
       >
         {#each TABS as t, i (t.key)}
           <button
@@ -750,7 +820,19 @@
           </button>
         {/each}
       </div>
+      </div>
+      </div>
 
+    {#if compact}
+      <InboxBar
+        bind:this={bar}
+        bind:sheetOpen
+        state={filterState}
+        canMarkRead={visible.some(unreadOf)}
+        onMarkAllRead={markAllRead}
+        onSearchDone={() => moveCursor(0)}
+      />
+    {:else}
     <!-- Toolbar: search, project, sort, grouping. -->
     <!-- Narrow: search on its own line, the three pickers share the next. -->
     <div class="shrink-0 px-4 sm:px-6 py-2 flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[var(--bg)]">
@@ -797,6 +879,7 @@
         </button>
       {/if}
     </div>
+    {/if}
 
     <div class="flex {paneMode ? 'flex-1 min-h-0' : 'flex-1 shrink-0'}">
       <!-- The list -->
@@ -809,7 +892,22 @@
         bind:this={listEl}
       >
         <div class="flex-1">
-        {#if visible.length === 0}
+        {#if loading}
+          <!-- Same offsets as the list below, so the rows land in place. -->
+          <div class="px-2 sm:px-4 py-3" aria-hidden="true">
+            {#if view.group !== "none"}
+              <div class="px-2 py-1 pointer-coarse:py-2 flex items-center text-caption leading-[1.2]">&nbsp;<Skeleton variant="bar" class="h-3 w-32" /></div>
+            {/if}
+            <div class="mt-1 rounded-lg border border-[var(--border)] bg-[var(--surface)]">
+              {#each [0, 1, 2, 3] as row (row)}
+                <div class="h-16 px-4 flex items-center gap-2.5 border-b border-[var(--border)] last:border-b-0">
+                  <Skeleton variant="circle" class="size-3.5 shrink-0" />
+                  <Skeleton variant="bar" class="h-3 flex-1 max-w-[320px]" />
+                </div>
+              {/each}
+            </div>
+          </div>
+        {:else if visible.length === 0}
           <div class="flex flex-col items-center justify-center text-center py-16 px-6 gap-3" data-testid="inbox-empty">
             {#if filtered}
               <Mascot src="/LizzyReading.png" nativeW={527} nativeH={674} scale={0.12} />
@@ -892,7 +990,7 @@
             {/each}
             {#if capped}
               <p class="text-caption text-[var(--text-faint)] px-2">
-                Showing the {ATTENTION_LIMIT} most recently updated issues for each reason.
+                Showing up to {ATTENTION_LIMIT} issues for each reason.
               </p>
             {/if}
           </div>
@@ -1067,6 +1165,13 @@
     height: 2px;
     border-radius: 2px;
     background: var(--accent);
+  }
+  /* Touch-height tabs whose first label lines up with the bar below. */
+  .tabs-compact {
+    padding: 0 0.3rem;
+  }
+  .tabs-compact .tab {
+    height: 2.75rem;
   }
   .tab-count {
     font-size: var(--text-micro);

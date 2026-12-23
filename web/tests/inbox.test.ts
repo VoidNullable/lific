@@ -156,6 +156,24 @@ describe("filter, sort, group", () => {
     expect(sortEntries(entries, "oldest").map((e) => e.issue.id)).toEqual([1, 2, 3]);
   });
 
+  test("every sort ignores the order the server sent, also for issues updated together", () => {
+    const same = "2026-11-20 10:00:00";
+    const list = [
+      issue(1, { priority: "high", updated_at: same }),
+      issue(2, { priority: "high", updated_at: same }),
+      issue(3, { priority: "urgent" }),
+      issue(4, { updated_at: same }),
+    ];
+    const ids = (assigned: Issue[], sort: "priority" | "newest" | "oldest") =>
+      sortEntries(buildEntries({ assigned, human: [], waiting: [] }, null), sort).map((e) => e.issue.id);
+    const orders = [list, [...list].reverse(), [list[2], list[0], list[3], list[1]]];
+    for (const order of orders) {
+      expect(ids(order, "priority")).toEqual([3, 2, 1, 4]);
+      expect(ids(order, "newest")).toEqual([4, 2, 1, 3]);
+      expect(ids(order, "oldest")).toEqual([3, 4, 2, 1]);
+    }
+  });
+
   test("project groups lead with the project holding the most pressing work", () => {
     const groups = groupEntries(sortEntries(entries, "priority"), "project", name);
     expect(groups.map((g) => g.label)).toEqual(["Beta", "Alpha"]);

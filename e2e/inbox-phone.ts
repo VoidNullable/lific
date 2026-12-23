@@ -1,0 +1,311 @@
+#!/usr/bin/env bun
+// The Inbox on phones and other narrow panes, on a disposable server: the
+// first issue starts in the top half of the screen, project, sort and group
+// sit behind one Filter control that shows and clears what is set, and
+// nothing below the controls moves when the answer or a new count arrives.
+// Run with `bun run inbox-phone` after building web/dist and the server.
+// INBOX_PHONE_SHOTS=<folder> also saves a screenshot of each state.
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium, type Browser, type Page } from "playwright";
+import { EMPTY, POPULATED, startFixture, type Fixture } from "./dock-fixture";
+
+const bin = process.env.LIFIC_BIN ?? resolve(import.meta.dir, "../target/debug/lific");
+const shots = process.env.INBOX_PHONE_SHOTS;
+if (shots) mkdirSync(shots, { recursive: true });
+const scratch = mkdtempSync(join(tmpdir(), "lific-inbox-phone-"));
+let fixture: Fixture | undefined;
+let browser: Browser | undefined;
+
+const SMALL = { name: "small", width: 320, height: 640, scale: "lg", theme: "light" };
+const PHONE = { name: "phone", width: 390, height: 844, scale: "md", theme: "dark" };
+const attention = (url: URL) => url.pathname === "/api/issues/attention";
+const NOTHING = { assigned: [], human: [], waiting: [], hidden: { assigned: [], human: [] } };
+
+const rowTop = (page: Page) =>
+  page.getByTestId("inbox-scroller").locator("[data-identifier]").first().evaluate((el) => el.getBoundingClientRect().top);
+const filter = (page: Page) => page.getByTestId("inbox-bar").getByRole("button", { name: /^Filter/ });
+const sheet = (page: Page) => page.getByRole("dialog", { name: "Inbox filters" });
+const active = (page: Page) => page.getByTestId("inbox-active-filters");
+
+async function eventually(what: string, check: () => Promise<boolean>) {
+  const deadline = Date.now() + 10_000;
+  while (!(await check())) {
+    if (Date.now() > deadline) assert.fail(what);
+    await Bun.sleep(50);
+  }
+}
+
+/** The bar's controls are whole, apart from each other and 44px to a thumb. */
+async function checkBar(page: Page, what: string) {
+  const problems = await page.getByTestId("inbox-bar").evaluate((bar) => {
+    const out: string[] = [];
+    const row = bar.firstElementChild!;
+    const boxes = [...row.querySelectorAll("button, input")].map((el) => ({ el, r: el.getBoundingClientRect() }));
+    for (const { el, r } of boxes) {
+      const name = el.getAttribute("aria-label") ?? el.textContent!.trim();
+      if (r.left < 0 || r.right > innerWidth) out.push(`${name} leaves the screen`);
+      if (el instanceof HTMLButtonElement) {
+        const text = document.createRange();
+        text.selectNodeContents(el);
+        const t = text.getBoundingClientRect();
+        if (t.left < r.left || t.right > r.right || t.height > r.height) out.push(`${name} does not fit its button`);
+        const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        if (matchMedia("(pointer: coarse)").matches) for (const dy of [-21, 21]) if (!el.contains(document.elementFromPoint(x, y + dy))) out.push(`${name} misses a tap ${dy}px away`);
+      }
+    }
+    for (let i = 1; i < boxes.length; i++) {
+      const a = boxes[i - 1].r, b = boxes[i].r;
+      const inside = b.left >= a.left && b.right <= a.right;
+      if (!inside && b.left < a.right - 0.5) out.push("two controls overlap");
+    }
+    if (document.documentElement.scrollWidth > document.documentElement.clientWidth) out.push("the page scrolls sideways");
+    return out;
+  });
+  assert.deepEqual(problems, [], what);
+}
+
+/** The chosen tab is whole, clear of the faded edges, which show only where
+ *  there are more tabs. */
+async function checkTabs(page: Page, what: string) {
+  await eventually(`${what}: the chosen tab is in view`, () => page.locator('[role="tablist"]').evaluate((list) => {
+    const strip = list.parentElement!;
+    const s = strip.getBoundingClientRect();
+    const t = list.querySelector('[aria-selected="true"]')!.getBoundingClientRect();
+    const more = { start: strip.scrollLeft > 1, end: strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1 };
+    return strip.hasAttribute("data-fade-start") === more.start && strip.hasAttribute("data-fade-end") === more.end
+      && (getComputedStyle(strip).maskImage !== "none") === (more.start || more.end)
+      && t.left >= s.left + (more.start ? 32 : 0) && t.right <= s.right - (more.end ? 32 : 0);
+  }));
+}
+
+try {
+  fixture = await startFixture(bin, scratch);
+  const { base, token } = fixture;
+  const api = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(`${base}/api${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await res.text();
+    assert.ok(res.ok, `${method} ${path}: ${res.status} ${text}`);
+    return text ? JSON.parse(text) : null;
+  };
+  const projects: { id: number; identifier: string; name: string }[] = await api("GET", "/projects");
+  const long = projects.find((p) => p.identifier === EMPTY)!;
+  const { retry, pilot } = fixture.ids.issues;
+
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH });
+  const errors: string[] = [];
+  const open = async (p: typeof SMALL, touch = true) => {
+    const context = await browser!.newContext({
+      viewport: { width: p.width, height: p.height }, isMobile: touch, hasTouch: touch,
+      colorScheme: p.theme as "light", reducedMotion: "reduce", serviceWorkers: "block",
+    });
+    await context.addInitScript(({ theme, scale }) => {
+      localStorage.setItem("lific_theme", theme);
+      localStorage.setItem("lific_font_scale", scale);
+    }, p);
+    await context.addCookies([{ name: "lific_token", value: token, url: base, httpOnly: true }]);
+    await context.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    page.on("pageerror", (e) => errors.push(e.message));
+    return page;
+  };
+  const shot = async (page: Page, p: { name: string }, state: string) => {
+    if (shots) await page.screenshot({ path: join(shots, `${p.name}-${state}.png`) });
+  };
+
+  // ── Two issues ──
+  for (const p of [SMALL, PHONE]) {
+    const page = await open(p);
+    // Hold the first answer: the controls are already there and the rows
+    // land where the placeholders were.
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    await page.route(attention, async (route) => { await held; await route.continue().catch(() => {}); });
+    await page.goto(`${base}/#/inbox`);
+    await filter(page).waitFor();
+    const before = await page.getByTestId("inbox-bar").boundingBox();
+    const placeholder = await page.getByTestId("inbox-scroller").locator(".rounded-lg").first().boundingBox();
+    await shot(page, p, "loading");
+    release();
+    await page.locator(`[data-identifier="${retry.identifier}"]`).waitFor();
+    await page.unroute(attention);
+    assert.deepEqual(await page.getByTestId("inbox-bar").boundingBox(), before, `${p.name}: the bar moved when the counts arrived`);
+    const top = await rowTop(page);
+    assert.ok(Math.abs(top - placeholder!.y) <= 2, `${p.name}: the first row landed ${top - placeholder!.y}px from its placeholder`);
+    assert.ok(top < p.height / 2, `${p.name}: the first row starts at ${top}px of ${p.height}`);
+    if (p === PHONE) assert.ok(top < 240, `the first row starts at ${top}px on a 390px phone`);
+    await checkBar(page, `${p.name}, read`);
+    await checkTabs(page, p.name);
+    assert.equal(await page.getByTestId("inbox-stats").count(), 0, "no stat chips on a phone");
+    await shot(page, p, "two");
+
+    // An unread issue adds its count and Mark all read, and moves nothing.
+    await api("PUT", `/issues/${pilot.id}`, { description: `Changed for ${p.name}` });
+    const markAll = page.getByRole("button", { name: "Mark all read", exact: true });
+    await markAll.waitFor();
+    assert.equal(await markAll.innerText(), "Mark all read");
+    assert.equal(await rowTop(page), top, `${p.name}: an unread count moved the rows`);
+    await checkBar(page, `${p.name}, unread`);
+    await shot(page, p, "unread");
+    await markAll.tap();
+    await markAll.waitFor({ state: "detached" });
+    assert.equal(await rowTop(page), top, `${p.name}: marking read moved the rows`);
+
+    // Search is one tap away, takes the keyboard and leaves the rows alone.
+    await page.getByRole("button", { name: "Search the inbox" }).tap();
+    const field = page.getByRole("textbox", { name: "Search the inbox" });
+    await eventually("search takes focus", () => field.evaluate((el) => el === document.activeElement));
+    await checkBar(page, `${p.name}, searching`);
+    await field.fill("pilot stores");
+    await eventually("search narrows the list", async () => (await page.locator("[data-identifier]").count()) === 1);
+    assert.equal(await rowTop(page), top, `${p.name}: searching moved the rows`);
+    await shot(page, p, "search");
+    await field.press("Enter");
+    assert.ok(await field.isVisible(), "a search in use stays visible");
+    await page.getByRole("button", { name: "Clear search" }).tap();
+    await field.waitFor({ state: "detached" });
+
+    // Every tab, empty or not, is brought into view and says what it is.
+    for (const [tab, text] of [["Unread", "All caught up"], ["For anyone", "Nothing for anyone"], ["Waiting", "No one is waiting on you"], ["Later", "Nothing put off"]]) {
+      await page.getByRole("tab", { name: new RegExp(`^${tab}`) }).tap();
+      await page.getByTestId("inbox-empty").getByText(text, { exact: true }).waitFor();
+      await checkTabs(page, `${p.name}, ${tab}`);
+      await shot(page, p, `empty-${tab.replace(" ", "-").toLowerCase()}`);
+    }
+    await page.reload();
+    await page.getByTestId("inbox-empty").waitFor();
+    await checkTabs(page, `${p.name}, Later after a reload`);
+    await page.getByRole("tab", { name: /^All/ }).tap();
+
+    // Nothing at all.
+    await page.route(attention, (route) => route.fulfill({ json: NOTHING }));
+    await page.reload();
+    await page.getByTestId("inbox-empty").getByText("Inbox zero", { exact: true }).waitFor();
+    await checkBar(page, `${p.name}, zero`);
+    await shot(page, p, "zero");
+    await page.context().close();
+  }
+
+  // ── 60 issues, a long project name and blocked work ──
+  // Four are blocked: three here and the pilot issue from the fixture.
+  const blocker = await api("POST", "/issues", { project_id: long.id, title: "Sign the provider contract", status: "todo" });
+  const PRIORITIES = ["low", "none", "high", "medium", "urgent"];
+  for (let i = 0; i < 58; i++) {
+    const issue = await api("POST", "/issues", {
+      project_id: long.id, title: `Move store ${i + 1} to the new provider`, status: "todo",
+      priority: PRIORITIES[i % 5], assignees: [i % 2 ? "ada" : "human"],
+    });
+    if (i < 3) await api("POST", "/issues/link", { source: blocker.identifier, target: issue.identifier, relation_type: "blocks" });
+  }
+  for (const p of [SMALL, PHONE]) {
+    const page = await open(p);
+    await page.goto(`${base}/#/inbox`);
+    await eventually("60 rows", async () => (await page.locator("[data-identifier]").count()) === 60);
+    const top = await rowTop(page);
+    assert.ok(top < p.height / 2, `${p.name}: with 60 issues the first row starts at ${top}px`);
+    await checkBar(page, `${p.name}, 60`);
+    await shot(page, p, "sixty");
+
+    // The sheet: every control in view of a scroll, 44px tall, focus kept in
+    // and given back, and list keys off while it is open.
+    await filter(page).tap();
+    await sheet(page).waitFor();
+    await shot(page, p, "sheet");
+    const small = await sheet(page).locator("button").evaluateAll((els) =>
+      els.filter((el) => el.getBoundingClientRect().height < 43.9 || el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent!.trim()));
+    assert.deepEqual(small, [], "sheet controls that are short or clipped");
+    assert.equal(await sheet(page).evaluate((el) => el.scrollWidth - el.clientWidth), 0, "the sheet does not scroll sideways");
+    await page.keyboard.press("6");
+    assert.equal(await page.locator('[data-tab="all"]').getAttribute("aria-selected"), "true", "list keys are off under the sheet");
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await sheet(page).evaluate((el) => el.contains(document.activeElement)), "focus stays in the sheet");
+    await page.keyboard.press("Escape");
+    await sheet(page).waitFor({ state: "detached" });
+    assert.ok(await filter(page).evaluate((el) => el === document.activeElement), "focus returns to Filter");
+
+    // Set everything. The control counts it, one line names it, and the
+    // first issue still starts in the top half.
+    await filter(page).tap();
+    await sheet(page).getByRole("switch", { name: /^Hide blocked/ }).tap();
+    await sheet(page).getByText("4 hidden. Issues waiting on you stay.").waitFor();
+    await sheet(page).getByRole("group", { name: "Sort by" }).getByRole("button", { name: "Oldest" }).tap();
+    await sheet(page).getByRole("group", { name: "Group by" }).getByRole("button", { name: "Priority" }).tap();
+    await sheet(page).getByRole("group", { name: "Project" }).getByRole("button", { name: long.name }).tap();
+    await shot(page, p, "sheet-set");
+    await sheet(page).getByRole("button", { name: "Close filters" }).tap();
+    assert.equal(await filter(page).getAttribute("aria-label"), "Filter, 4 active");
+    const line = await active(page).innerText();
+    for (const part of ["Hide blocked", "4 hidden", "An extraordinarily", "Oldest", "Priority"]) assert.ok(line.includes(part), `${part} in "${line}"`);
+    const setTop = await rowTop(page);
+    assert.ok(setTop < p.height / 2, `${p.name}: with filters set the first row starts at ${setTop}px`);
+    await checkBar(page, `${p.name}, filters set`);
+    await shot(page, p, "set");
+
+    // Remembered settings are named before the answer, so it moves nothing.
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    await page.route(attention, async (route) => { await held; await route.continue().catch(() => {}); });
+    await page.reload();
+    await active(page).getByText("Hide blocked").waitFor();
+    const bar = await page.getByTestId("inbox-bar").boundingBox();
+    release();
+    await active(page).getByText("4 hidden").waitFor();
+    await page.unroute(attention);
+    assert.deepEqual(await page.getByTestId("inbox-bar").boundingBox(), bar, `${p.name}: the hidden count moved the bar`);
+
+    // Each clears from the line, without the sheet.
+    await active(page).getByRole("button", { name: "Sort by priority again" }).tap();
+    await active(page).getByRole("button", { name: "Group by project again" }).tap();
+    assert.equal(await filter(page).getAttribute("aria-label"), "Filter, 1 active");
+    await active(page).getByRole("button", { name: "Show blocked issues" }).tap();
+    await active(page).waitFor({ state: "detached" });
+    await eventually("blocked issues are back", async () => (await page.locator("[data-identifier]").count()) === 60);
+    assert.equal(await filter(page).getAttribute("aria-label"), "Filter");
+    assert.equal(await sheet(page).count(), 0);
+    assert.equal(await rowTop(page), top);
+
+    // The last row clears the dock, and a new tab brings the bar back.
+    const scroller = page.getByTestId("inbox-scroller");
+    await scroller.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await shot(page, p, "sixty-bottom");
+    await page.getByRole("tab", { name: /^Assigned/ }).tap();
+    await eventually("a new tab starts at the top", () => scroller.evaluate((el) => el.scrollTop === 0));
+    await page.context().close();
+  }
+
+  // ── A narrow pane that is not a phone, and the unchanged desktop ──
+  const pane = { name: "pane", width: 800, height: 900, scale: "lg", theme: "light" };
+  const page = await open(pane, false);
+  await page.goto(`${base}/#/inbox`);
+  await filter(page).waitFor();
+  await page.locator("[data-identifier]").first().waitFor();
+  await page.keyboard.press("/");
+  const field = page.getByRole("textbox", { name: "Search the inbox" });
+  await eventually("/ opens search in a narrow pane", async () => (await field.count()) === 1 && field.evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("Escape");
+  await field.waitFor({ state: "detached" });
+  await checkBar(page, "narrow pane");
+  await shot(page, pane, "sixty");
+  await filter(page).click();
+  await sheet(page).waitFor();
+  await shot(page, pane, "sheet");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByTestId("inbox-stats").waitFor();
+  await sheet(page).waitFor({ state: "detached" });
+  await page.getByTestId("inbox-pane").waitFor();
+  assert.equal(await page.getByTestId("inbox-bar").count(), 0, "desktop keeps its own toolbar");
+  for (const title of ["Project", "Sort by", "Group by"]) await page.getByTitle(title, { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+  console.log("ok  Inbox on phones: first row, Filter sheet, active filters, search, tabs, steady rows, 0, 2 and 60 issues");
+} finally {
+  await browser?.close();
+  await fixture?.stop();
+  rmSync(scratch, { recursive: true, force: true });
+}
