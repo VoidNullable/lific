@@ -136,6 +136,8 @@ export async function startFixture(bin: string, scratch: string): Promise<Fixtur
   });
   server.stdout?.on("data", (d: Buffer) => (serverLog += d.toString()));
   server.stderr?.on("data", (d: Buffer) => (serverLog += d.toString()));
+  // A script that fails before it calls stop() must not leave its server running.
+  process.once("exit", () => server.kill("SIGKILL"));
   const stop = () =>
     new Promise<void>((res) => {
       if (server.exitCode !== null || server.signalCode !== null) return res();
