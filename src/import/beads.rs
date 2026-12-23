@@ -509,27 +509,40 @@ impl<'a> Graph<'a> {
         }
         // Drop everything that can become ready. Whatever is left is blocked
         // by something else that is left, so walking back must repeat.
-        loop {
-            let stuck: BTreeSet<&str> = blockers.keys().copied().collect();
-            for held_by in blockers.values_mut() {
-                held_by.retain(|id| stuck.contains(id));
-            }
-            let before = blockers.len();
-            blockers.retain(|_, held_by| !held_by.is_empty());
-            if blockers.len() == before {
-                break;
+        let mut blocks: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut released = Vec::new();
+        for (id, held_by) in &blockers {
+            for blocker in held_by {
+                blocks.entry(blocker).or_default().push(id);
+                if !blockers.contains_key(blocker) {
+                    released.push(*blocker);
+                }
             }
         }
-        let mut path: Vec<&str> = vec![blockers.keys().next()?];
+        while let Some(blocker) = released.pop() {
+            for id in blocks.remove(blocker).unwrap_or_default() {
+                let Some(held_by) = blockers.get_mut(id) else {
+                    continue;
+                };
+                held_by.remove(blocker);
+                if held_by.is_empty() {
+                    blockers.remove(id);
+                    released.push(id);
+                }
+            }
+        }
+        let mut id = *blockers.keys().next()?;
+        let mut path = Vec::new();
+        let mut position = HashMap::new();
         loop {
-            let next = *blockers[path[path.len() - 1]].first()?;
-            if let Some(start) = path.iter().position(|id| *id == next) {
+            if let Some(start) = position.insert(id, path.len()) {
                 let mut cycle = path.split_off(start);
-                cycle.push(next);
+                cycle.push(id);
                 cycle.reverse();
                 return Some(cycle);
             }
-            path.push(next);
+            path.push(id);
+            id = blockers[id].first()?;
         }
     }
 }
@@ -610,9 +623,14 @@ pub fn collect<Tz: TimeZone>(export: &Export, now: DateTime<Utc>, tz: &Tz) -> Fe
         ));
     }
     if let Some(cycle) = graph.blocker_cycle() {
+        let shown = cycle.len().min(12);
+        let more = match cycle.len() - shown {
+            0 => String::new(),
+            hidden => format!(", and {hidden} more"),
+        };
         out.notes.push(format!(
-            "Blockers form a cycle: {}. None of these can be ready until you remove a link.",
-            cycle.join(" blocks ")
+            "Blockers form a cycle: {}{more}. None of these can be ready until you remove a link.",
+            cycle[..shown].join(" blocks ")
         ));
     }
     out
