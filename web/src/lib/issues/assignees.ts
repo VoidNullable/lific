@@ -191,18 +191,3 @@ export function assigneesIn(issues: Assignable[]): IssueAssignee[] {
     personName(a).localeCompare(personName(b), undefined, { sensitivity: "base" }),
   );
 }
-
-/** Activity wording for an `assign` / `unassign` entry. The stored value
- *  is "@username" or "human". */
-export function assignActivity(
-  action: string,
-  value: string | null,
-): { verb: string; subject: string | null } {
-  const human = value === HUMAN;
-  if (action === "assign") {
-    return human ? { verb: "marked for any person", subject: null } : { verb: "assigned", subject: value };
-  }
-  return human
-    ? { verb: "removed the any-person mark", subject: null }
-    : { verb: "unassigned", subject: value };
-}
