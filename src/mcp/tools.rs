@@ -7427,6 +7427,9 @@ pub(crate) fn acquire_test_guard() -> McpTestGuard {
 }
 
 #[cfg(test)]
+mod author_tests;
+
+#[cfg(test)]
 mod input_hardening_tests;
 
 #[cfg(test)]

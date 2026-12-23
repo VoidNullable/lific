@@ -259,13 +259,14 @@ impl DbPool {
             .map_err(|e| poisoned(&e))
     }
 
-    /// Acquire the exclusive write connection.
+    /// Acquire the exclusive write connection, for writes the audit log
+    /// doesn't record: checkpoints, pruning, sessions and tokens.
     ///
-    /// LIF-155: stamps the current actor context (task-local set by the
-    /// REST middleware / MCP wrapper / CLI default) onto `_actor_state`
-    /// so the audit triggers attribute every write that follows. The
-    /// exclusive guard makes the stamp race-free: nobody else can write
-    /// between the stamp and the mutation.
+    /// Anything it does record belongs in [`transaction`](Self::transaction).
+    /// The guard keeps out this process's other threads, not other processes,
+    /// and the actor stamped here is a commit of its own: another process can
+    /// replace it before the caller writes, and the change is then credited
+    /// to whoever that was.
     pub fn write(&self) -> Result<std::sync::MutexGuard<'_, Connection>, LificError> {
         let connection = self.lock_writer()?;
         crate::actor::stamp(&connection, &crate::actor::current());
@@ -276,6 +277,11 @@ impl DbPool {
     ///
     /// The immediate lock serializes the caller's reads and writes with
     /// writers in other processes. Errors roll back on drop.
+    ///
+    /// LIF-155: the current actor (a task-local set by the REST middleware and
+    /// the MCP wrapper, or the CLI's default) is stamped onto `_actor_state`
+    /// under that same lock, so the audit triggers credit the operation's
+    /// writes to it whatever other processes do.
     pub fn transaction<T>(
         &self,
         operation: impl FnOnce(&Transaction<'_>) -> Result<T, LificError>,

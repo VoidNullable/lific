@@ -11,6 +11,8 @@ mod attachment_import;
 pub(crate) mod attachments;
 mod auth;
 #[cfg(test)]
+mod author_tests;
+#[cfg(test)]
 mod publication_tests;
 // `pub` only for the three comment paging header names, which the global CORS
 // layer in `server` has to expose by the same names this module sets them by.
@@ -884,13 +886,13 @@ fn retain_visible_relations(
     })
 }
 
-/// Execute a write operation against the exclusive write connection.
+/// Run a write operation in one transaction with the author the audit log
+/// credits it to.
 fn with_write<F, T>(db: &DbPool, f: F) -> Result<T, LificError>
 where
     F: FnOnce(&rusqlite::Connection) -> Result<T, LificError>,
 {
-    let conn = db.write()?;
-    f(&conn)
+    db.transaction(|conn| f(conn))
 }
 
 /// Check if the authenticated user can manage a project (update settings, manage structure).
