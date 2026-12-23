@@ -1,4 +1,4 @@
-mod arguments;
+pub(crate) mod arguments;
 pub(crate) mod local_file;
 pub(crate) mod outputs;
 pub(crate) mod page_reads;
