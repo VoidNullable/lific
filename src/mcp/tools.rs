@@ -353,22 +353,33 @@ struct IssueLine<'a> {
     /// renders exactly as before.
     module: Option<&'a str>,
     context: Option<&'a IssueLinkContext>,
+    /// What the board column this line sits under is grouped by. The column
+    /// heading gives that value, so the line leaves it out.
+    grouped_by: Option<&'a str>,
+}
+
+/// The identifiers a list of issues prints, for its links note.
+fn identifiers(issues: &[models::Issue]) -> impl Iterator<Item = &str> {
+    issues.iter().map(|issue| issue.identifier.as_str())
 }
 
 impl Display for IssueLine<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let issue = self.issue;
-        write!(
-            formatter,
-            "{} | {} | {} | {}",
-            IssueReference {
+        Display::fmt(
+            &IssueReference {
                 context: self.context,
                 identifier: &issue.identifier,
             },
-            issue.status,
-            issue.priority,
-            issue.title
+            formatter,
         )?;
+        if self.grouped_by != Some("status") {
+            write!(formatter, " | {}", issue.status)?;
+        }
+        if self.grouped_by != Some("priority") {
+            write!(formatter, " | {}", issue.priority)?;
+        }
+        write!(formatter, " | {}", issue.title)?;
         issue.labels.split_first().map_or(Ok(()), |_| {
             write!(
                 formatter,
@@ -2153,7 +2164,7 @@ impl LificMcp {
             }
             return Ok(empty(self.empty_search_result()));
         }
-        let link_context = current_issue_link_context();
+        let link_context = current_issue_link_context().map(|links| links.for_issue_rows());
         let mut structured = outputs::SearchResults {
             results: Vec::with_capacity(results.len()),
             next_offset: has_more.then(|| offset.saturating_add(limit)),
@@ -2167,6 +2178,13 @@ impl LificMcp {
                 )?;
             }
             writeln!(output, "{} results:", results.len())?;
+            if let Some(links) = &link_context {
+                let issues = results
+                    .iter()
+                    .filter(|result| result.result_type != "comment")
+                    .filter_map(|result| result.identifier.as_deref());
+                output.write_str(&links.issue_links_note(issues))?;
+            }
             results.iter().try_for_each(|result| {
                 let identifier = result.identifier.as_deref().unwrap_or("");
                 // A comment hit has no title of its own; render it as a
@@ -2175,13 +2193,13 @@ impl LificMcp {
                 if result.result_type == "comment" {
                     let page_id = result.parent_page_id;
                     let parent = reference_with_context(
-                        link_context.as_deref(),
+                        link_context.as_ref(),
                         page_id.map_or(ReferenceKind::Issue(identifier), |page_id| {
                             ReferenceKind::Page(identifier, page_id)
                         }),
                     );
                     let comment = reference_with_context(
-                        link_context.as_deref(),
+                        link_context.as_ref(),
                         page_id.map_or(
                             ReferenceKind::IssueSearchComment(identifier, result.id),
                             |page_id| {
@@ -2197,7 +2215,7 @@ impl LificMcp {
                     // attached to, so the reader knows where to open it, and
                     // carries its numeric id for `/api/attachments/{id}`.
                     let parent = reference_with_context(
-                        link_context.as_deref(),
+                        link_context.as_ref(),
                         result
                             .parent_page_id
                             .map_or(ReferenceKind::Issue(identifier), |page_id| {
@@ -2216,7 +2234,7 @@ impl LificMcp {
                         "plan" => ReferenceKind::Plan(identifier, result.id),
                         _ => ReferenceKind::Issue(identifier),
                     };
-                    let reference = reference_with_context(link_context.as_deref(), kind);
+                    let reference = reference_with_context(link_context.as_ref(), kind);
                     structured.results.push(search_hit(result, reference.url()));
                     writeln!(
                         output,
@@ -2609,7 +2627,7 @@ No issues found."
             }
             Ok(names)
         })?;
-        let context = current_issue_link_context();
+        let context = current_issue_link_context().map(|links| links.for_issue_rows());
         let structured = outputs::IssueList {
             issues: issues
                 .iter()
@@ -2618,7 +2636,7 @@ No issues found."
                     title: issue.title.clone(),
                     status: issue.status.to_string(),
                     priority: issue.priority.to_string(),
-                    url: issue_reference(context.as_deref(), &issue.identifier).url(),
+                    url: issue_reference(context.as_ref(), &issue.identifier).url(),
                 })
                 .collect(),
             next_offset: has_more.then_some(offset + limit),
@@ -2628,6 +2646,9 @@ No issues found."
                 writeln!(output, "{header}")?;
             }
             writeln!(output, "{} issues:", issues.len())?;
+            if let Some(links) = &context {
+                output.write_str(&links.issue_links_note(identifiers(&issues)))?;
+            }
             issues.iter().try_for_each(|issue| {
                 write!(
                     output,
@@ -2637,7 +2658,8 @@ No issues found."
                         module: issue
                             .module_id
                             .and_then(|id| module_names.get(&id).map(String::as_str)),
-                        context: context.as_deref(),
+                        context: context.as_ref(),
+                        grouped_by: None,
                     }
                 )?;
                 // LIF-487: only issues that carry a task list pay for this.
@@ -3844,6 +3866,7 @@ No issues found."
                     issue: &issue,
                     module: None,
                     context: context.as_deref(),
+                    grouped_by: None,
                 },
             )?;
             if let Some((field, count)) = replaced {
@@ -3972,6 +3995,7 @@ No issues found."
                     issue,
                     module: None,
                     context: context.as_deref(),
+                    grouped_by: None,
                 },
                 moved.previous_identifier,
             )?;
@@ -4217,7 +4241,11 @@ No issues found."
         };
         let mut ordered: Vec<(&String, &Vec<&models::Issue>)> = groups.iter().collect();
         ordered.sort_by_key(|(key, _)| rank(key));
-        let context = current_issue_link_context();
+        let context = current_issue_link_context().map(|links| links.for_issue_rows());
+        let grouped_by = match group_by {
+            "priority" | "module" => group_by,
+            _ => "status",
+        };
         let max_per_column = input.max_per_column.filter(|n| *n >= 0);
         Ok(render_response(|output| {
             truncated
@@ -4228,6 +4256,9 @@ No issues found."
                     )
                 })
                 .transpose()?;
+            if let Some(links) = &context {
+                output.write_str(&links.issue_links_note(identifiers(&issues)))?;
+            }
             ordered.into_iter().try_for_each(|(group, items)| {
                 // Status grouping keeps closed groups as count-only stubs:
                 // header + stub on ONE line, replacing the item lines.
@@ -4255,7 +4286,8 @@ No issues found."
                         IssueLine {
                             issue,
                             module: None,
-                            context: context.as_deref(),
+                            context: context.as_ref(),
+                            grouped_by: Some(grouped_by),
                         }
                     )
                 })?;
@@ -5052,13 +5084,14 @@ No issues found."
                         "{} issues (use list_issues for filtering):",
                         issues.len()
                     )?;
+                    if let Some(links) = &context {
+                        output.write_str(&links.issue_links_note(identifiers(&issues)))?;
+                    }
                     issues.iter().try_for_each(|issue| {
                         writeln!(
                             output,
                             "- {} | {} | {}",
-                            issue_reference(context.as_deref(), &issue.identifier),
-                            issue.status,
-                            issue.title
+                            issue.identifier, issue.status, issue.title
                         )
                     })?;
                     append_pagination_hint(output, has_more, offset + limit)
@@ -9386,9 +9419,11 @@ mod tests {
             result.contains("… +2 more (use list_issues)"),
             "got: {result}"
         );
-        // Exactly two issue lines rendered.
-        let rendered = result.matches("| todo | ").count();
+        // Exactly two issue lines rendered. The heading gives the status, so
+        // the lines don't.
+        let rendered = result.matches(" | none | todo-").count();
         assert_eq!(rendered, 2, "got: {result}");
+        assert!(!result.contains("| todo |"), "got: {result}");
     }
 
     #[test]
@@ -9680,13 +9715,15 @@ mod tests {
         })
         .await;
 
+        // The comment's own link already gives its issue's URL.
         assert!(
             result.contains(
-                "- [comment #1](https://tracker.example/SRC/issues/SRC-1#comment-1) on [SRC-1](https://tracker.example/SRC/issues/SRC-1)"
+                "- [comment #1](https://tracker.example/SRC/issues/SRC-1#comment-1) on SRC-1 "
             ),
             "got: {result}"
         );
         assert!(!result.contains("[[comment"), "got: {result}");
+        assert!(!result.contains("Issue links"), "got: {result}");
     }
 
     // LIF-304: literal mode surfaces punctuation-heavy needles FTS tokenizes
@@ -10342,6 +10379,7 @@ mod tests {
                     issue: &issue,
                     module: None,
                     context: context.as_deref(),
+                    grouped_by: None,
                 }
             )
         });

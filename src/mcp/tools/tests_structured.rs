@@ -81,6 +81,40 @@ fn a_structured_reply_keeps_its_text_as_the_only_content_block() {
     assert!(structured.is_some());
 }
 
+/// A board column's heading gives the value its rows share, and the reply
+/// gives the link pattern once.
+#[test]
+fn board_rows_leave_out_what_the_board_already_says() {
+    let (m, _guard) = mcp();
+    seed_project(&m, "Structured", "STR");
+    for title in ["First", "Second"] {
+        seed_issue(&m, "STR", title);
+    }
+    let board = |group_by: &str| {
+        linked(|| {
+            m.get_board(Parameters(GetBoardInput {
+                project: Some("STR".into()),
+                group_by: Some(group_by.into()),
+                ..Default::default()
+            }))
+        })
+    };
+    let links = "Issue links look like https://tracker.example/STR/issues/STR-1\n";
+    assert_eq!(
+        board("status"),
+        format!("{links}── backlog (2) ──\n  STR-1 | none | First\n  STR-2 | none | Second\n\n")
+    );
+    assert_eq!(
+        board("priority"),
+        format!("{links}── none (2) ──\n  STR-1 | backlog | First\n  STR-2 | backlog | Second\n\n")
+    );
+    let module = board("module");
+    assert!(
+        module.contains("  STR-1 | backlog | none | First\n"),
+        "{module}"
+    );
+}
+
 #[test]
 fn list_issues_rows_carry_identifier_title_status_priority_and_link() {
     let (m, _guard) = mcp();
@@ -112,12 +146,16 @@ fn list_issues_rows_carry_identifier_title_status_priority_and_link() {
         "{}",
         reply.text
     );
-    // The structure links what the text links, and pages where it pages.
+    // Every row of the structure has its link. The text gives the pattern
+    // once, and pages where the structure pages.
     assert!(
-        reply
-            .text
-            .contains("(https://tracker.example/STR/issues/STR-2)")
+        reply.text.starts_with(
+            "2 issues:\nIssue links look like https://tracker.example/STR/issues/STR-1\n- STR-1 | "
+        ),
+        "{}",
+        reply.text
     );
+    assert_eq!(reply.text.matches("https://").count(), 1, "{}", reply.text);
     assert!(reply.text.contains("offset=2"));
 
     // Without a link context the text has no links, so neither do the rows.
@@ -216,10 +254,11 @@ fn search_hits_carry_type_id_identifier_title_and_link() {
     );
     for hit in results {
         let url = hit["url"].as_str().unwrap();
-        assert!(
-            reply.text.contains(&format!("({url})")),
-            "{url} not in text"
-        );
+        let shown = match hit["type"].as_str() {
+            Some("issue") => format!("Issue links look like {url}\n"),
+            _ => format!("({url})"),
+        };
+        assert!(reply.text.contains(&shown), "{url} not in text");
     }
 }
 
@@ -289,9 +328,14 @@ fn list_resources_rows_per_resource_type() {
         assert_eq!(value["resource_type"], resource_type);
         let items = value["items"].as_array().unwrap().clone();
         assert_eq!(items.len(), 1, "{resource_type}: {value}");
-        // Every link in the structure is one the text shows.
+        // Every link in the structure is one the text shows, an issue's as
+        // the pattern above the rows.
         if let Some(url) = items[0]["url"].as_str() {
-            assert!(reply.text.contains(&format!("({url})")), "{url}");
+            let shown = match resource_type {
+                "issue" => format!("Issue links look like {url}\n- STR-1 | "),
+                _ => format!("({url})"),
+            };
+            assert!(reply.text.contains(&shown), "{url}: {}", reply.text);
         }
         items[0].clone()
     };
@@ -413,9 +457,20 @@ fn get_briefing_sections_list_the_items_their_lines_show() {
     let pages = section("pages");
     assert_eq!(pages["items"][0]["kind"], "page");
     assert_eq!(pages["items"][0]["title"], "Canon");
+    // Each link is in the text, or follows from its row and the one pattern.
+    let pattern = "Issue links look like https://tracker.example/STR/issues/STR-1\n";
+    assert_eq!(reply.text.matches(pattern).count(), 1, "{}", reply.text);
     for section in value["sections"].as_array().unwrap() {
         for item in section["items"].as_array().unwrap() {
-            if let Some(url) = item["url"].as_str() {
+            if item["kind"] == "issue" {
+                let identifier = item["identifier"].as_str().unwrap();
+                let row = format!("\n- {identifier} | ");
+                assert!(reply.text.contains(&row), "{identifier}: {}", reply.text);
+                assert_eq!(
+                    item["url"],
+                    format!("https://tracker.example/STR/issues/{identifier}")
+                );
+            } else if let Some(url) = item["url"].as_str() {
                 assert!(reply.text.contains(&format!("({url})")), "{url}");
             }
         }
