@@ -2,15 +2,8 @@
 // edit a body starts loading it as soon as the body mounts; read-only visits
 // never fetch it.
 
-type EditorModule = typeof import("./cm/index");
+import { part } from "../parts/part";
 
-let pending: Promise<EditorModule> | null = null;
+const editor = part(() => import("./cm/index"));
 
-export function loadEditor(): Promise<EditorModule> {
-  pending ??= import("./cm/index").catch((e) => {
-    // Let a later mount try again (a flaky network, a deploy mid-session).
-    pending = null;
-    throw e;
-  });
-  return pending;
-}
+export const loadEditor = editor.need;

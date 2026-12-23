@@ -1,5 +1,5 @@
 <script lang="ts">
-  import IconPicker from "../../IconPicker.svelte";
+  import IconPicker, { prepareIconPicker } from "../../IconPicker.svelte";
   import ProjectIcon from "../../ProjectIcon.svelte";
   import { projectIcon } from "../../projectIcons";
   import { colorForName } from "../../labelColors";
@@ -17,15 +17,18 @@
   } = $props();
 
   let anchor = $state<HTMLButtonElement>();
+  $effect(() => {
+    if (onchange) prepareIconPicker();
+  });
   const initials = $derived.by(() => {
-    if (!tile || projectIcon(value)) return "";
+    if (!tile || projectIcon(value) !== null) return "";
     const words = title.match(/[\p{L}\p{N}]+/gu) ?? [];
     return words.slice(0, 2).map((word) => [...word][0]).join("").toUpperCase();
   });
 </script>
 
 {#snippet glyph()}
-  {#if projectIcon(value)}
+  {#if projectIcon(value) !== null}
     <ProjectIcon {value} {size} />
   {:else if tile && initials}
     <span class="initials">{initials}</span>

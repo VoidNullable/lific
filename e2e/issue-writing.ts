@@ -503,9 +503,8 @@ async function exercise(browser: Browser, f: Fixture) {
   const late = await open(f.token, 1200);
   let release = () => {};
   const held = new Promise<void>((done) => (release = done));
-  const main = /\/assets\/index-[\w-]+\.js$/;
-  await late.route("**/assets/*.js", async (route) => {
-    if (!main.test(route.request().url())) await held;
+  await late.route("**/assets/cm-*.js", async (route) => {
+    await held;
     await route.continue();
   });
   await late.goto(`${f.base}/#/PAY/issues/PAY-7`);

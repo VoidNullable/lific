@@ -66,7 +66,7 @@
   import { formatDate } from "../format";
   import { motionReduced } from "../theme";
   import { fly, fade } from "svelte/transition";
-  import { tick, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { X, ArrowLeft, ArrowUpRight, CalendarDays, ChevronRight, MessageSquare, Layers, SquareCheckBig, User } from "lucide-svelte";
 
   let {
@@ -512,6 +512,10 @@
   // play (or not) without ever making the sheet reappear. No special-casing
   // needed here — see sheetdrag.ts's module doc.
   let sheetEl = $state<HTMLElement | null>(null);
+  // The panel's file can arrive after the click that opened it. Drawn one
+  // step after mounting, it still slides in instead of appearing in place.
+  let mounted = $state(false);
+  onMount(() => void (mounted = true));
   function panelOutParams() {
     if (motionReduced()) return { duration: 0 };
     return isMobileViewport() ? { y: 480, duration: 180 } : { x: 480, duration: 180 };
@@ -580,7 +584,7 @@
      the panel is closed. -->
 <svelte:window onkeydown={handleKeydown} />
 
-{#if peekState.open}
+{#if peekState.open && mounted}
   <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
   <!-- Deliberately doesn't touch body/html overflow — the list/board
        behind the scrim stays exactly as scrollable as it was; peek is a

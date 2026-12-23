@@ -1,35 +1,9 @@
 <script lang="ts">
-  import Login from "./routes/Login.svelte";
-  import Signup from "./routes/Signup.svelte";
-  import Home from "./routes/Home.svelte";
-  import Settings from "./routes/Settings.svelte";
-  import InstanceSettings from "./routes/InstanceSettings.svelte";
-  import IssueList from "./routes/IssueList.svelte";
-  import IssueDetail from "./routes/IssueDetail.svelte";
-  import IssueNew from "./routes/IssueNew.svelte";
-  import ProjectNew from "./routes/ProjectNew.svelte";
-  import ProjectImport from "./routes/ProjectImport.svelte";
-  import ProjectOverview from "./routes/ProjectOverview.svelte";
-  import ProjectSettings from "./routes/ProjectSettings.svelte";
-  import PageList from "./routes/PageList.svelte";
-  import Files from "./routes/Files.svelte";
-  import PageDetail from "./routes/PageDetail.svelte";
-  import Conventions from "./routes/Conventions.svelte";
-  import ModuleList from "./routes/ModuleList.svelte";
-  import ModuleDetail from "./routes/ModuleDetail.svelte";
-  import PlanList from "./routes/PlanList.svelte";
-  import PlanDetail from "./routes/PlanDetail.svelte";
-  import FeatureList from "./routes/FeatureList.svelte";
-  import FeatureDetail from "./routes/FeatureDetail.svelte";
-  import MilestoneList from "./routes/MilestoneList.svelte";
-  import MilestoneDetail from "./routes/MilestoneDetail.svelte";
+  import { LIKELY_NEXT, routePart, routeView } from "./lib/parts/routes";
+  import { warm } from "./lib/parts/part";
+  import { openAfresh, reloadForNewBuild } from "./lib/parts/recover";
+  import { toast } from "./lib/toast/toast.svelte";
   import { checkFromQuery, routeIdentifier } from "./lib/planning/shared/routes";
-  import ProjectActivity from "./routes/ProjectActivity.svelte";
-  import Insights from "./routes/Insights.svelte";
-  import DependencyGraph from "./routes/DependencyGraph.svelte";
-  import Inbox from "./routes/Inbox.svelte";
-  import Assigned from "./routes/Assigned.svelte";
-  import AgentActivity from "./routes/AgentActivity.svelte";
   import PublishedProjects from "./routes/PublishedProjects.svelte"; // LIF-583
   import Layout from "./lib/Layout.svelte";
   import ErrorState from "./lib/ErrorState.svelte";
@@ -116,12 +90,72 @@
   // it. Its import page is part of the same detour, and an auth screen means
   // the form was opened directly.
   let beforeProjectForm = $state("/");
+
+  // Each page is a file of its own (lib/parts/routes). A page that isn't here
+  // yet leaves the current one up until it is, so nothing is ever half drawn;
+  // `route` only moves once the next page can be.
+  let routeReady = $state(false);
+  let routeFailed = $state(false);
+  let arriving: string | null = null;
+  // Moves when a page on its way is dropped for the one already here, which
+  // changes nothing the redirects below would otherwise notice.
+  let kept = $state(0);
+
+  function partFor(input: string) {
+    const target = parseRoute(input);
+    return target.type === "app" || target.type === "auth" ? routePart(target.page) : null;
+  }
+
   function applyRoute(next: string) {
-    if (next !== route) {
-      const leaving = route.split("?")[0];
+    // The address being left, even if its page never got to show.
+    const last = arriving ?? route;
+    if (next !== last) {
+      const leaving = last.split("?")[0];
       if (leaving === "/login" || leaving === "/signup") beforeProjectForm = "/";
-      else if (leaving !== "/projects/new" && leaving !== "/projects/import") beforeProjectForm = route;
+      else if (leaving !== "/projects/new" && leaving !== "/projects/import") beforeProjectForm = last;
     }
+    const part = partFor(next);
+    if (!part || part.ready() !== null) {
+      if (arriving !== null && next === route) kept += 1;
+      arriving = null;
+      showRoute(next);
+    } else if (arriving !== next) {
+      arriving = next;
+      part.load().then(
+        () => {
+          if (arriving !== next) return;
+          arriving = null;
+          showRoute(next);
+          syncRealtimeSocket();
+        },
+        () => void missingRoute(next),
+      );
+    }
+  }
+
+  async function missingRoute(next: string) {
+    const recovering = await (routeReady ? openAfresh() : reloadForNewBuild());
+    if (recovering || arriving !== next) return;
+    arriving = null;
+    if (!routeReady) {
+      routeFailed = true;
+      return;
+    }
+    history.replaceState(null, "", appBasePath + "/#" + route);
+    toast("Couldn't load that page. Check your connection and try again.", {
+      kind: "error",
+      action: { label: "Try again", fn: () => navigate(next) },
+    });
+  }
+
+  /** Start on the page a link leads to while the pointer is still on it. */
+  function fetchAhead(event: Event) {
+    const href = (event.target as Element | null)?.closest?.('a[href^="#/"]')?.getAttribute("href");
+    if (href) partFor(href.slice(1))?.load().catch(() => {});
+  }
+
+  function showRoute(next: string) {
+    routeReady = true;
     route = next;
   }
 
@@ -317,7 +351,11 @@
     if (!realtimeDisposed) syncRealtimeSocket();
   }
 
-  onMount(() => { void initializeSession(); });
+  onMount(() => {
+    void initializeSession();
+    // After the session's own requests, which everything else waits for.
+    applyRoute(initialRoute);
+  });
 
   onDestroy(() => {
     realtimeDisposed = true;
@@ -332,10 +370,14 @@
 
   // An auth bounce replaces the entry it bounces from, so Back from the login
   // screen does not land on a page that only sends it to login again.
+  // Untracked: the redirect effect calls this and must not run again for what
+  // it touches while the next page is on its way.
   function replaceRoute(path: string) {
-    history.replaceState(null, "", appBasePath + "/#" + path);
-    applyRoute(path);
-    syncRealtimeSocket();
+    untrack(() => {
+      history.replaceState(null, "", appBasePath + "/#" + path);
+      applyRoute(path);
+      syncRealtimeSocket();
+    });
   }
 
   // The route to come back to after signing in. A path-style deep link with a
@@ -377,7 +419,9 @@
   $effect(() => {
     // Hold off until the single-user auto-login probe resolves, so we don't
     // flash /login and then bounce into the app once the session lands.
-    if (!bootstrapping) {
+    // Whoever is already on their way elsewhere is judged when they get there.
+    void [parsed, signedOut, kept];
+    if (!bootstrapping && (arriving === null || arriving === route)) {
       if (!signedOut) {
         // LIF-237: "/" is now a real route (Home) rather than a redirect
         // target. Only /login and /signup bounce once a session exists,
@@ -890,6 +934,21 @@
   let parsed = $derived(parseRoute(route));
   let onProjectChange = $state<(() => void) | undefined>();
 
+  // Once the first page has what it needs, fetch the ones this reader can open
+  // while nobody is waiting. The sign-in screen only ever leads to one.
+  let warmedFor: string | null = null;
+  $effect(() => {
+    if (bootstrapping || !routeReady) return;
+    const reader = !signedOut ? "account" : parsed.type === "auth" ? "sign-in" : "public";
+    if (reader === warmedFor) return;
+    warmedFor = reader;
+    warm(
+      LIKELY_NEXT.filter((page) =>
+        reader === "account" || (reader === "public" ? SIGNED_OUT_PAGES.has(page) : page === "home"),
+      ).map(routePart),
+    );
+  });
+
   // ── Document tab title ──────────────────────────────────
   // One writer: this effect. Routes may register a richer title (an issue's
   // real title once its data lands) through the `lific:title` context — the
@@ -921,7 +980,17 @@
   );
 </script>
 
-{#if bootstrapError}
+<svelte:window onpointerover={fetchAhead} onfocusin={fetchAhead} />
+
+{#if routeFailed}
+  <div class="min-h-dvh flex items-center justify-center">
+    <ErrorState title="Couldn't load this page" message="Check your connection and try again.">
+      <button class="text-body-sm text-[var(--accent)]" onclick={() => location.reload()}>
+        Try again
+      </button>
+    </ErrorState>
+  </div>
+{:else if bootstrapError}
   <div class="min-h-dvh flex items-center justify-center">
     <ErrorState title="Couldn't check your session" message={bootstrapError}>
       <button class="text-body-sm text-[var(--accent)]" onclick={() => void initializeSession()}>
@@ -929,7 +998,7 @@
       </button>
     </ErrorState>
   </div>
-{:else if bootstrapping}
+{:else if bootstrapping || (parsed.type === "auth" && !routeReady)}
   <div class="min-h-dvh flex items-center justify-center">
     <div
       class="size-6 rounded-full border-2 border-[var(--border)]
@@ -940,8 +1009,10 @@
   {#if parsed.page === "signup"}
     <!-- The auth screens are a stop on the way somewhere, so they replace
          their own history entry instead of stacking more. -->
+    {@const Signup = routeView("signup")}
     <Signup navigate={replaceRoute} next={nextRouteFrom(route)} />
   {:else}
+    {@const Login = routeView("login")}
     <Login navigate={replaceRoute} next={nextRouteFrom(route)} />
   {/if}
 {:else if signedOut && publishedError !== null}
@@ -984,7 +1055,7 @@
   <!-- Keyed so signing in or out rebuilds the shell and the route for the
        new reader rather than patching the old one. -->
   {#key accountScope}
-  <Layout {navigate} {route} bind:onProjectChange>
+  <Layout {navigate} {route} ready={routeReady} bind:onProjectChange>
     {#key routeTransitionKey}
     <svelte:boundary
       onerror={(error) => {
@@ -1001,6 +1072,7 @@
     {#if parsed.page === "home" && signedOut}
       <PublishedProjects {navigate} projects={published ?? []} />
     {:else if parsed.page === "home"}
+      {@const Home = routeView("home")}
       <Home
         {navigate}
         realtimeActivityCounts={realtimeActivity.counts}
@@ -1008,22 +1080,31 @@
         {realtimeActivityRevision}
       />
     {:else if parsed.page === "inbox"}
+      {@const Inbox = routeView("inbox")}
       <Inbox {navigate} />
     {:else if parsed.page === "assigned"}
+      {@const Assigned = routeView("assigned")}
       <Assigned {navigate} />
     {:else if parsed.page === "agents"}
+      {@const AgentActivity = routeView("agents")}
       <AgentActivity {navigate} />
     {:else if parsed.page === "settings"}
+      {@const Settings = routeView("settings")}
       <Settings {navigate} />
     {:else if parsed.page === "instance-settings"}
+      {@const InstanceSettings = routeView("instance-settings")}
       <InstanceSettings {navigate} />
     {:else if parsed.page === "project-new"}
+      {@const ProjectNew = routeView("project-new")}
       <ProjectNew {navigate} returnTo={beforeProjectForm} />
     {:else if parsed.page === "project-import"}
+      {@const ProjectImport = routeView("project-import")}
       <ProjectImport {navigate} />
     {:else if parsed.page === "project-overview"}
+      {@const ProjectOverview = routeView("project-overview")}
       <ProjectOverview {navigate} projectIdentifier={parsed.project} {onProjectChange} />
     {:else if parsed.page === "project-settings"}
+      {@const ProjectSettings = routeView("project-settings")}
       <ProjectSettings {navigate} projectIdentifier={parsed.project} section={parsed.section} {onProjectChange} />
     {:else if parsed.page === "issues" || parsed.page === "board"}
       <!-- Single IssueList instance shared across the list/board routes.
@@ -1031,14 +1112,17 @@
            remounting the component when toggling views — a remount would
            reset state to loading and refetch issues, making the topbar
            jump. Only the `layout` prop changes; data stays put. -->
+      {@const IssueList = routeView("issues")}
       <IssueList
         {navigate}
         projectIdentifier={parsed.project}
         layout={parsed.page === "board" ? "board" : "list"}
       />
     {:else if parsed.page === "graph"}
+      {@const DependencyGraph = routeView("graph")}
       <DependencyGraph {navigate} projectIdentifier={parsed.project} />
     {:else if parsed.page === "issue-new"}
+      {@const IssueNew = routeView("issue-new")}
       <IssueNew
         {navigate}
         projectIdentifier={parsed.project}
@@ -1046,38 +1130,51 @@
         defaultStatus={parsed.defaultStatus}
       />
     {:else if parsed.page === "issue-detail"}
+      {@const IssueDetail = routeView("issue-detail")}
       <IssueDetail
         {navigate}
         projectIdentifier={parsed.project}
         issueIdentifier={parsed.identifier}
       />
     {:else if parsed.page === "pages"}
+      {@const PageList = routeView("pages")}
       <PageList {navigate} projectIdentifier={parsed.project} initialFolderId={parsed.folderId} />
     {:else if parsed.page === "files"}
+      {@const Files = routeView("files")}
       <Files {navigate} projectIdentifier={parsed.project} />
     {:else if parsed.page === "conventions"}
+      {@const Conventions = routeView("conventions")}
       <Conventions {navigate} projectIdentifier={parsed.project} />
     {:else if parsed.page === "page-detail"}
+      {@const PageDetail = routeView("page-detail")}
       <PageDetail {navigate} projectIdentifier={parsed.project} pageId={parsed.pageId} />
     {:else if parsed.page === "modules"}
+      {@const ModuleList = routeView("modules")}
       <ModuleList {navigate} projectIdentifier={parsed.project} />
     {:else if parsed.page === "module-detail"}
+      {@const ModuleDetail = routeView("module-detail")}
       <ModuleDetail
         {navigate}
         projectIdentifier={parsed.project}
         moduleId={parsed.moduleId}
       />
     {:else if parsed.page === "plans"}
+      {@const PlanList = routeView("plans")}
       <PlanList {navigate} projectIdentifier={parsed.project} />
     {:else if parsed.page === "plan-detail"}
+      {@const PlanDetail = routeView("plan-detail")}
       <PlanDetail {navigate} projectIdentifier={parsed.project} planId={parsed.planId} />
     {:else if parsed.page === "features"}
+      {@const FeatureList = routeView("features")}
       <FeatureList {navigate} projectIdentifier={parsed.project} />
     {:else if parsed.page === "feature-detail"}
+      {@const FeatureDetail = routeView("feature-detail")}
       <FeatureDetail {navigate} projectIdentifier={parsed.project} featureIdentifier={parsed.identifier} />
     {:else if parsed.page === "milestones"}
+      {@const MilestoneList = routeView("milestones")}
       <MilestoneList {navigate} projectIdentifier={parsed.project} />
     {:else if parsed.page === "milestone-detail"}
+      {@const MilestoneDetail = routeView("milestone-detail")}
       <MilestoneDetail
         {navigate}
         projectIdentifier={parsed.project}
@@ -1085,8 +1182,10 @@
         checkNumber={parsed.checkNumber}
       />
     {:else if parsed.page === "activity"}
+      {@const ProjectActivity = routeView("activity")}
       <ProjectActivity {navigate} projectIdentifier={parsed.project} />
     {:else if parsed.page === "insights"}
+      {@const Insights = routeView("insights")}
       <Insights {navigate} projectIdentifier={parsed.project} />
     {/if}
     </div>

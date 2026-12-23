@@ -1,7 +1,30 @@
+<script module lang="ts">
+  import DOMPurify from "dompurify";
+  import { part } from "./parts/part";
+  import { isSignedOut } from "./signedOut"; // LIF-583
+
+  const mermaidPart = part(() => import("mermaid"));
+
+  // LIF-471: for a signed-out reader an <img> may only point at this
+  // instance's own attachments. Inert for a signed-in reader. An image with
+  // no `src` renders as its alt text. Hooks are global to DOMPurify and
+  // outlive the component, so this is added once here, not by every body.
+  const PUBLIC_IMG_SRC_RE = /^\/api\/attachments\/\d+\/?$/;
+  DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
+    if (!isSignedOut()) return;
+    if (data.attrName !== "src") return;
+    // `<input type="image" src>` fetches too; task-list checkboxes need the
+    // element, so only the attribute goes.
+    if (node.nodeName === "INPUT") data.keepAttr = false;
+    if (node.nodeName === "IMG" && !PUBLIC_IMG_SRC_RE.test(data.attrValue)) {
+      data.keepAttr = false;
+    }
+  });
+</script>
+
 <script lang="ts">
   import { marked } from "marked";
   import { mount, unmount } from "svelte";
-  import DOMPurify from "dompurify";
   import {
     createMermaidBudget,
     mermaidIsTooComplex,
@@ -23,25 +46,9 @@
   import { PanelRight, ExternalLink } from "lucide-svelte";
   import { linkMentionsInText, type MentionUser } from "./mentions"; // LIF-263
   import { attachmentThumbnailUrl, attachmentUrl } from "./api"; // LIF-418
-  import { isSignedOut } from "./signedOut"; // LIF-583
   import { decorateTable } from "./tableCells";
+  import { recoverPage } from "./parts/recover";
   import { groupCommentImages, THUMBNAIL_EDGE, withImageParagraphs, withImageWidths } from "./imageSize";
-
-  // LIF-471: for a signed-out reader an <img> may only point at this
-  // instance's own attachments. Registered once (hooks are global to
-  // DOMPurify) and inert for a signed-in reader. An image with no `src`
-  // renders as its alt text.
-  const PUBLIC_IMG_SRC_RE = /^\/api\/attachments\/\d+\/?$/;
-  DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
-    if (!isSignedOut()) return;
-    if (data.attrName !== "src") return;
-    // `<input type="image" src>` fetches too; task-list checkboxes need the
-    // element, so only the attribute goes.
-    if (node.nodeName === "INPUT") data.keepAttr = false;
-    if (node.nodeName === "IMG" && !PUBLIC_IMG_SRC_RE.test(data.attrValue)) {
-      data.keepAttr = false;
-    }
-  });
   import AttachmentView from "./attachments/viewers/AttachmentView.svelte"; // LIF-418
   import ImageLightbox, { type LightboxImage } from "./attachments/ImageLightbox.svelte";
 
@@ -498,7 +505,7 @@
 
     let cancelled = false;
     (async () => {
-      const mermaid = (await import("mermaid")).default;
+      const mermaid = (await mermaidPart.need()).default;
       mermaid.initialize({
         startOnLoad: false,
         theme: document.documentElement.classList.contains("dark")
@@ -511,7 +518,11 @@
         await renderMermaidBlock(
           block,
           async (id, source) => {
-            const out = await mermaid.render(id, source);
+            const out = await mermaid.render(id, source).catch((error) => {
+              // Each kind of diagram is a file of its own too.
+              if (error instanceof TypeError) void recoverPage();
+              throw error;
+            });
             // LIF-471: a diagram can carry `<image href>` nodes, which are
             // a fetch the author chose. The body sanitizer never sees this
             // SVG (it is produced after sanitization), so it gets the same
@@ -529,7 +540,7 @@
           () => cancelled,
         );
       }
-    })();
+    })().catch((error) => console.error("[lific] diagrams did not load:", error));
 
     return () => {
       cancelled = true;

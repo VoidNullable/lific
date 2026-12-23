@@ -30,6 +30,7 @@
     selectActivityRate,
     type ActivityCountsReader,
   } from "../lib/activityRate";
+  import { loadIcons } from "../lib/projectIcons";
   import StatusIcon from "../lib/StatusIcon.svelte";
   import PriorityIcon from "../lib/PriorityIcon.svelte";
   import Mascot from "../lib/Mascot.svelte";
@@ -147,6 +148,7 @@
     }
     user = meRes.data;
     if (projRes.ok) projects = projRes.data;
+    const icons = loadIcons(projects.map((p) => p.emoji));
 
     const [attentionRes, overviewRes, pagesRes] = await Promise.all([
       getAttention(),
@@ -174,7 +176,11 @@
     combined.sort((a, b) => b.ts.localeCompare(a.ts));
     activityItems = combined.slice(0, 8);
 
-    if (initial) loading = false;
+    if (initial) {
+      await icons;
+      if (request !== loadId) return;
+      loading = false;
+    }
   }
 
   /** Visible projects, most recently active first. */
