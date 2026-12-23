@@ -37,6 +37,8 @@
   import SubTabs from "../lib/SubTabs.svelte";
   import { EMPTY_TALLY, progressOf, summaryLine, tallyByModule } from "../lib/modules/progress";
   import { loadSubTab, saveSubTab } from "../lib/subtab";
+  import SignInButton from "../lib/SignInButton.svelte";
+  import { isSignedOut } from "../lib/signedOut";
   import { getContext } from "svelte";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
 
@@ -331,6 +333,8 @@
           <Plus size={14} aria-hidden="true" />
           Module
         </button>
+      {:else if isSignedOut()}
+        <SignInButton />
       {/if}
     </div>
   </div>

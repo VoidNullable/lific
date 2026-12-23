@@ -30,6 +30,8 @@
   } from "lucide-svelte";
   import ErrorState from "../lib/ErrorState.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
+  import SignInButton from "../lib/SignInButton.svelte";
+  import { isSignedOut } from "../lib/signedOut";
   import {
     diffLines,
     foldContext,
@@ -42,6 +44,7 @@
   import { FeatureMark, MilestoneMark } from "../lib/planning/shared/marks";
 
   const PAGE_SIZE = 50;
+  const signedOut = isSignedOut();
 
   const topbarCtx = getContext<{
     set: (s: import("svelte").Snippet | undefined) => void;
@@ -377,7 +380,7 @@
 {/snippet}
 
 {#snippet topbarContent()}
-  <div class="flex items-center gap-2 sm:gap-3 px-4 sm:px-6 py-2 w-full min-w-0">
+  <div class="flex {signedOut ? 'max-sm:flex-wrap' : ''} items-center gap-2 sm:gap-3 px-4 sm:px-6 py-2 w-full min-w-0">
     <div class="flex items-center gap-1.5 shrink-0">
       <button
         class="text-body-sm font-mono font-medium text-[var(--text-muted)]
@@ -403,7 +406,7 @@
     {#if filterActor !== undefined}
       <!-- Taller than the breadcrumb: the negative margin keeps the bar, and
            the feed under it, where they were. -->
-      <div class="flex items-center gap-1.5 min-w-0 -my-1">
+      <div class="flex items-center gap-1.5 min-w-0 {signedOut ? 'max-sm:order-last max-sm:w-full sm:-my-1' : '-my-1'}">
         <span
           class="flex items-center gap-1 min-w-0 text-caption font-medium
                  text-[var(--accent)] bg-[var(--accent-subtle)]
@@ -424,6 +427,7 @@
         </span>
       </div>
     {/if}
+    {#if signedOut}<SignInButton class="ml-auto" />{/if}
   </div>
 {/snippet}
 

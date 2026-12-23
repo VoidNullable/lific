@@ -94,7 +94,7 @@
       id={optionId(option.value)}
       aria-pressed={stored === option.value}
       aria-expanded={option.value && !stored ? considering : undefined}
-      class="flex-1 whitespace-nowrap px-3 py-1.5 pointer-coarse:min-h-11! rounded-md text-body-sm font-medium transition-colors outline-none
+      class="flex-auto whitespace-nowrap px-3 py-1.5 pointer-coarse:min-h-11! rounded-md text-body-sm font-medium transition-colors outline-none
              focus-visible:ring-2 focus-visible:ring-[var(--accent)]
              {stored === option.value
         ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.12)]'

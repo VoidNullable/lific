@@ -142,6 +142,20 @@ const tests: [string, () => Promise<void>][] = [
       }
       await until(`archived in view at ${size.width}`, () => inView(page, "archived"));
       await noSideways(page, `the page at ${size.width}`);
+      for (const field of ["allow_signup", "web_auto_login"]) {
+        const spills = await row(page, field).getByRole("group").first().evaluate((group) => {
+          const box = group.getBoundingClientRect();
+          const buttons = [...group.querySelectorAll("button")];
+          const rects = buttons.map((b) => b.getBoundingClientRect());
+          if (rects.some((r) => r.left < box.left || r.right > box.right + 0.5) || buttons.some((b) => b.scrollWidth > b.clientWidth)) return "a choice leaves its control";
+          // Side by side or stacked, the two line up.
+          const [a, b] = rects;
+          const beside = Math.abs(a.top - b.top) < 1 && Math.abs(a.height - b.height) < 1;
+          const stacked = Math.abs(a.left - b.left) < 1 && Math.abs(a.width - b.width) < 1;
+          return beside || stacked ? null : "the choices do not line up";
+        });
+        assert.equal(spills, null, `${field} at ${size.width}`);
+      }
       await context.close();
       for (const [query, id] of [["tab=webhooks", "webhooks"], ["section=webhooks", "webhooks"], ["section=archived", "archived"]]) {
         const linked = await open(size, `/settings/instance?${query}`);

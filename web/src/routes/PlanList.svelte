@@ -23,6 +23,8 @@
   import { fly } from "svelte/transition";
   import { expoOut } from "svelte/easing";
   import { motionReduced } from "../lib/theme";
+  import SignInButton from "../lib/SignInButton.svelte";
+  import { isSignedOut } from "../lib/signedOut";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
 
   // LIF-234: plans are content — creation is maintainer-gated.
@@ -258,6 +260,8 @@
           <Plus size={14} />
           Plan
         </button>
+      {:else if isSignedOut()}
+        <SignInButton />
       {/if}
     </div>
   </div>

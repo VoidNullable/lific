@@ -1,5 +1,6 @@
 <script lang="ts">
   import { getContext, untrack } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import { ChevronDown } from "lucide-svelte";
   import { getInsightsReport, listProjects, type InsightsReport, type Milestone } from "../lib/api";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
@@ -13,6 +14,8 @@
   import Records from "../lib/insights/Records.svelte";
   import { validReport, type Selection } from "../lib/insights/report";
   import ErrorState from "../lib/ErrorState.svelte";
+  import SignInButton from "../lib/SignInButton.svelte";
+  import { isSignedOut } from "../lib/signedOut";
   import Skeleton from "../lib/Skeleton.svelte";
   import "../lib/insights/report.css";
 
@@ -26,6 +29,11 @@
     topbar?.set(header);
     return () => topbar?.set(undefined);
   });
+
+  // A phone has no room for the scope beside Sign in, so it gets its own row.
+  const signedOut = isSignedOut();
+  const phone = new MediaQuery("max-width: 47.99rem");
+  const scopeBelow = $derived(signedOut && phone.current);
 
   let projectId = $state<number | null>(null);
   let report = $state.raw<InsightsReport | null>(null);
@@ -152,26 +160,36 @@
 </script>
 
 {#snippet header()}
-  <ProjectTopbar identifier={projectIdentifier} current="insights" {navigate}>
-    {#snippet actions()}
-      {#if milestones.length}
-        <label class="scope">
-          <span>{selected?.title ?? "Whole project"}</span><ChevronDown size={14} />
-          <select aria-label="Report scope" data-testid="insights-scope" value={String(scope ?? "project")}
-            onchange={e => choose(e.currentTarget.value)}>
-            <option value="project">Whole project</option>
-            {#each groups as group}
-              <optgroup label={group.title}>
-                {#each group.rows as m (m.id)}
-                  <option value={String(m.id)}>{m.title} ({m.identifier})</option>
-                {/each}
-              </optgroup>
+  <div class="w-full min-w-0">
+    <ProjectTopbar identifier={projectIdentifier} current="insights" {navigate}>
+      {#snippet actions()}
+        {#if !scopeBelow}{@render scopePicker()}{/if}
+        {#if signedOut}<SignInButton />{/if}
+      {/snippet}
+    </ProjectTopbar>
+    {#if scopeBelow && milestones.length}
+      <div class="flex px-2 pb-2">{@render scopePicker()}</div>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet scopePicker()}
+  {#if milestones.length}
+    <label class="scope" class:signed-out={signedOut} class:below={scopeBelow}>
+      <span>{selected?.title ?? "Whole project"}</span><ChevronDown size={14} />
+      <select aria-label="Report scope" data-testid="insights-scope" value={String(scope ?? "project")}
+        onchange={e => choose(e.currentTarget.value)}>
+        <option value="project">Whole project</option>
+        {#each groups as group}
+          <optgroup label={group.title}>
+            {#each group.rows as m (m.id)}
+              <option value={String(m.id)}>{m.title} ({m.identifier})</option>
             {/each}
-          </select>
-        </label>
-      {/if}
-    {/snippet}
-  </ProjectTopbar>
+          </optgroup>
+        {/each}
+      </select>
+    </label>
+  {/if}
 {/snippet}
 
 <div class="insights" data-testid="insights" bind:this={scroller}>
@@ -241,6 +259,8 @@
     color: var(--text);
     background: var(--bg);
   }
+  .scope.signed-out { max-width: min(28cqi, 22rem); }
+  .scope.below { max-width: 100%; }
   .scope span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .scope :global(svg) { flex: none; color: var(--text-muted); }
   .scope:focus-within { outline: 2px solid var(--accent); }
