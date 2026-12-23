@@ -24,6 +24,8 @@ use crate::error::LificError;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_action_fields;
 
 // ── Inputs ───────────────────────────────────────────────────
 
@@ -119,6 +121,216 @@ pub struct ManageMilestoneInput {
         description = "Unique key for create, add_check, activate, complete, cancel or record; reuse when retrying to replay the result"
     )]
     pub op_key: Option<String>,
+}
+
+// ── Which action takes which field ───────────────────────────
+
+const FEATURE_ACTIONS: &[&str] = &["create", "update", "link", "unlink"];
+
+const MILESTONE_ACTIONS: &[&str] = &[
+    "create",
+    "update",
+    "add",
+    "remove",
+    "activate",
+    "complete",
+    "cancel",
+    "add_check",
+    "update_check",
+    "delete_check",
+    "record",
+];
+
+/// One optional field of a `manage_*` call, and the actions that act on it.
+struct ActionField {
+    name: &'static str,
+    /// The call sent a value here, rather than nothing or an empty default.
+    sent: bool,
+    actions: &'static [&'static str],
+}
+
+fn action_field(name: &'static str, sent: bool, actions: &'static [&'static str]) -> ActionField {
+    ActionField {
+        name,
+        sent,
+        actions,
+    }
+}
+
+// Some clients fill every optional parameter they have no value for with its
+// type's empty value: "", [], false or 0. Those count as not sent.
+
+fn sent_text(value: &Option<String>) -> bool {
+    value.as_deref().is_some_and(|value| {
+        let value = value.trim();
+        !super::super::arguments::unquote_if_wrapped(value)
+            .unwrap_or(value)
+            .trim()
+            .is_empty()
+    })
+}
+
+fn sent_list(values: &Option<Vec<String>>) -> bool {
+    values.as_ref().is_some_and(|values| !values.is_empty())
+}
+
+/// The `manage_feature` fields. Destructured in full, so a new field does not
+/// compile until it is given its actions. `project` and `op_key` are allowed
+/// on every action.
+fn feature_fields(action: &str, input: &ManageFeatureInput) -> Vec<ActionField> {
+    let ManageFeatureInput {
+        action: _,
+        identifier,
+        project: _,
+        title,
+        emoji,
+        description,
+        module,
+        status,
+        issues,
+        plans,
+        op_key: _,
+    } = input;
+    // A new feature is active, so asking for that on create drops nothing.
+    let default_status = action == "create"
+        && status
+            .as_deref()
+            .is_some_and(|status| status.trim().eq_ignore_ascii_case("active"));
+    let edit = &["create", "update"];
+    let link = &["create", "link", "unlink"];
+    vec![
+        action_field("identifier", sent_text(identifier), &FEATURE_ACTIONS[1..]),
+        action_field("title", sent_text(title), edit),
+        action_field("emoji", sent_text(emoji), edit),
+        action_field("description", sent_text(description), edit),
+        action_field("module", sent_text(module), edit),
+        action_field("status", sent_text(status) && !default_status, &["update"]),
+        action_field("issues", sent_list(issues), link),
+        action_field("plans", sent_list(plans), link),
+    ]
+}
+
+/// The `manage_milestone` fields, destructured in full like
+/// [`feature_fields`].
+fn milestone_fields(input: &ManageMilestoneInput) -> Vec<ActionField> {
+    let ManageMilestoneInput {
+        action: _,
+        identifier,
+        project: _,
+        title,
+        goal,
+        description,
+        start_date,
+        target_date,
+        issues,
+        plans,
+        features,
+        choose,
+        check,
+        required,
+        result,
+        note,
+        url,
+        attachment_id,
+        op_key: _,
+    } = input;
+    let edit = &["create", "update"];
+    let scope = &["create", "add", "remove"];
+    let word_check = &["add_check", "update_check"];
+    let record = &["record"];
+    vec![
+        action_field("identifier", sent_text(identifier), &MILESTONE_ACTIONS[1..]),
+        action_field(
+            "title",
+            sent_text(title),
+            &["create", "update", "add_check", "update_check"],
+        ),
+        action_field("goal", sent_text(goal), edit),
+        action_field("start_date", sent_text(start_date), edit),
+        action_field("target_date", sent_text(target_date), edit),
+        action_field("issues", sent_list(issues), scope),
+        action_field("plans", sent_list(plans), scope),
+        action_field("features", sent_list(features), scope),
+        action_field("choose", sent_list(choose), &["create", "add"]),
+        action_field(
+            "check",
+            sent_text(check),
+            &["update_check", "delete_check", "record"],
+        ),
+        action_field("description", sent_text(description), word_check),
+        action_field("required", *required == Some(true), word_check),
+        action_field("result", sent_text(result), record),
+        action_field("note", sent_text(note), record),
+        action_field("url", sent_text(url), record),
+        action_field(
+            "attachment_id",
+            attachment_id.is_some_and(|id| id != 0),
+            record,
+        ),
+    ]
+}
+
+/// `a`, `a or b`, `a, b, or c`.
+fn listed(items: &[&str], conjunction: &str) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.to_string(),
+        [first, second] => format!("{first} {conjunction} {second}"),
+        [head @ .., last] => format!("{}, {conjunction} {last}", head.join(", ")),
+    }
+}
+
+/// Refuse an action that does not exist, and any sent field the action would
+/// drop: answering "Added check" to a call that also sent a result reads as if
+/// the result were saved. Runs before anything is read or written.
+fn check_action(action: &str, known: &[&str], fields: &[ActionField]) -> Result<(), String> {
+    if !known.contains(&action) {
+        return Err(format!(
+            "Unknown action '{action}'. Use {}.",
+            listed(known, "or")
+        ));
+    }
+    let foreign: Vec<&ActionField> = fields
+        .iter()
+        .filter(|field| field.sent && !field.actions.contains(&action))
+        .collect();
+    if foreign.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = foreign.iter().map(|field| field.name).collect();
+    let mut message = format!(
+        "action='{action}' does not take {}, so nothing was changed.",
+        listed(&names, "or")
+    );
+    for group in foreign.chunk_by(|a, b| a.actions == b.actions) {
+        let names: Vec<&str> = group.iter().map(|field| field.name).collect();
+        let _ = write!(
+            message,
+            " For {}, use action={}.",
+            listed(&names, "and"),
+            listed(group[0].actions, "or")
+        );
+    }
+    Err(message)
+}
+
+/// The identifier names the record on every action but create, so `project`
+/// is redundant there. One naming another project may be meant as a move,
+/// which neither tool does.
+fn check_project(
+    conn: &rusqlite::Connection,
+    project: &Option<String>,
+    project_id: i64,
+    identifier: &str,
+) -> Result<(), String> {
+    match project.as_deref() {
+        Some(name) if sent_text(project) && resolve_project(conn, name)? != project_id => {
+            Err(format!(
+                "{identifier} is not in project {name}, and it cannot be moved. Omit project; it only says where create puts a new record."
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 // ── Identifier helpers ───────────────────────────────────────
@@ -948,6 +1160,7 @@ impl LificMcp {
 
     fn manage_feature_inner(&self, input: ManageFeatureInput) -> Result<String, String> {
         let action = input.action.trim().to_ascii_lowercase();
+        check_action(&action, FEATURE_ACTIONS, &feature_fields(&action, &input))?;
         let context = current_issue_link_context();
         let issues = list_or_empty(&input.issues);
         let plans = list_or_empty(&input.plans);
@@ -1037,6 +1250,7 @@ impl LificMcp {
             Ok((id, features::feature_project_id(conn, id)?))
         })?;
         require_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
+        check_project(&*self.read_conn()?, &input.project, project_id, &identifier)?;
         let (note, feature, touched) = match action.as_str() {
             "update" => {
                 let update = self.read(|conn| {
@@ -1122,11 +1336,7 @@ impl LificMcp {
                 })?;
                 (changes, feature, touched)
             }
-            other => {
-                return Err(format!(
-                    "Unknown action '{other}'. Use create, update, link, or unlink."
-                ));
-            }
+            _ => unreachable!("actions are checked first"),
         };
         self.emit(crate::realtime::RealtimeEvent::ProjectUpdated { project_id });
         for issue_id in touched {
@@ -1193,6 +1403,14 @@ impl LificMcp {
 
     fn manage_milestone_inner(&self, input: ManageMilestoneInput) -> Result<String, String> {
         let action = input.action.trim().to_ascii_lowercase();
+        check_action(&action, MILESTONE_ACTIONS, &milestone_fields(&input)).map_err(|error| {
+            // Only checks have a description, so say where a milestone's goes.
+            if matches!(action.as_str(), "create" | "update") && sent_text(&input.description) {
+                format!("{error} A milestone's own text goes in goal.")
+            } else {
+                error
+            }
+        })?;
         let actor = super::super::current_identity(&self.db).map(|identity| identity.user.id);
         let visible = visible_project_ids_mcp(&self.db)?;
 
@@ -1204,8 +1422,7 @@ impl LificMcp {
                 )?;
                 (None, (pid, "mcp.create_milestone"))
             }
-            "update" | "add" | "remove" | "activate" | "complete" | "cancel" | "add_check"
-            | "update_check" | "delete_check" | "record" => {
+            _ => {
                 let identifier =
                     normalized(input.identifier.as_deref().ok_or_else(|| {
                         format!("identifier is required to {action} a milestone")
@@ -1224,14 +1441,12 @@ impl LificMcp {
                 };
                 (Some((id, identifier)), (pid, operation))
             }
-            other => {
-                return Err(format!(
-                    "Unknown action '{other}'. Use create, update, add, remove, activate, complete, cancel, add_check, update_check, delete_check, or record."
-                ));
-            }
         };
         let (project_id, operation) = operation;
         require_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
+        if let Some((_, identifier)) = &target {
+            check_project(&*self.read_conn()?, &input.project, project_id, identifier)?;
+        }
         // Creates (the milestone's and a check's), status moves and results
         // honor op_key: a retry after a lost reply gets the first answer
         // instead of a second row or a 409. The remote proxy keys every call
@@ -1322,7 +1537,8 @@ fn create_milestone(
     let mut touched = Vec::new();
     let has_scope = !list_or_empty(&input.issues).is_empty()
         || !list_or_empty(&input.plans).is_empty()
-        || !list_or_empty(&input.features).is_empty();
+        || !list_or_empty(&input.features).is_empty()
+        || sent_list(&input.choose);
     if has_scope {
         let (more, issues) = add_scope(conn, milestone.id, &milestone.identifier, input)?;
         notes.extend(more);
@@ -1342,7 +1558,11 @@ fn add_scope(
     let issues = resolve_issues(conn, list_or_empty(&input.issues))?;
     let plans = resolve_plans(conn, list_or_empty(&input.plans))?;
     let features_to_add = resolve_features(conn, list_or_empty(&input.features))?;
-    if issues.is_empty() && plans.is_empty() && features_to_add.is_empty() {
+    if issues.is_empty()
+        && plans.is_empty()
+        && features_to_add.is_empty()
+        && !sent_list(&input.choose)
+    {
         return Err(LificError::BadRequest(
             "add needs issues, plans or features".into(),
         ));
@@ -1584,6 +1804,6 @@ fn apply_milestone_action(
                 Vec::new(),
             )
         }
-        _ => unreachable!("actions are matched before the transaction"),
+        _ => unreachable!("actions are checked first"),
     })
 }

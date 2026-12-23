@@ -613,12 +613,21 @@ Creates, updates, links or unlinks a feature. Takes `maintainer`. The reply repo
 | `identifier` | `string` | Unless creating | Feature identifier. |
 | `project` | `string` | On create | Project identifier. Falls back to the repository binding. |
 | `title` | `string` | On create | The capability's name. |
+| `emoji` | `string` | No | An emoji or `lucide:Name` icon. `""` clears it. |
 | `description` | `string` | No | What it does today, in Markdown. |
 | `module` | `string` | No | Home module name. `""` clears it. Linked issues keep their own modules. |
 | `status` | `string` | No | `active` or `archived`. |
 | `issues` | `string[]` | No | Issue identifiers to link on `create` or `link`, or to unlink on `unlink`. |
 | `plans` | `string[]` | No | Plan identifiers, the same way. Linking a plan links none of its issues. |
 | `op_key` | `string` | No | Retry key for `create`. See [Retrying a create](#retrying-a-create-with-op_key). |
+
+| Action | Fields it takes |
+| --- | --- |
+| `create` | `title`, `emoji`, `description`, `module`, `issues`, `plans` |
+| `update` | `title`, `emoji`, `description`, `module`, `status` |
+| `link`, `unlink` | `issues`, `plans` |
+
+A call that sends a field its action does not take is refused and changes nothing. The error names the field and the actions that take it. Empty values (`null`, `""`, `[]`) in such fields are ignored, and so is `status='active'` on `create`, because a new feature is active. Every action accepts `op_key`. After creation, `project` may only name the feature's own project.
 
 Issues and plans must belong to the feature's project. Linking something already linked changes nothing; unlinking something that is not linked is an error.
 
@@ -664,8 +673,14 @@ Changes a milestone, its scope or its checks. Takes `maintainer`. Answers with w
 | `activate` | Records the starting scope and time. Only from `planned`. |
 | `complete` | Only from `active`, and refused while a required check's latest result is `failed` or `pending`; the error names them. Never happens on its own. |
 | `cancel` | From `planned` or `active`. |
-| `add_check`, `update_check`, `delete_check` | After a result is recorded, the check keeps its wording and cannot be deleted or made optional. Add a new check for a different criterion. |
-| `record` | Adds a result to a check's history, with your account as the verifier. |
+| `add_check` | Adds a check with `title`, and optionally `description` and `required`. It starts as pending; use `record` to give it a result. |
+| `update_check` | Changes the `title`, `description` or `required` of the check named by `check`. |
+| `delete_check` | Deletes the check named by `check`. |
+| `record` | Adds `result`, and optionally `note`, `url` and `attachment_id`, to the history of the check named by `check`, with your account as the verifier. |
+
+After a result is recorded, the check keeps its wording and cannot be deleted or made optional. Add a new check for a different criterion.
+
+A call that sends a field its action does not take is refused and changes nothing. The error names the field and the actions that take it: a `result` sent with `add_check` is refused, and goes through `record` instead. `activate`, `complete` and `cancel` take only `identifier`. `choose` works with `create` and `add`. Empty values (`null`, `""`, `[]`, `false`, `0`) in fields the action does not take are ignored. Every action accepts `op_key`. After creation, `project` may only name the milestone's own project.
 
 A completed or cancelled milestone keeps its final figures and accepts no further scope, checks or results.
 
