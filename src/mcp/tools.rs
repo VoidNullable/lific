@@ -5024,11 +5024,10 @@ No issues found."
                     Some(p) => Some(resolve_project(&resolver, p)?),
                     None => None,
                 };
-                // Project-scoped: Viewer gate. Cross-project (no `project`
-                // filter): filter by visibility instead of denying (LIF-198
-                // scope item 2) — a workspace page (project_id None) is
-                // excluded for any non-admin.
-                let visible = if let Some(pid) = project_id {
+                // Project-scoped: Viewer gate. Without `project`: every page the
+                // caller may read (LIF-590), filtered in the query. Workspace
+                // pages are admin-only, and only an admin's filter is `None`.
+                let readable = if let Some(pid) = project_id {
                     require_read_mcp(&self.db, pid)?;
                     None
                 } else {
@@ -5039,16 +5038,8 @@ No issues found."
                     (Some(name), Some(pid)) => Some(resolve_folder(&resolver, pid, name)?),
                     _ => None,
                 };
-                // Workspace pages carry no labels, so only a project listing
-                // has a stored label name to match.
-                let label = match (input.label.as_deref(), project_id) {
-                    (Some(name), Some(pid)) => Some(
-                        names::stored_label_name(&resolver, pid, name).map_err(sanitize_error)?,
-                    ),
-                    (name, _) => name.map(str::to_owned),
-                };
                 drop(resolver);
-                let label = label.as_deref();
+                let label = input.label.as_deref();
                 let status = input.status.as_deref();
                 let order_by = input.order_by.as_deref();
                 let order = input.order.as_deref();
@@ -5059,30 +5050,56 @@ No issues found."
                     queries::MAX_PAGE_LIMIT,
                 );
                 let (pages, folder_names) = self.read(|conn| {
-                    let pages = queries::list_pages_page(
-                        conn,
-                        project_id,
-                        folder_id,
-                        label,
-                        status,
-                        order_by,
-                        order,
-                        Some(limit),
-                        Some(offset),
-                    )?;
-                    // One folders round-trip for the whole listing — folders
-                    // are project-scoped, so workspace pages never have one.
-                    let folder_names: std::collections::HashMap<i64, String> = match project_id {
-                        Some(pid) => queries::list_folders(conn, pid)?
-                            .into_iter()
-                            .map(|f| (f.id, f.name))
-                            .collect(),
-                        None => std::collections::HashMap::new(),
+                    let pages = match project_id {
+                        Some(pid) => {
+                            let label = label
+                                .map(|name| names::stored_label_name(conn, pid, name))
+                                .transpose()?;
+                            queries::list_pages_page(
+                                conn,
+                                project_id,
+                                folder_id,
+                                label.as_deref(),
+                                status,
+                                order_by,
+                                order,
+                                Some(limit),
+                                Some(offset),
+                            )?
+                        }
+                        None => {
+                            let label_ids = label
+                                .map(|name| names::page_label_ids(conn, readable.as_ref(), name))
+                                .transpose()?;
+                            queries::list_readable_pages(
+                                conn,
+                                readable.as_ref(),
+                                label_ids.as_deref(),
+                                status,
+                                order_by,
+                                order,
+                                Some(limit),
+                                Some(offset),
+                            )?
+                        }
                     };
+                    // One folders round-trip per project listed; workspace
+                    // pages never have a folder.
+                    let mut folder_names = std::collections::HashMap::<i64, String>::new();
+                    let in_folders: std::collections::BTreeSet<i64> = pages
+                        .items
+                        .iter()
+                        .filter(|page| page.folder_id.is_some())
+                        .filter_map(|page| page.project_id)
+                        .collect();
+                    for pid in in_folders {
+                        let folders = queries::list_folders(conn, pid)?;
+                        folder_names.extend(folders.into_iter().map(|f| (f.id, f.name)));
+                    }
                     Ok((pages, folder_names))
                 })?;
                 let has_more = pages.has_more;
-                let pages = filter_visible(pages.items, &visible, |p| p.project_id);
+                let pages = pages.items;
                 if pages.is_empty() {
                     return Ok(empty("No pages found.".into()));
                 }
@@ -7373,6 +7390,9 @@ mod roles_tests;
 
 #[cfg(test)]
 mod tests_resource_filters;
+
+#[cfg(test)]
+mod tests_page_scope;
 
 #[cfg(test)]
 mod tests_decisions;

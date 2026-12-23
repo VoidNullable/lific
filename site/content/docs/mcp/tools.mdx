@@ -363,9 +363,9 @@ Lists projects, modules, labels, folders, pages, issues, plans, features or mile
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `resource_type` | `string` | Yes | `project`, `module`, `label`, `folder`, `page`, `issue`, `plan`, `feature` or `milestone`. |
-| `project` | `string` | No | Required for `issue`, `plan`, `feature`, `milestone`, `module`, `label` and `folder` unless the session has a binding. Optional for `page`, where omitting it lists pages from every project you can see. For `project`, lists only that project; you need `viewer` on it. |
+| `project` | `string` | No | Required for `issue`, `plan`, `feature`, `milestone`, `module`, `label` and `folder` unless the session has a binding. Optional for `page`, where omitting it lists pages from every project you can see, published ones included, and the workspace pages if you are an admin. For `project`, lists only that project; you need `viewer` on it. |
 | `folder` | `string` | No | Pages only: folder name. Needs `project`. |
-| `label` | `string` | No | Pages only: label name. |
+| `label` | `string` | No | Pages only: label name. Without `project`, matches the label of that name in each project. |
 | `status` | `string` | No | Pages: `draft`, `active`, `complete` or `archived`. Plans: `active`, `done` or `archived`. Features: `active` or `archived`. Milestones: `planned`, `active`, `completed` or `cancelled`. |
 | `order_by` | `string` | No | Pages only: `sort_order` (default), `title`, `status`, `created` or `updated`. |
 | `order` | `string` | No | Pages only: `asc` (default) or `desc`. |
