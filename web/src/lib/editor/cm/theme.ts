@@ -59,7 +59,8 @@ export const editorTheme = EditorView.theme({
   ".cm-md-code": {
     fontFamily: "var(--font-mono)",
     fontSize: "0.8125em",
-    background: "var(--bg-subtle)",
+    // CodeMirror draws the selection behind the text, so keep the tint translucent.
+    background: "color-mix(in srgb, var(--text) 5%, transparent)",
     border: "1px solid var(--border)",
     borderRadius: "4px",
     padding: "0.1em 0.3em",
@@ -72,7 +73,8 @@ export const editorTheme = EditorView.theme({
   },
   ".cm-md-attachment": {
     textDecoration: "none",
-    background: "var(--bg-subtle)",
+    // CodeMirror draws the selection behind the text, so keep the tint translucent.
+    background: "color-mix(in srgb, var(--text) 5%, transparent)",
     border: "1px solid var(--border)",
     borderRadius: "0.5rem",
     padding: "0.1em 0.45em",
@@ -84,7 +86,8 @@ export const editorTheme = EditorView.theme({
     fontSize: "0.8125em",
     fontWeight: "500",
     color: "var(--accent)",
-    background: "var(--accent-subtle)",
+    // CodeMirror draws the selection behind the text, so keep the tint translucent.
+    background: "color-mix(in srgb, var(--accent) 12%, transparent)",
     borderRadius: "4px",
     padding: "0.1em 0.35em",
   },

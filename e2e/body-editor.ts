@@ -10,6 +10,7 @@
 //   - images render in place and reveal their Markdown under the caret;
 //   - task checkboxes toggle the marker; the slash menu inserts blocks;
 //   - the selection toolbar formats text;
+//   - selected text stays visible in inline code, references and attachments;
 //   - each code block copies its literal contents without editing the body;
 //   - a phone-width viewport does not overflow.
 //
@@ -356,6 +357,56 @@ try {
   });
   assert.equal(await doc(page), fences);
   assert.equal((await saves(page)).length, saveCount, "copying does not save");
+
+  // ── selection shows inside inline fills ────────────────
+  // CodeMirror draws the selection behind the text, so an opaque background on
+  // an inline element hides it. Compare pixels with and without a selection.
+  const inline = "Before\n\nRun `cargo test` for LIF-12, see [notes.txt](/api/attachments/2).";
+  await page.evaluate((t) => (window as unknown as { __remote(t: string, s: number): void }).__remote(t, 502), inline);
+  await page.locator(".cm-md-attachment").waitFor();
+  await page.addStyleTag({ content: ".cm-cursorLayer, .fmt { display: none !important }" });
+  // The share of pixels that differ: a hidden selection still leaks a few
+  // around the rounded corners, so "any difference" is not enough.
+  const changedShare = (a: Buffer, b: Buffer) =>
+    page.evaluate(
+      async (shots) => {
+        const [before, after] = await Promise.all(
+          shots.map(async (data) => {
+            const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+            const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+            context.drawImage(bitmap, 0, 0);
+            return context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+          }),
+        );
+        let changed = 0;
+        for (let i = 0; i < before.length; i += 4) {
+          if ([0, 1, 2].some((c) => before[i + c] !== after[i + c])) changed++;
+        }
+        return changed / (before.length / 4);
+      },
+      [a.toString("base64"), b.toString("base64")],
+    );
+  for (const [selector, word] of [
+    [".cm-md-code", "cargo test"],
+    [".cm-md-ref", "LIF-12"],
+    [".cm-md-attachment", "notes.txt"],
+  ]) {
+    const from = inline.indexOf(word);
+    const target = page.locator(selector).first();
+    await caretAt(page, from);
+    await page.locator(".cm-selectionBackground").waitFor({ state: "detached" });
+    const unselected = await target.screenshot();
+    await page.evaluate(
+      ([anchor, head]) => {
+        const view = (window as unknown as { __view(): { dispatch(t: unknown): void } }).__view();
+        view.dispatch({ selection: { anchor, head } });
+      },
+      [from, from + word.length],
+    );
+    await page.locator(".cm-selectionBackground").first().waitFor({ state: "attached" });
+    const share = await changedShare(unselected, await target.screenshot());
+    assert.ok(share > 0.4, `the selection shows in ${selector}: ${share.toFixed(2)} of its pixels changed`);
+  }
 
   assert.deepEqual(errors, []);
   console.log("body editor: ok");
