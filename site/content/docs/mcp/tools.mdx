@@ -53,7 +53,7 @@ The key is recorded in the same transaction as the write, so it exists exactly w
 
 ## Structured results
 
-`list_issues`, `search`, `list_resources` and `get_briefing` declare an `outputSchema` and return `structuredContent` alongside their text, so a client that calls tools from code can read fields instead of parsing lines. Some clients, such as Claude Code and Codex, give the agent only this half, so it tells everything the text does. A field appears only when it has a value.
+`list_issues`, `search`, `list_resources` and `get_briefing` declare an `outputSchema` and return `structuredContent` alongside their text, so a client that calls tools from code can read fields instead of parsing lines. Some clients, such as Claude Code, give the agent only this half, so it tells everything the text does. A field appears only when it has a value.
 
 - **`list_issues`** returns `issues`. Each has its `identifier`, `title`, `status` and `priority`, and where they apply `module`, `labels`, `due`, `assignees`, `claimed_by` (who, and until when), `waits` (a sentence per person or date, with its note), `checklist` (`2/5`), `duplicates`, `duplicated_by` and `blocks`. `blocked_by` is there when you list with `blocked=true`. `assignees` is `["human"]` for any person, or usernames. Without it the issue is open to agents.
 - **`search`** returns `results`: each hit's `type`, `snippet`, `identifier`, `title` and `id`. A comment or attachment has the identifier of the issue or page it belongs to. A comment has no title.

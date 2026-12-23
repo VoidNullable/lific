@@ -2,9 +2,9 @@
 //! and `get_briefing`, returned as `structuredContent` next to their text and
 //! declared by an `outputSchema`.
 //!
-//! LIF-682: some clients (Claude Code, Codex) hand the agent only this half,
-//! so it carries every fact the text does, as fields that appear only when
-//! they have a value. `tests_same_facts.rs` holds the two halves together.
+//! LIF-682: some clients (Claude Code) hand the agent only this half, so it
+//! carries every fact the text does, as fields that appear only when they have
+//! a value. `tests_same_facts.rs` holds the two halves together.
 //! Prose facts are the very strings the text prints.
 //!
 //! Every connected agent pays for these schemas on each `tools/list`, and for

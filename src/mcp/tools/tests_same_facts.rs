@@ -1,7 +1,7 @@
 //! LIF-682: `get_briefing`, `list_issues`, `search` and `list_resources`
 //! answer twice, as text and as a structured result, and a client may give the
-//! agent only one of them (Claude Code and Codex: the structured one). So both
-//! must tell the same facts.
+//! agent only one of them (Claude Code the structured one, Codex the text). So
+//! both must tell the same facts.
 //!
 //! One project holds every fact these tools can show. For each reply, every
 //! word of the text has to be in the structured result too, apart from
