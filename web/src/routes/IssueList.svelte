@@ -830,7 +830,8 @@
         patch: update,
         prevPatch,
         modules,
-        onApplied: (patch) => {
+        onApplied: (patch, updated) => {
+          model?.acknowledge(updated);
           issues = issues.map((i) =>
             i.id === movedId ? { ...i, ...(patch as Partial<Issue>) } : i,
           );
@@ -2210,13 +2211,13 @@
               {/if}
               <div class="h-full overflow-y-auto p-2 min-h-0 flex flex-col">
                 {#if colIssues.length === 0}
-                  <!-- Visual-only empty placeholder, pinned to the top of the
-                       column. pointer-events-none so it never intercepts drop
-                       hits on the zone below. Kept as a sibling of the dndzone
-                       (svelte-dnd-action treats every direct child of a zone
-                       as an item). -->
+                  <!-- Visual-only empty placeholder at the top of the column.
+                       It lies over the drop zone and takes no space, so a card
+                       let go on it lands in the column. Kept as a sibling of
+                       the dndzone (svelte-dnd-action treats every direct child
+                       of a zone as an item). -->
                   <div
-                    class="pointer-events-none flex flex-col items-center
+                    class="pointer-events-none absolute inset-x-2 top-2 flex flex-col items-center
                            gap-1.5 pt-4 pb-2"
                   >
                     <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.1} />
