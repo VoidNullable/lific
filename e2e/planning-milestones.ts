@@ -584,8 +584,12 @@ async function main(): Promise<number> {
       await page.goto(`${base}/#/PILOT/milestones/${crowd[2].identifier}`);
       const add = page.locator("[data-add-work]");
       await add.waitFor();
-      for (const block of ["end", "start"] as const) {
-        await add.evaluate((el, block) => el.scrollIntoView({ block }), block);
+      // "low" leaves room for the first choice only, so focusing it scrolls nothing.
+      for (const place of ["end", "low", "start"] as const) {
+        await add.evaluate((el, place) => {
+          el.scrollIntoView({ block: place === "start" ? "start" : "end" });
+          if (place === "low") el.closest("[data-milestone-detail]")!.scrollTop += 70;
+        }, place);
         await add.click();
         const menu = page.getByRole("menu", { name: "Add work" });
         await menu.waitFor();
@@ -593,7 +597,7 @@ async function main(): Promise<number> {
           const m = el.getBoundingClientRect(), v = document.querySelector("main")!.getBoundingClientRect();
           return m.top >= v.top && m.bottom <= v.bottom;
         });
-        assert.ok(fits, `Add work opens in view with its button at the ${block}, ${width}px`);
+        assert.ok(fits, `Add work opens in view with its button at ${place}, ${width}px`);
         await page.keyboard.press("Escape");
         await menu.waitFor({ state: "detached" });
       }
