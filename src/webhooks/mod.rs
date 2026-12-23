@@ -180,7 +180,7 @@ fn invalid_event(err: &LificError) -> bool {
                 Error::InvalidColumnType(..)
                     | Error::FromSqlConversionFailure(..)
                     | Error::IntegralValueOutOfRange(..)
-                    | Error::Utf8Error(_)
+                    | Error::Utf8Error(..)
             )
     )
 }

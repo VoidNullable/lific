@@ -1956,25 +1956,27 @@ mod tests {
         // established the snapshot but before the version query is prepared.
         let mut reader = open_inspection_connection(&database, DATABASE_BUSY_TIMEOUT).unwrap();
         let mut updated = false;
-        reader.authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {
-            if !updated
-                && matches!(
-                    context.action,
-                    rusqlite::hooks::AuthAction::Read {
-                        table_name: "_migrations",
-                        ..
-                    }
-                )
-            {
-                writer
-                    .execute_batch(
-                        "UPDATE _migrations SET version = 4; PRAGMA wal_checkpoint(PASSIVE);",
+        reader
+            .authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {
+                if !updated
+                    && matches!(
+                        context.action,
+                        rusqlite::hooks::AuthAction::Read {
+                            table_name: "_migrations",
+                            ..
+                        }
                     )
-                    .unwrap();
-                updated = true;
-            }
-            rusqlite::hooks::Authorization::Allow
-        }));
+                {
+                    writer
+                        .execute_batch(
+                            "UPDATE _migrations SET version = 4; PRAGMA wal_checkpoint(PASSIVE);",
+                        )
+                        .unwrap();
+                    updated = true;
+                }
+                rusqlite::hooks::Authorization::Allow
+            }))
+            .unwrap();
         assert_version(inspect_connection(&mut reader).unwrap(), 3);
         drop(reader);
 
