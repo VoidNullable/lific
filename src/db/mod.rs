@@ -235,7 +235,6 @@ impl DbPool {
         let poisoned = |error: &dyn std::fmt::Display| {
             LificError::Internal(format!("write lock poisoned: {error}"))
         };
-        self.use_since_quiet.note();
         if self.writer.connection.get().is_none() {
             let _opening = self.writer.opening.lock().map_err(|e| poisoned(&e))?;
             if self.writer.connection.get().is_none() {
@@ -268,6 +267,7 @@ impl DbPool {
     /// replace it before the caller writes, and the change is then credited
     /// to whoever that was.
     pub fn write(&self) -> Result<std::sync::MutexGuard<'_, Connection>, LificError> {
+        self.use_since_quiet.note();
         let connection = self.lock_writer()?;
         crate::actor::stamp(&connection, &crate::actor::current());
         Ok(connection)
@@ -286,6 +286,7 @@ impl DbPool {
         &self,
         operation: impl FnOnce(&Transaction<'_>) -> Result<T, LificError>,
     ) -> Result<T, LificError> {
+        self.use_since_quiet.note();
         let mut connection = self.lock_writer()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::actor::stamp(&transaction, &crate::actor::current());

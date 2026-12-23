@@ -178,9 +178,19 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_poll_does_not_count_as_use() {
+    async fn upkeep_does_not_count_as_use() {
         let pool = crate::db::open_memory().unwrap();
         pool.read_for_upkeep(queries::list_projects).unwrap();
+        pool.record_agent_read(crate::db::agent_reads::AgentRead {
+            ts: crate::db::agent_reads::now_ts(),
+            user_id: 1,
+            tool: "search",
+            project_id: None,
+            entity_type: None,
+            entity_id: None,
+            entity_label: None,
+        });
+        assert_eq!(pool.flush_agent_reads().unwrap(), 1);
         let waited = tokio::time::timeout(100 * QUIET, pool.use_since_quiet.quiet_again()).await;
         assert!(waited.is_err(), "nothing was used, so nothing went quiet");
     }
