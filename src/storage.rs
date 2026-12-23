@@ -16,7 +16,8 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 use fs2::FileExt;
 use sha2::{Digest, Sha256};
@@ -101,6 +102,10 @@ pub(crate) mod test_alloc {
 /// The leading dot also keeps it out of the content-addressed namespace, so
 /// nothing that enumerates blobs can mistake it for one.
 pub(crate) const STORE_LOCK_FILE: &str = ".lific-attachments.lock";
+
+/// How long a request waits for the store before it reports it busy. It blocks
+/// a Tokio worker thread, so this covers another upload and no more.
+const BRIEF_WAIT: Duration = Duration::from_millis(100);
 
 /// Directory name for archived projects' files, in the data dir.
 pub(crate) const ARCHIVED_PROJECTS_DIR: &str = "archived-projects";
@@ -484,16 +489,16 @@ impl AttachmentStore {
         operation(self)
     }
 
-    /// [`Self::with_lock`] that gives up instead of waiting.
+    /// [`Self::with_lock`] that gives up after [`BRIEF_WAIT`].
     ///
-    /// The lock can be held for as long as an operation takes, and the longest
-    /// one is a dump of the whole data set. A REST handler runs on a Tokio
-    /// worker thread, so blocking it for the length of a multi-gigabyte dump
-    /// does not just delay that upload: it takes a worker out of the pool and
-    /// stalls unrelated requests behind it. HTTP has a better answer than a
-    /// stalled connection, so the request handlers use this and return
-    /// `503 Service Unavailable` with a `Retry-After`, which a client can act
-    /// on.
+    /// The lock is usually held for milliseconds: another upload, or a dump
+    /// fixing the moment it stands for. Those are worth waiting out. Archiving
+    /// or exporting a project can hold it for as long as copying its files
+    /// takes, and a REST handler runs on a Tokio worker thread, so waiting for
+    /// that would take a worker out of the pool and stall unrelated requests
+    /// behind it. HTTP has a better answer than a stalled connection, so the
+    /// request handlers use this and return `503 Service Unavailable` with a
+    /// `Retry-After`, which a client can act on.
     ///
     /// `Ok(None)` means the store is busy. Errors are real failures.
     /// Everything not on a request path (CLI, MCP, background sweeps) uses the
@@ -503,32 +508,10 @@ impl AttachmentStore {
         &self,
         operation: impl FnOnce(&Self) -> Result<T, LificError>,
     ) -> Result<Option<T>, LificError> {
-        let _guard = match self.operation_lock.try_lock() {
-            Ok(guard) => guard,
-            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                return Err(LificError::Internal(
-                    "attachment store lock poisoned".into(),
-                ));
-            }
+        let Some(_held) = self.lock_briefly().map_err(LificError::Internal)? else {
+            return Ok(None);
         };
-        let file = self
-            .open_lock_file()
-            .map_err(|e| LificError::Internal(format!("lock attachment store: {e}")))?;
-        match file.try_lock_exclusive() {
-            Ok(()) => {}
-            Err(error) if lock_is_busy(&error) => return Ok(None),
-            Err(error) => {
-                return Err(LificError::Internal(format!(
-                    "lock attachment store: {error}"
-                )));
-            }
-        }
-        // `file` owns the lock for the rest of this scope; dropping it, even
-        // while a panic unwinds, releases it.
-        let result = operation(self);
-        let _ = FileExt::unlock(&file);
-        result.map(Some)
+        operation(self).map(Some)
     }
 
     /// String-error counterpart to [`Self::try_with_lock`] for MCP tools.
@@ -536,33 +519,53 @@ impl AttachmentStore {
         &self,
         operation: impl FnOnce(&Self) -> Result<T, String>,
     ) -> Result<Option<T>, String> {
-        let _guard = match self.operation_lock.try_lock() {
-            Ok(guard) => guard,
-            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                return Err("attachment store lock poisoned".to_string());
+        let Some(_held) = self.lock_briefly()? else {
+            return Ok(None);
+        };
+        operation(self).map(Some)
+    }
+
+    /// Take both locks, waiting [`BRIEF_WAIT`] at most. `Ok(None)` means the
+    /// store is still busy. Dropping the result releases them, also while a
+    /// panic unwinds.
+    fn lock_briefly(&self) -> Result<Option<(File, MutexGuard<'_, ()>)>, String> {
+        let deadline = Instant::now() + BRIEF_WAIT;
+        let pause = || {
+            let waiting = Instant::now() < deadline;
+            if waiting {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            waiting
+        };
+        let guard = loop {
+            match self.operation_lock.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::Poisoned(_)) => {
+                    return Err("attachment store lock poisoned".to_string());
+                }
+                Err(TryLockError::WouldBlock) if pause() => {}
+                Err(TryLockError::WouldBlock) => return Ok(None),
             }
         };
-        let file = self
-            .open_lock_file()
-            .map_err(|error| format!("lock attachment store: {error}"))?;
-        match file.try_lock_exclusive() {
-            Ok(()) => {}
-            Err(error) if lock_is_busy(&error) => return Ok(None),
-            Err(error) => return Err(format!("lock attachment store: {error}")),
+        let failed = |error| format!("lock attachment store: {error}");
+        let file = self.open_lock_file().map_err(failed)?;
+        loop {
+            match file.try_lock_exclusive() {
+                Ok(()) => return Ok(Some((file, guard))),
+                Err(error) if !lock_is_busy(&error) => return Err(failed(error)),
+                Err(_) if pause() => {}
+                Err(_) => return Ok(None),
+            }
         }
-        let result = operation(self);
-        let _ = FileExt::unlock(&file);
-        result.map(Some)
     }
 
     /// The error a request handler returns when [`Self::try_with_lock`] finds
     /// the store busy. Retryable by construction: the caller did nothing
-    /// wrong and the same request will work once the dump or restore holding
-    /// the store finishes.
+    /// wrong and the same request will work once whatever holds the store
+    /// finishes.
     pub(crate) fn busy_error() -> LificError {
         LificError::Unavailable(
-            "attachment storage is busy (a backup or restore is running); retry shortly".into(),
+            "attachment storage is busy, for example with a project export; retry shortly".into(),
         )
     }
 
@@ -844,8 +847,8 @@ pub fn start_gc_task(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // Both jobs below are synchronous file + SQLite work, and the sweep
-        // takes the attachment store lock, where it can wait behind a dump of
-        // the whole data set. Running either directly here would park a Tokio
+        // takes the attachment store lock, where it can wait behind a project
+        // export. Running either directly here would park a Tokio
         // worker thread — one of the threads serving HTTP — for that whole
         // time, so both go to the blocking pool and are awaited. Awaiting is
         // what keeps this to one blocking job at a time: a sweep that outruns
@@ -1867,6 +1870,24 @@ mod tests {
             "and must proceed once the store is free"
         );
         assert_eq!(requester.try_with_string_lock(|_| Ok(8)).unwrap(), Some(8));
+    }
+
+    #[test]
+    fn uploads_at_the_same_moment_wait_for_each_other() {
+        let (store, _tmp) = tmp_store();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    let done = store.try_with_lock(|_| {
+                        std::thread::sleep(Duration::from_millis(5));
+                        Ok(())
+                    });
+                    assert!(done.unwrap().is_some(), "refused behind another upload");
+                });
+            }
+        });
     }
 
     #[test]
