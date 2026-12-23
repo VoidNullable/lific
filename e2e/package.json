@@ -38,6 +38,10 @@
     "dock-quality": "bun dock-quality.ts",
     "dock-menus": "bun dock-menus.ts",
     "dock-pins": "bun dock-pins.ts",
+    "modules": "bun modules.ts",
+    "instance-settings": "bun instance-settings.ts",
+    "inbox-phone": "bun inbox-phone.ts",
+    "issue-writing": "bun issue-writing.ts",
     "dock-preview": "bun dock-preview.ts",
     "shots:landing": "bun shots/landing.ts"
   },

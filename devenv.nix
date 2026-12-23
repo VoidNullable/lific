@@ -262,6 +262,10 @@ in
             bun run inbox-blocked
             bun run dock-menus
             bun run dock-pins
+            bun run modules
+            bun run instance-settings
+            bun run inbox-phone
+            bun run issue-writing
             bun run cookie-session
             bun run archives
             bun run status-move
