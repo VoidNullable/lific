@@ -274,6 +274,10 @@ in
             bun run project-activity
             bun run agent-activity
             bun run dependency-graph
+            bun run palette-design
+            bun run pages-list
+            bun run page-measure
+            bun run conventions
             bun run cookie-session
             bun run archives
             bun run status-move
