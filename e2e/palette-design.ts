@@ -2,7 +2,8 @@
 /**
  * Command palette design check: screenshots, contrast and the redesign's
  * behavior (selection marker, hint line, single-line rows, highlighting,
- * empty state, keycaps, scopes, preview, item actions, restore on reopen).
+ * empty state, keycaps, scopes, preview, item actions, restore on reopen),
+ * then every page the palette opens by name and how those rank.
  *
  * Spawns the debug binary against a scratch config + DB, seeds two projects
  * through the REST API, signs in, and drives Chromium at 1440px and 390px in
@@ -22,12 +23,14 @@ import { mkdtempSync, rmSync, existsSync, mkdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { png } from "./png";
 import { accents, appearance } from "./sidebar-visual";
 
 const ROOT = resolve(import.meta.dir, "..");
 const BIN = process.env.LIFIC_BIN ?? join(ROOT, "target", "debug", "lific");
 const PASSWORD = "palette-password-123";
 const USER = "palette-operator";
+const VIEWER = "palette-viewer";
 const SHOTS = process.env.PALETTE_SHOTS ?? "/tmp/opencode";
 const LABEL = process.env.PALETTE_LABEL ?? "after";
 const REPORT_ONLY = process.env.PALETTE_REPORT_ONLY === "1";
@@ -106,10 +109,10 @@ async function seed(page: Page): Promise<Seed> {
   return { lif, omn, retry, retryPage };
 }
 
-async function signIn(context: BrowserContext, base: string) {
+async function signIn(context: BrowserContext, base: string, user = USER) {
   const page = await context.newPage();
   await page.goto(`${base}/login`, { waitUntil: "load" });
-  await page.fill("#login-identity", USER);
+  await page.fill("#login-identity", user);
   await page.fill("#login-password", PASSWORD);
   await page.click("button[type=submit]");
   await page.waitForURL((url) => !url.href.includes("login"), { timeout: 15_000 });
@@ -377,6 +380,176 @@ async function behavior(page: Page, base: string, s: Seed) {
   console.log("ok   390px: no preview, no overflow");
 }
 
+/** Every page of a project: what to type, and where it goes. */
+const PROJECT_PAGES: [query: string, slug: string][] = [
+  ["overview", "overview"], ["insights", "insights"], ["list", "issues"], ["issues", "issues"], ["board", "board"],
+  ["graph", "graph"], ["plans", "plans"], ["modules", "modules"], ["features", "features"],
+  ["milestones", "milestones"], ["pages", "pages"], ["conventions", "conventions"], ["files", "files"],
+  ["activity", "activity"], ["settings", "settings"], ["project settings", "settings"],
+];
+const WORKSPACE_PAGES: [query: string, path: string][] = [
+  ["home", "/"], ["inbox", "/inbox"], ["assigned to me", "/assigned"], ["agent activity", "/agents"],
+  ["account settings", "/settings"],
+];
+
+async function destinations(page: Page, viewer: Page, base: string, s: Seed) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const hash = (path: string, on = page) =>
+    on.waitForFunction((want) => location.hash === `#${want}`, path, { timeout: 10_000 });
+  const at = async (path: string, on = page) => {
+    await on.goto(`${base}/#${path}`, { waitUntil: "load" });
+    await hash(path, on);
+    await on.locator("[data-dock-shell]").waitFor();
+  };
+  const type = async (query: string, on = page) => {
+    const input = await openPalette(on);
+    await input.fill(query);
+    return panel(on).locator("[data-flat-idx]");
+  };
+
+  // Enter on the first row, straight after typing, from a page that is none
+  // of the targets. Half the projects' documents mention these words.
+  for (const word of ["Board", "Modules", "Inbox", "Settings", "Plans", "Files"]) {
+    await api(page, "POST", "/pages", { project_id: s.lif, title: `Why the ${word.toLowerCase()} moved`, content: `${word} notes` });
+  }
+  const from = `/LIF/pages/${s.retryPage}`;
+  for (const [query, path] of [...PROJECT_PAGES.map(([q, slug]) => [q, `/LIF/${slug}`]), ...WORKSPACE_PAGES, ["instance settings", "/settings/instance"]]) {
+    await at(from);
+    // Its project is known once the dock shows it.
+    await page.locator('[data-dock-view="overview"]').waitFor();
+    await type(query);
+    await page.keyboard.press("Enter");
+    await hash(path);
+  }
+  console.log(`ok   ${PROJECT_PAGES.length} project and ${WORKSPACE_PAGES.length + 1} workspace names each open their page`);
+
+  // The view leads documents that mention it, whatever the server adds.
+  await at("/LIF/issues");
+  let found = await type("board");
+  await panel(page).getByText("Why the board moved").waitFor();
+  await page.waitForTimeout(500);
+  assert.match(await found.first().innerText(), /Go to Board\s+Lific/);
+
+  // A record titled exactly that leads the view. One in another project does
+  // not, while a project is open.
+  await closePalette(page);
+  const other = await api(page, "POST", "/issues", { project_id: s.omn, title: "Board" });
+  found = await type("board");
+  await panel(page).getByText(other.identifier).waitFor();
+  assert.match(await found.first().innerText(), /Go to Board/);
+  await closePalette(page);
+  const own = await api(page, "POST", "/issues", { project_id: s.lif, title: "Board" });
+  await page.reload();
+  await page.getByText(own.identifier, { exact: true }).first().waitFor();
+  found = await type("board");
+  await found.filter({ hasText: own.identifier }).waitFor();
+  assert.match(await found.first().innerText(), new RegExp(own.identifier));
+  assert.match(await found.nth(1).innerText(), /Go to Board/);
+  assert.equal(await found.filter({ hasText: own.identifier }).count(), 1, "the exact title is listed once");
+  await (await openedInput(page)).fill("LIF-1");
+  await found.filter({ hasText: "Retry with exponential backoff" }).waitFor();
+  assert.match(await found.first().innerText(), /LIF-1/);
+  assert.equal(await panel(page).locator('[data-kind="action"]').count(), 0, "an identifier offers no pages");
+  // The conventions page and its command are one row.
+  await (await openedInput(page)).fill("conventions");
+  await page.waitForTimeout(600);
+  assert.match(await found.first().innerText(), /Open conventions/);
+  assert.equal(await panel(page).locator('[data-kind="page"]').filter({ hasText: /^\S+\s+Conventions/ }).count(), 0);
+  // Making the first one still comes before opening the empty list.
+  await (await openedInput(page)).fill("feature");
+  assert.match(await found.first().innerText(), /New feature/);
+  await closePalette(page);
+  console.log("ok   ranking: identifier, exact title, view, then documents that mention it");
+
+  // Another project by name, and a choice of project outside any.
+  await type("omni board");
+  await page.keyboard.press("Enter");
+  await hash("/OMN/board");
+  await at("/inbox");
+  await type("modules");
+  await panel(page).getByRole("option", { name: "Go to Modules…" }).waitFor();
+  await page.keyboard.press("Enter");
+  await panel(page).getByText("Omni", { exact: true }).click();
+  await hash("/OMN/modules");
+  await type("graph");
+  const popup = page.context().waitForEvent("page");
+  await page.keyboard.press("Control+Enter");
+  const tab = await popup;
+  await tab.waitForURL("**/#/OMN/graph");
+  await tab.close();
+  assert.equal(new URL(page.url()).hash, "#/OMN/modules");
+  console.log("ok   another project's view, a project choice outside one, and a new tab");
+
+  // The hint names this project, and typing adds nothing to the empty list.
+  await openPalette(page);
+  await (await openedInput(page)).fill("");
+  assert.match(await panel(page).locator("[data-palette-hint]").innerText(), /OMN-156/);
+  const actions = async () => (await panel(page).locator('[data-kind="action"]').allInnerTexts()).map((t) => t.split("\n")[0].trim());
+  assert.deepEqual(await actions(), ["New issue", "New page…", "Switch project…", "New project", "Open conventions"]);
+  await closePalette(page);
+  await at("/LIF/issues");
+  await openPalette(page);
+  await (await openedInput(page)).fill("");
+  assert.match(await panel(page).locator("[data-palette-hint]").innerText(), /LIF-156/);
+  await closePalette(page);
+  console.log("ok   empty palette: same actions, with this project's identifier in the hint");
+
+  // Files and comments say what they are and open where they live.
+  const upload = async (name: string, entity_type: string, entity_id: number) => {
+    const form = new FormData();
+    form.append("file", new File([png(8, 8)], name, { type: "image/png" }));
+    form.append("entity_type", entity_type);
+    form.append("entity_id", String(entity_id));
+    const cookies = await page.context().cookies(base);
+    const token = cookies.find((c) => c.name === "lific_token")!.value;
+    const res = await fetch(`${base}/api/attachments`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form });
+    assert.ok(res.ok, `upload ${name}: ${res.status} ${await res.text()}`);
+  };
+  await upload("zebra-trace.png", "issue", s.retry);
+  await upload("zebra-trace.png", "issue", s.retry);
+  await upload("quagga-trace.png", "page", s.retryPage);
+  await api(page, "POST", `/issues/${s.retry}/comments`, { content: "The okapi replica disagrees." });
+  const files = panel(page).locator('[data-kind="attachment"]');
+  await type("zebra-trace");
+  await files.nth(1).waitFor();
+  assert.equal(await files.count(), 2, "two files of one name are two rows");
+  assert.equal(await panel(page).locator('[data-kind="issue"]').count(), 0, "a file is not an issue");
+  await panel(page).getByText("Files (server)").waitFor();
+  assert.match(await panel(page).locator("[data-palette-preview]").innerText(), /File in\s+LIF-1/);
+  await page.keyboard.press("Enter");
+  await hash("/LIF/issues/LIF-1");
+  await at("/LIF/issues");
+  await type("quagga-trace");
+  await files.first().waitFor();
+  await page.keyboard.press("Enter");
+  await hash(from);
+  await at("/LIF/issues");
+  await type("okapi");
+  await panel(page).locator('[data-kind="comment"]').filter({ hasText: "The okapi replica disagrees." }).waitFor();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => location.hash.startsWith("#/LIF/issues/LIF-1"));
+  console.log("ok   files and comments keep their type and open their issue or page");
+
+  // A viewer reaches what they can open, and no administration.
+  await at("/LIF/issues", viewer);
+  await viewer.locator('[data-dock-view="overview"]').waitFor();
+  const seen = await type("settings", viewer);
+  await seen.filter({ hasText: /Go to Project settings\s*Lific/ }).waitFor();
+  assert.deepEqual((await seen.allInnerTexts()).filter((t) => t.includes("Go to")).map((t) => t.split("\n")[0].trim()),
+    ["Go to Project settings", "Go to Account settings"]);
+  await viewer.keyboard.press("Enter");
+  await hash("/LIF/settings", viewer);
+  await type("omni board", viewer);
+  await viewer.waitForTimeout(500);
+  assert.equal(await seen.filter({ hasText: "Go to" }).count(), 0, "a project they can't see is not offered");
+  await closePalette(viewer);
+  console.log("ok   a viewer gets no instance settings and no hidden project");
+}
+
+async function openedInput(page: Page) {
+  return panel(page).locator("input");
+}
+
 async function main(): Promise<number> {
   if (!existsSync(BIN)) {
     console.error(`no binary at ${BIN}; run cargo build first (or set LIFIC_BIN)`);
@@ -424,6 +597,12 @@ async function main(): Promise<number> {
     if (!REPORT_ONLY) {
       try {
         await behavior(page, base, s);
+        cli(config, db, ["user", "create", "--username", VIEWER, "--email", "viewer@example.test", "--password", PASSWORD, "--json"]);
+        cli(config, db, ["member", "add", "--project", "LIF", "--user", VIEWER, "--role", "viewer", "--json"]);
+        const reader = await browser.newContext({ reducedMotion: "reduce" });
+        const viewer = await signIn(reader, base, VIEWER);
+        viewer.on("pageerror", (e) => errors.push(String(e)));
+        await destinations(page, viewer, base, s);
       } catch (e) {
         failures.push(String(e));
       }

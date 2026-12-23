@@ -1,6 +1,7 @@
 import {
-  ChartGantt, FileText, History, Layers, LayoutDashboard, LayoutGrid,
-  Library, List, ListChecks, Paperclip, Waypoints,
+  Bot, ChartColumn, ChartGantt, CircleUserRound, FileText, History, Home, Inbox, Layers,
+  LayoutDashboard, LayoutGrid, Library, List, ListChecks, Paperclip, ScrollText, Server,
+  Settings, UserCheck, Waypoints,
 } from "lucide-svelte";
 import type { Project } from "../api";
 import { inUse } from "../planning/shared/presence.svelte";
@@ -10,6 +11,17 @@ interface Destination {
   slug: string;
   label: string;
   icon: typeof List;
+}
+
+/** A page the command palette can open by name. */
+export interface NamedView extends Destination {
+  /** Other words people type for it. */
+  also?: readonly string[];
+}
+
+/** A workspace page, whose slug is only a key: Home has no path segment. */
+export interface WorkspaceView extends NamedView {
+  path: string;
 }
 
 export const dockItems = [
@@ -42,6 +54,45 @@ const menus = {
     { slug: "activity", label: "Activity", icon: History },
   ],
 } as const satisfies Record<DockSection, readonly Destination[]>;
+
+// Pages of a project that the dock reaches from inside another view.
+const insights = { slug: "insights", label: "Insights", icon: ChartColumn };
+const conventions = { slug: "conventions", label: "Conventions", icon: ScrollText };
+const projectSettings = { slug: "settings", label: "Project settings", icon: Settings };
+
+const alsoCalled: Record<string, readonly string[]> = {
+  issues: ["issues"],
+  board: ["kanban"],
+  graph: ["dependencies"],
+  files: ["attachments"],
+  activity: ["history"],
+  settings: ["settings"],
+};
+
+/** Every page of a project, each opened at `/{IDENTIFIER}/{slug}`. */
+export const projectViews: readonly NamedView[] = [
+  dockItems[0], insights,
+  ...menus.issues, ...menus.planning,
+  ...menus.library.flatMap((view) => (view.slug === "pages" ? [view, conventions] : [view])),
+  projectSettings,
+].map((view) => ({ ...view, also: alsoCalled[view.slug] }));
+
+/** The workspace pages the sidebar lists, in its order. */
+export const workspaceViews = [
+  { slug: "home", path: "/", label: "Home", icon: Home },
+  { slug: "inbox", path: "/inbox", label: "Inbox", icon: Inbox },
+  { slug: "assigned", path: "/assigned", label: "Assigned to me", icon: UserCheck, also: ["my issues"] },
+  { slug: "agents", path: "/agents", label: "Agent activity", icon: Bot, also: ["agents"] },
+] as const satisfies readonly WorkspaceView[];
+
+export function settingsViews(admin: boolean): readonly WorkspaceView[] {
+  return [
+    { slug: "account-settings", path: "/settings", label: "Account settings", icon: CircleUserRound, also: ["settings"] },
+    ...(admin
+      ? [{ slug: "instance-settings", path: "/settings/instance", label: "Instance settings", icon: Server, also: ["settings", "admin"] }]
+      : []),
+  ];
+}
 
 export type PlanningSlug = (typeof menus.planning)[number]["slug"];
 

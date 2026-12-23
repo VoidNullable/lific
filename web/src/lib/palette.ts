@@ -7,6 +7,8 @@
 //   children — open a submenu (statuses, labels, modules…)
 //   prompt   — switch the palette input into a text prompt (rename)
 
+import type { NamedView } from "./dock/views";
+
 export interface PaletteActionChild {
   title: string;
   /** Shown faintly on the right (e.g. "current"). */
@@ -31,6 +33,11 @@ export interface PaletteAction {
   /** Keycaps for the shortcut that does the same thing (e.g. ["↵"]). */
   keys?: string[];
   run?: () => void;
+  /** Where `run` goes, so the row can also open in a new tab. */
+  path?: string;
+  /** The page this opens. It lends its icon, and the query is matched
+   *  against its names instead of the title. */
+  view?: NamedView;
   children?: () => PaletteActionChild[];
   /** Left out of the empty palette's list; still found by typing. For
    *  on-demand actions that would only crowd a project not using them. */

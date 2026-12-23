@@ -19,7 +19,7 @@
   import { themePreference, resolvedTheme } from "../theme";
   import { toggleShortcutHelp } from "../shortcutHelpState.svelte";
   import { dockPress } from "./press";
-  import { dockItems, dockSection, type DockSection, type OpenDockMenu } from "./views";
+  import { dockItems, dockSection, workspaceViews, type DockSection, type OpenDockMenu } from "./views";
 
   let {
     route,
@@ -104,6 +104,7 @@
   function countLabel(n: number): string {
     return n >= 50 ? "50+" : String(n);
   }
+  let workspaceCounts = $derived({ home: null, inbox: inboxCount, assigned: assignedCount, agents: activeAgents });
   function initials(name: string): string {
     return name.split(/[\s_-]+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
   }
@@ -364,17 +365,13 @@
           {#if !signedOut}
             <nav aria-label="Workspace">
               <div class="dock-label dock-label-first">Workspace</div>
-              {#each [
-                { href: "/", label: "Home", icon: Home, count: null, tone: "plain" },
-                { href: "/inbox", label: "Inbox", icon: Inbox, count: inboxCount, tone: "accent" },
-                { href: "/assigned", label: "Assigned to me", icon: UserCheck, count: assignedCount, tone: "plain" },
-                { href: "/agents", label: "Agent activity", icon: Bot, count: activeAgents, tone: "plain" },
-              ] as w (w.href)}
-                <a href={`#${w.href}`} use:navLink={navigate} aria-current={path === w.href ? "page" : undefined}
+              {#each workspaceViews as w (w.slug)}
+                {@const count = workspaceCounts[w.slug]}
+                <a href={`#${w.path}`} use:navLink={navigate} aria-current={path === w.path ? "page" : undefined}
                   title={w.label} class="dock-row sidebar-destination">
                   <w.icon size={16} class="shrink-0" />
                   <span class="min-w-0 flex-1 truncate">{w.label}</span>
-                  {#if w.count}<span class="sidebar-count" data-tone={w.tone}>{countLabel(w.count)}</span>{/if}
+                  {#if count}<span class="sidebar-count" data-tone={w.slug === "inbox" ? "accent" : "plain"}>{countLabel(count)}</span>{/if}
                 </a>
               {/each}
             </nav>

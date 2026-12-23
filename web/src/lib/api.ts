@@ -2294,6 +2294,8 @@ export interface SearchResult {
   title: string;
   snippet: string;
   project_id: number | null;
+  /** The page a comment or file belongs to, when it belongs to a page. */
+  parent_page_id?: number;
   /** Present when no result contained every word and this hit came from the
    *  ranked any-word fallback. */
   partial_match?: boolean;
