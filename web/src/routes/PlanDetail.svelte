@@ -407,10 +407,11 @@
 
   // Closing a field on blur moves the rows below it. Wait for the press that
   // caused the blur to finish, or its click misses what it was aimed at.
+  // Mouse events, because a tap sends them after its pointer events are over.
   let pressing = false;
   function afterPress(run: () => void) {
     if (!pressing) { run(); return; }
-    window.addEventListener("pointerup", () => setTimeout(run), { once: true });
+    window.addEventListener("mouseup", () => setTimeout(run), { once: true });
   }
 
   // ── Renaming and notes ──
@@ -1076,9 +1077,8 @@
 
 <svelte:window
   onclick={() => (statusOpen = false)}
-  onpointerdowncapture={() => (pressing = true)}
-  onpointerupcapture={() => (pressing = false)}
-  onpointercancelcapture={() => (pressing = false)}
+  onmousedowncapture={() => (pressing = true)}
+  onmouseupcapture={() => (pressing = false)}
 />
 
 <style>
