@@ -13,7 +13,7 @@
  * Env:   PALETTE_SHOTS   screenshot directory (default /tmp/opencode)
  *        PALETTE_LABEL   screenshot name prefix (default "after")
  *        PALETTE_REPORT_ONLY=1  screenshots and contrast report, no assertions
- * Binary: $LIFIC_BIN, else target/debug/lific (debug rust-embed reads
+ * Binary: $LIFIC_BIN, else target/debug/lific (a debug build reads
  * web/dist from disk, so build the web UI first).
  */
 import { strict as assert } from "node:assert";

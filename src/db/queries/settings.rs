@@ -7,6 +7,7 @@
 
 use rusqlite::{Connection, params};
 
+use super::CachedQuery;
 use crate::error::LificError;
 
 /// Hard caps so a settings write can't store something absurd.
@@ -55,6 +56,15 @@ pub struct InstanceSettingsPatch {
     pub stale_active_reset_days: Option<i64>,
 }
 
+/// Whether [`ensure`] has nothing left to do.
+pub fn is_seeded(conn: &Connection) -> Result<bool, LificError> {
+    Ok(
+        conn.query_row("SELECT EXISTS (SELECT 1 FROM instance_settings)", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
 /// Seed the settings row if it does not exist yet, using `allow_signup` as the
 /// initial value (sourced from TOML at startup). No-op once the row exists.
 pub fn ensure(conn: &Connection, allow_signup: bool) -> Result<(), LificError> {
@@ -84,7 +94,7 @@ fn defaults() -> InstanceSettings {
 /// (no server start / `ensure` / `update` has run), returns code defaults so
 /// this is safe on a read-only pool connection.
 pub fn get(conn: &Connection) -> Result<InstanceSettings, LificError> {
-    match conn.query_row(
+    match conn.query_row_cached(
         "SELECT allow_signup, instance_name, signup_email_domains,
                     session_lifetime_days, login_message, web_auto_login,
                     stale_active_days, stale_active_reset_days
@@ -299,7 +309,9 @@ mod tests {
     fn ensure_seeds_allow_signup_only_once() {
         let pool = conn();
         let c = pool.write().unwrap();
+        assert!(!is_seeded(&c).unwrap());
         ensure(&c, false).unwrap();
+        assert!(is_seeded(&c).unwrap());
         assert!(
             !get(&c).unwrap().allow_signup,
             "first ensure seeds the value"

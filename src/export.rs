@@ -55,11 +55,11 @@ fn ensure_text_size(label: &str, value: &str) -> Result<(), LificError> {
 }
 
 fn ensure_comment_sizes(conn: &Connection, issue_id: i64) -> Result<(), LificError> {
-    // SQLite's length(TEXT) reports characters, not UTF-8 bytes.  Use the
-    // BLOB form for the limit that protects the rendered file allocation.
+    // SQLite's length(TEXT) reports characters, not UTF-8 bytes. octet_length
+    // is the byte size the limit protects, read without loading the text.
     let (too_large, total_bytes): (i64, i64) = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM comments WHERE issue_id = ?1 AND deleted_at IS NULL AND length(CAST(content AS BLOB)) > ?2),
-                COALESCE(SUM(length(CAST(content AS BLOB))), 0)
+        "SELECT EXISTS(SELECT 1 FROM comments WHERE issue_id = ?1 AND deleted_at IS NULL AND octet_length(content) > ?2),
+                COALESCE(SUM(octet_length(content)), 0)
            FROM comments WHERE issue_id = ?1 AND deleted_at IS NULL",
         rusqlite::params![issue_id, MAX_EXPORT_FILE_BYTES],
         |row| Ok((row.get(0)?, row.get(1)?)),
@@ -88,20 +88,20 @@ fn ensure_issue_preflight(
         "SELECT
             (SELECT COUNT(*) FROM issue_labels WHERE issue_id = ?1) +
             (SELECT COUNT(*) FROM issue_relations WHERE source_id = ?1 OR target_id = ?1),
-            length(CAST(i.title AS BLOB)) +
-            length(CAST(i.description AS BLOB)) +
-            length(CAST(COALESCE(i.source, '') AS BLOB)) +
-            length(CAST(p.name AS BLOB)) +
-            length(CAST(p.identifier AS BLOB)) +
-            length(CAST(p.description AS BLOB)) +
-            length(CAST(COALESCE(p.emoji, '') AS BLOB)) +
-            COALESCE(length(CAST(m.name AS BLOB)), 0) +
-            (SELECT COALESCE(SUM(length(CAST(c.content AS BLOB)) +
-                                 length(CAST(COALESCE(c.imported_author, u.display_name, u.username) AS BLOB))), 0)
+            octet_length(i.title) +
+            octet_length(i.description) +
+            octet_length(COALESCE(i.source, '')) +
+            octet_length(p.name) +
+            octet_length(p.identifier) +
+            octet_length(p.description) +
+            octet_length(COALESCE(p.emoji, '')) +
+            COALESCE(octet_length(m.name), 0) +
+            (SELECT COALESCE(SUM(octet_length(c.content) +
+                                 octet_length(COALESCE(c.imported_author, u.display_name, u.username))), 0)
                FROM comments c LEFT JOIN users u ON u.id = c.user_id WHERE c.issue_id = ?1 AND c.deleted_at IS NULL) +
-            (SELECT COALESCE(SUM(length(CAST(l.name AS BLOB))), 0)
+            (SELECT COALESCE(SUM(octet_length(l.name)), 0)
                FROM issue_labels il JOIN labels l ON l.id = il.label_id WHERE il.issue_id = ?1) +
-            (SELECT COALESCE(SUM(length(CAST(other_project.identifier AS BLOB)) + 20), 0)
+            (SELECT COALESCE(SUM(octet_length(other_project.identifier) + 20), 0)
                FROM issue_relations ir
                JOIN issues other ON other.id = CASE WHEN ir.source_id = ?1 THEN ir.target_id ELSE ir.source_id END
                JOIN projects other_project ON other_project.id = other.project_id
@@ -131,16 +131,16 @@ fn ensure_page_preflight(
         "SELECT
             (SELECT COUNT(*) FROM page_labels WHERE page_id = ?1) +
             (SELECT COUNT(*) FROM folders WHERE project_id = page.project_id),
-            length(CAST(page.title AS BLOB)) +
-            length(CAST(page.content AS BLOB)) +
-            COALESCE(length(CAST(project.name AS BLOB)) +
-                     length(CAST(project.identifier AS BLOB)) +
-                     length(CAST(project.description AS BLOB)) +
-                     length(CAST(COALESCE(project.emoji, '') AS BLOB)), 0) +
-            (SELECT COALESCE(SUM(length(CAST(label.name AS BLOB))), 0)
+            octet_length(page.title) +
+            octet_length(page.content) +
+            COALESCE(octet_length(project.name) +
+                     octet_length(project.identifier) +
+                     octet_length(project.description) +
+                     octet_length(COALESCE(project.emoji, '')), 0) +
+            (SELECT COALESCE(SUM(octet_length(label.name)), 0)
                FROM page_labels JOIN labels label ON label.id = page_labels.label_id
               WHERE page_labels.page_id = ?1) +
-            (SELECT COALESCE(SUM(length(CAST(name AS BLOB))), 0)
+            (SELECT COALESCE(SUM(octet_length(name)), 0)
                FROM folders WHERE project_id = page.project_id)
          FROM pages page
          LEFT JOIN projects project ON project.id = page.project_id
@@ -160,8 +160,8 @@ fn ensure_page_preflight(
 fn bounded_folders(conn: &Connection, project_id: i64) -> Result<Vec<Folder>, LificError> {
     let (items, bytes, oversized): (i64, i64, i64) = conn.query_row(
         "SELECT COUNT(*),
-                COALESCE(SUM(length(CAST(name AS BLOB))), 0),
-                EXISTS(SELECT 1 FROM folders WHERE project_id = ?1 AND length(CAST(name AS BLOB)) > ?2)
+                COALESCE(SUM(octet_length(name)), 0),
+                EXISTS(SELECT 1 FROM folders WHERE project_id = ?1 AND octet_length(name) > ?2)
            FROM folders WHERE project_id = ?1",
         rusqlite::params![project_id, MAX_EXPORT_FILE_BYTES],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -194,10 +194,10 @@ fn bounded_project(conn: &Connection, project_id: i64) -> Result<Project, LificE
     let oversized: i64 = conn.query_row(
         "SELECT EXISTS(
              SELECT 1 FROM projects WHERE id = ?1 AND (
-                 length(CAST(name AS BLOB)) > ?2 OR
-                 length(CAST(identifier AS BLOB)) > ?2 OR
-                 length(CAST(description AS BLOB)) > ?2 OR
-                 length(CAST(COALESCE(emoji, '') AS BLOB)) > ?2
+                 octet_length(name) > ?2 OR
+                 octet_length(identifier) > ?2 OR
+                 octet_length(description) > ?2 OR
+                 octet_length(COALESCE(emoji, '')) > ?2
              )
          )",
         rusqlite::params![project_id, MAX_EXPORT_FILE_BYTES],
@@ -388,9 +388,9 @@ fn export_issue_snapshot(
     let issue_id = queries::resolve_identifier(conn, identifier)?;
     let oversized: i64 = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM issues WHERE id = ?1 AND deleted_at IS NULL AND (
-             length(CAST(title AS BLOB)) > ?2 OR
-             length(CAST(description AS BLOB)) > ?2 OR
-             length(CAST(COALESCE(source, '') AS BLOB)) > ?2
+             octet_length(title) > ?2 OR
+             octet_length(description) > ?2 OR
+             octet_length(COALESCE(source, '')) > ?2
          ))",
         rusqlite::params![issue_id, MAX_EXPORT_FILE_BYTES],
         |row| row.get(0),
@@ -431,7 +431,7 @@ pub fn export_page(conn: &Connection, identifier: &str) -> Result<ExportBundle, 
 fn export_page_snapshot(conn: &Connection, identifier: &str) -> Result<ExportBundle, LificError> {
     let page_id = queries::resolve_page_identifier(conn, identifier)?;
     let oversized: i64 = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pages WHERE id = ?1 AND deleted_at IS NULL AND (length(CAST(title AS BLOB)) > ?2 OR length(CAST(content AS BLOB)) > ?2))",
+        "SELECT EXISTS(SELECT 1 FROM pages WHERE id = ?1 AND deleted_at IS NULL AND (octet_length(title) > ?2 OR octet_length(content) > ?2))",
         rusqlite::params![page_id, MAX_EXPORT_FILE_BYTES],
         |row| row.get(0),
     )?;
@@ -473,6 +473,46 @@ pub fn export_project(
     Ok(bundle)
 }
 
+/// One page of a project export: the documents from `offset` on, up to
+/// `limit` of them, and how many the whole export has.
+pub struct ProjectDocuments {
+    pub root: String,
+    pub issues: usize,
+    pub pages: usize,
+    pub documents: Vec<String>,
+}
+
+/// The slice of [`export_project`]'s files that one page shows, in the same
+/// order and with the same text. The size limits on the project as a whole
+/// still apply; the documents outside the slice are counted, not rendered.
+pub fn export_project_documents(
+    conn: &Connection,
+    identifier: &str,
+    visible: VisibleProjects<'_>,
+    offset: usize,
+    limit: usize,
+) -> Result<ProjectDocuments, LificError> {
+    let transaction = conn.unchecked_transaction()?;
+    let source = ProjectSource::load(&transaction, identifier)?;
+    let mut bundle = BundleBuilder::new(source.project.identifier.clone())?;
+    for id in source.issue_ids.iter().skip(offset).take(limit) {
+        source.push_issue(&transaction, *id, visible, &mut bundle)?;
+    }
+    let first_page = offset.saturating_sub(source.issue_ids.len());
+    let left = limit - bundle.files.len();
+    for id in source.page_ids.iter().skip(first_page).take(left) {
+        source.push_page(&transaction, *id, &mut bundle)?;
+    }
+    transaction.commit()?;
+    let bundle = bundle.finish();
+    Ok(ProjectDocuments {
+        root: bundle.root,
+        issues: source.issue_ids.len(),
+        pages: source.page_ids.len(),
+        documents: bundle.files.into_iter().map(|file| file.content).collect(),
+    })
+}
+
 fn ensure_project_preflight(
     conn: &Connection,
     project_id: i64,
@@ -494,9 +534,9 @@ fn ensure_project_preflight(
             (SELECT COUNT(*) FROM issues WHERE project_id = ?1 AND deleted_at IS NULL),
             (SELECT COUNT(*) FROM pages WHERE project_id = ?1 AND deleted_at IS NULL),
             (SELECT COUNT(*) FROM comments c JOIN issues i ON i.id = c.issue_id WHERE i.project_id = ?1 AND c.deleted_at IS NULL AND i.deleted_at IS NULL),
-            (SELECT COALESCE(SUM(length(CAST(title AS BLOB)) + length(CAST(description AS BLOB)) + length(CAST(COALESCE(source, '') AS BLOB))), 0) FROM issues WHERE project_id = ?1 AND deleted_at IS NULL),
-            (SELECT COALESCE(SUM(length(CAST(title AS BLOB)) + length(CAST(content AS BLOB))), 0) FROM pages WHERE project_id = ?1 AND deleted_at IS NULL),
-            (SELECT COALESCE(SUM(length(CAST(c.content AS BLOB))), 0) FROM comments c JOIN issues i ON i.id = c.issue_id WHERE i.project_id = ?1 AND c.deleted_at IS NULL AND i.deleted_at IS NULL),
+            (SELECT COALESCE(SUM(octet_length(title) + octet_length(description) + octet_length(COALESCE(source, ''))), 0) FROM issues WHERE project_id = ?1 AND deleted_at IS NULL),
+            (SELECT COALESCE(SUM(octet_length(title) + octet_length(content)), 0) FROM pages WHERE project_id = ?1 AND deleted_at IS NULL),
+            (SELECT COALESCE(SUM(octet_length(c.content)), 0) FROM comments c JOIN issues i ON i.id = c.issue_id WHERE i.project_id = ?1 AND c.deleted_at IS NULL AND i.deleted_at IS NULL),
             (SELECT COUNT(*) FROM issue_labels il JOIN issues i ON i.id = il.issue_id WHERE i.project_id = ?1 AND i.deleted_at IS NULL) +
             (SELECT COUNT(*) FROM page_labels pl JOIN pages p ON p.id = pl.page_id WHERE p.project_id = ?1 AND p.deleted_at IS NULL) +
             (SELECT COUNT(*) FROM folders WHERE project_id = ?1) +
@@ -505,21 +545,21 @@ fn ensure_project_preflight(
                    JOIN issues target ON target.id = ir.target_id
                   WHERE (source.project_id = ?1 OR target.project_id = ?1)
                     AND source.deleted_at IS NULL AND target.deleted_at IS NULL),
-            (SELECT COALESCE(SUM(length(CAST(l.name AS BLOB))), 0)
+            (SELECT COALESCE(SUM(octet_length(l.name)), 0)
                FROM issue_labels il JOIN issues i ON i.id = il.issue_id JOIN labels l ON l.id = il.label_id
               WHERE i.project_id = ?1 AND i.deleted_at IS NULL) +
-            (SELECT COALESCE(SUM(length(CAST(l.name AS BLOB))), 0)
+            (SELECT COALESCE(SUM(octet_length(l.name)), 0)
                FROM page_labels pl JOIN pages page ON page.id = pl.page_id JOIN labels l ON l.id = pl.label_id
               WHERE page.project_id = ?1 AND page.deleted_at IS NULL) +
-            (SELECT COALESCE(SUM(length(CAST(m.name AS BLOB))), 0)
+            (SELECT COALESCE(SUM(octet_length(m.name)), 0)
                FROM issues i JOIN modules m ON m.id = i.module_id WHERE i.project_id = ?1 AND i.deleted_at IS NULL) +
-            (SELECT COALESCE(SUM(length(CAST(name AS BLOB))), 0)
+            (SELECT COALESCE(SUM(octet_length(name)), 0)
                FROM folders WHERE project_id = ?1) +
-            (SELECT COALESCE(SUM(length(CAST(COALESCE(c.imported_author, u.display_name, u.username) AS BLOB))), 0)
+            (SELECT COALESCE(SUM(octet_length(COALESCE(c.imported_author, u.display_name, u.username))), 0)
                FROM comments c JOIN issues i ON i.id = c.issue_id LEFT JOIN users u ON u.id = c.user_id
               WHERE i.project_id = ?1 AND c.deleted_at IS NULL AND i.deleted_at IS NULL) +
-            2 * (SELECT COALESCE(SUM(length(CAST(source_project.identifier AS BLOB)) +
-                                     length(CAST(target_project.identifier AS BLOB)) + 40), 0)
+            2 * (SELECT COALESCE(SUM(octet_length(source_project.identifier) +
+                                     octet_length(target_project.identifier) + 40), 0)
                    FROM issue_relations ir
                    JOIN issues source ON source.id = ir.source_id
                    JOIN projects source_project ON source_project.id = source.project_id
@@ -527,10 +567,10 @@ fn ensure_project_preflight(
                    JOIN projects target_project ON target_project.id = target.project_id
                   WHERE (source.project_id = ?1 OR target.project_id = ?1)
                     AND source.deleted_at IS NULL AND target.deleted_at IS NULL),
-            (SELECT length(CAST(name AS BLOB)) +
-                    length(CAST(identifier AS BLOB)) +
-                    length(CAST(description AS BLOB)) +
-                    length(CAST(COALESCE(emoji, '') AS BLOB))
+            (SELECT octet_length(name) +
+                    octet_length(identifier) +
+                    octet_length(description) +
+                    octet_length(COALESCE(emoji, ''))
                FROM projects WHERE id = ?1)",
         [project_id],
         |row| {
@@ -570,18 +610,18 @@ fn ensure_project_preflight(
     let oversized: i64 = conn.query_row(
         "SELECT EXISTS(
            SELECT 1 FROM issues WHERE project_id = ?1 AND deleted_at IS NULL
-             AND (length(CAST(title AS BLOB)) > ?2 OR
-                  length(CAST(description AS BLOB)) > ?2 OR
-                  length(CAST(COALESCE(source, '') AS BLOB)) > ?2)
+             AND (octet_length(title) > ?2 OR
+                  octet_length(description) > ?2 OR
+                  octet_length(COALESCE(source, '')) > ?2)
            UNION ALL
            SELECT 1 FROM pages WHERE project_id = ?1 AND deleted_at IS NULL
-             AND (length(CAST(title AS BLOB)) > ?2 OR length(CAST(content AS BLOB)) > ?2)
+             AND (octet_length(title) > ?2 OR octet_length(content) > ?2)
            UNION ALL
            SELECT 1 FROM comments c JOIN issues i ON i.id = c.issue_id
              WHERE i.project_id = ?1 AND c.deleted_at IS NULL AND i.deleted_at IS NULL
-               AND length(CAST(c.content AS BLOB)) > ?2
+               AND octet_length(c.content) > ?2
            UNION ALL
-           SELECT 1 FROM folders WHERE project_id = ?1 AND length(CAST(name AS BLOB)) > ?2
+           SELECT 1 FROM folders WHERE project_id = ?1 AND octet_length(name) > ?2
          )",
         rusqlite::params![project_id, MAX_EXPORT_FILE_BYTES],
         |row| row.get(0),
@@ -599,29 +639,61 @@ fn export_project_snapshot(
     identifier: &str,
     visible: VisibleProjects<'_>,
 ) -> Result<ExportBundle, LificError> {
-    let project_id = queries::resolve_project_identifier(conn, identifier)?;
-    ensure_project_preflight(
-        conn,
-        project_id,
-        MAX_EXPORT_TOTAL_BYTES as i64,
-        MAX_EXPORT_PROJECT_COMMENTS,
-    )?;
-    let project = bounded_project(conn, project_id)?;
-    let issue_ids = conn
-        .prepare_cached(
-            "SELECT id FROM issues WHERE project_id = ?1 AND deleted_at IS NULL ORDER BY id",
-        )?
-        .query_map([project.id], |row| row.get(0))?
-        .collect::<Result<Vec<i64>, _>>()?;
-    let page_ids = conn
-        .prepare_cached(
-            "SELECT id FROM pages WHERE project_id = ?1 AND deleted_at IS NULL ORDER BY id",
-        )?
-        .query_map([project.id], |row| row.get(0))?
-        .collect::<Result<Vec<i64>, _>>()?;
+    let source = ProjectSource::load(conn, identifier)?;
+    let mut bundle = BundleBuilder::new(source.project.identifier.clone())?;
+    for id in &source.issue_ids {
+        source.push_issue(conn, *id, visible, &mut bundle)?;
+    }
+    for id in &source.page_ids {
+        source.push_page(conn, *id, &mut bundle)?;
+    }
+    Ok(bundle.finish())
+}
 
-    let mut bundle = BundleBuilder::new(project.identifier.clone())?;
-    for issue_id in issue_ids {
+/// A project that passed the export limits, and what it is made of, in
+/// export order: every issue, then every page.
+struct ProjectSource {
+    project: Project,
+    folders: Vec<Folder>,
+    issue_ids: Vec<i64>,
+    page_ids: Vec<i64>,
+}
+
+impl ProjectSource {
+    fn load(conn: &Connection, identifier: &str) -> Result<Self, LificError> {
+        let project_id = queries::resolve_project_identifier(conn, identifier)?;
+        ensure_project_preflight(
+            conn,
+            project_id,
+            MAX_EXPORT_TOTAL_BYTES as i64,
+            MAX_EXPORT_PROJECT_COMMENTS,
+        )?;
+        let project = bounded_project(conn, project_id)?;
+        let ids = |sql| -> Result<Vec<i64>, LificError> {
+            Ok(conn
+                .prepare_cached(sql)?
+                .query_map([project_id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?)
+        };
+        Ok(Self {
+            issue_ids: ids(
+                "SELECT id FROM issues WHERE project_id = ?1 AND deleted_at IS NULL ORDER BY id",
+            )?,
+            page_ids: ids(
+                "SELECT id FROM pages WHERE project_id = ?1 AND deleted_at IS NULL ORDER BY id",
+            )?,
+            folders: queries::list_folders(conn, project_id)?,
+            project,
+        })
+    }
+
+    fn push_issue(
+        &self,
+        conn: &Connection,
+        issue_id: i64,
+        visible: VisibleProjects<'_>,
+        bundle: &mut BundleBuilder,
+    ) -> Result<(), LificError> {
         let mut issue = queries::get_issue(conn, issue_id)?;
         retain_visible_relations(conn, &mut issue, visible);
         ensure_text_size("issue title", &issue.title)?;
@@ -630,23 +702,27 @@ fn export_project_snapshot(
         bundle.push(
             format!(
                 "{}/issues/{}.md",
-                project.identifier,
+                self.project.identifier,
                 slugged_issue_name(&issue)
             ),
-            render_issue_markdown(conn, &project, &issue, &comments)?,
-        )?;
+            render_issue_markdown(conn, &self.project, &issue, &comments)?,
+        )
     }
-    let folders = queries::list_folders(conn, project.id)?;
-    for page_id in page_ids {
+
+    fn push_page(
+        &self,
+        conn: &Connection,
+        page_id: i64,
+        bundle: &mut BundleBuilder,
+    ) -> Result<(), LificError> {
         let page = queries::get_page(conn, page_id)?;
         ensure_text_size("page title", &page.title)?;
         ensure_text_size("page content", &page.content)?;
         bundle.push(
-            build_page_path(&project.identifier, &page, &folders),
-            render_page_markdown(Some(&project), &page),
-        )?;
+            build_page_path(&self.project.identifier, &page, &self.folders),
+            render_page_markdown(Some(&self.project), &page),
+        )
     }
-    Ok(bundle.finish())
 }
 
 /// Write a bundle's files under `target_dir`, one file per
@@ -2004,5 +2080,62 @@ mod tests {
 
         let error = export_page(&conn, &page.identifier).unwrap_err();
         assert!(error.to_string().contains("too many metadata entries"));
+    }
+
+    /// A page of documents is a slice of the whole export: same order, same
+    /// text, across the step from issues to pages and past the end.
+    #[test]
+    fn a_page_of_documents_is_a_slice_of_the_whole_export() {
+        let db = open_memory().unwrap();
+        let conn = db.write().unwrap();
+        let project = queries::create_project(
+            &conn,
+            &CreateProject {
+                name: "Sliced".into(),
+                identifier: "SLC".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for n in 0..3 {
+            queries::create_issue(
+                &conn,
+                &CreateIssue {
+                    project_id: project.id,
+                    title: format!("Issue {n}"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            queries::create_page(
+                &conn,
+                &CreatePage {
+                    project_id: Some(project.id),
+                    title: format!("Page {n}"),
+                    content: "body".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let whole: Vec<String> = export_project(&conn, "SLC", None)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|file| file.content)
+            .collect();
+        assert_eq!(whole.len(), 6);
+        for offset in 0..8 {
+            for limit in 1..7 {
+                let page = export_project_documents(&conn, "SLC", None, offset, limit).unwrap();
+                assert_eq!((page.issues, page.pages), (3, 3));
+                let expected: Vec<&String> = whole.iter().skip(offset).take(limit).collect();
+                assert_eq!(
+                    page.documents.iter().collect::<Vec<_>>(),
+                    expected,
+                    "offset {offset}, limit {limit}"
+                );
+            }
+        }
     }
 }

@@ -63,13 +63,44 @@ impl Section {
         for line in &self.lines {
             writeln!(output, "- {line}")?;
         }
+        self.omitted()
+            .map_or(Ok(()), |omitted| writeln!(output, "({omitted})"))
+    }
+
+    /// What was left out and the call that shows it, `None` when nothing was.
+    fn omitted(&self) -> Option<String> {
         let omitted = self.total.saturating_sub(self.lines.len());
         match (omitted, self.total_is_floor) {
-            (0, false) => Ok(()),
-            (omitted, false) => writeln!(output, "(+{omitted} more: {})", self.more),
-            (omitted, true) => writeln!(output, "(+{omitted} or more: {})", self.more),
+            (0, false) => None,
+            (omitted, false) => Some(format!("+{omitted} more: {}", self.more)),
+            (omitted, true) => Some(format!("+{omitted} or more: {}", self.more)),
         }
     }
+
+    /// The structured form (LIF-563): the items of the lines that were kept,
+    /// and what the text says around them. The heading is left out where the
+    /// section's key and total say the same.
+    fn structured(&self) -> outputs::BriefingSection {
+        let heading =
+            matches!(self.key, "changes" | "milestones" | "pages").then_some(self.heading.as_str());
+        let note = heading
+            .into_iter()
+            .chain(self.summary.as_deref())
+            .collect::<Vec<_>>()
+            .join(". ");
+        outputs::BriefingSection {
+            section: self.key.to_string(),
+            total: i64::try_from(self.total).unwrap_or(i64::MAX),
+            note: some_text(note),
+            items: self.items.iter().take(self.lines.len()).cloned().collect(),
+            more: self.omitted(),
+        }
+    }
+}
+
+/// `None` for an empty string, so its field is left out.
+fn some_text(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
 }
 
 /// Render the header, the conventions page and the sections, then pop lines
@@ -109,8 +140,43 @@ fn fit_to_budget(
 /// LIF-524: the conventions page as the briefing prints it, `None` when the
 /// project has none or it is turned off or empty: those cost nothing.
 struct ConventionsBlock {
-    text: String,
+    heading: String,
+    /// The page's own text, cut to [`CONVENTIONS_CHARS`].
+    rules: String,
+    /// How to read the rest of a page that was cut.
+    cut: Option<String>,
     item: outputs::BriefingItem,
+}
+
+/// What the conventions page is for, said before its text.
+const CONVENTIONS_NOTE: &str = "The rules for working with this project's issues, pages and plans. Follow them in this tracker.";
+
+impl ConventionsBlock {
+    fn text(&self) -> String {
+        let mut text = format!(
+            "\n## {}\n{CONVENTIONS_NOTE}\n\n{}\n",
+            self.heading, self.rules
+        );
+        if let Some(cut) = &self.cut {
+            let _ = writeln!(text, "({cut})");
+        }
+        text
+    }
+
+    /// The first structured section. The page's text is on its item, apart
+    /// from the note, so an agent can tell which words are the project's.
+    fn structured(&self) -> outputs::BriefingSection {
+        outputs::BriefingSection {
+            section: "conventions".into(),
+            total: 1,
+            note: Some(CONVENTIONS_NOTE.into()),
+            items: vec![outputs::BriefingItem {
+                text: Some(self.rules.clone()),
+                ..self.item.clone()
+            }],
+            more: self.cut.clone(),
+        }
+    }
 }
 
 fn conventions_block(
@@ -136,9 +202,8 @@ fn conventions_block(
     } else {
         content
     };
-    let mut text = format!(
-        "\n## Conventions for {ident} ({reference})\nThe rules for working with this project's issues, pages and plans. Follow them in this tracker.\n\n"
-    );
+    let heading = format!("Conventions for {ident} ({reference})");
+    let mut rules = String::new();
     // The page's own headings sit one level below this one.
     let mut fenced = false;
     for line in shown.lines() {
@@ -146,21 +211,23 @@ fn conventions_block(
             fenced = !fenced;
         }
         if !fenced && line.starts_with('#') {
-            text.push('#');
+            rules.push('#');
         }
-        text.push_str(line);
-        text.push('\n');
+        rules.push_str(line);
+        rules.push('\n');
     }
-    if shown.len() < content.len() {
-        let _ = writeln!(
-            text,
-            "(Showing {} of {total} characters. Read the rest with get_page(identifier='{}').)",
+    let cut = (shown.len() < content.len()).then(|| {
+        format!(
+            "Showing {} of {total} characters. Read the rest with get_page(identifier='{}').",
             shown.chars().count(),
             page.identifier
-        );
-    }
+        )
+    });
+    rules.truncate(rules.trim_end().len());
     Some(ConventionsBlock {
-        text,
+        heading,
+        rules,
+        cut,
         item: item(
             "page",
             Some(reference),
@@ -171,38 +238,8 @@ fn conventions_block(
     })
 }
 
-/// The structured briefing: each section's items for the lines it kept.
-fn structured_briefing(
-    project: &str,
-    conventions: Option<&ConventionsBlock>,
-    sections: &[Section],
-) -> outputs::Briefing {
-    let conventions = conventions.map(|block| outputs::BriefingSection {
-        section: "conventions".into(),
-        total: 1,
-        items: vec![block.item.clone()],
-    });
-    outputs::Briefing {
-        project: Some(project.to_string()),
-        sections: conventions
-            .into_iter()
-            .chain(sections.iter().map(|section| {
-                outputs::BriefingSection {
-                    section: section.key.to_string(),
-                    total: i64::try_from(section.total).unwrap_or(i64::MAX),
-                    items: section
-                        .items
-                        .iter()
-                        .take(section.lines.len())
-                        .cloned()
-                        .collect(),
-                }
-            }))
-            .collect(),
-    }
-}
-
-/// A briefing item naming `identifier`, linked as its line links it.
+/// A briefing item naming `identifier`, linked as its line links it. An item
+/// about an issue has no URL of its own: the briefing gives the pattern once.
 fn item(
     kind: &str,
     reference: Option<Reference<'_>>,
@@ -211,12 +248,14 @@ fn item(
     status: Option<&str>,
 ) -> outputs::BriefingItem {
     outputs::BriefingItem {
-        kind: kind.to_string(),
+        kind: (kind != "issue").then(|| kind.to_string()),
         identifier: Some(identifier.to_string()),
         title: title.map(str::to_string),
         status: status.map(str::to_string),
-        url: reference.and_then(|reference| reference.url()),
-        assignees: None,
+        url: reference
+            .filter(|reference| !matches!(reference.kind, ReferenceKind::Issue(_)))
+            .and_then(|reference| reference.url()),
+        ..Default::default()
     }
 }
 
@@ -239,19 +278,12 @@ fn issue_items(
 }
 
 /// An issue's item, with its assignment in the form `update_issue` takes
-/// (LIF-534): `[]` unassigned, `["human"]` for any person, or usernames.
+/// (LIF-534): `["human"]` for any person, or usernames.
 fn issue_item(context: Option<&IssueLinkContext>, issue: &models::Issue) -> outputs::BriefingItem {
-    let assignees = match (issue.needs_human, issue.assignees.is_empty()) {
-        (false, _) => Vec::new(),
-        (true, true) => vec![queries::assignees::HUMAN.to_string()],
-        (true, false) => issue
-            .assignees
-            .iter()
-            .map(|person| person.username.clone())
-            .collect(),
-    };
     outputs::BriefingItem {
-        assignees: Some(assignees),
+        priority: Some(issue.priority.to_string()),
+        assignees: assignee_names(issue),
+        claimed_by: issue.claim.as_ref().map(models::IssueClaim::describe),
         ..item(
             "issue",
             Some(issue_reference(context, &issue.identifier)),
@@ -293,17 +325,30 @@ fn issue_line_for(
     line
 }
 
-/// An issue line with how long it has gone untouched (LIF-492).
-fn idle_line(
+/// An issue's line and item with how long it has gone untouched (LIF-492),
+/// then `suffix`.
+fn idle_entry(
     context: Option<&IssueLinkContext>,
     issue: &models::Issue,
     now: DateTime<Utc>,
-) -> String {
-    let mut line = issue_line(context, issue);
-    if let Some(idle) = queries::stale::idle_for(&issue.updated_at, now) {
-        let _ = write!(line, " | idle {}", queries::stale::short_age(idle));
-    }
-    line
+    suffix: &str,
+) -> (String, outputs::BriefingItem) {
+    let mut detail = queries::stale::idle_for(&issue.updated_at, now)
+        .map(|idle| format!(" | idle {}", queries::stale::short_age(idle)))
+        .unwrap_or_default();
+    detail.push_str(suffix);
+    (
+        issue_line(context, issue) + &detail,
+        outputs::BriefingItem {
+            detail: detail_text(&detail),
+            ..issue_item(context, issue)
+        },
+    )
+}
+
+/// The end of a line as an item's `detail`, without the separator before it.
+fn detail_text(tail: &str) -> Option<String> {
+    some_text(tail.trim_start_matches([' ', ',', '|', ':']).to_string())
 }
 
 /// The first open step in tree order, descending into its first open child,
@@ -374,7 +419,11 @@ impl LificMcp {
         log: &mut ReadLog,
     ) -> Result<(String, outputs::Briefing), String> {
         if let Some(nudge) = self.no_projects_nudge() {
-            return Ok((nudge, outputs::Briefing::default()));
+            let structured = outputs::Briefing {
+                note: Some(nudge.clone()),
+                ..Default::default()
+            };
+            return Ok((nudge, structured));
         }
         let resume = input
             .since
@@ -388,14 +437,16 @@ impl LificMcp {
             .transpose()
             .map_err(|error| error.to_string())?;
         let project = {
-            let conn = self.read_conn()?;
-            let pid = resolve_project(&conn, self.project_or_bound(input.project.as_deref())?)?;
+            let pid = resolve_project(
+                &*self.read_conn()?,
+                self.project_or_bound(input.project.as_deref())?,
+            )?;
             require_role_mcp(&self.db, pid, models::Role::Viewer)?;
-            queries::get_project(&conn, pid).map_err(|error| error.to_string())?
+            queries::get_project(&*self.read_conn()?, pid).map_err(|error| error.to_string())?
         };
         log.scope(Some(project.id));
-        let context = current_issue_link_context();
-        let context = context.as_deref();
+        let context = current_issue_link_context().map(|links| links.for_issue_rows());
+        let context = context.as_ref();
         let ident = project.identifier.as_str();
 
         // LIF-490: the caller's cursor is their own (a bot key's is separate
@@ -411,11 +462,9 @@ impl LificMcp {
             };
             Ok((upto, previous))
         })?;
-        let mut header = format!(
-            "{} briefing at {} UTC. Resume later with since='last'.\n",
-            project_reference(context, ident),
-            now.format("%Y-%m-%d %H:%M:%S"),
-        );
+        let at = now.format("%Y-%m-%d %H:%M:%S").to_string();
+        // One line each, printed under the header.
+        let mut notes: Vec<String> = Vec::new();
         // LIF-524: the project's conventions page leads the briefing. A
         // project that never had one gets a one-line nudge instead.
         let (conventions_page, conventions_hint) = self.read(|conn| {
@@ -428,10 +477,7 @@ impl LificMcp {
             .as_ref()
             .and_then(|page| conventions_block(context, ident, page));
         if conventions_hint {
-            let _ = writeln!(
-                header,
-                "No conventions page yet. Ask the user how agents should work here, then add one with manage_resource, or set conventions='none' to stop this reminder."
-            );
+            notes.push("No conventions page yet. Ask the user how agents should work here, then add one with manage_resource, or set conventions='none' to stop this reminder.".into());
         }
 
         let window = match (&since, &previous) {
@@ -448,10 +494,9 @@ impl LificMcp {
             )),
             (None, None) => {
                 if resume {
-                    let _ = writeln!(
-                        header,
+                    notes.push(format!(
                         "No earlier briefing of {ident} for you to resume from; the next since='last' starts here."
-                    );
+                    ));
                 }
                 None
             }
@@ -460,7 +505,7 @@ impl LificMcp {
             Some((span, window)) => {
                 let section = self.changes_section(context, project.id, ident, span, window)?;
                 if section.is_none() {
-                    let _ = writeln!(header, "No changes since {}.", span.describe());
+                    notes.push(format!("No changes since {}.", span.describe()));
                 }
                 section
             }
@@ -508,17 +553,40 @@ impl LificMcp {
         .flatten()
         .collect();
         if sections.is_empty() {
-            header.push_str("Nothing is planned, active, blocked or workable.\n");
+            notes.push("Nothing is planned, active, blocked or workable.".into());
         }
         if let Some(queue) = human_queue {
             sections.insert(0, queue);
         }
+        let mut header = format!(
+            "{} briefing at {at} UTC. Resume later with since='last'.\n",
+            project_reference(context, ident),
+        );
+        if let Some(links) = context {
+            header.push_str(&links.issue_links_note([format!("{ident}-1").as_str()]));
+        }
+        for note in &notes {
+            let _ = writeln!(header, "{note}");
+        }
         let output = fit_to_budget(
             &header,
-            conventions.as_ref().map_or("", |block| block.text.as_str()),
+            &conventions
+                .as_ref()
+                .map_or_else(String::new, ConventionsBlock::text),
             &mut sections,
         )?;
-        let structured = structured_briefing(ident, conventions.as_ref(), &sections);
+        let structured = outputs::Briefing {
+            project: Some(ident.to_string()),
+            at: Some(at),
+            note: some_text(notes.join(" ")),
+            links: context.map(|links| links.row_patterns(["issue"])),
+            sections: conventions
+                .as_ref()
+                .map(ConventionsBlock::structured)
+                .into_iter()
+                .chain(sections.iter().map(Section::structured))
+                .collect(),
+        };
         // Saved only once the briefing is built, so a failed one leaves the
         // previous cursor and its changes are reported next time.
         if let Some(user) = caller {
@@ -553,81 +621,90 @@ impl LificMcp {
         let mut entries = Vec::new();
         entries.extend(closed.iter().take(CHANGE_LINES_PER_KIND).map(|change| {
             let reference = issue_reference(context, &change.identifier);
+            let by = by(change.actor.as_deref());
             (
                 format!(
-                    "closed {} ({}){} | {}",
-                    reference,
+                    "closed {reference} ({}){by} | {}",
                     change.to,
-                    by(change.actor.as_deref()),
                     title(&change.title)
                 ),
-                item(
-                    "issue",
-                    Some(reference),
-                    &change.identifier,
-                    Some(&change.title),
-                    Some(&change.to),
-                ),
+                outputs::BriefingItem {
+                    detail: Some(format!("closed{by}")),
+                    ..item(
+                        "issue",
+                        Some(reference),
+                        &change.identifier,
+                        Some(&change.title),
+                        Some(&change.to),
+                    )
+                },
             )
         }));
         entries.extend(created.iter().take(CHANGE_LINES_PER_KIND).map(|issue| {
             let reference = issue_reference(context, &issue.identifier);
+            let by = by(issue.actor.as_deref());
             (
                 format!(
-                    "new {} | {} | {} | {}{}",
-                    reference,
+                    "new {reference} | {} | {} | {}{by}",
                     issue.status,
                     issue.priority,
                     title(&issue.title),
-                    by(issue.actor.as_deref()),
                 ),
-                item(
-                    "issue",
-                    Some(reference),
-                    &issue.identifier,
-                    Some(&issue.title),
-                    Some(&issue.status.to_string()),
-                ),
+                outputs::BriefingItem {
+                    priority: Some(issue.priority.to_string()),
+                    detail: Some(format!("new{by}")),
+                    ..item(
+                        "issue",
+                        Some(reference),
+                        &issue.identifier,
+                        Some(&issue.title),
+                        Some(&issue.status.to_string()),
+                    )
+                },
             )
         }));
         entries.extend(moved.iter().take(CHANGE_LINES_PER_KIND).map(|change| {
             let reference = issue_reference(context, &change.identifier);
+            let step = format!(
+                "{} -> {}{}",
+                change.from,
+                change.to,
+                by(change.actor.as_deref())
+            );
             (
-                format!(
-                    "moved {} {} -> {}{} | {}",
-                    reference,
-                    change.from,
-                    change.to,
-                    by(change.actor.as_deref()),
-                    title(&change.title)
-                ),
-                item(
-                    "issue",
-                    Some(reference),
-                    &change.identifier,
-                    Some(&change.title),
-                    Some(&change.to),
-                ),
+                format!("moved {reference} {step} | {}", title(&change.title)),
+                outputs::BriefingItem {
+                    detail: Some(format!("moved {step}")),
+                    ..item(
+                        "issue",
+                        Some(reference),
+                        &change.identifier,
+                        Some(&change.title),
+                        Some(&change.to),
+                    )
+                },
             )
         }));
         entries.extend(pages.iter().take(CHANGE_LINES_PER_KIND).map(|page| {
             let reference =
                 reference_with_context(context, ReferenceKind::Page(&page.identifier, page.id));
+            let tail = format!(
+                "{}{}",
+                if page.new { " (new)" } else { "" },
+                by(page.actor.as_deref())
+            );
             (
-                format!(
-                    "page {} {}{}{}",
-                    reference,
-                    title(&page.title),
-                    if page.new { " (new)" } else { "" },
-                    by(page.actor.as_deref()),
-                ),
-                item(
-                    "page",
-                    Some(reference),
-                    &page.identifier,
-                    Some(&page.title),
-                    None,
-                ),
+                format!("page {reference} {}{tail}", title(&page.title)),
+                outputs::BriefingItem {
+                    detail: detail_text(&tail),
+                    ..item(
+                        "page",
+                        Some(reference),
+                        &page.identifier,
+                        Some(&page.title),
+                        None,
+                    )
+                },
             )
         }));
         entries.extend(comments.iter().take(CHANGE_LINES_PER_KIND).map(|comment| {
@@ -637,13 +714,17 @@ impl LificMcp {
                 }
                 None => issue_reference(context, &comment.parent),
             };
+            let tail = format!(
+                "{}: {}",
+                by(comment.actor.as_deref()),
+                title(&comment.preview)
+            );
             (
-                format!(
-                    "comment on {reference}{}: {}",
-                    by(comment.actor.as_deref()),
-                    title(&comment.preview)
-                ),
-                item("comment", Some(reference), &comment.parent, None, None),
+                format!("comment on {reference}{tail}"),
+                outputs::BriefingItem {
+                    detail: detail_text(&tail),
+                    ..item("comment", Some(reference), &comment.parent, None, None)
+                },
             )
         }));
         let (lines, items) = entries.into_iter().unzip();
@@ -721,16 +802,11 @@ impl LificMcp {
             .enumerate()
             .map(|(index, (plan, linked_project))| {
                 let reference = plan_reference(context, plan);
-                let mut line = format!(
-                    "{} {} ({}/{} done)",
-                    reference,
-                    title(&plan.title),
-                    plan.done_count,
-                    plan.step_count
-                );
+                let progress = format!("{}/{} done", plan.done_count, plan.step_count);
+                let mut tail = String::new();
                 match next_open_step(&plan.steps) {
                     Some(step) => {
-                        let _ = write!(line, ", next: #{} {}", step.id, title(&step.title));
+                        let _ = write!(tail, ", next: #{} {}", step.id, title(&step.title));
                         if let Some(issue) = &step.issue_identifier {
                             // Named only when its project is visible, like a
                             // blocker in `blocked_section`.
@@ -738,24 +814,29 @@ impl LificMcp {
                                 visible.as_ref().is_none_or(|ids| ids.contains(&project))
                             });
                             if shown {
-                                let _ = write!(line, " [{}]", issue_reference(context, issue));
+                                let _ = write!(tail, " [{}]", issue_reference(context, issue));
                             } else {
-                                line.push_str(" [an issue in a project you cannot view]");
+                                tail.push_str(" [an issue in a project you cannot view]");
                             }
                         }
                     }
-                    None if plan.step_count > 0 => line.push_str(", all steps done"),
-                    None => line.push_str(", no steps yet"),
+                    None if plan.step_count > 0 => tail.push_str(", all steps done"),
+                    None => tail.push_str(", no steps yet"),
                 }
-                line.push_str(&feature_suffixes[index]);
-                let plan_item = item(
-                    "plan",
-                    Some(reference),
-                    &plan.identifier,
-                    Some(&plan.title),
-                    None,
-                );
-                (line, plan_item)
+                tail.push_str(&feature_suffixes[index]);
+                (
+                    format!("{reference} {} ({progress}){tail}", title(&plan.title)),
+                    outputs::BriefingItem {
+                        detail: Some(progress + &tail),
+                        ..item(
+                            "plan",
+                            Some(reference),
+                            &plan.identifier,
+                            Some(&plan.title),
+                            None,
+                        )
+                    },
+                )
             })
             .unzip();
         Ok(Some(Section {
@@ -789,6 +870,7 @@ impl LificMcp {
                     project_id: Some(project_id),
                     order_by: Some("priority".into()),
                     limit: Some(SCAN_LIMIT),
+                    without_description: true,
                     ..query
                 },
             )
@@ -850,12 +932,10 @@ impl LificMcp {
                 }
                 // LIF-484: a person or a not-yet-started date window blocks
                 // like an issue does, so it is named here too.
-                for wait in issue
-                    .waits
-                    .iter()
-                    .filter(|wait| wait.state == models::WaitState::Holding)
-                {
-                    let text = crate::mcp::waits::WaitLine(wait).to_string();
+                let waits = crate::mcp::waits::sentences(&issue.waits, |wait| {
+                    wait.state == models::WaitState::Holding
+                });
+                for text in &waits {
                     let mut chars = text.chars();
                     let lowered: String = chars
                         .next()
@@ -863,7 +943,14 @@ impl LificMcp {
                         .unwrap_or_default();
                     let _ = write!(line, "; {lowered}");
                 }
-                (line, issue_item(context, issue))
+                (
+                    line,
+                    outputs::BriefingItem {
+                        blocked_by: named,
+                        waits,
+                        ..issue_item(context, issue)
+                    },
+                )
             })
             .unzip();
         Ok(Some(Section {
@@ -900,14 +987,19 @@ impl LificMcp {
             .iter()
             .map(|issue| {
                 let mut line = issue_line(context, issue);
-                for wait in issue
-                    .waits
-                    .iter()
-                    .filter(|wait| wait.state != models::WaitState::Holding)
-                {
-                    let _ = write!(line, "; {}", crate::mcp::waits::WaitLine(wait));
+                let waits = crate::mcp::waits::sentences(&issue.waits, |wait| {
+                    wait.state != models::WaitState::Holding
+                });
+                for wait in &waits {
+                    let _ = write!(line, "; {wait}");
                 }
-                (line, issue_item(context, issue))
+                (
+                    line,
+                    outputs::BriefingItem {
+                        waits,
+                        ..issue_item(context, issue)
+                    },
+                )
             })
             .unzip();
         Ok(Some(Section {
@@ -1057,16 +1149,18 @@ impl LificMcp {
             return Ok(None);
         }
         // LIF-530: the feature or milestone the work in progress belongs to.
-        let lines = issues
+        let (lines, items) = issues
             .iter()
             .map(|issue| {
                 let suffix = self.issue_tracking_suffix(issue.id)?;
-                Ok(idle_line(context, issue, now) + &suffix)
+                Ok(idle_entry(context, issue, now, &suffix))
             })
-            .collect::<Result<Vec<_>, String>>()?;
+            .collect::<Result<Vec<_>, String>>()?
+            .into_iter()
+            .unzip();
         Ok(Some(Section {
             key: "active",
-            items: issue_items(context, &issues),
+            items,
             heading: format!("Active ({})", count(total, total_is_floor)),
             summary: None,
             lines,
@@ -1097,17 +1191,18 @@ impl LificMcp {
         if issues.is_empty() {
             return Ok(None);
         }
+        let (lines, items) = issues
+            .iter()
+            .map(|issue| idle_entry(context, issue, now, ""))
+            .unzip();
         Ok(Some(Section {
             key: "stale",
-            items: issue_items(context, &issues),
+            items,
             heading: format!("Stale active ({})", count(total, total_is_floor)),
             summary: Some(format!(
                 "Active but untouched for {days}+ days. Resume one, or move it back to todo if nobody is on it."
             )),
-            lines: issues
-                .iter()
-                .map(|issue| idle_line(context, issue, now))
-                .collect(),
+            lines,
             total,
             total_is_floor,
             more: format!("list_issues(project='{ident}', stale=true)"),
@@ -1143,21 +1238,22 @@ impl LificMcp {
             let idle_since = plan.last_activity.get(..10).unwrap_or(&plan.last_activity);
             let reference =
                 reference_with_context(context, ReferenceKind::Plan(&plan.identifier, plan.id));
+            let progress = format!("{}/{} done", plan.done_count, plan.step_count);
             (
                 format!(
-                    "plan {} {} ({}/{} done), idle since {idle_since}",
-                    reference,
+                    "plan {reference} {} ({progress}), idle since {idle_since}",
                     title(&plan.title),
-                    plan.done_count,
-                    plan.step_count,
                 ),
-                item(
-                    "plan",
-                    Some(reference),
-                    &plan.identifier,
-                    Some(&plan.title),
-                    None,
-                ),
+                outputs::BriefingItem {
+                    detail: Some(format!("{progress}, idle since {idle_since}")),
+                    ..item(
+                        "plan",
+                        Some(reference),
+                        &plan.identifier,
+                        Some(&plan.title),
+                        None,
+                    )
+                },
             )
         }));
         entries.extend(modules.iter().take(TRIAGE_LINES_PER_KIND).map(|module| {
@@ -1173,8 +1269,9 @@ impl LificMcp {
             (
                 format!("module {reference}, {closed}"),
                 outputs::BriefingItem {
-                    kind: "module".into(),
+                    kind: Some("module".into()),
                     title: Some(module.name.clone()),
+                    detail: Some(closed),
                     url: reference.url(),
                     ..Default::default()
                 },
@@ -1211,33 +1308,31 @@ impl LificMcp {
         since: Option<&str>,
         named: &[String],
     ) -> Result<Option<Section>, String> {
-        let page_item = |page: &models::Page| {
-            item(
-                "page",
-                Some(page_reference(context, page)),
-                &page.identifier,
-                Some(&page.title),
-                None,
-            )
-        };
         let describe = |page: &models::Page| {
-            let mut line = format!(
-                "{} {} | seq {} | {} chars",
-                page_reference(context, page),
-                title(&page.title),
-                page.seq,
-                page.content.chars().count()
-            );
+            let mut detail = format!("seq {} | {} chars", page.seq, page.content.chars().count());
             match since {
                 Some(since) if page.updated_at.as_str() > since => {
-                    line.push_str(" | changed since cursor");
+                    detail.push_str(" | changed since cursor");
                 }
-                Some(_) => line.push_str(" | unchanged since cursor"),
+                Some(_) => detail.push_str(" | unchanged since cursor"),
                 None => {
-                    let _ = write!(line, " | updated {} UTC", page.updated_at);
+                    let _ = write!(detail, " | updated {} UTC", page.updated_at);
                 }
             }
-            line
+            let reference = page_reference(context, page);
+            (
+                format!("{reference} {} | {detail}", title(&page.title)),
+                outputs::BriefingItem {
+                    detail: Some(detail),
+                    ..item(
+                        "page",
+                        Some(reference),
+                        &page.identifier,
+                        Some(&page.title),
+                        None,
+                    )
+                },
+            )
         };
 
         if named.is_empty() {
@@ -1264,12 +1359,13 @@ impl LificMcp {
             if pages.is_empty() {
                 return Ok(None);
             }
+            let (lines, items) = pages.iter().map(describe).unzip();
             return Ok(Some(Section {
                 key: "pages",
-                items: pages.iter().map(page_item).collect(),
+                items,
                 heading: "Recently updated pages".into(),
                 summary: None,
-                lines: pages.iter().map(describe).collect(),
+                lines,
                 total: pages.len(),
                 total_is_floor: false,
                 more: format!("list_resources(resource_type='page', project='{ident}')"),
@@ -1299,10 +1395,13 @@ impl LificMcp {
                             .is_ok()
                     });
                 match page {
-                    Some(page) => (describe(&page), page_item(&page)),
+                    Some(page) => describe(&page),
                     None => (
                         format!("{identifier}: not found"),
-                        item("page", None, identifier, None, None),
+                        outputs::BriefingItem {
+                            detail: Some("not found".into()),
+                            ..item("page", None, identifier, None, None)
+                        },
                     ),
                 }
             })

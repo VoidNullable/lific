@@ -79,7 +79,7 @@ export function ForAgents() {
         <Body className="mt-8">
           The full catalog of 34 tools took{" "}
           <a className="text-text underline decoration-accent underline-offset-4 hover:text-success" href="/benchmarks#tools">
-            7,673 tokens
+            6,945 tokens
           </a>{" "}
           as compact JSON. <Cmd>lific connect</Cmd> supports 11 clients over HTTP.
           Claude Code, Codex and OpenCode can also connect locally over stdio.

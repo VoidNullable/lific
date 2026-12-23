@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 
 use crate::db::queries;
-use crate::export::ExportBundle;
+use crate::export::ProjectDocuments;
 
 pub(super) const DEFAULT_DOCUMENTS: i64 = 20;
 pub(super) const MAX_DOCUMENTS: i64 = 100;
@@ -19,39 +19,37 @@ pub(super) const MAX_DOCUMENTS: i64 = 100;
 /// is always included, however long, or a large one could never be read.
 const PAGE_BUDGET_BYTES: usize = 256 * 1024;
 
-pub(super) fn render_project_page(
-    bundle: &ExportBundle,
-    offset: Option<i64>,
-    limit: Option<i64>,
-) -> String {
+/// The offset and limit a call pages by.
+pub(super) fn window(offset: Option<i64>, limit: Option<i64>) -> (usize, usize) {
     let (limit, offset) = queries::page_with(limit, offset, DEFAULT_DOCUMENTS, MAX_DOCUMENTS);
-    let total = bundle.files.len();
-    let issue_prefix = format!("{}/issues/", bundle.root);
-    let issues = bundle
-        .files
-        .iter()
-        .filter(|file| file.path.starts_with(&issue_prefix))
-        .count();
-    let pages = total - issues;
-    let start = usize::try_from(offset).map_or(total, |offset| offset.min(total));
-    let limit = usize::try_from(limit).unwrap_or(1);
+    (
+        usize::try_from(offset).unwrap_or(usize::MAX),
+        usize::try_from(limit).unwrap_or(1),
+    )
+}
+
+/// `project` holds the documents from `offset` on; see [`window`].
+pub(super) fn render_project_page(project: &ProjectDocuments, offset: usize) -> String {
+    let (issues, pages) = (project.issues, project.pages);
+    let total = issues + pages;
+    let start = offset.min(total);
 
     let mut documents = String::new();
     let mut shown = 0;
     let mut budget_limited = false;
-    for file in bundle.files.iter().skip(start).take(limit) {
-        if shown > 0 && documents.len() + 1 + file.content.len() > PAGE_BUDGET_BYTES {
+    for document in &project.documents {
+        if shown > 0 && documents.len() + 1 + document.len() > PAGE_BUDGET_BYTES {
             budget_limited = true;
             break;
         }
         if shown > 0 {
             documents.push('\n');
         }
-        documents.push_str(&file.content);
+        documents.push_str(document);
         shown += 1;
     }
 
-    let root = &bundle.root;
+    let root = &project.root;
     let mut out = format!(
         "Project {root} export: {issues} issue(s) and {pages} page(s), {total} document(s)."
     );
@@ -89,25 +87,23 @@ pub(super) fn render_project_page(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::ExportFile;
 
-    fn bundle(sizes: &[usize]) -> ExportBundle {
-        ExportBundle {
+    fn project(sizes: &[usize]) -> ProjectDocuments {
+        ProjectDocuments {
             root: "BIG".into(),
-            files: sizes
+            issues: sizes.len(),
+            pages: 0,
+            documents: sizes
                 .iter()
                 .enumerate()
-                .map(|(i, size)| ExportFile {
-                    path: format!("BIG/issues/big-{i}.md"),
-                    content: format!("doc{i}:{}\n", "x".repeat(*size)),
-                })
+                .map(|(i, size)| format!("doc{i}:{}\n", "x".repeat(*size)))
                 .collect(),
         }
     }
 
     #[test]
     fn a_page_stops_at_the_size_budget_but_always_shows_one_document() {
-        let rendered = render_project_page(&bundle(&[200_000, 200_000, 10]), None, None);
+        let rendered = render_project_page(&project(&[200_000, 200_000, 10]), 0);
         assert!(rendered.contains("doc0:"), "{}", &rendered[..200]);
         assert!(!rendered.contains("doc1:"));
         assert!(
@@ -119,14 +115,18 @@ mod tests {
             &rendered[rendered.len() - 200..]
         );
 
-        let oversized = render_project_page(&bundle(&[400_000]), None, None);
+        let oversized = render_project_page(&project(&[400_000]), 0);
         assert!(oversized.contains("doc0:"));
         assert!(!oversized.contains("more document(s)"));
     }
 
     #[test]
     fn an_offset_past_the_end_says_so() {
-        let rendered = render_project_page(&bundle(&[1, 1]), Some(5), None);
+        let past_the_end = ProjectDocuments {
+            documents: Vec::new(),
+            ..project(&[1, 1])
+        };
+        let rendered = render_project_page(&past_the_end, 5);
         assert_eq!(
             rendered,
             "Project BIG export: 2 issue(s) and 0 page(s), 2 document(s). Nothing at offset=5."

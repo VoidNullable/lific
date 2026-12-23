@@ -175,20 +175,11 @@ pub fn claims_by_issue(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let placeholders = (0..ids.len())
-        .map(|n| format!("?{}", n + 2))
-        .collect::<Vec<_>>()
-        .join(",");
-    let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(now_text())];
-    values.extend(
-        ids.iter()
-            .map(|id| Box::new(*id) as Box<dyn rusqlite::types::ToSql>),
-    );
-    let refs: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|v| v.as_ref()).collect();
-    let mut stmt = conn.prepare(&format!(
-        "{SELECT} WHERE c.expires_at > ?1 AND c.issue_id IN ({placeholders})"
+    let mut stmt = conn.prepare_cached(&format!(
+        "{SELECT} WHERE c.expires_at > ?1
+           AND c.issue_id IN (SELECT value FROM json_each(?2))"
     ))?;
-    let rows = stmt.query_map(refs.as_slice(), claim_row)?;
+    let rows = stmt.query_map(params![now_text(), super::json_ids(ids)], claim_row)?;
     Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
 }
 

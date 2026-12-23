@@ -886,7 +886,8 @@ fn create_for(m: &LificMcp, title: &str, status: &str, priority: &str, assignees
     assert!(created.starts_with("Created"), "got: {created}");
 }
 
-/// Identifiers in the structured section `key`, with each item's assignees.
+/// Identifiers in the structured section `key`, with each item's assignees,
+/// `null` when it has none.
 fn structured_items(reply: &StructuredReply, key: &str) -> Vec<(String, serde_json::Value)> {
     reply.structured.as_ref().unwrap()["sections"]
         .as_array()
@@ -1001,14 +1002,14 @@ fn available_work_is_unassigned_unblocked_unclaimed_todo_and_the_rest_says_who_i
     outputs::validate(&schema, reply.structured.as_ref().unwrap(), "briefing");
     assert_eq!(
         structured_items(&reply, "available"),
-        [("MEM-3".to_string(), serde_json::json!([]))]
+        [("MEM-3".to_string(), serde_json::Value::Null)]
     );
     assert_eq!(
         structured_items(&reply, "workable"),
         [
             ("MEM-1".to_string(), serde_json::json!(["human"])),
             ("MEM-2".to_string(), serde_json::json!([lead.username])),
-            ("MEM-4".to_string(), serde_json::json!([])),
+            ("MEM-4".to_string(), serde_json::Value::Null),
             ("MEM-5".to_string(), serde_json::json!(["human"])),
         ]
     );
@@ -1071,7 +1072,7 @@ fn available_work_is_unassigned_unblocked_unclaimed_todo_and_the_rest_says_who_i
     );
     assert_eq!(
         structured_items(&reply, "available"),
-        [("MEM-3".to_string(), serde_json::json!([]))]
+        [("MEM-3".to_string(), serde_json::Value::Null)]
     );
     assert_eq!(
         run_as(&lead, || identifiers(&available_query(&m))),

@@ -72,15 +72,10 @@ async fn run_sweep_blocking(pool: &DbPool, trash_days: u32) {
 }
 
 fn sweep_once(pool: &DbPool, trash_days: u32) {
-    let conn = match pool.write() {
-        Ok(conn) => conn,
-        Err(e) => {
-            warn!(error = %e, "could not acquire write connection for retention sweep");
-            return;
-        }
-    };
     if trash_days > 0 {
-        match trash::purge_tombstones(&conn, trash_days) {
+        // The labels, relations and plan steps a purged issue takes with it
+        // are in the audit log.
+        match pool.transaction(|conn| trash::purge_tombstones(conn, trash_days)) {
             Ok(counts) if counts.is_empty() => {}
             Ok(counts) => info!(
                 issues = counts.issues,
@@ -92,6 +87,13 @@ fn sweep_once(pool: &DbPool, trash_days: u32) {
             Err(e) => warn!(error = %e, "trash purge failed"),
         }
     }
+    let conn = match pool.write() {
+        Ok(conn) => conn,
+        Err(e) => {
+            warn!(error = %e, "could not acquire write connection for retention sweep");
+            return;
+        }
+    };
     match agent_reads::prune(&conn, chrono::Utc::now().naive_utc()) {
         Ok(0) => {}
         Ok(rows) => info!(rows, "expired old agent reads"),
@@ -134,6 +136,11 @@ pub fn start_op_key_expiry_task(pool: DbPool) -> tokio::task::JoinHandle<()> {
 }
 
 pub(crate) fn expire_op_keys_once(pool: &DbPool) {
+    // Nothing has expired nearly every time, and this runs as a session
+    // starts: look on a reader before taking the writer from the first call.
+    if let Ok(false) = pool.read_for_upkeep(op_keys::any_expired) {
+        return;
+    }
     match pool.write() {
         Ok(conn) => expire_op_keys(&conn),
         Err(e) => warn!(error = %e, "could not acquire write connection for op key expiry"),
@@ -195,6 +202,32 @@ mod tests {
             |r| r.get(0),
         )
         .unwrap()
+    }
+
+    /// The issue's own row says nothing (it was logged when it was deleted),
+    /// but losing its label is a row of its own.
+    #[test]
+    fn what_a_purge_takes_along_is_credited_to_the_sweep_beside_another_process() {
+        let seeded = crate::actor::other_process::seeded();
+        let id = doomed_issue(&seeded.pool, seeded.project_id, 90);
+        seeded
+            .pool
+            .transaction(|conn| {
+                conn.execute(
+                    "INSERT INTO labels (project_id, name, color) VALUES (?1, 'bug', '#EF4444')",
+                    [seeded.project_id],
+                )?;
+                conn.execute(
+                    "INSERT INTO issue_labels (issue_id, label_id) VALUES (?1, last_insert_rowid())",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let other = crate::actor::other_process::OtherProcess::beside(&seeded.pool);
+        sweep_once(&seeded.pool, 30);
+        assert_eq!(issue_rows(&seeded.pool, id), 0);
+        other.assert_all_credited_to(None, "system");
     }
 
     #[test]
@@ -318,5 +351,22 @@ mod tests {
         sweep_once(&pool, 0);
         assert_eq!(issue_rows(&pool, id), 1);
         assert!(agent_read_rows(&pool).is_empty());
+    }
+
+    /// A stdio session sweeps as it starts, and its first call may be holding
+    /// the writer.
+    #[test]
+    fn a_session_with_no_expired_key_never_waits_for_the_writer() {
+        let (pool, _) = seeded();
+        let held = pool.write().unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        let sweeping = pool.clone();
+        std::thread::spawn(move || {
+            expire_op_keys_once(&sweeping);
+            let _ = done.send(());
+        });
+        let swept = finished.recv_timeout(std::time::Duration::from_secs(20));
+        drop(held);
+        swept.expect("the sweep waited for the writer");
     }
 }

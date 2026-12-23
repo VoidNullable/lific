@@ -1,0 +1,197 @@
+//! What a process gives back once nobody has used its database for a while.
+//!
+//! A burst of requests opens up to eight readers. Each holds its own copy of
+//! the parsed schema (about 1 MB, most of it our triggers), its compiled
+//! statements and up to 4 MB of cached pages. That pays for itself while
+//! requests keep coming and is waste in a server or a `lific mcp` that sits
+//! open all day.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use rusqlite::Connection;
+use tokio::sync::Notify;
+use tracing::warn;
+
+use super::{DbPool, MAP_BYTES};
+
+/// How long nobody may read or write before the pool counts as quiet. The
+/// answer comes within twice that. Reopening a reader takes 2 to 3 ms, so this
+/// only has to be longer than the pauses inside a piece of work.
+const QUIET: Duration = Duration::from_secs(10);
+
+/// Whether the pool has been used since [`start_task`] last looked.
+#[derive(Default)]
+pub(super) struct Activity {
+    used: AtomicBool,
+    started: Notify,
+}
+
+impl Activity {
+    pub(super) fn note(&self) {
+        // The load keeps busy readers from fighting over the cache line.
+        if !self.used.load(Ordering::Relaxed) && !self.used.swap(true, Ordering::Relaxed) {
+            self.started.notify_one();
+        }
+    }
+
+    fn take(&self) -> bool {
+        self.used.swap(false, Ordering::Relaxed)
+    }
+
+    /// Wait for use, then for [`QUIET`] without any.
+    async fn quiet_again(&self) {
+        while !self.take() {
+            self.started.notified().await;
+        }
+        loop {
+            tokio::time::sleep(QUIET).await;
+            if !self.take() {
+                return;
+            }
+        }
+    }
+}
+
+/// Settle the pool after every spell of use. Nothing wakes up while the
+/// process stays idle.
+pub fn start_task(pool: DbPool) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            pool.use_since_quiet.quiet_again().await;
+            let pool = pool.clone();
+            if let Err(error) = tokio::task::spawn_blocking(move || pool.settle()).await {
+                warn!(%error, "releasing idle database memory failed to run to completion");
+            }
+        }
+    })
+}
+
+impl DbPool {
+    /// Close every idle reader but the one used last, let go of the pages held
+    /// by what stays open, and return freed memory to the system.
+    fn settle(&self) {
+        let cold = {
+            let mut readers = self.readers.lock();
+            let keep = readers.pop();
+            std::mem::replace(&mut *readers, Vec::from_iter(keep))
+        };
+        drop(cold);
+        for idle in [&self.readers, &self.first] {
+            if let Some(connection) = idle.pop() {
+                release_pages(&connection);
+                idle.push(connection);
+            }
+        }
+        // A busy writer means it isn't quiet after all.
+        if let Some(writer) = self.writer.connection.get()
+            && let Ok(connection) = writer.try_lock()
+        {
+            release_pages(&connection);
+        }
+        crate::memory::return_freed();
+    }
+}
+
+/// Empty the page cache, and drop the map with its page tables. The next read
+/// maps the file again.
+fn release_pages(connection: &Connection) {
+    let released = connection
+        .execute_batch("PRAGMA shrink_memory")
+        .and_then(|()| connection.pragma_update(None, "mmap_size", 0))
+        .and_then(|()| connection.pragma_update(None, "mmap_size", MAP_BYTES));
+    if let Err(error) = released {
+        warn!(%error, "could not release a connection's pages");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{ReadConn, open, queries};
+
+    fn page_cache_bytes(connection: &Connection) -> i32 {
+        let (mut now, mut peak) = (0, 0);
+        let status = unsafe {
+            rusqlite::ffi::sqlite3_db_status(
+                connection.handle(),
+                rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED,
+                &raw mut now,
+                &raw mut peak,
+                0,
+            )
+        };
+        assert_eq!(status, rusqlite::ffi::SQLITE_OK);
+        now
+    }
+
+    #[test]
+    fn settling_keeps_one_reader_and_the_writer_with_empty_page_caches() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = open(&dir.path().join("lific.db")).unwrap();
+        drop(pool.write().unwrap());
+        let burst: Vec<ReadConn> = (0..5).map(|_| pool.read().unwrap()).collect();
+        for connection in &burst {
+            queries::list_projects(connection).unwrap();
+        }
+        let last = unsafe { burst[4].handle() };
+        drop(burst);
+        let before = page_cache_bytes(&pool.write().unwrap());
+
+        pool.settle();
+
+        assert_eq!(pool.readers.lock().len(), 1);
+        let kept = pool.read().unwrap();
+        assert_eq!(unsafe { kept.handle() }, last);
+        assert!(page_cache_bytes(&pool.write().unwrap()) < before);
+        for connection in [&*kept, &*pool.write().unwrap()] {
+            let map: i64 = connection
+                .pragma_query_value(None, "mmap_size", |row| row.get(0))
+                .unwrap();
+            assert_eq!(map, MAP_BYTES);
+        }
+        assert!(queries::list_projects(&kept).unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_pool_is_quiet_ten_seconds_after_its_last_use_and_not_before() {
+        let pool = crate::db::open_memory().unwrap();
+        let start = tokio::time::Instant::now();
+        let working = async {
+            for _ in 0..3 {
+                drop(pool.read().unwrap());
+                tokio::time::sleep(QUIET / 2).await;
+            }
+            drop(pool.write().unwrap());
+            start.elapsed()
+        };
+        let quiet = async {
+            pool.use_since_quiet.quiet_again().await;
+            start.elapsed()
+        };
+        let (last_use, quiet) = tokio::join!(working, quiet);
+        assert!(quiet >= last_use + QUIET, "{quiet:?} after {last_use:?}");
+        assert!(
+            quiet <= last_use + 2 * QUIET,
+            "{quiet:?} after {last_use:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn upkeep_does_not_count_as_use() {
+        let pool = crate::db::open_memory().unwrap();
+        pool.read_for_upkeep(queries::list_projects).unwrap();
+        pool.record_agent_read(crate::db::agent_reads::AgentRead {
+            ts: crate::db::agent_reads::now_ts(),
+            user_id: 1,
+            tool: "search",
+            project_id: None,
+            entity_type: None,
+            entity_id: None,
+            entity_label: None,
+        });
+        assert_eq!(pool.flush_agent_reads().unwrap(), 1);
+        let waited = tokio::time::timeout(100 * QUIET, pool.use_since_quiet.quiet_again()).await;
+        assert!(waited.is_err(), "nothing was used, so nothing went quiet");
+    }
+}

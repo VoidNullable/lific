@@ -220,7 +220,7 @@ fn a_caller_with_no_projects_gets_an_empty_list() {
     assert_eq!(reply, "No pages found.");
     assert_eq!(
         reply.structured,
-        Some(json!({"resource_type": "page", "items": []}))
+        Some(json!({"resource_type": "page", "items": [], "note": "No pages found."}))
     );
     assert_eq!(
         walk(&f.m, Some(&f.member), 2, json!({})),

@@ -3,29 +3,54 @@ pub mod migrate;
 pub mod models;
 pub mod page_audit;
 pub mod queries;
+pub mod quiet;
 
-use crossbeam_queue::ArrayQueue;
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::error::LificError;
 
-/// Number of read connections in the pool.
+/// Most read connections the pool keeps for reuse.
 /// SQLite WAL mode supports unlimited concurrent readers.
 const READ_POOL_SIZE: usize = 8;
+
+/// How much of the database file a connection maps instead of copying pages
+/// into its own cache. Mapped pages belong to the system's file cache, which
+/// all connections share, though each counts them in the process's RSS.
+///
+/// Measured with 8 clients reading and writing a 310 MB database: 256 MB takes
+/// a fifth less CPU than 64 MB and leaves a third less private memory. Mapping
+/// all of it saves more memory but answers the median request slower, because
+/// SQLite drops a reader's whole map each time another connection has written.
+///
+/// Set before anything else on a connection: the next statement reads the
+/// schema, and without a map it copies that into the page cache.
+const MAP_BYTES: i64 = 256 * 1024 * 1024;
 
 /// Database pool with read/write splitting.
 ///
 /// SQLite allows concurrent reads but only one writer at a time.
 /// - Writes go through a single Mutex-protected connection.
-/// - Reads pull from a lock-free pool of read-only connections.
+/// - Reads take an idle read-only connection, the one used last first, so a
+///   process that does one thing at a time keeps using one warm connection.
 /// - Readers never block each other. Readers never block writers.
+///
+/// Every connection parses the whole schema before its first query, which
+/// costs more than most commands do. So connections open when they are first
+/// needed, and a process that only reads a little has just the one from
+/// [`open`]. After a quiet spell [`quiet`] closes the readers a burst opened.
 #[derive(Clone)]
 pub struct DbPool {
-    writer: Arc<Mutex<Connection>>,
-    readers: Arc<ArrayQueue<Connection>>,
+    readers: Arc<Idle>,
+    /// The connection [`open`] checked the migrations on. It serves reads
+    /// (`query_only`) until the first write takes it over as the writer.
+    first: Arc<Idle>,
+    /// Below the read connections because fields drop in order, and only the
+    /// last connection to close can check the WAL in. See [`Writer`]'s `Drop`.
+    writer: Arc<Writer>,
     path: PathBuf,
     export_slots: Arc<Semaphore>,
     /// LIF-467: whole-project archive export/import. One at a time per
@@ -38,12 +63,87 @@ pub struct DbPool {
     /// LIF-541: MCP reads waiting to be written to `agent_reads`. Shared by
     /// every clone; see [`agent_reads`] for why reads are buffered.
     agent_reads: agent_reads::ReadBuffer,
+    use_since_quiet: Arc<quiet::Activity>,
+    upkeep: Arc<Mutex<()>>,
 }
 
-/// RAII guard that returns the read connection to the pool on drop.
+/// Connections nobody is using, the most recently used last.
+struct Idle {
+    connections: Mutex<Vec<Connection>>,
+    /// Most to keep. One returned beyond this closes.
+    keep: usize,
+}
+
+impl Idle {
+    fn new(keep: usize, connections: Vec<Connection>) -> Arc<Self> {
+        Arc::new(Self {
+            connections: Mutex::new(connections),
+            keep,
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Connection>> {
+        self.connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn pop(&self) -> Option<Connection> {
+        self.lock().pop()
+    }
+
+    fn push(&self, connection: Connection) {
+        let mut connections = self.lock();
+        if connections.len() < self.keep {
+            connections.push(connection);
+        } else {
+            // Closing takes a while, so not while holding everyone up.
+            drop(connections);
+            drop(connection);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Writer {
+    connection: OnceLock<Mutex<Connection>>,
+    /// Held while opening, so two first writes don't both open one.
+    opening: Mutex<()>,
+}
+
+/// WAL size above which the last process to write copies it back on exit.
+const WAL_KEPT_ON_EXIT: u64 = 1024 * 1024;
+
+impl Writer {
+    fn left_a_large_wal(&self) -> bool {
+        let Some(Ok(connection)) = self.connection.get().map(Mutex::lock) else {
+            return false;
+        };
+        connection
+            .path()
+            .and_then(|path| std::fs::metadata(format!("{path}-wal")).ok())
+            .is_some_and(|wal| wal.len() > WAL_KEPT_ON_EXIT)
+    }
+}
+
+/// The next process has to read the whole WAL back, so a small one is left
+/// for it and a large one is not. Without this it would only ever grow: a
+/// command that writes once and exits never gives SQLite the second write
+/// that starts the file over.
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if self.left_a_large_wal()
+            && let Some(Ok(connection)) = self.connection.get_mut().map(Mutex::get_mut)
+        {
+            let _ = connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false);
+        }
+    }
+}
+
+/// RAII guard that returns the read connection to where it came from on drop.
 pub struct ReadConn {
     conn: Option<Connection>,
-    pool: Arc<ArrayQueue<Connection>>,
+    pool: Arc<Idle>,
 }
 
 impl std::ops::Deref for ReadConn {
@@ -56,8 +156,7 @@ impl std::ops::Deref for ReadConn {
 impl Drop for ReadConn {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
-            // Best-effort return to pool; if full, connection is dropped
-            let _ = self.pool.push(conn);
+            self.pool.push(conn);
         }
     }
 }
@@ -88,38 +187,87 @@ impl DbPool {
         &self.path
     }
 
-    /// Acquire a read-only connection from the pool.
+    /// Acquire a read-only connection from the pool, opening one if every
+    /// connection it has is in use.
     pub fn read(&self) -> Result<ReadConn, LificError> {
-        match self.readers.pop() {
-            Some(conn) => Ok(ReadConn {
-                conn: Some(conn),
-                pool: Arc::clone(&self.readers),
-            }),
-            None => {
-                // Pool exhausted — open a fresh read connection
-                let conn = open_read_connection(&self.path)?;
-                Ok(ReadConn {
+        self.use_since_quiet.note();
+        self.idle_or_new_reader()
+    }
+
+    /// Run `look`, a short read for upkeep that runs at start or on a timer.
+    ///
+    /// These take turns, or tasks that start together would open a connection
+    /// each. They don't count as use, or a poll would keep the pool from ever
+    /// going quiet.
+    pub(crate) fn read_for_upkeep<T, E: Into<LificError>>(
+        &self,
+        look: impl FnOnce(&Connection) -> Result<T, E>,
+    ) -> Result<T, LificError> {
+        let _turn = self.upkeep.lock().unwrap_or_else(PoisonError::into_inner);
+        look(&*self.idle_or_new_reader()?).map_err(Into::into)
+    }
+
+    fn idle_or_new_reader(&self) -> Result<ReadConn, LificError> {
+        for idle in [&self.readers, &self.first] {
+            if let Some(conn) = idle.pop() {
+                return Ok(ReadConn {
                     conn: Some(conn),
-                    pool: Arc::clone(&self.readers),
-                })
+                    pool: Arc::clone(idle),
+                });
             }
+        }
+        Ok(ReadConn {
+            conn: Some(open_read_connection(&self.path)?),
+            pool: Arc::clone(&self.readers),
+        })
+    }
+
+    /// Let go of the pool at the end of a process. Freeing a parsed schema
+    /// piece by piece takes longer than most queries, and the exit does it
+    /// anyway, so the connections only close when there is a WAL to check in.
+    pub fn leave_to_exit(self) {
+        if !self.writer.left_a_large_wal() {
+            std::mem::forget(self);
         }
     }
 
     fn lock_writer(&self) -> Result<std::sync::MutexGuard<'_, Connection>, LificError> {
+        let poisoned = |error: &dyn std::fmt::Display| {
+            LificError::Internal(format!("write lock poisoned: {error}"))
+        };
+        if self.writer.connection.get().is_none() {
+            let _opening = self.writer.opening.lock().map_err(|e| poisoned(&e))?;
+            if self.writer.connection.get().is_none() {
+                let connection = match self.first.pop() {
+                    Some(connection) => connection,
+                    None => open_write_connection(&self.path)?,
+                };
+                connection.pragma_update(None, "query_only", false)?;
+                // Another process may hold the write lock. Say so here:
+                // stamping the actor ignores errors, so a command would wait
+                // out the timeout there and then once more for its write.
+                connection.execute_batch("BEGIN IMMEDIATE; COMMIT")?;
+                let _ = self.writer.connection.set(Mutex::new(connection));
+            }
+        }
         self.writer
+            .connection
+            .get()
+            .ok_or_else(|| LificError::Internal("write connection did not open".into()))?
             .lock()
-            .map_err(|error| LificError::Internal(format!("write lock poisoned: {error}")))
+            .map_err(|e| poisoned(&e))
     }
 
-    /// Acquire the exclusive write connection.
+    /// Acquire the exclusive write connection, for writes the audit log
+    /// doesn't record: checkpoints, pruning, sessions and tokens.
     ///
-    /// LIF-155: stamps the current actor context (task-local set by the
-    /// REST middleware / MCP wrapper / CLI default) onto `_actor_state`
-    /// so the audit triggers attribute every write that follows. The
-    /// exclusive guard makes the stamp race-free: nobody else can write
-    /// between the stamp and the mutation.
+    /// Anything it does record belongs in [`transaction`](Self::transaction).
+    /// The guard keeps out this process's other threads, not other processes,
+    /// and the actor stamped here is a commit of its own: another process can
+    /// replace it before the caller writes, and the change is then credited
+    /// to whoever that was.
     pub fn write(&self) -> Result<std::sync::MutexGuard<'_, Connection>, LificError> {
+        self.use_since_quiet.note();
         let connection = self.lock_writer()?;
         crate::actor::stamp(&connection, &crate::actor::current());
         Ok(connection)
@@ -129,10 +277,16 @@ impl DbPool {
     ///
     /// The immediate lock serializes the caller's reads and writes with
     /// writers in other processes. Errors roll back on drop.
+    ///
+    /// LIF-155: the current actor (a task-local set by the REST middleware and
+    /// the MCP wrapper, or the CLI's default) is stamped onto `_actor_state`
+    /// under that same lock, so the audit triggers credit the operation's
+    /// writes to it whatever other processes do.
     pub fn transaction<T>(
         &self,
         operation: impl FnOnce(&Transaction<'_>) -> Result<T, LificError>,
     ) -> Result<T, LificError> {
+        self.use_since_quiet.note();
         let mut connection = self.lock_writer()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         crate::actor::stamp(&transaction, &crate::actor::current());
@@ -142,20 +296,25 @@ impl DbPool {
     }
 }
 
-fn apply_pragmas(conn: &Connection) -> Result<(), LificError> {
+fn open_write_connection(path: &Path) -> Result<Connection, LificError> {
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "mmap_size", MAP_BYTES)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
-         PRAGMA cache_size = -8000;
-         PRAGMA mmap_size = 67108864;",
+         PRAGMA cache_size = -8000;",
     )?;
     // Match the read pool's statement-cache headroom so prepare_cached()
     // on the write connection (used for many reads in CLI/tests too) keeps
     // every distinct static query compiled. See open_read_connection().
     conn.set_prepared_statement_cache_capacity(64);
-    Ok(())
+    compile_statements_once(&conn)?;
+    // Copying the WAL back when the last connection closes means an fsync, at
+    // the end of a command that may only have read. `Writer` decides instead.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    Ok(conn)
 }
 
 /// Disable SQLite's memory-usage statistics before the first connection is
@@ -180,20 +339,29 @@ fn open_read_connection(path: &Path) -> Result<Connection, LificError> {
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
             | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )?;
+    conn.pragma_update(None, "mmap_size", MAP_BYTES)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
-         PRAGMA cache_size = -4000;
-         PRAGMA mmap_size = 67108864;",
+         PRAGMA cache_size = -4000;",
     )?;
     // Hold every distinct static read query the pool runs without LRU
     // eviction. The query layer leans on prepare_cached() to skip SQL
     // recompilation (~2µs/statement → ~80ns cache hit); rusqlite's default
     // capacity is 16, which a read connection can exceed across endpoints.
     conn.set_prepared_statement_cache_capacity(64);
+    compile_statements_once(&conn)?;
     Ok(conn)
+}
+
+/// SQLite 3.47 and later plan a `LIMIT ?` around the number bound to it, and
+/// compile the statement again every time one is bound. That was a third of
+/// `get_briefing`. The planner stability guarantee keeps the first plan.
+fn compile_statements_once(conn: &Connection) -> Result<(), LificError> {
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
+    Ok(())
 }
 
 /// Hands out a distinct name to every test database. See the comment at the
@@ -235,23 +403,29 @@ pub fn open_memory() -> Result<DbPool, LificError> {
     writer.execute_batch("PRAGMA foreign_keys = ON;")?;
     migrate::run(&writer)?;
 
-    let readers = ArrayQueue::new(READ_POOL_SIZE);
+    let mut readers = Vec::with_capacity(READ_POOL_SIZE);
     for _ in 0..READ_POOL_SIZE {
         let conn = Connection::open_with_flags(
             &name,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
         )?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        let _ = readers.push(conn);
+        readers.push(conn);
     }
 
     Ok(DbPool {
-        writer: Arc::new(Mutex::new(writer)),
-        readers: Arc::new(readers),
+        writer: Arc::new(Writer {
+            connection: Mutex::new(writer).into(),
+            opening: Mutex::default(),
+        }),
+        readers: Idle::new(READ_POOL_SIZE, readers),
+        first: Idle::new(1, Vec::new()),
         path: PathBuf::from(&name),
         export_slots: Arc::new(Semaphore::new(2)),
         archive_slots: Arc::new(Semaphore::new(1)),
-        agent_reads: agent_reads::new_buffer(),
+        agent_reads: agent_reads::ReadBuffer::default(),
+        use_since_quiet: Arc::default(),
+        upkeep: Arc::default(),
     })
 }
 
@@ -260,39 +434,24 @@ pub fn open(path: &Path) -> Result<DbPool, LificError> {
     disable_sqlite_memstatus();
     secure_parent(path)?;
     ensure_private_file(path)?;
-    // Writer connection — runs migrations
-    let writer = Connection::open(path)?;
     secure_file(path)?;
-    apply_pragmas(&writer)?;
+    let connection = open_write_connection(path)?;
     secure_sidecars(path)?;
-    migrate::run(&writer)?;
+    migrate::run(&connection)?;
     secure_sidecars(path)?;
 
-    // LIF-155: clear any actor left over from a previous process (the
-    // `_actor_state` row persists). Writes before the first request stamp
-    // must read as 'system', not as whoever acted last before restart.
-    crate::actor::stamp(
-        &writer,
-        &crate::actor::ActorCtx {
-            user_id: None,
-            transport: crate::actor::Transport::System,
-        },
-    );
-
-    // Pre-fill read pool
-    let readers = ArrayQueue::new(READ_POOL_SIZE);
-    for _ in 0..READ_POOL_SIZE {
-        let conn = open_read_connection(path)?;
-        let _ = readers.push(conn);
-    }
+    connection.pragma_update(None, "query_only", true)?;
 
     Ok(DbPool {
-        writer: Arc::new(Mutex::new(writer)),
-        readers: Arc::new(readers),
+        writer: Arc::default(),
+        readers: Idle::new(READ_POOL_SIZE, Vec::new()),
+        first: Idle::new(1, vec![connection]),
         path: path.to_path_buf(),
         export_slots: Arc::new(Semaphore::new(2)),
         archive_slots: Arc::new(Semaphore::new(1)),
-        agent_reads: agent_reads::new_buffer(),
+        agent_reads: agent_reads::ReadBuffer::default(),
+        use_since_quiet: Arc::default(),
+        upkeep: Arc::default(),
     })
 }
 
@@ -413,6 +572,343 @@ mod tests {
         assert!(matches!(result, Err(LificError::BadRequest(_))));
         let conn = db.read().unwrap();
         assert!(queries::list_projects(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn binding_a_limit_does_not_compile_the_statement_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lific.db");
+        let writer = open_write_connection(&path).unwrap();
+        writer.execute_batch("CREATE TABLE t (n)").unwrap();
+        let reader = open_read_connection(&path).unwrap();
+        for conn in [&writer, &reader] {
+            let mut statement = conn.prepare("SELECT n FROM t LIMIT ?1").unwrap();
+            for limit in [1, 2, 3] {
+                assert!(!statement.exists([limit]).unwrap());
+            }
+            assert_eq!(
+                statement.get_status(rusqlite::StatementStatus::RePrepare),
+                0
+            );
+        }
+    }
+
+    fn file_pool() -> (tempfile::TempDir, DbPool) {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = open(&dir.path().join("lific.db")).unwrap();
+        (dir, pool)
+    }
+
+    /// Connections the pool holds right now, not counting any lent out.
+    fn idle_connections(pool: &DbPool) -> usize {
+        pool.readers.lock().len()
+            + pool.first.lock().len()
+            + pool.writer.connection.get().iter().count()
+    }
+
+    fn new_project(conn: &Connection, identifier: &str) -> i64 {
+        queries::create_project(
+            conn,
+            &CreateProject {
+                name: identifier.into(),
+                identifier: identifier.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id
+    }
+
+    #[test]
+    fn reads_one_at_a_time_share_the_connection_the_database_was_opened_on() {
+        let (_dir, pool) = file_pool();
+        for _ in 0..3 {
+            let conn = pool.read().unwrap();
+            assert!(queries::list_projects(&conn).unwrap().is_empty());
+        }
+        assert_eq!(idle_connections(&pool), 1);
+    }
+
+    #[test]
+    fn concurrent_reads_open_their_own_connections_and_keep_at_most_a_full_pool() {
+        let (_dir, pool) = file_pool();
+        let held: Vec<ReadConn> = (0..READ_POOL_SIZE + 4)
+            .map(|_| pool.read().unwrap())
+            .collect();
+        for conn in &held {
+            assert!(queries::list_projects(conn).unwrap().is_empty());
+        }
+        drop(held);
+        assert_eq!(pool.readers.lock().len(), READ_POOL_SIZE);
+        assert_eq!(pool.first.lock().len(), 1);
+    }
+
+    #[test]
+    fn a_read_gets_the_connection_that_was_used_last() {
+        let (_dir, pool) = file_pool();
+        // Two from the pool, one of them the connection it was opened on.
+        let (first, second, third) = (
+            pool.read().unwrap(),
+            pool.read().unwrap(),
+            pool.read().unwrap(),
+        );
+        let last = unsafe { second.handle() };
+        drop(first);
+        drop(third);
+        drop(second);
+        for _ in 0..3 {
+            assert_eq!(unsafe { pool.read().unwrap().handle() }, last);
+        }
+    }
+
+    #[test]
+    fn upkeep_reads_that_start_together_share_a_connection() {
+        let (_dir, pool) = file_pool();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    pool.read_for_upkeep(|conn| {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        queries::list_projects(conn)
+                    })
+                    .unwrap()
+                });
+            }
+        });
+        assert_eq!(idle_connections(&pool), 1);
+    }
+
+    #[test]
+    fn the_first_write_takes_over_an_idle_first_connection() {
+        let (_dir, pool) = file_pool();
+        drop(pool.read().unwrap());
+        new_project(&pool.write().unwrap(), "ONE");
+        assert_eq!(idle_connections(&pool), 1);
+
+        let conn = pool.read().unwrap();
+        assert_eq!(queries::list_projects(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn one_write_per_process_does_not_grow_the_wal_without_end() {
+        let (dir, pool) = file_pool();
+        let path = dir.path().join("lific.db");
+        let wal = dir.path().join("lific.db-wal");
+        drop(pool);
+        let title = "x".repeat(200_000);
+        let mut largest = 0;
+        for n in 0..20 {
+            let pool = open(&path).unwrap();
+            let _ = queries::list_projects(&pool.read().unwrap()).unwrap();
+            pool.write()
+                .unwrap()
+                .execute(
+                    "INSERT INTO projects (name, identifier, description) VALUES (?1, ?1, ?2)",
+                    rusqlite::params![format!("P{n}"), title],
+                )
+                .unwrap();
+            // A read after the write, so the writer isn't the only connection.
+            let _ = queries::list_projects(&pool.read().unwrap()).unwrap();
+            drop(pool);
+            largest = largest.max(std::fs::metadata(&wal).map_or(0, |file| file.len()));
+        }
+        assert!(largest <= WAL_KEPT_ON_EXIT, "{largest} bytes of WAL left");
+
+        let pool = open(&path).unwrap();
+        let projects = queries::list_projects(&pool.read().unwrap()).unwrap();
+        assert_eq!(projects.len(), 20);
+    }
+
+    #[test]
+    fn a_process_that_only_reads_leaves_a_large_wal_alone() {
+        let (dir, pool) = file_pool();
+        let path = dir.path().join("lific.db");
+        let wal = dir.path().join("lific.db-wal");
+        pool.write()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (name, identifier, description) VALUES ('A', 'A', ?1)",
+                ["x".repeat(2_000_000)],
+            )
+            .unwrap();
+        // Ends without closing, as a killed process would.
+        std::mem::forget(pool);
+        let before = std::fs::metadata(&wal).unwrap().len();
+        assert!(before > WAL_KEPT_ON_EXIT);
+
+        let pool = open(&path).unwrap();
+        let _ = queries::list_projects(&pool.read().unwrap()).unwrap();
+        drop(pool);
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), before);
+    }
+
+    #[test]
+    fn a_write_does_not_wait_for_a_read_in_progress() {
+        let (_dir, pool) = file_pool();
+        let reading = pool.read().unwrap();
+        new_project(&pool.write().unwrap(), "ONE");
+        assert_eq!(queries::list_projects(&reading).unwrap().len(), 1);
+        drop(reading);
+        new_project(&pool.write().unwrap(), "TWO");
+    }
+
+    #[test]
+    fn no_read_connection_can_write() {
+        let (_dir, pool) = file_pool();
+        let first = pool.read().unwrap();
+        let second = pool.read().unwrap();
+        for conn in [&first, &second] {
+            let error = conn
+                .execute("DELETE FROM projects", [])
+                .expect_err("a read connection must refuse a write");
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ReadOnly)
+            );
+        }
+    }
+
+    #[test]
+    fn simultaneous_first_writes_share_one_writer() {
+        let (_dir, pool) = file_pool();
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let pool = &pool;
+                scope.spawn(move || new_project(&pool.write().unwrap(), &format!("P{n}")));
+            }
+        });
+        assert_eq!(idle_connections(&pool), 1);
+        assert_eq!(
+            queries::list_projects(&pool.read().unwrap()).unwrap().len(),
+            8
+        );
+    }
+
+    #[test]
+    fn an_up_to_date_database_opens_and_reads_while_another_process_writes() {
+        let (dir, _pool) = file_pool();
+        let path = dir.path().join("lific.db");
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let pool = open(&path).expect("opening must not need the write lock");
+        assert!(
+            queries::list_projects(&pool.read().unwrap())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_first_write_against_a_locked_database_fails_and_can_be_retried() {
+        let (dir, pool) = file_pool();
+        let other = Connection::open(dir.path().join("lific.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        pool.read()
+            .unwrap()
+            .busy_timeout(std::time::Duration::from_millis(10))
+            .unwrap();
+
+        let error = pool.write().expect_err("the database is locked");
+        assert!(error.to_string().contains("database is locked"), "{error}");
+
+        other.execute_batch("COMMIT").unwrap();
+        new_project(&pool.write().unwrap(), "ONE");
+    }
+
+    /// The `_actor_state` row outlives the process that stamped it.
+    #[test]
+    fn writes_are_not_attributed_to_whoever_wrote_before_this_process() {
+        let (dir, pool) = file_pool();
+        let path = dir.path().join("lific.db");
+        drop(pool);
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE _actor_state SET transport = 'mcp'", [])
+            .unwrap();
+        let transports = |pool: &DbPool| -> Vec<String> {
+            let conn = pool.read().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT transport FROM audit_log")
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+
+        let pool = open(&path).unwrap();
+        new_project(&pool.write().unwrap(), "ONE");
+        assert_eq!(transports(&pool), ["system"]);
+
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE _actor_state SET transport = 'mcp'", [])
+            .unwrap();
+        let pool = open(&path).unwrap();
+        pool.transaction(|conn| Ok(new_project(conn, "TWO")))
+            .unwrap();
+        assert_eq!(transports(&pool), ["system"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_database_file_stays_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (dir, pool) = file_pool();
+        let path = dir.path().join("lific.db");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        drop(pool);
+        for sidecar in ["lific.db-wal", "lific.db-shm"] {
+            let _ = std::fs::remove_file(dir.path().join(sidecar));
+        }
+
+        let pool = open(&path).unwrap();
+        new_project(&pool.write().unwrap(), "ONE");
+        let _reading = (pool.read().unwrap(), pool.read().unwrap());
+        for file in ["lific.db", "lific.db-wal", "lific.db-shm"] {
+            let mode = std::fs::metadata(dir.path().join(file))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{file}");
+        }
+    }
+
+    /// What [`open`] says about a database after `edit`.
+    fn reopen_error(edit: &str) -> String {
+        let (dir, pool) = file_pool();
+        let path = dir.path().join("lific.db");
+        drop(pool);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(edit)
+            .unwrap();
+        open(&path)
+            .err()
+            .expect("this database must be refused")
+            .to_string()
+    }
+
+    #[test]
+    fn open_refuses_a_database_this_binary_does_not_match() {
+        let newer = reopen_error(
+            "INSERT INTO _migrations (version, name, checksum) VALUES (9999, 'later', 'x')",
+        );
+        assert!(newer.contains("newer than this binary supports"), "{newer}");
+
+        let edited = reopen_error("UPDATE _migrations SET checksum = 'x' WHERE version = 17");
+        assert!(
+            edited.contains("has changed since it was applied"),
+            "{edited}"
+        );
+
+        // The last migration's tables are there but it was never stamped.
+        let half = reopen_error(
+            "DELETE FROM _migrations WHERE version = (SELECT max(version) FROM _migrations)",
+        );
+        assert!(half.contains("already exists"), "{half}");
     }
 
     #[cfg(unix)]

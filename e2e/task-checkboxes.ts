@@ -16,7 +16,7 @@
  *   - a viewer sees disabled checkboxes and cannot change anything.
  *
  * Run:  cd e2e && bun task-checkboxes.ts
- * Binary: $LIFIC_BIN, else target/debug/lific (debug rust-embed reads
+ * Binary: $LIFIC_BIN, else target/debug/lific (a debug build reads
  * web/dist from disk, so build the web UI first).
  */
 import { strict as assert } from "node:assert";

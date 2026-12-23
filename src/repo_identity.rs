@@ -85,21 +85,35 @@ pub fn compute_with_git(git: &str, dir: &Path) -> Result<Vec<Alias>, RepoIdentit
     // Establish that we are in a repository at all. Using git's own discovery
     // means submodules and linked worktrees resolve to their own repository,
     // exactly as any other git command in that directory would.
-    let probe = run_git(git, dir, &[], &["rev-parse", "--git-dir"])?;
+    let probe = run_git(
+        git,
+        dir,
+        &[],
+        &["rev-parse", "--git-dir", "--is-shallow-repository"],
+    )?;
     if !probe.status.success() {
         return Err(RepoIdentityError::NotARepository);
     }
+    let shallow = String::from_utf8_lossy(&probe.stdout)
+        .lines()
+        .last()
+        .is_some_and(|answer| answer.trim() == "true");
 
-    let mut aliases = Vec::new();
+    // Each is its own git process, and an agent waits for both.
+    let (remote, root) = std::thread::scope(|scope| {
+        let remote = scope.spawn(|| remote_alias(git, dir));
+        // A shallow clone reports its graft boundary as parentless, which would
+        // be silently wrong rather than loudly missing. Skip the alias entirely.
+        let root = if shallow {
+            Ok(None)
+        } else {
+            root_alias(git, dir)
+        };
+        (remote.join(), root)
+    });
+    let remote = remote.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
 
-    if let Some(remote) = remote_alias(git, dir)? {
-        aliases.push(remote);
-    }
-    if let Some(root) = root_alias(git, dir)? {
-        aliases.push(root);
-    }
-
-    Ok(aliases)
+    Ok(remote.into_iter().chain(root?).collect())
 }
 
 /// The normalized `origin` remote, if there is one and it names a host.
@@ -119,13 +133,6 @@ fn remote_alias(git: &str, dir: &Path) -> Result<Option<Alias>, RepoIdentityErro
 
 /// The root of HEAD's first-parent chain, if it can be determined honestly.
 fn root_alias(git: &str, dir: &Path) -> Result<Option<Alias>, RepoIdentityError> {
-    // A shallow clone reports its graft boundary as parentless, which would be
-    // silently wrong rather than loudly missing. Skip the alias entirely.
-    let shallow = run_git(git, dir, &[], &["rev-parse", "--is-shallow-repository"])?;
-    if shallow.status.success() && String::from_utf8_lossy(&shallow.stdout).trim() == "true" {
-        return Ok(None);
-    }
-
     // `--first-parent` is load-bearing. `--all` depends on which refs a clone
     // happened to fetch (an orphan gh-pages branch changes the answer), and
     // "oldest by timestamp" changes retroactively when unrelated history is

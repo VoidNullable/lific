@@ -29,6 +29,8 @@ pub(crate) fn authority_is_allowlisted(
 #[derive(Debug, Clone)]
 pub(crate) struct IssueLinkContext {
     base_url: Url,
+    /// Print issue identifiers bare; see [`Self::for_issue_rows`].
+    bare_issues: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -169,11 +171,72 @@ impl Display for MarkdownReference<'_> {
     }
 }
 
+/// Fill the project `named` into `patterns` whose rows can't name it.
+pub(crate) fn name_project(patterns: &mut std::collections::BTreeMap<String, String>, named: &str) {
+    for pattern in patterns.values_mut() {
+        *pattern = pattern.replace("{project}", named);
+    }
+}
+
 impl IssueLinkContext {
     #[must_use]
     pub(crate) fn parse(base_url: &str) -> Option<Self> {
         let base_url = Url::parse(base_url).ok()?;
-        valid_base_url(&base_url).then_some(Self { base_url })
+        valid_base_url(&base_url).then_some(Self {
+            base_url,
+            bare_issues: false,
+        })
+    }
+
+    /// The same links for a reply that lists many issues. A link on every row
+    /// costs an agent more tokens than the row itself, and an issue's URL
+    /// follows from its identifier. So identifiers print bare and the reply
+    /// gives the pattern once, with [`Self::issue_links_note`]. Pages, plans
+    /// and comments keep their links: those need a number the row lacks.
+    #[must_use]
+    pub(crate) fn for_issue_rows(&self) -> Self {
+        Self {
+            bare_issues: true,
+            ..self.clone()
+        }
+    }
+
+    /// One line giving the URL of the first of `identifiers` as the pattern
+    /// for the rest, or nothing when no issue is listed.
+    #[must_use]
+    pub(crate) fn issue_links_note<'a>(
+        &self,
+        identifiers: impl IntoIterator<Item = &'a str>,
+    ) -> String {
+        identifiers
+            .into_iter()
+            .find_map(|identifier| self.issue_url(identifier))
+            .map_or_else(String::new, |url| format!("Issue links look like {url}\n"))
+    }
+
+    /// The URL patterns a structured result gives once for its rows, by kind
+    /// of row (LIF-682). The row fills in `{identifier}` and `{id}`, and
+    /// `{project}` is its identifier up to the first `-`. A kind whose rows
+    /// can't do that has no pattern; its rows carry their URLs.
+    #[must_use]
+    pub(crate) fn row_patterns<'a>(
+        &self,
+        kinds: impl IntoIterator<Item = &'a str>,
+    ) -> std::collections::BTreeMap<String, String> {
+        kinds
+            .into_iter()
+            .filter_map(|kind| {
+                let route = match kind {
+                    "issue" => "{project}/issues/{identifier}",
+                    "page" => "{project}/pages/{id}",
+                    "plan" => "{project}/plans/{id}",
+                    "project" => "{identifier}/overview",
+                    "module" => "{project}/modules/{id}",
+                    _ => return None,
+                };
+                Some((kind.to_owned(), self.absolute(route)))
+            })
+            .collect()
     }
 
     #[must_use]
@@ -198,7 +261,7 @@ impl IssueLinkContext {
     pub(crate) fn issue_markdown<'a>(&'a self, identifier: &'a str) -> MarkdownReference<'a> {
         MarkdownReference {
             label: LinkLabel::Text(identifier),
-            url: self.issue_url(identifier),
+            url: self.issue_url(identifier).filter(|_| !self.bare_issues),
         }
     }
 
@@ -521,6 +584,52 @@ mod tests {
                 context.issue_markdown("LIF-42").to_string(),
                 "[LIF-42](https://tracker.example/lific/LIF/issues/LIF-42)"
             );
+        }
+    }
+
+    #[test]
+    fn issue_rows_print_bare_identifiers_and_the_pattern_once() {
+        let rows = IssueLinkContext::parse("https://tracker.example/lific")
+            .unwrap()
+            .for_issue_rows();
+        assert_eq!(rows.issue_markdown("LIF-42").to_string(), "LIF-42");
+        assert_eq!(
+            rows.issue_links_note(["not an issue", "LIF-42", "LIF-43"]),
+            "Issue links look like https://tracker.example/lific/LIF/issues/LIF-42\n"
+        );
+        assert_eq!(rows.issue_links_note([]), "");
+        // What an identifier can't give keeps its link.
+        assert_eq!(
+            rows.page_markdown("LIF-DOC-3", 7).to_string(),
+            "[LIF-DOC-3](https://tracker.example/lific/LIF/pages/7)"
+        );
+        assert_eq!(
+            rows.issue_comment_markdown("LIF-42", 9).to_string(),
+            "[comment #9](https://tracker.example/lific/LIF/issues/LIF-42#comment-9)"
+        );
+        // Structured results still carry every URL.
+        assert!(rows.issue_url("LIF-43").is_some());
+    }
+
+    #[test]
+    fn a_row_pattern_filled_in_is_the_rows_own_url() {
+        let context = IssueLinkContext::parse("https://tracker.example/lific").unwrap();
+        let patterns =
+            context.row_patterns(["issue", "page", "plan", "project", "module", "label"]);
+        assert_eq!(patterns.len(), 5, "{patterns:?}");
+        for (kind, named, url) in [
+            ("issue", "LIF-42", context.issue_url("LIF-42")),
+            ("page", "LIF-DOC-3", context.page_url("LIF-DOC-3", 7)),
+            ("page", "DOC-3", context.page_url("DOC-3", 7)),
+            ("plan", "LIF-PLAN-2", context.plan_url("LIF-PLAN-2", 7)),
+            ("project", "LIF", context.project_url("LIF")),
+            ("module", "LIF", context.module_url("LIF", 7)),
+        ] {
+            let filled = patterns[kind]
+                .replace("{project}", named.split('-').next().unwrap())
+                .replace("{identifier}", named)
+                .replace("{id}", "7");
+            assert_eq!(filled, url.unwrap().to_string());
         }
     }
 

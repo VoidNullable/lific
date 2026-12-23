@@ -34,7 +34,7 @@
 #   docker exec <container> lific --db /data/lific.db user create \
 #     --username <name> --email <address> --password <password> --admin
 
-# Stage 1: web UI, embedded into the binary via rust-embed.
+# Stage 1: web UI, compressed into the binary by build.rs.
 # vite reads ../Cargo.toml for the version, so it's copied alongside.
 FROM oven/bun:1 AS web
 WORKDIR /src/web
