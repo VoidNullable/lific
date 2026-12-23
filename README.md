@@ -27,11 +27,24 @@
   </picture>
 </a>
 
-`APP-44` is in **Todo**, but the retry limits still need approval. Lific puts the issue in the reviewer’s **Inbox** and leaves it out of the agent queue until someone clears the wait.
+`APP-44` is in **Todo**, but the retry limits still need approval. The reviewer can [answer from a phone](https://lific.dev/guides/mobile-issue-tracker) in the browser or add Lific to the home screen. One Inbox covers all their projects. Each project has its own Kanban board.
+
+## Coordinate parallel coding agents
+
+Claude Code and Codex can [share one task queue across Git worktrees](https://lific.dev/guides/parallel-agents-git-worktrees). Lific stores issues in SQLite outside the checkout. There are no task files to commit.
+
+| When | What to do |
+| --- | --- |
+| Two workers pick the same unblocked ticket | [Claim it by ID](https://lific.dev/guides/prevent-duplicate-agent-work). The claim is atomic. One worker gets it and the other gets a conflict. |
+| A worker crashes | [Find the unfinished issue in Active](https://lific.dev/guides/expired-task-claims). The lease expires after 15 minutes by default, without a cleanup job. |
+| A new session needs the last test result | [Read the issue’s verification comments](https://lific.dev/guides/coding-agent-project-memory#test-evidence). They hold the evidence the previous agent recorded on closure. |
+| A release needs human approval | [Put a wait on the reviewer](https://lific.dev/guides/human-approval-for-ai-agents). That removes the issue from the ready queue. Enforce permission to deploy separately. |
+
+Already using Beads? [Compare task storage and claims](https://lific.dev/guides/beads-alternative).
 
 ## Run it locally
 
-The web app, CLI, REST API and [Model Context Protocol (MCP) server](https://lific.dev/docs/mcp) ship in one binary. They share a SQLite database on your machine.
+The web app, CLI, REST API and [Model Context Protocol (MCP) server](https://lific.dev/docs/mcp) ship in one binary. SQLite runs inside it. Docker is optional.
 
 [Download Lific](https://github.com/VoidNullable/lific/releases/latest) for Linux, macOS or Windows, or use one of these commands:
 

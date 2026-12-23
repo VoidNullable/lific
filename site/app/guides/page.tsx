@@ -1,11 +1,10 @@
-import { guidePath, guides, guideSlugs } from "@/lib/guides";
+import { guidePath, guides, guideSlugs, guideTopics, topicId } from "@/lib/guides";
 import { GuideFrame, GuideLinks, guideMetadata } from "./shared";
 
 const title = "Issue tracking guides for developers and coding agents";
 const description =
-  "Choose a self-hosted issue tracker, try an import or give two coding agents a shared backlog. Includes terminal commands and prompts you can copy.";
+  "Coordinate parallel coding agents in a shared issue tracker. Try atomic claims, recover after a crash or hand a task from Claude Code to Codex.";
 export const metadata = guideMetadata("/guides", title, description);
-const topics = [...new Set(guideSlugs.map((slug) => guides[slug].topic))];
 
 export default function Guides() {
   return (
@@ -28,23 +27,30 @@ export default function Guides() {
         },
       }}
     >
-      <div className="flex items-center justify-between gap-6 py-[clamp(3.5rem,9vh,6rem)]">
+      <div className="flex items-center justify-between gap-6 pt-[clamp(3rem,8vh,5rem)]">
         <div>
           <h1 className="text-balance text-[clamp(2.25rem,5vw,3.75rem)] leading-[1.08] tracking-tight">
             Issue tracking <span className="text-success">guides</span>
           </h1>
           <p className="mt-5 max-w-[51ch] text-lead leading-relaxed text-text-muted md:text-heading">
-            Try Lific on a project you already have, or{" "}
+            Give Claude Code and Codex a shared backlog. Try two workers on
+            the same issue or{" "}
             <a className="text-text underline decoration-accent underline-offset-4 hover:text-success" href="/benchmarks">
-              repeat our benchmarks
-            </a>{" "}
-            for token costs and concurrent claims.
+              see what happened when four tried to claim it
+            </a>.
           </p>
         </div>
         <img className="hidden w-24 opacity-85 sm:block sm:mr-12" src="/LizzyReading.png" width={487} height={714} alt="" />
       </div>
-      {topics.map((topic) => (
-        <GuideLinks key={topic} title={topic} slugs={guideSlugs.filter((slug) => guides[slug].topic === topic)} />
+      <nav aria-label="Guide topics" className="my-7 flex flex-wrap gap-x-6 gap-y-1 text-body-lg text-text-muted">
+        {guideTopics.map((topic) => (
+          <a key={topic} href={`#${topicId(topic)}`} className="py-2 hover:text-text focus-visible:outline-accent">
+            {topic} <span aria-hidden className="text-success">↓</span>
+          </a>
+        ))}
+      </nav>
+      {guideTopics.map((topic) => (
+        <GuideLinks key={topic} id={topicId(topic)} title={topic} slugs={guideSlugs.filter((slug) => guides[slug].topic === topic)} />
       ))}
     </GuideFrame>
   );

@@ -22,7 +22,7 @@ function render(tag, attributes, body, url) {
   const attr = (key) => decode(attributes[key] ?? "");
   const text = body.trim();
   if (attr("aria-hidden") === "true") return text === "·" ? " · " : "";
-  if (tag === "button" || tag === "script" || tag === "svg") return "";
+  if (tag === "button" || tag === "script" || tag === "svg" || tag === "nav") return "";
   if (attr("role") === "img") return attr("aria-label");
   if (/^h[1-6]$/.test(tag)) return `${"#".repeat(Number(tag[1]))} ${text}\n\n`;
   switch (tag) {

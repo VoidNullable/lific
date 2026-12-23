@@ -47,9 +47,9 @@ export function GuideFrame({
   );
 }
 
-export function GuideLinks({ title, slugs }: { title: string; slugs: GuideSlug[] }) {
+export function GuideLinks({ title, slugs, id }: { title: string; slugs: GuideSlug[]; id?: string }) {
   return (
-    <section className="grid gap-3 border-t border-border py-9 md:grid-cols-[1fr_2fr] md:gap-10 md:py-12">
+    <section id={id} className="grid scroll-mt-20 gap-3 border-t border-border py-9 md:grid-cols-[1fr_2fr] md:gap-10 md:py-12">
       <h2 className="font-display text-title md:text-display">{title}</h2>
       <ul className="divide-y divide-border/60">
         {slugs.map((slug) => (

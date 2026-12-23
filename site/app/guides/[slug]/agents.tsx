@@ -260,7 +260,7 @@ get_issue(identifier="APP-1", include_comments="none")`}</Snippet>
 
   "kanban-for-ai-agents": {
     lead:
-      "Keep proposals in Backlog and move approved cards to Todo. Tell agents to claim only unassigned, workable Todo cards. Lific filters the queue, but anyone with edit access can move a card.",
+      "Install the Lific binary for a browser Kanban board and an MCP server backed by the same SQLite database. Move an approved card to Todo. When Claude Code claims it over MCP, you’ll see it move to Active.",
     action: { label: "Set up your first board", href: "/docs/quickstart" },
     example: (
       <figure>
@@ -314,6 +314,7 @@ get_issue(identifier="APP-1", include_comments="none")`}</Snippet>
             by default. Have it renew the claim for longer jobs. If the session
             dies, the claim expires, but the card can still say Active.
             Check the latest comment and branch before handing it to another worker.
+            See <a href="/guides/expired-task-claims#find-active-work">how to find interrupted work</a>.
           </p>
           <p>
             When the test passes, have the worker record the result as it

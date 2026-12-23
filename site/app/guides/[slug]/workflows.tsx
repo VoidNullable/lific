@@ -3,23 +3,29 @@ import { Mapping, Section, Snippet, type Article } from "./article";
 export const workflows = {
   "prevent-duplicate-agent-work": {
     lead:
-      "Two agents can read the same list of ready issues. Have each worker ask Lific to claim its pick before editing. If both choose the same issue, one gets the claim and the other gets a conflict naming the holder.",
-    action: { label: "Check worker identities", href: "/docs/parallel-agents#check-that-workers-are-separate" },
+      "Lific makes an atomic claim on a specific issue. Finding an unblocked task and reserving it are two separate MCP calls. If two workers pick the same issue, one gets the claim and the other gets a conflict naming the holder.",
+    action: { label: "See the four-worker test", href: "/benchmarks#claims" },
     example: (
       <Mapping
         columns={["Two sessions", "Expected response"]}
         rows={[
-          ["Both read Todo", "Both see APP-12"],
+          ["Both list ready work", "Both see APP-12"],
           ["A claims first", "Claim held until…"],
           ["B tries next", "Conflict with A"],
           ["A claims again", "Claim renewed"],
         ]}
-        caption="Either worker can win. This example assumes A reaches Lific first."
+        caption="A and B need distinct worker IDs. The default lease expires after 15 minutes unless A renews it."
       />
     ),
     body: (
       <>
-        <Section title="Try a collision without touching code">
+        <Section id="claim-an-issue" title="Claim an unblocked issue over MCP">
+          <p>
+            The ready list filters out blocked work and issues another worker holds.
+            A direct claim checks ownership but doesn’t recheck dependencies.
+            Read the issue again if its prerequisites could have changed. Only
+            start work after a successful claim.
+          </p>
           <p>
             Open two <a href="/docs/agent-setup">MCP sessions</a> with maintainer access to the same
             project, each running its own <code>lific mcp</code> process. Create one spare, unassigned
@@ -37,7 +43,7 @@ update_issue(identifier="APP-12", claim=true,
             Subagents sharing one MCP session can renew or release each other’s claims.
           </p>
         </Section>
-        <Section title="Keep the claim while you work">
+        <Section id="renew-a-claim" title="Renew or release a task lease">
           <p>
             Repeat the claim before it expires. The <a href="/docs/concepts/issues#claims">new duration</a> starts
             now, so omitting <code>claim_minutes</code> can cut a longer claim to 15 minutes.
@@ -47,16 +53,77 @@ update_issue(identifier="APP-12", claim=true,
           <p>
             A claim only excludes competing claims on that ID. It doesn’t check blockers or prevent
             another agent editing the same file under a different issue. Compare the proposed paths
-            before dispatching both jobs. See the <a href="/benchmarks#claims">claim test</a>.
+            before dispatching both jobs. If the worker disappears,{" "}
+            <a href="/guides/expired-task-claims">look for unfinished work in Active</a>.
           </p>
         </Section>
       </>
     ),
-    related: ["parallel-agents-git-worktrees", "kanban-for-ai-agents"],
+    related: ["expired-task-claims", "parallel-agents-git-worktrees"],
+  },
+  "expired-task-claims": {
+    lead:
+      "When a coding agent crashes, Lific lets its task lease expire. Another worker can claim the issue at expiry, 15 minutes after the last claim or renewal by default. No cleanup job is required. The issue stays Active, so a Todo-only search will miss it.",
+    action: { label: "Find interrupted work", href: "#find-active-work" },
+    example: (
+      <Mapping
+        columns={["One-minute test", "Second worker"]}
+        rows={[
+          ["12:00 · A claims APP-12", "Hidden from ready work"],
+          ["A exits", "Claim still held"],
+          ["12:01 · Lease expires", "Visible in Active"],
+          ["B claims APP-12", "B holds the lease"],
+        ]}
+        caption="Example with two independent MCP sessions. The clock starts at the claim, even if A exits later."
+      />
+    ),
+    body: (
+      <>
+        <Section id="find-active-work" title="Find interrupted work in the shared queue">
+          <p>
+            From a separate worker, look for unassigned Active issues that are
+            unblocked and available to you. Use your project key and substitute
+            an ID from the first result.
+          </p>
+          <Snippet label="MCP recovery checks">{`list_issues(project="APP", status="active",
+  assignee="none", workable=true)
+get_issue(identifier="APP-12")`}</Snippet>
+          <p>
+            This list can also include work you hold or that nobody claimed.
+            Expiry only tells you the reservation ended. Check the latest handoff,
+            the original worktree and any running jobs before taking over.
+            Once you’ve confirmed the previous worker stopped,{" "}
+            <a href="/guides/prevent-duplicate-agent-work#claim-an-issue">claim the issue</a>.
+            If another worker wins, leave the files alone.
+          </p>
+        </Section>
+        <Section id="test-expiry" title="Reproduce a worker crash">
+          <p>
+            Choose a spare, unblocked Todo issue. Give two{" "}
+            <a href="/docs/parallel-agents#check-that-workers-are-separate">distinct workers</a>{" "}
+            maintainer access. Run this in session A and close the session without releasing the claim.
+          </p>
+          <Snippet label="One-minute lease">{`update_issue(identifier="APP-12", claim=true, claim_minutes=1)`}</Snippet>
+          <p>
+            Before the deadline, B’s attempt to claim the same issue should fail.
+            At expiry, repeat the Active query and claim from B. Lific checks the
+            timestamp on each read. No heartbeat runs on the worker’s behalf.
+            A long-running worker must <a href="/docs/concepts/issues#claims">renew its own claim</a>{" "}
+            before the deadline. The allowed duration is 1 to 1,440 minutes.
+          </p>
+          <p>
+            Release the test claim with <code>update_issue(identifier="APP-12", claim=false)</code>.
+            Moving an idle issue back to Todo is a{" "}
+            <a href="/docs/concepts/issues#idle-active-issues">separate maintenance rule</a>.
+          </p>
+        </Section>
+      </>
+    ),
+    related: ["prevent-duplicate-agent-work", "resume-after-context-compaction"],
   },
   "coding-agent-project-memory": {
     lead:
-      "Put the rule every session needs in the project’s conventions. Keep the reasoning on a page and mark the decision on the issue where you made it. A new agent can read the rule without loading the entire debate.",
+      "Claude Code and Codex can share project memory through Lific. Save standing rules in conventions, mark decisions on the issue and record test evidence when closing it. A fresh session can retrieve those records without the previous chat.",
     action: { label: "Set up conventions", href: "/docs/concepts/pages#conventions-page" },
     example: (
       <Mapping
@@ -65,13 +132,28 @@ update_issue(identifier="APP-12", claim=true,
           ["Reuse the request ID on retry", "Conventions"],
           ["Why the provider needs it", "Payments page"],
           ["Which retry policy won", "Issue decision"],
-          ["What still fails", "Issue comment"],
+          ["Last test on closure", "Verification comment"],
+          ["What still fails", "Handoff comment"],
         ]}
         caption="Only the first row needs to follow an agent into unrelated tasks."
       />
     ),
     body: (
       <>
+        <Section id="test-evidence" title="Find the last recorded test result">
+          <p>
+            On a project you can read, replace APP-8 with your issue ID.
+            Ask for the latest verification and the decisions separately.
+          </p>
+          <Snippet label="MCP reads for a fresh session">{`list_comments(identifier="APP-8", kind="verification", limit=1)
+list_comments(identifier="APP-8", kind="decision", limit=3)`}</Snippet>
+          <p>
+            Lific saves <a href="/docs/mcp/tools#update_issue">closing evidence</a>{" "}
+            as a verification comment. Include the tested commit, command and result.
+            A test that ran only in a terminal won’t appear here automatically.
+            For unfinished work, leave an ordinary handoff comment and keep the issue open.
+          </p>
+        </Section>
         <Section title="Write one rule you can test">
           <p>
             As a maintainer, open Conventions in a test project and make sure it’s included in
@@ -108,10 +190,11 @@ get_issue(identifier="APP-8", include_comments="none")`}</Snippet>
   },
   "resume-after-context-compaction": {
     lead:
-      "Read the project briefing once, then reopen the issue by ID. Check the last handoff against the checkout before resuming. Lific can recover saved decisions, but it can’t recover a command result that only appeared in chat.",
+      "After a context reset, ask Lific for a project briefing. Each caller has a separate saved position per project. A new chat using the same bot key can see what changed since its last briefing. A different bot starts with its own history.",
     action: { label: "See the resume test", href: "/benchmarks#resume" },
     example: (
-      <Snippet label="Recovery prompt for a new session">{`Read the APP briefing since last, then APP-8.
+      <Snippet label="Recovery prompt for a new session">{`Call get_briefing(project="APP", since="last")
+and get_issue(identifier="APP-8").
 Stay in the current checkout. Do not edit yet.
 
 Which commit did the last worker test?
@@ -122,7 +205,7 @@ Flag anything you can't confirm.`}</Snippet>
     ),
     body: (
       <>
-        <Section title="Recover the right slice of history">
+        <Section id="since-last-session" title="See what changed since the last session">
           <p>
             Start with an MCP connection that can read the project and the original worktree.
             Substitute your IDs. If you lost the issue number, look in the briefing’s active work
@@ -163,7 +246,7 @@ git diff HEAD --stat`}</Snippet>
   },
   "parallel-agents-git-worktrees": {
     lead:
-      "Give each worker a separate Git worktree and one claimed issue. Agree on who owns shared files before either worker starts. Worktrees separate uncommitted edits, but two branches can still change the same contract.",
+      "Claude Code and Codex can share one Lific task queue across Git worktrees. Bind the repository once. Issues live in SQLite, so there’s no task file to commit. Each agent needs a distinct worker identity to claim work independently.",
     action: { label: "Run the full parallel workflow", href: "/docs/parallel-agents" },
     example: (
       <Mapping
@@ -178,6 +261,20 @@ git diff HEAD --stat`}</Snippet>
     ),
     body: (
       <>
+        <Section id="shared-queue" title="Share a queue across branches">
+          <p>
+            For a local project named APP, run <code>lific bind APP</code> in the
+            main checkout. Start a <a href="/docs/agent-setup">separate stdio MCP process</a>{" "}
+            in each worktree. Run <code>lific bind</code> in both to verify they
+            resolve to APP. Direct HTTP clients must name the project or use a{" "}
+            <a href="/docs/repository-bindings#use-a-remote-server">local proxy</a>.
+          </p>
+          <p>
+            Git keeps the edits separate. A <a href="/guides/prevent-duplicate-agent-work">task claim</a>{" "}
+            tells other workers which issue is taken. Neither prevents two different
+            issues from changing the same file.
+          </p>
+        </Section>
         <Section title="Find the dependency before branching">
           <p>
             Start with a Git repository with a commit, a clean base checkout and two unblocked
@@ -313,8 +410,8 @@ list_issues(project="APP", status="todo",
   },
   "beads-alternative": {
     lead:
-      "Keep Beads if you want to branch and sync task data with Dolt. Try Lific if you want agents and reviewers to work against one SQLite database through a shared server. Both can find unblocked tasks and claim work.",
-    action: { label: "Try a local Lific project", href: "/docs/quickstart" },
+      "Beads can keep a local Dolt database so you can branch and sync task history. Lific keeps multiple projects in one SQLite database. Each project has its own Kanban board. Home and Inbox span projects, so you can check several repos from your phone without a combined board.",
+    action: { label: "See Lific on a phone", href: "/guides/mobile-issue-tracker" },
     example: (
       <Mapping
         columns={["Beads CLI", "Lific MCP equivalent"]}
@@ -329,6 +426,20 @@ list_issues(project="APP", status="todo",
     ),
     body: (
       <>
+        <Section id="mobile-review" title="Review multiple repos on a phone">
+          <p>
+            For one central backlog, bind repositories that share the same
+            audience to <a href="/docs/repository-bindings">one Lific project</a>.
+            Use modules to distinguish the repos. If they need separate access
+            rules, give each a project. The Inbox still collects your assignments
+            and pending decisions across those projects.
+          </p>
+          <p>
+            Open Lific in a mobile browser over <a href="/docs/self-hosting#reach-it-over-https">HTTPS</a>{" "}
+            or install it on your home screen. You can swipe between board columns
+            and reply on an issue. The phone needs a connection to your server.
+          </p>
+        </Section>
         <Section title="Decide where concurrent writes go">
           <p>
             The <a href="https://github.com/gastownhall/beads/blob/main/README.md">Beads README</a> describes

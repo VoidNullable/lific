@@ -160,7 +160,7 @@ lific start`}</Snippet>
 
   "linear-alternative": {
     lead:
-      "Linear hosts its MCP server. Lific lets coding agents query a local SQLite database offline. You can import a Linear team’s issues, but custom workflow states that share a type will share a Lific status.",
+      "Lific is an open source, self-hosted alternative to Linear. An agent can put a question in a reviewer’s Inbox and keep the issue out of the ready queue until someone clears the wait. You can preview a Linear team import before switching.",
     action: { label: "Set up a local tracker", href: "/docs/quickstart" },
     example: (
       <Mapping
@@ -177,6 +177,14 @@ lific start`}</Snippet>
     ),
     body: (
       <>
+        <Section id="waiting-for-approval" title="See which agents need your input">
+          <p>
+            Open <strong>Inbox → Waiting</strong> to see work waiting on you
+            across projects. Record your answer as a decision on the issue, then
+            clear the wait. A <a href="/guides/human-approval-for-ai-agents">human approval workflow</a>{" "}
+            still needs permission checks in the system that performs the action.
+          </p>
+        </Section>
         <Section title="Where the agent connects">
           <p>
             If you want a hosted endpoint,{" "}

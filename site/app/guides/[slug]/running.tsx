@@ -3,7 +3,7 @@ import { Section, Snippet, type Article } from "./article";
 export const running = {
   "free-issue-tracker": {
     lead:
-      "Lific is a free, self-hosted issue tracker. The Apache 2.0 license covers commercial use, and you can connect coding agents without buying seats. You supply the machine and pay for any model you use.",
+      "Lific is a free, open source issue tracker for your own machine. One binary includes the web UI, CLI and MCP server. SQLite stores your projects locally. You don’t need Docker or a separate database service.",
     action: { label: "Install Lific for free", href: "/docs/installation" },
     example: (
       <figure>
@@ -73,7 +73,7 @@ lific issue create --project WEB --title "Fix the pricing link"`}</Snippet>
 
   "cli-issue-tracker": {
     lead:
-      "Use lific issue to file bugs from a terminal. In Lific 4, a shell agent can also call MCP tools directly with lific tool call. Both commands work against local SQLite with the web server stopped.",
+      "File a bug from your terminal and open it on the same board in your browser. Lific’s CLI reads and writes SQLite directly, even if the web server is stopped. A shell agent can use it without an MCP connection.",
     action: { label: "Set up the CLI", href: "/docs/quickstart" },
     example: (
       <Snippet label="fresh local instance after lific init">{`lific project create --name App --identifier APP
