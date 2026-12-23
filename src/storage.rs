@@ -148,6 +148,7 @@ struct StorePaths {
 pub struct AttachmentStore {
     paths: Arc<StorePaths>,
     operation_lock: Arc<Mutex<()>>,
+    uploads: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn existing_regular_file(path: &Path, label: &str) -> Result<bool, LificError> {
@@ -222,6 +223,7 @@ impl AttachmentStore {
                 archived_dir: data_dir.join(ARCHIVED_PROJECTS_DIR),
             }),
             operation_lock: Arc::new(Mutex::new(())),
+            uploads: Arc::default(),
         }
     }
 
@@ -244,6 +246,7 @@ impl AttachmentStore {
                 dir,
             }),
             operation_lock: Arc::new(Mutex::new(())),
+            uploads: Arc::default(),
         }
     }
 
@@ -447,9 +450,8 @@ impl AttachmentStore {
     /// Whether some other open handle currently holds the store lock.
     ///
     /// A probe, not an acquisition: it takes and immediately releases the lock
-    /// when it is free. Used by tests to observe serialization without risking
-    /// a hang, and safe to call from any thread or process.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// when it is free. It never waits, so an async caller can ask before it
+    /// calls [`Self::try_with_lock`], and it is safe from any thread or process.
     pub(crate) fn lock_is_held(&self) -> bool {
         let Ok(file) = self.open_lock_file() else {
             return true;
@@ -461,6 +463,13 @@ impl AttachmentStore {
             }
             Err(_) => true,
         }
+    }
+
+    /// Wait for this server's earlier uploads to be stored, first come first
+    /// served, without holding a thread. Goes around the store lock, which a
+    /// request can only try.
+    pub(crate) async fn upload_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.uploads.lock().await
     }
 
     /// Serialize filesystem operations with the metadata changes that callers
@@ -1358,6 +1367,12 @@ impl Drop for DecodePermit<'_> {
         *self.budget.pixels.lock().unwrap_or_else(|e| e.into_inner()) -= self.pixels;
         self.budget.freed.notify_all();
     }
+}
+
+/// Take the whole decode budget, so every picture waits until this drops.
+#[cfg(test)]
+pub(crate) fn pause_decoding() -> impl Send {
+    DECODING.take(MAX_DECODE_PIXELS)
 }
 
 /// Build a limited `ImageReader` over an in-memory buffer, with the format
