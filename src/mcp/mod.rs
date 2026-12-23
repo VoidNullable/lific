@@ -502,6 +502,8 @@ pub struct LificMcp {
     /// and for `lific tool` ([`Self::for_cli`]), whose claims are the
     /// account's.
     stdio_worker: Option<Arc<std::sync::Mutex<String>>>,
+    /// See [`Self::open_next_reader`].
+    next_reader: Arc<std::sync::Once>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -529,6 +531,7 @@ impl LificMcp {
             stdio_auth: None,
             bound_project: None,
             stdio_worker: None,
+            next_reader: Arc::default(),
         }
     }
 
@@ -722,6 +725,23 @@ impl LificMcp {
         );
     }
 
+    /// The first write of a stdio session, usually its first briefing, turns
+    /// the session's only connection into the writer. Open the reader that
+    /// the next call needs now, beside the reply, not when the call arrives.
+    fn open_next_reader(&self) {
+        if self.stdio_worker.is_none() {
+            return;
+        }
+        self.next_reader.call_once(|| {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let db = self.db.clone();
+                runtime.spawn_blocking(move || {
+                    let _ = db.read_for_upkeep(crate::db::queries::any_project);
+                });
+            }
+        });
+    }
+
     fn write<F, T>(&self, f: F) -> Result<T, String>
     where
         F: FnOnce(&rusqlite::Connection) -> Result<T, crate::error::LificError>,
@@ -735,6 +755,7 @@ impl LificMcp {
     {
         self.db
             .transaction(|conn| {
+                self.open_next_reader();
                 Self::stamp_request_actor(conn);
                 f(conn)
             })

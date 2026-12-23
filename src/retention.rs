@@ -138,7 +138,7 @@ pub fn start_op_key_expiry_task(pool: DbPool) -> tokio::task::JoinHandle<()> {
 pub(crate) fn expire_op_keys_once(pool: &DbPool) {
     // Nothing has expired nearly every time, and this runs as a session
     // starts: look on a reader before taking the writer from the first call.
-    if let Ok(false) = pool.read().and_then(|conn| op_keys::any_expired(&conn)) {
+    if let Ok(false) = pool.read_for_upkeep(op_keys::any_expired) {
         return;
     }
     match pool.write() {
