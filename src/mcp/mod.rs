@@ -780,10 +780,7 @@ impl LificMcp {
 pub(crate) fn sanitize_error(error: crate::error::LificError) -> String {
     use crate::error::LificError;
     match &error {
-        LificError::Database(inner) => {
-            tracing::error!(error = %inner, "database error");
-            "internal server error".to_string()
-        }
+        LificError::Database(inner) => crate::error::report_database_error(inner).to_string(),
         LificError::Internal(message) => {
             tracing::error!(error = %message, "internal error");
             "internal server error".to_string()
@@ -1173,6 +1170,12 @@ mod tests {
         assert_eq!(
             sanitize_error(LificError::Internal("/srv/lific/lific.db is locked".into())),
             "internal server error"
+        );
+        assert_eq!(
+            sanitize_error(LificError::Database(crate::error::tests::search_damage(
+                "DELETE FROM search_index_data WHERE id > 10"
+            ))),
+            crate::error::DAMAGED_DATABASE
         );
 
         for (error, expected) in [
