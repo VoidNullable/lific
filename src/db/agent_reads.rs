@@ -21,9 +21,11 @@
 //! sweep lives in `crate::retention`.
 
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use rusqlite::{Connection, TransactionBehavior, params};
+use tokio::sync::Notify;
 use tracing::warn;
 
 use super::DbPool;
@@ -37,7 +39,7 @@ pub const BUFFER_CAP: usize = 10_000;
 /// How long `agent_reads` rows are kept.
 pub const RETENTION_DAYS: i64 = 30;
 
-/// How often the background task drains the buffer.
+/// How long the background task lets reads gather before it writes them.
 pub const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Timestamp format shared with `audit_log.ts`.
@@ -57,10 +59,20 @@ pub struct AgentRead {
 }
 
 /// The pending rows, shared by every clone of a pool.
-pub(super) type ReadBuffer = std::sync::Arc<std::sync::Mutex<VecDeque<AgentRead>>>;
+#[derive(Clone, Default)]
+pub(super) struct ReadBuffer(Arc<Pending>);
 
-pub(super) fn new_buffer() -> ReadBuffer {
-    std::sync::Arc::new(std::sync::Mutex::new(VecDeque::new()))
+#[derive(Default)]
+struct Pending {
+    rows: Mutex<VecDeque<AgentRead>>,
+    /// Told when there is something to flush, so nothing wakes up to look.
+    queued: Notify,
+}
+
+impl ReadBuffer {
+    fn rows(&self) -> MutexGuard<'_, VecDeque<AgentRead>> {
+        self.0.rows.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// The current UTC time in the stored format.
@@ -71,14 +83,13 @@ pub fn now_ts() -> String {
 impl DbPool {
     /// Queue one read for the next flush. Never blocks on the database.
     pub fn record_agent_read(&self, read: AgentRead) {
-        let mut buffer = self
-            .agent_reads
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut buffer = self.agent_reads.rows();
         if buffer.len() >= BUFFER_CAP {
             buffer.pop_front();
         }
         buffer.push_back(read);
+        drop(buffer);
+        self.agent_reads.0.queued.notify_one();
     }
 
     /// Insert every queued read in one transaction and return how many were
@@ -87,10 +98,7 @@ impl DbPool {
     /// under the cap) so the next flush can retry them.
     pub fn flush_agent_reads(&self) -> Result<usize, LificError> {
         let pending: Vec<AgentRead> = {
-            let mut buffer = self
-                .agent_reads
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut buffer = self.agent_reads.rows();
             buffer.drain(..).collect()
         };
         if pending.is_empty() {
@@ -99,16 +107,15 @@ impl DbPool {
         match self.insert_agent_reads(&pending) {
             Ok(()) => Ok(pending.len()),
             Err(error) => {
-                let mut buffer = self
-                    .agent_reads
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut buffer = self.agent_reads.rows();
                 for read in pending.into_iter().rev() {
                     if buffer.len() >= BUFFER_CAP {
                         break;
                     }
                     buffer.push_front(read);
                 }
+                drop(buffer);
+                self.agent_reads.0.queued.notify_one();
                 Err(error)
             }
         }
@@ -144,10 +151,7 @@ impl DbPool {
     /// Rows waiting for the next flush.
     #[cfg(test)]
     pub fn pending_agent_reads(&self) -> usize {
-        self.agent_reads
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len()
+        self.agent_reads.rows().len()
     }
 }
 
@@ -160,15 +164,14 @@ pub fn prune(conn: &Connection, now: chrono::NaiveDateTime) -> Result<usize, Lif
     Ok(conn.execute("DELETE FROM agent_reads WHERE ts < ?1", params![cutoff])?)
 }
 
-/// Drain the buffer every [`FLUSH_INTERVAL`]. The insert is synchronous
-/// SQLite work on the single writer, so it runs on the blocking pool.
+/// Drain the buffer [`FLUSH_INTERVAL`] after a read arrives in it, and sleep
+/// while it is empty. The insert is synchronous SQLite work on the single
+/// writer, so it runs on the blocking pool.
 pub fn start_flush_task(pool: DbPool) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(FLUSH_INTERVAL);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        interval.tick().await; // skip the immediate tick
         loop {
-            interval.tick().await;
+            pool.agent_reads.0.queued.notified().await;
+            tokio::time::sleep(FLUSH_INTERVAL).await;
             flush_blocking(&pool).await;
         }
     })
@@ -217,6 +220,41 @@ mod tests {
         assert_eq!(pool.pending_agent_reads(), 0);
         assert_eq!(row_count(&pool), 2);
         assert_eq!(pool.flush_agent_reads().unwrap(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_flush_task_writes_reads_a_few_seconds_after_they_arrive() {
+        let pool = crate::db::open_memory().unwrap();
+        let task = start_flush_task(pool.clone());
+        tokio::time::sleep(10 * FLUSH_INTERVAL).await;
+
+        pool.record_agent_read(read(1, "search"));
+        tokio::time::sleep(FLUSH_INTERVAL / 2).await;
+        pool.record_agent_read(read(2, "search"));
+        assert_eq!(row_count(&pool), 0, "reads gather first");
+        tokio::time::sleep(FLUSH_INTERVAL).await;
+        assert_eq!(row_count(&pool), 2);
+        task.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_flush_is_tried_again() {
+        let pool = crate::db::open_memory().unwrap();
+        let block = "CREATE TRIGGER blocked BEFORE INSERT ON agent_reads
+                     BEGIN SELECT RAISE(ABORT, 'no'); END";
+        pool.write().unwrap().execute_batch(block).unwrap();
+        let task = start_flush_task(pool.clone());
+        pool.record_agent_read(read(1, "search"));
+        tokio::time::sleep(3 * FLUSH_INTERVAL).await;
+        assert_eq!(pool.pending_agent_reads(), 1);
+
+        pool.write()
+            .unwrap()
+            .execute_batch("DROP TRIGGER blocked")
+            .unwrap();
+        tokio::time::sleep(3 * FLUSH_INTERVAL).await;
+        assert_eq!(pool.pending_agent_reads(), 0);
+        task.abort();
     }
 
     #[test]

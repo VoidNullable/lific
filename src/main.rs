@@ -19,6 +19,7 @@ mod import;
 mod issue_refs;
 mod links;
 mod mcp;
+mod memory;
 mod oauth;
 mod page_meta;
 mod preview;
@@ -418,6 +419,7 @@ use rmcp::ServiceExt;
 use tracing::info;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    memory::tune_allocator();
     build_runtime()?.block_on(async_main())
 }
 
@@ -1013,6 +1015,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             // HTTP server does, so it flushes them on the same schedule and
             // once more when the session ends.
             db::agent_reads::start_flush_task(pool.clone());
+            db::quiet::start_task(pool.clone());
             let flush_pool = pool.clone();
             // LIF-526: the creates this session records keys for are its to
             // expire; the server's retention sweep never runs here.

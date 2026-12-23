@@ -43,6 +43,15 @@ pub fn unresolved(conn: &Connection) -> Result<Vec<AccessLoss>, LificError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Whether [`take_unlogged`] has anything to take or mark.
+pub fn any_unlogged(conn: &Connection) -> Result<bool, LificError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM authz_upgrade_losses WHERE logged_at IS NULL)",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
 /// The unresolved losses no server start has logged yet, marking them logged.
 /// Used once per upgrade so the startup log names them a single time.
 pub fn take_unlogged(conn: &Connection) -> Result<Vec<AccessLoss>, LificError> {
@@ -178,7 +187,9 @@ mod tests {
         let api = project(&conn, "API");
         record(&conn, bob, api);
 
+        assert!(any_unlogged(&conn).unwrap());
         assert_eq!(take_unlogged(&conn).unwrap().len(), 1);
+        assert!(!any_unlogged(&conn).unwrap());
         assert!(take_unlogged(&conn).unwrap().is_empty());
         assert_eq!(unresolved(&conn).unwrap().len(), 1, "still unresolved");
     }

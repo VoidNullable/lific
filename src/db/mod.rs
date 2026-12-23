@@ -3,12 +3,12 @@ pub mod migrate;
 pub mod models;
 pub mod page_audit;
 pub mod queries;
+pub mod quiet;
 
-use crossbeam_queue::ArrayQueue;
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::error::LificError;
@@ -21,20 +21,21 @@ const READ_POOL_SIZE: usize = 8;
 ///
 /// SQLite allows concurrent reads but only one writer at a time.
 /// - Writes go through a single Mutex-protected connection.
-/// - Reads pull from a lock-free pool of read-only connections.
+/// - Reads take an idle read-only connection, the one used last first, so a
+///   process that does one thing at a time keeps using one warm connection.
 /// - Readers never block each other. Readers never block writers.
 ///
 /// Every connection parses the whole schema before its first query, which
 /// costs more than most commands do. So connections open when they are first
 /// needed, and a process that only reads a little has just the one from
-/// [`open`].
+/// [`open`]. After a quiet spell [`quiet`] closes the readers a burst opened.
 #[derive(Clone)]
 pub struct DbPool {
     writer: Arc<Writer>,
-    readers: Arc<ArrayQueue<Connection>>,
+    readers: Arc<Idle>,
     /// The connection [`open`] checked the migrations on. It serves reads
     /// (`query_only`) until the first write takes it over as the writer.
-    first: Arc<ArrayQueue<Connection>>,
+    first: Arc<Idle>,
     path: PathBuf,
     export_slots: Arc<Semaphore>,
     /// LIF-467: whole-project archive export/import. One at a time per
@@ -47,6 +48,45 @@ pub struct DbPool {
     /// LIF-541: MCP reads waiting to be written to `agent_reads`. Shared by
     /// every clone; see [`agent_reads`] for why reads are buffered.
     agent_reads: agent_reads::ReadBuffer,
+    use_since_quiet: Arc<quiet::Activity>,
+    upkeep: Arc<Mutex<()>>,
+}
+
+/// Connections nobody is using, the most recently used last.
+struct Idle {
+    connections: Mutex<Vec<Connection>>,
+    /// Most to keep. One returned beyond this closes.
+    keep: usize,
+}
+
+impl Idle {
+    fn new(keep: usize, connections: Vec<Connection>) -> Arc<Self> {
+        Arc::new(Self {
+            connections: Mutex::new(connections),
+            keep,
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Connection>> {
+        self.connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn pop(&self) -> Option<Connection> {
+        self.lock().pop()
+    }
+
+    fn push(&self, connection: Connection) {
+        let mut connections = self.lock();
+        if connections.len() < self.keep {
+            connections.push(connection);
+        } else {
+            // Closing takes a while, so not while holding everyone up.
+            drop(connections);
+            drop(connection);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -59,7 +99,7 @@ struct Writer {
 /// RAII guard that returns the read connection to where it came from on drop.
 pub struct ReadConn {
     conn: Option<Connection>,
-    pool: Arc<ArrayQueue<Connection>>,
+    pool: Arc<Idle>,
 }
 
 impl std::ops::Deref for ReadConn {
@@ -72,8 +112,7 @@ impl std::ops::Deref for ReadConn {
 impl Drop for ReadConn {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
-            // Best-effort return to pool; if full, connection is dropped
-            let _ = self.pool.push(conn);
+            self.pool.push(conn);
         }
     }
 }
@@ -107,11 +146,29 @@ impl DbPool {
     /// Acquire a read-only connection from the pool, opening one if every
     /// connection it has is in use.
     pub fn read(&self) -> Result<ReadConn, LificError> {
-        for queue in [&self.readers, &self.first] {
-            if let Some(conn) = queue.pop() {
+        self.use_since_quiet.note();
+        self.idle_or_new_reader()
+    }
+
+    /// Run `look`, a short read for upkeep that runs at start or on a timer.
+    ///
+    /// These take turns, or tasks that start together would open a connection
+    /// each. They don't count as use, or a poll would keep the pool from ever
+    /// going quiet.
+    pub(crate) fn read_for_upkeep<T, E: Into<LificError>>(
+        &self,
+        look: impl FnOnce(&Connection) -> Result<T, E>,
+    ) -> Result<T, LificError> {
+        let _turn = self.upkeep.lock().unwrap_or_else(PoisonError::into_inner);
+        look(&*self.idle_or_new_reader()?).map_err(Into::into)
+    }
+
+    fn idle_or_new_reader(&self) -> Result<ReadConn, LificError> {
+        for idle in [&self.readers, &self.first] {
+            if let Some(conn) = idle.pop() {
                 return Ok(ReadConn {
                     conn: Some(conn),
-                    pool: Arc::clone(queue),
+                    pool: Arc::clone(idle),
                 });
             }
         }
@@ -125,6 +182,7 @@ impl DbPool {
         let poisoned = |error: &dyn std::fmt::Display| {
             LificError::Internal(format!("write lock poisoned: {error}"))
         };
+        self.use_since_quiet.note();
         if self.writer.connection.get().is_none() {
             let _opening = self.writer.opening.lock().map_err(|e| poisoned(&e))?;
             if self.writer.connection.get().is_none() {
@@ -177,12 +235,12 @@ impl DbPool {
 fn open_write_connection(path: &Path) -> Result<Connection, LificError> {
     let conn = Connection::open(path)?;
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA mmap_size = 67108864;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
-         PRAGMA cache_size = -8000;
-         PRAGMA mmap_size = 67108864;",
+         PRAGMA cache_size = -8000;",
     )?;
     // Match the read pool's statement-cache headroom so prepare_cached()
     // on the write connection (used for many reads in CLI/tests too) keeps
@@ -218,12 +276,12 @@ fn open_read_connection(path: &Path) -> Result<Connection, LificError> {
             | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )?;
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA mmap_size = 67108864;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
-         PRAGMA cache_size = -4000;
-         PRAGMA mmap_size = 67108864;",
+         PRAGMA cache_size = -4000;",
     )?;
     // Hold every distinct static read query the pool runs without LRU
     // eviction. The query layer leans on prepare_cached() to skip SQL
@@ -272,14 +330,14 @@ pub fn open_memory() -> Result<DbPool, LificError> {
     writer.execute_batch("PRAGMA foreign_keys = ON;")?;
     migrate::run(&writer)?;
 
-    let readers = ArrayQueue::new(READ_POOL_SIZE);
+    let mut readers = Vec::with_capacity(READ_POOL_SIZE);
     for _ in 0..READ_POOL_SIZE {
         let conn = Connection::open_with_flags(
             &name,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
         )?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        let _ = readers.push(conn);
+        readers.push(conn);
     }
 
     Ok(DbPool {
@@ -287,12 +345,14 @@ pub fn open_memory() -> Result<DbPool, LificError> {
             connection: Mutex::new(writer).into(),
             opening: Mutex::default(),
         }),
-        readers: Arc::new(readers),
-        first: Arc::new(ArrayQueue::new(1)),
+        readers: Idle::new(READ_POOL_SIZE, readers),
+        first: Idle::new(1, Vec::new()),
         path: PathBuf::from(&name),
         export_slots: Arc::new(Semaphore::new(2)),
         archive_slots: Arc::new(Semaphore::new(1)),
-        agent_reads: agent_reads::new_buffer(),
+        agent_reads: agent_reads::ReadBuffer::default(),
+        use_since_quiet: Arc::default(),
+        upkeep: Arc::default(),
     })
 }
 
@@ -308,17 +368,17 @@ pub fn open(path: &Path) -> Result<DbPool, LificError> {
     secure_sidecars(path)?;
 
     connection.pragma_update(None, "query_only", true)?;
-    let first = ArrayQueue::new(1);
-    let _ = first.push(connection);
 
     Ok(DbPool {
         writer: Arc::default(),
-        readers: Arc::new(ArrayQueue::new(READ_POOL_SIZE)),
-        first: Arc::new(first),
+        readers: Idle::new(READ_POOL_SIZE, Vec::new()),
+        first: Idle::new(1, vec![connection]),
         path: path.to_path_buf(),
         export_slots: Arc::new(Semaphore::new(2)),
         archive_slots: Arc::new(Semaphore::new(1)),
-        agent_reads: agent_reads::new_buffer(),
+        agent_reads: agent_reads::ReadBuffer::default(),
+        use_since_quiet: Arc::default(),
+        upkeep: Arc::default(),
     })
 }
 
@@ -449,7 +509,9 @@ mod tests {
 
     /// Connections the pool holds right now, not counting any lent out.
     fn idle_connections(pool: &DbPool) -> usize {
-        pool.readers.len() + pool.first.len() + pool.writer.connection.get().iter().count()
+        pool.readers.lock().len()
+            + pool.first.lock().len()
+            + pool.writer.connection.get().iter().count()
     }
 
     fn new_project(conn: &Connection, identifier: &str) -> i64 {
@@ -485,8 +547,43 @@ mod tests {
             assert!(queries::list_projects(conn).unwrap().is_empty());
         }
         drop(held);
-        assert_eq!(pool.readers.len(), READ_POOL_SIZE);
-        assert_eq!(pool.first.len(), 1);
+        assert_eq!(pool.readers.lock().len(), READ_POOL_SIZE);
+        assert_eq!(pool.first.lock().len(), 1);
+    }
+
+    #[test]
+    fn a_read_gets_the_connection_that_was_used_last() {
+        let (_dir, pool) = file_pool();
+        // Two from the pool, one of them the connection it was opened on.
+        let (first, second, third) = (
+            pool.read().unwrap(),
+            pool.read().unwrap(),
+            pool.read().unwrap(),
+        );
+        let last = unsafe { second.handle() };
+        drop(first);
+        drop(third);
+        drop(second);
+        for _ in 0..3 {
+            assert_eq!(unsafe { pool.read().unwrap().handle() }, last);
+        }
+    }
+
+    #[test]
+    fn upkeep_reads_that_start_together_share_a_connection() {
+        let (_dir, pool) = file_pool();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    pool.read_for_upkeep(|conn| {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        queries::list_projects(conn)
+                    })
+                    .unwrap()
+                });
+            }
+        });
+        assert_eq!(idle_connections(&pool), 1);
     }
 
     #[test]

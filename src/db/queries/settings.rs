@@ -55,6 +55,15 @@ pub struct InstanceSettingsPatch {
     pub stale_active_reset_days: Option<i64>,
 }
 
+/// Whether [`ensure`] has nothing left to do.
+pub fn is_seeded(conn: &Connection) -> Result<bool, LificError> {
+    Ok(
+        conn.query_row("SELECT EXISTS (SELECT 1 FROM instance_settings)", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
 /// Seed the settings row if it does not exist yet, using `allow_signup` as the
 /// initial value (sourced from TOML at startup). No-op once the row exists.
 pub fn ensure(conn: &Connection, allow_signup: bool) -> Result<(), LificError> {
@@ -299,7 +308,9 @@ mod tests {
     fn ensure_seeds_allow_signup_only_once() {
         let pool = conn();
         let c = pool.write().unwrap();
+        assert!(!is_seeded(&c).unwrap());
         ensure(&c, false).unwrap();
+        assert!(is_seeded(&c).unwrap());
         assert!(
             !get(&c).unwrap().allow_signup,
             "first ensure seeds the value"

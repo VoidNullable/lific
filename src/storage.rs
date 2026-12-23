@@ -804,10 +804,7 @@ pub fn backfill_attachment_text(
 ) -> Result<usize, LificError> {
     use crate::db::queries::attachments as q;
 
-    let pending = {
-        let conn = pool.read()?;
-        q::unindexed_text_attachments(&conn)?
-    };
+    let pending = pool.read_for_upkeep(q::unindexed_text_attachments)?;
 
     let mut indexed = 0;
     for (id, sha256) in pending {
