@@ -282,6 +282,11 @@ async function steadyFrames(delay: number, listOpen: boolean, phone: boolean, ro
     });
     await act();
     await preview(last).waitFor();
+    // However long loading takes, then a while longer to see that nothing moves.
+    await page.waitForFunction((last) => {
+      const now = (window as any).samples.at(-1);
+      return now && !now.loading && !now.checking && now.parts[`${last} updated`];
+    }, last);
     await page.waitForTimeout(3 * delay + 450);
     const samples: (Sample & { checking: boolean; loading: boolean })[] = await page.evaluate(() => {
       (window as any).sampling = false;
