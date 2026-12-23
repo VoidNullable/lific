@@ -171,6 +171,13 @@ impl Display for MarkdownReference<'_> {
     }
 }
 
+/// Fill the project `named` into `patterns` whose rows can't name it.
+pub(crate) fn name_project(patterns: &mut std::collections::BTreeMap<String, String>, named: &str) {
+    for pattern in patterns.values_mut() {
+        *pattern = pattern.replace("{project}", named);
+    }
+}
+
 impl IssueLinkContext {
     #[must_use]
     pub(crate) fn parse(base_url: &str) -> Option<Self> {
@@ -205,6 +212,31 @@ impl IssueLinkContext {
             .into_iter()
             .find_map(|identifier| self.issue_url(identifier))
             .map_or_else(String::new, |url| format!("Issue links look like {url}\n"))
+    }
+
+    /// The URL patterns a structured result gives once for its rows, by kind
+    /// of row (LIF-682). The row fills in `{identifier}` and `{id}`, and
+    /// `{project}` is its identifier up to the first `-`. A kind whose rows
+    /// can't do that has no pattern; its rows carry their URLs.
+    #[must_use]
+    pub(crate) fn row_patterns<'a>(
+        &self,
+        kinds: impl IntoIterator<Item = &'a str>,
+    ) -> std::collections::BTreeMap<String, String> {
+        kinds
+            .into_iter()
+            .filter_map(|kind| {
+                let route = match kind {
+                    "issue" => "{project}/issues/{identifier}",
+                    "page" => "{project}/pages/{id}",
+                    "plan" => "{project}/plans/{id}",
+                    "project" => "{identifier}/overview",
+                    "module" => "{project}/modules/{id}",
+                    _ => return None,
+                };
+                Some((kind.to_owned(), self.absolute(route)))
+            })
+            .collect()
     }
 
     #[must_use]
@@ -577,6 +609,28 @@ mod tests {
         );
         // Structured results still carry every URL.
         assert!(rows.issue_url("LIF-43").is_some());
+    }
+
+    #[test]
+    fn a_row_pattern_filled_in_is_the_rows_own_url() {
+        let context = IssueLinkContext::parse("https://tracker.example/lific").unwrap();
+        let patterns =
+            context.row_patterns(["issue", "page", "plan", "project", "module", "label"]);
+        assert_eq!(patterns.len(), 5, "{patterns:?}");
+        for (kind, named, url) in [
+            ("issue", "LIF-42", context.issue_url("LIF-42")),
+            ("page", "LIF-DOC-3", context.page_url("LIF-DOC-3", 7)),
+            ("page", "DOC-3", context.page_url("DOC-3", 7)),
+            ("plan", "LIF-PLAN-2", context.plan_url("LIF-PLAN-2", 7)),
+            ("project", "LIF", context.project_url("LIF")),
+            ("module", "LIF", context.module_url("LIF", 7)),
+        ] {
+            let filled = patterns[kind]
+                .replace("{project}", named.split('-').next().unwrap())
+                .replace("{identifier}", named)
+                .replace("{id}", "7");
+            assert_eq!(filled, url.unwrap().to_string());
+        }
     }
 
     #[test]

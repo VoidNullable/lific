@@ -1057,10 +1057,11 @@ impl LificMcp {
         }
         let items = rows
             .iter()
-            .map(|(identifier, status, title, _)| outputs::ResourceRow {
+            .map(|(identifier, status, title, detail)| outputs::ResourceRow {
                 identifier: Some(identifier.clone()),
                 title: Some(title.clone()),
                 status: Some(status.clone()),
+                detail: Some(detail.clone()),
                 ..Default::default()
             })
             .collect();

@@ -164,39 +164,42 @@ pub fn close_referenced<S: AsRef<str>>(
     let mut skips = Vec::new();
 
     for identifier in issue_refs::closing_references_in(messages) {
-        let conn = pool.write()?;
-        let issue = match queries::resolve_identifier(&conn, &identifier)
-            .and_then(|id| queries::get_issue(&conn, id))
-        {
-            Ok(issue) => issue,
-            Err(LificError::NotFound(_) | LificError::BadRequest(_)) => {
-                skips.push(skipped(&identifier, NOT_FOUND));
-                continue;
-            }
-            Err(other) => return Err(other),
-        };
+        let skip = pool.transaction(|conn| {
+            let issue = match queries::resolve_identifier(conn, &identifier)
+                .and_then(|id| queries::get_issue(conn, id))
+            {
+                Ok(issue) => issue,
+                Err(LificError::NotFound(_) | LificError::BadRequest(_)) => {
+                    return Ok(Some(NOT_FOUND));
+                }
+                Err(other) => return Err(other),
+            };
 
-        if issue.status.is_closed() {
-            skips.push(skipped(&identifier, ALREADY_CLOSED));
-            continue;
+            if issue.status.is_closed() {
+                return Ok(Some(ALREADY_CLOSED));
+            }
+            if !dry_run {
+                queries::update_issue(
+                    conn,
+                    issue.id,
+                    &UpdateIssue {
+                        status: Some(Status::Done),
+                        // LIF-409: closing rewrites nothing, but it re-scans the
+                        // description exactly as `issue update` does, so this
+                        // backend's git hook stays indistinguishable from a
+                        // hand-typed close. A direct-SQL caller is the trusted
+                        // local operator.
+                        attachments: AttachmentActor::TrustedLocal,
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Ok(None)
+        })?;
+        match skip {
+            Some(reason) => skips.push(skipped(&identifier, reason)),
+            None => acted.push(identifier),
         }
-        if !dry_run {
-            queries::update_issue(
-                &conn,
-                issue.id,
-                &UpdateIssue {
-                    status: Some(Status::Done),
-                    // LIF-409: closing rewrites nothing, but it re-scans the
-                    // description exactly as `issue update` does, so this
-                    // backend's git hook stays indistinguishable from a
-                    // hand-typed close. A direct-SQL caller is the trusted
-                    // local operator.
-                    attachments: AttachmentActor::TrustedLocal,
-                    ..Default::default()
-                },
-            )?;
-        }
-        acted.push(identifier);
     }
 
     Ok(document(dry_run, acted, skips))
@@ -254,6 +257,14 @@ mod tests {
     use std::path::Path;
 
     // ── fixtures ─────────────────────────────────────────────
+
+    #[test]
+    fn a_close_is_credited_to_the_hook_beside_another_process() {
+        let seeded = crate::actor::other_process::seeded();
+        let other = crate::actor::other_process::OtherProcess::beside(&seeded.pool);
+        close_referenced(&seeded.pool, &["fix: done\n\nCloses APP-1"], false).unwrap();
+        other.assert_all_credited_to(None, "system");
+    }
 
     fn pool() -> DbPool {
         db::open_memory().expect("test db")

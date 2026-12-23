@@ -19,7 +19,7 @@ use serde_json::Value;
 pub(crate) const TOOL_SURFACE_VERSION: u64 = 6;
 /// SHA-256 of the canonical `tools/list`; see [`fingerprint`].
 pub(crate) const TOOL_SURFACE_FINGERPRINT: &str =
-    "sha256:3a1e217efda226a540678e5b4b378e38288d1b8a7d8f5c615515aab144d2239a";
+    "sha256:2c26e2cb2ef75ae80152526db58fadfac1969afed844d133972f83101e301bd7";
 /// Every released surface, oldest first. Append one entry per bump, so a
 /// fingerprint cannot change in place without the version moving too.
 #[cfg(test)]
@@ -51,10 +51,11 @@ const TOOL_SURFACE_HISTORY: &[(u64, &str)] = &[
     ),
     // Issue and page updates take exact edits. Full body writes on those
     // records and comments require overwrite=true plus expected_seq. Shorter
-    // definitions, without keywords that only state a default.
+    // definitions, without keywords that only state a default. Structured
+    // results tell every fact of the text.
     (
         6,
-        "sha256:3a1e217efda226a540678e5b4b378e38288d1b8a7d8f5c615515aab144d2239a",
+        "sha256:2c26e2cb2ef75ae80152526db58fadfac1969afed844d133972f83101e301bd7",
     ),
 ];
 

@@ -746,10 +746,7 @@ impl LificMcp {
     where
         F: FnOnce(&rusqlite::Connection) -> Result<T, crate::error::LificError>,
     {
-        let conn = self.db.write().map_err(sanitize_error)?;
-        self.open_next_reader();
-        Self::stamp_request_actor(&conn);
-        f(&conn).map_err(sanitize_error)
+        self.transaction(f)
     }
 
     fn transaction<F, T>(&self, f: F) -> Result<T, String>

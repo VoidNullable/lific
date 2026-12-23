@@ -116,7 +116,7 @@ To make your agents work this way without being told:
 | Attach files | `upload_attachment` · `get_attachment` · `list_attachments` |
 | Manage the project | `list_resources` · `manage_resource` · `delete` · `export` |
 
-Their definitions take 6,600 tokens as compact JSON with tiktoken's `o200k_base` encoding. Clients that load tools on demand start with less.
+Their definitions take 6,945 tokens as compact JSON with tiktoken's `o200k_base` encoding. Clients that load tools on demand start with less.
 
 [Parameters and examples](https://lific.dev/docs/mcp/tools) · [Agent guide](https://lific.dev/docs/mcp/agents) · [Setup instructions for agents](https://lific.dev/docs/agent-setup.md) · [Documentation index](https://lific.dev/llms.txt)
 
