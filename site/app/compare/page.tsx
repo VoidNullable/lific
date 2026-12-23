@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 import type { Metadata } from "next";
 import { guidePath } from "@/lib/guides";
+import { lastMeasured, longDate, mcp, measuredOn, number, share } from "@/lib/weight";
 import { SiteHeader } from "../components/SiteHeader";
 
 const GITHUB = "https://github.com/VoidNullable/lific";
@@ -8,11 +9,10 @@ const CRATE = "https://crates.io/crates/lific";
 const DISCORD = "https://discord.gg/uWvaFC4f7D";
 const ISSUES = "https://github.com/VoidNullable/lific/issues";
 
-// The comparison snapshot and the separate remeasurement of Lific's catalog.
+// The comparison snapshot. Tool counts and tokens have their own date in weight.json.
 const STAMP = "July 14, 2026";
 const STAMP_ISO = "2026-07-14";
-const LIFIC_MEASURED = "December 23, 2026";
-const UPDATED_ISO = "2026-12-23";
+const UPDATED_ISO = lastMeasured;
 
 export const metadata: Metadata = {
   title: "Issue trackers with MCP support, compared · Lific",
@@ -56,11 +56,11 @@ const FAQS: { q: string; a: string }[] = [
   },
   {
     q: "Which issue trackers have first-party MCP servers?",
-    a: "Lific, Beads, Gitea, Plane and Linear have first-party MCP servers. Vikunja includes MCP from version 2.7.0. The older Vikunja token measurement below covers a community server.",
+    a: "Lific, Beads, Gitea, Plane and Linear have first-party MCP servers. Vikunja includes MCP from version 2.7.0.",
   },
   {
     q: "How many context tokens does an issue tracker's MCP server cost?",
-    a: `Lific's 34 tool definitions took 6,945 tokens on ${LIFIC_MEASURED}. On ${STAMP}, Beads took 2,871 tokens (15 tools), Gitea 6,676 (53), a Vikunja community server 7,213 (53), and Plane 30,105 (139). We counted compact tools/list definitions with tiktoken o200k_base. Clients can load definitions on demand.`,
+    a: `Lific's ${mcp.lific.tools} tools take ${number(mcp.lific.model_tokens)} tokens of names, descriptions and input schemas, the part a model reads. Beads takes ${number(mcp.beads.model_tokens)} (${mcp.beads.tools} tools), Gitea ${number(mcp.gitea.model_tokens)} (${mcp.gitea.tools}), Vikunja's built-in server ${number(mcp.vikunja.model_tokens)} (${mcp.vikunja.tools}) and Plane ${number(mcp.plane.model_tokens)} (${mcp.plane.tools}). Whole lists can add output schemas and annotations: ${number(mcp.lific.list_tokens)} for Lific and ${number(mcp.beads.list_tokens)} for Beads. We counted them with tiktoken o200k_base on ${measuredOn}. Clients can load definitions on demand.`,
   },
 ];
 
@@ -238,7 +238,7 @@ const GLANCE_ROWS: [string, ...GlanceCell[]][] = [
 ];
 
 const GLANCE_NOTES = [
-  "Vikunja 2.7.0 adds MCP to its own API. The July token counts cover the community server listed below.",
+  "Vikunja includes MCP from version 2.7.0.",
   "Beads supports embedded Dolt for a single writer and server mode for concurrent writers.",
   "Beads lists community web UIs that you can install separately.",
 ];
@@ -423,7 +423,7 @@ export default function Compare() {
             <span aria-hidden className="hidden text-text-faint sm:inline">
               ·
             </span>
-            <span>Updated December 22, 2026</span>
+            <span>Updated {longDate(UPDATED_ISO)}</span>
           </p>
           <Body>
             If you want your coding agent to work against an issue tracker
@@ -480,10 +480,10 @@ export default function Compare() {
                     <Cmd>lific mcp</Cmd>
                   </>,
                   <>
-                    34 tools: issues, nestable plans, features and
+                    {mcp.lific.tools} tools: issues, nestable plans, features and
                     milestones, pages, comments, attachments, search, audit
-                    history. The full catalog is about 6.9k tokens
-                    (measured below).
+                    history. A model reads them in{" "}
+                    {number(mcp.lific.model_tokens)} tokens.
                   </>,
                 ],
               },
@@ -499,7 +499,8 @@ export default function Compare() {
                   </>,
                   <>stdio</>,
                   <>
-                    15 tools: dependency-aware issue graph, ready-work
+                    {mcp.beads.tools}{" "}
+                    tools: dependency-aware issue graph, ready-work
                     detection, persistent agent memory. Beads&apos; own docs
                     recommend the CLI over MCP when the agent has a shell,
                     since it costs fewer tokens.
@@ -531,7 +532,7 @@ export default function Compare() {
                   </>,
                   <>stdio, HTTP, SSE</>,
                   <>
-                    53 forge-level tools. Issues get CRUD, comments, and
+                    {mcp.gitea.tools} forge-level tools. Issues get CRUD, comments, and
                     edits; most of the surface is repositories, files, and
                     pull requests.
                   </>,
@@ -549,8 +550,8 @@ export default function Compare() {
                   </>,
                   <>Streamable HTTP (OAuth 2.1 or PAT), stdio, SSE (legacy)</>,
                   <>
-                    Plane&apos;s full API surface as 139 tools: work items,
-                    sprints, modules, docs, time tracking.
+                    {mcp.plane.tools} tools: work items, cycles, modules, pages, time
+                    tracking. One tool covers every action on a type of record.
                   </>,
                 ],
               },
@@ -600,16 +601,19 @@ export default function Compare() {
             lead to better outcomes.&quot;
           </Body>
           <Body>
-            We measured the full catalog each server returned over stdio.
-            The last column shows how much of a 200k window that catalog
-            would occupy if loaded all at once.
+            Clients such as Claude Code put each tool&apos;s name, description
+            and input schema in front of the model. The whole list can also
+            have output schemas and annotations, which the client keeps. The
+            last column shows how much of a 200k window the model&apos;s part
+            fills when every tool is loaded at once.
           </Body>
           <ComparisonTable
             caption="Measured tool counts and tool-schema token costs of each tracker's MCP server"
             head={[
               "Server measured",
               "Tools",
-              "Schema size",
+              "Read by the model",
+              "Whole list",
               "Share of a 200k context",
             ]}
             rows={[
@@ -618,67 +622,72 @@ export default function Compare() {
                 lific: true,
                 cells: [
                   <>
-                    Built in: <Cmd>lific mcp</Cmd>
+                    Built in: <Cmd>{mcp.lific.server}</Cmd>
                   </>,
-                  <>34</>,
-                  <>6,945 tokens</>,
-                  <>3.5%</>,
+                  <>{mcp.lific.tools}</>,
+                  <>{number(mcp.lific.model_tokens)} tokens</>,
+                  <>{number(mcp.lific.list_tokens)} tokens</>,
+                  <>{share(mcp.lific.model_tokens)}</>,
                 ],
               },
               {
                 name: "Beads",
                 cells: [
                   <>
-                    <Ext href="https://pypi.org/project/beads-mcp/">
-                      beads-mcp
-                    </Ext>{" "}
-                    (PyPI)
+                    <Ext href="https://pypi.org/project/beads-mcp/">{mcp.beads.server}</Ext>
                   </>,
-                  <>15</>,
-                  <>2,871 tokens</>,
-                  <>1.4%</>,
+                  <>{mcp.beads.tools}</>,
+                  <>{number(mcp.beads.model_tokens)} tokens</>,
+                  <>{number(mcp.beads.list_tokens)} tokens</>,
+                  <>{share(mcp.beads.model_tokens)}</>,
                 ],
               },
               {
                 name: "Vikunja",
                 cells: [
                   <>
-                    <Ext href="https://github.com/aimbitgmbh/vikunja-mcp">
-                      @aimbitgmbh/vikunja-mcp
-                    </Ext>{" "}
-                    (community)
+                    <Ext href="https://vikunja.io/help/mcp/">Built in</Ext>, Vikunja {mcp.vikunja.version}
                   </>,
-                  <>53</>,
-                  <>7,213 tokens</>,
-                  <>3.6%</>,
+                  <>{mcp.vikunja.tools}</>,
+                  <>{number(mcp.vikunja.model_tokens)} tokens</>,
+                  <>{number(mcp.vikunja.list_tokens)} tokens</>,
+                  <>{share(mcp.vikunja.model_tokens)}</>,
+                ],
+              },
+              {
+                name: "Vikunja, community",
+                cells: [
+                  <>
+                    <Ext href="https://github.com/aimbitgmbh/vikunja-mcp">{mcp.vikunjaCommunity.server}</Ext>
+                  </>,
+                  <>{mcp.vikunjaCommunity.tools}</>,
+                  <>{number(mcp.vikunjaCommunity.model_tokens)} tokens</>,
+                  <>{number(mcp.vikunjaCommunity.list_tokens)} tokens</>,
+                  <>{share(mcp.vikunjaCommunity.model_tokens)}</>,
                 ],
               },
               {
                 name: "Gitea",
                 cells: [
                   <>
-                    <Ext href="https://gitea.com/gitea/gitea-mcp">
-                      gitea-mcp
-                    </Ext>{" "}
-                    v1.3.0
+                    <Ext href="https://gitea.com/gitea/gitea-mcp">{mcp.gitea.server}</Ext>
                   </>,
-                  <>53</>,
-                  <>6,676 tokens</>,
-                  <>3.3%</>,
+                  <>{mcp.gitea.tools}</>,
+                  <>{number(mcp.gitea.model_tokens)} tokens</>,
+                  <>{number(mcp.gitea.list_tokens)} tokens</>,
+                  <>{share(mcp.gitea.model_tokens)}</>,
                 ],
               },
               {
                 name: "Plane",
                 cells: [
                   <>
-                    <Ext href="https://pypi.org/project/plane-mcp-server/">
-                      plane-mcp-server
-                    </Ext>{" "}
-                    (PyPI)
+                    <Ext href="https://pypi.org/project/plane-mcp-server/">{mcp.plane.server}</Ext>
                   </>,
-                  <>139</>,
-                  <>30,105 tokens</>,
-                  <>15.1%</>,
+                  <>{mcp.plane.tools}</>,
+                  <>{number(mcp.plane.model_tokens)} tokens</>,
+                  <>{number(mcp.plane.list_tokens)} tokens</>,
+                  <>{share(mcp.plane.model_tokens)}</>,
                 ],
               },
               {
@@ -691,41 +700,38 @@ export default function Compare() {
                       (published)
                     </Ext>
                   </>,
-                  <>Not measurable without a workspace login</>,
+                  <>Needs a workspace login</>,
+                  <>unknown</>,
                   <>unknown</>,
                 ],
               },
             ]}
           />
           <Body>
-            Four of the five measured catalogs fit the budget. The smallest,
-            Beads, exposes most commands through <Cmd>discover_tools</Cmd>,
-            so later lookups add to its count. Loading Plane&apos;s entire
-            catalog would take 15 percent of a 200k window. Its 139 tools exceed{" "}
-            <Ext href="https://code.visualstudio.com/docs/chat/chat-tools">
-              VS Code&apos;s 128-tools-per-request cap
-            </Ext>{" "}
-            on their own. Five of every six Plane tools are create, read,
-            update or delete operations across about two dozen record types.
+            Beads asks a model to read the least. Output schemas make up
+            most of its whole list. An agent that looks up a command with{" "}
+            <Cmd>get_tool_info</Cmd> reads more later.
+          </Body>
+          <Body>
+            Lific, Beads, Gitea and the community server for Vikunja stay
+            within 10k tokens. Vikunja&apos;s built-in server and Plane go
+            over it. Each of Plane&apos;s {mcp.plane.tools}{" "}
+            tools covers every
+            action on one type of record, so its definitions are long.
             Linear&apos;s hosted server sits behind a workspace login, so we
             cite the published count instead of measuring it ourselves;
             Linear also revises its tool set regularly.
           </Body>
-          <Body>
-            Lific&apos;s tool names, descriptions and input schemas take
-            5,654 tokens. Annotations and output schemas account for the
-            remaining 1,291.
-          </Body>
           <p className="mt-4 max-w-[75ch] text-caption leading-relaxed text-text-faint">
-            Methodology: each server was launched over stdio (the others on{" "}
-            {STAMP}, Lific again on {LIFIC_MEASURED}),
-            sent <Cmd>initialize</Cmd> and <Cmd>tools/list</Cmd> via the
-            official MCP Python SDK, and the returned tool definitions (name,
-            description, input schema, and for Lific also annotations and
-            output schemas) were serialized as compact JSON and
-            tokenized with tiktoken&apos;s o200k_base. Clients serialize
-            schemas differently, so treat small deltas as noise; the order of
-            magnitude is the point.
+            Methodology: on {measuredOn} we connected each server to a fresh
+            local install, sent <Cmd>initialize</Cmd> and{" "}
+            <Cmd>tools/list</Cmd>, and counted the reply as compact JSON with
+            tiktoken&apos;s o200k_base. The servers answered over stdio, except
+            Vikunja&apos;s built-in one, which uses HTTP. Its list depends on the API
+            token, and ours had every permission. Clients serialize schemas
+            differently, so treat small differences as noise.{" "}
+            <Ext href="/benchmarks/method.md">Run the script</Ext> or read{" "}
+            <Ext href="/benchmarks/weight-tools.json">every list we counted</Ext>.
           </p>
         </section>
 
@@ -840,11 +846,12 @@ export default function Compare() {
                 ),
               },
               {
-                head: "34 tools in 3.5% of a 200k window.",
+                head: `${mcp.lific.tools} tools in ${share(mcp.lific.model_tokens)} of a 200k window.`,
                 body: (
                   <>
-                    The complete catalog takes about 6.9k tokens as compact
-                    JSON. Clients that fetch individual tools can start with less.
+                    A model reads the definitions in {number(mcp.lific.model_tokens)}{" "}
+                    tokens. Of the trackers we measured, only Beads asks for less. Clients
+                    that fetch individual tools can start with less.
                   </>
                 ),
               },
@@ -1067,8 +1074,8 @@ export default function Compare() {
         {/* Corrections */}
         <section className="mt-[clamp(3.5rem,8vh,5rem)] min-w-0">
           <p className="min-w-0 max-w-[68ch] break-words text-body leading-relaxed text-text-faint md:break-normal">
-            We checked the comparison on {STAMP} and measured Lific&apos;s
-            catalog again on {LIFIC_MEASURED}. If a cell is wrong or has gone stale,{" "}
+            We checked the comparison on {STAMP} and counted the tools
+            on {measuredOn}. If a cell is wrong or has gone stale,{" "}
             <Ext href={ISSUES}>file an issue</Ext>
             {" and we'll fix the cell and the date."}
           </p>
