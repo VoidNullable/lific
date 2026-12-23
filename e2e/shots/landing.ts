@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 /**
- * The screenshots of the web app on lific.dev's landing page and in the
- * README. shots/release.ts takes the ones on the release images.
+ * The screenshots of the web app on lific.dev's landing page, and the Home
+ * page at the top of the README. shots/release.ts takes the ones on the
+ * release images.
  *
  * Self-terminating: spawns the debug binary on a free port with a scratch
  * config and DB, seeds the page's story (project APP, a two-person team and
@@ -13,10 +14,11 @@
  *
  * Run:  cd e2e && bun run shots:landing [shot ...]
  *   Needs target/debug/lific (or $LIFIC_BIN), web/dist and magick.
- *   Images land in site/public and docs/assets. OUT, when set, receives all of
- *   them instead; RAW also receives each uncropped view as a PNG, for checking
- *   a layout change. Shot names (home, phone, board, cards, activity, issue,
- *   evidence, plan) limit the run.
+ *   Images land in site/public, and the README's Home in promo/public/v4 for
+ *   promo/src/brand/Readme.tsx. OUT, when set, receives all of them instead;
+ *   RAW also receives each uncropped view as a PNG, for checking a layout
+ *   change. Shot names (home, hero, phone, board, activity, issue, plan) limit
+ *   the run.
  *
  *   Without OUT it also updates the width and height each site page gives.
  *
@@ -33,7 +35,7 @@ import { at, base, bot, bottom, box, type Agent, type Clip, D, H, isAgent, mcp, 
 
 const OUT = process.env.OUT;
 const SITE = OUT ?? join(ROOT, "site", "public");
-const README = OUT ?? join(ROOT, "docs", "assets");
+const PROMO = OUT ?? join(ROOT, "promo", "public", "v4");
 const RAW = process.env.RAW;
 const ONLY = new Set(process.argv.slice(2));
 const want = (n: string) => ONLY.size === 0 || ONLY.has(n);
@@ -168,13 +170,13 @@ async function seed(project: number): Promise<Seeded> {
 }
 
 // ── capture ──────────────────────────────────────────────────────────────
-/** Write a PNG as name.webp in a folder and report its size. */
-function publish(png: string, name: string, dir = SITE) {
-  const out = join(dir, `${name}.webp`);
+/** Write a PNG as name.webp for the site and report its size. */
+function publish(png: string, name: string) {
+  const out = join(SITE, `${name}.webp`);
   execFileSync("magick", [png, "-quality", "88", "-define", "webp:method=6", out]);
   const [width, height] = execFileSync("magick", ["identify", "-format", "%w %h", out], { encoding: "utf8" }).split(" ").map(Number);
   console.log(`${name}.webp ${width}x${height}`);
-  if (!OUT && dir === SITE) sizeMarkup(name, width, height);
+  if (!OUT) sizeMarkup(name, width, height);
 }
 /** Every page that shows the image names its size, so the page doesn't jump while it loads. */
 function sizeMarkup(name: string, width: number, height: number) {
@@ -194,32 +196,13 @@ function sizeMarkup(name: string, width: number, height: number) {
 }
 const published: Record<string, number> = {};
 /** Screenshot a clip of the viewport (all of it when RAW is set, as name.full.png) and publish the clip. */
-async function shot(page: Page, name: string, clip: Clip, dir = SITE) {
+async function shot(page: Page, name: string, clip: Clip) {
   await page.mouse.move(1, 1);
   await settle(page);
   if (RAW) await page.screenshot({ path: join(RAW, `${name}.full.png`) });
   const png = join(RAW ?? scratch, `${name}.png`);
   await page.screenshot({ path: png, clip });
-  publish(png, name, dir);
-  return png;
-}
-/** Lay element screenshots, each `width` CSS pixels wide, out as one rounded panel: the README's strip of board cards. */
-async function panel(browser: Browser, name: string, width: number, columns: string[][], stacked: boolean) {
-  const ctx = await browser.newContext({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 2 });
-  const page = await ctx.newPage();
-  const cells = columns.map((shots) => `<div>${shots.map((png) => `<img src="data:image/png;base64,${png}">`).join("")}</div>`).join("");
-  await page.setContent(`<!doctype html><style>
-    body { margin: 0; background: transparent }
-    #panel { display: grid; grid-auto-flow: ${stacked ? "row" : "column"}; width: max-content; overflow: hidden; border-radius: 12px; background: #0d1110 }
-    #panel > div { padding: 6px 8px 8px }
-    #panel > div + div { border-${stacked ? "top" : "left"}: 1px solid #39413f }
-    img { display: block; width: ${width}px }
-  </style><div id="panel">${cells}</div>`);
-  await page.evaluate(() => Promise.all([...document.images].map((i) => i.decode())));
-  const png = join(RAW ?? scratch, `${name}.png`);
-  await page.locator("#panel").screenshot({ path: png, omitBackground: true });
-  publish(png, name, README);
-  await ctx.close();
+  publish(png, name);
 }
 
 async function capture(browser: Browser, s: Seeded) {
@@ -250,10 +233,33 @@ async function capture(browser: Browser, s: Seeded) {
     await ctx.close();
   }
 
+  // The same page behind the logo at the top of the README, wide and on a phone.
+  if (want("hero")) {
+    for (const [name, width, height, scale] of [["home", 1100, 700, 2], ["home-phone", 390, 1100, 3]] as const) {
+      const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, colorScheme: "dark", reducedMotion: "reduce", timezoneId: TZ, ...(scale === 3 ? { isMobile: true, hasTouch: true } : {}) });
+      const page = await signIn(ctx, "blake");
+      await page.goto(`${base}/#/`);
+      await settle(page, 900);
+      if (scale === 2) await page.getByRole("button", { name: "Collapse sidebar" }).click();
+      // Past the greeting, to leave room for the agents' half of the page.
+      else await page.getByRole("heading", { name: /^Needs you/ }).evaluate((e) => {
+        let at = e.parentElement;
+        while (at && at.scrollHeight <= at.clientHeight + 1) at = at.parentElement;
+        (at ?? document.scrollingElement!).scrollBy(0, e.getBoundingClientRect().top - 72);
+      });
+      await page.mouse.move(1, 1);
+      await settle(page, 600);
+      const file = join(PROMO, `${name}.png`);
+      await page.screenshot({ path: file });
+      execFileSync("pngquant", ["--force", "--quality", "85-99", "--output", file, file]);
+      console.log(`${name}.png shows ${width} x ${height}`);
+      await ctx.close();
+    }
+  }
+
   // The same morning on a phone: Blake ticks the agent's checklist. The
   // board and the activity come after it in the story, so they run it too.
-  const board = want("board") || want("cards");
-  if (want("phone") || board || want("activity")) {
+  if (want("phone") || want("board") || want("activity")) {
     const ctx = await browser.newContext({ viewport: { width: 360, height: 700 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, colorScheme: "dark", reducedMotion: "reduce", timezoneId: TZ });
     const page = await signIn(ctx, "blake");
     await page.goto(`${base}/#/APP/issues/${s.ids.date}`);
@@ -276,53 +282,17 @@ async function capture(browser: Browser, s: Seeded) {
   }
 
   // Blake closes the issue he just answered, from the web app.
-  if (board || want("activity")) {
+  if (want("board") || want("activity")) {
     await web("blake", "PUT", `/issues/${s.nums.date}`, { status: "done" });
     const { ctx, page, go } = await desktop(1500, 800);
-    if (board) {
+    if (want("board")) {
       await hideColumns(page, ["backlog", "cancelled"]);
       await go("/APP/board");
       const columns = page.locator("div.snap-start");
       if ((await columns.count()) !== 3) throw new Error(`board: expected Todo, Active and Done, found ${await columns.count()} columns`);
       const first = await box(columns.first()), last = await box(columns.last());
       // Same shape as the terminal image it sits beside (703 x 502 next to 1029 x 502).
-      if (want("board")) {
-        const png = await shot(page, "everyone-board", span(first.x, first.y, right(last), first.y + (right(last) - first.x) * 502 / 1029));
-        publish(png, "readme-board", README);
-      }
-      if (want("cards")) {
-        await page.mouse.move(1, 1);
-        const cards: string[][] = [];
-        let width = 0;
-        for (const [i, id] of [s.ids.limits, s.ids.retry, s.ids.conflict].entries()) {
-          const column = columns.nth(i);
-          const card = column.locator("article", { hasText: id });
-          await card.scrollIntoViewIfNeeded();
-          const [c, k] = [await box(column), await box(card)];
-          // One card stands for its column here, so the heading drops its count and buttons.
-          await column.getByText(/^(todo|active|done)$/i).first().evaluate((name) => {
-            for (let e = name.nextElementSibling; e; e = e.nextElementSibling) (e as HTMLElement).style.visibility = "hidden";
-          });
-          width = Math.round(k.width);
-          const head = { x: Math.round(k.x), y: Math.round(c.y), width, height: 40 };
-          const heading = (await page.screenshot({ clip: head })).toString("base64");
-          // Cards rest on fractions of a pixel in their columns. A copy on a
-          // whole one keeps the three level with each other in the strip.
-          const clip = { x: 0, y: 0, width, height: Math.ceil(k.height) };
-          await card.evaluate((e, width) => {
-            const copy = document.createElement("div");
-            copy.id = "card-copy";
-            copy.style.cssText = "position: fixed; inset: 0; z-index: 9999; pointer-events: none; background: #0d1110";
-            copy.append(e.cloneNode(true));
-            (copy.firstElementChild as HTMLElement).style.cssText = `width: ${width}px; margin: 0`;
-            document.body.append(copy);
-          }, width);
-          cards.push([heading, (await page.screenshot({ clip })).toString("base64")]);
-          await page.locator("#card-copy").evaluate((e) => e.remove());
-        }
-        await panel(browser, "readme-cards", width, cards, false);
-        await panel(browser, "readme-cards-mobile", width, cards, true);
-      }
+      await shot(page, "everyone-board", span(first.x, first.y, right(last), first.y + (right(last) - first.x) * 502 / 1029));
     }
     if (want("activity")) {
       await go("/APP/activity");
@@ -348,22 +318,14 @@ async function capture(browser: Browser, s: Seeded) {
   // APP-42's history beside the plan that closing it advanced. The two sit
   // side by side at one height, so both clips are this tall.
   const TEAMS_HEIGHT = 380;
-  if (want("issue") || want("evidence")) {
+  if (want("issue")) {
     const { ctx, page, go } = await desktop(1000, 900);
     await go(`/APP/issues/${s.ids.conflict}`);
     const discussion = await box(page.getByRole("region", { name: "Discussion" }));
-    if (want("evidence")) {
-      // The closed issue from its title down to the agent's test results.
-      const title = await box(page.getByRole("button", { name: "Conflict resolution", exact: true }));
-      const thread = await box(page.locator(".cmt__thread"));
-      await shot(page, "readme-activity", span(discussion.x - 28, title.y - 24, right(discussion) + 28, bottom(thread) + 20), README);
-    }
-    if (want("issue")) {
-      await page.getByRole("button", { name: /^Activity/ }).click();
-      const history = await box(page.locator(".cmt__history"));
-      if (bottom(history) + 12 > discussion.y - 20 + TEAMS_HEIGHT) throw new Error("issue: the history no longer fits TEAMS_HEIGHT");
-      await shot(page, "teams-activity", span(discussion.x - 28, discussion.y - 20, right(discussion) + 28, discussion.y - 20 + TEAMS_HEIGHT));
-    }
+    await page.getByRole("button", { name: /^Activity/ }).click();
+    const history = await box(page.locator(".cmt__history"));
+    if (bottom(history) + 12 > discussion.y - 20 + TEAMS_HEIGHT) throw new Error("issue: the history no longer fits TEAMS_HEIGHT");
+    await shot(page, "teams-activity", span(discussion.x - 28, discussion.y - 20, right(discussion) + 28, discussion.y - 20 + TEAMS_HEIGHT));
     await ctx.close();
   }
   if (want("plan")) {
@@ -406,7 +368,7 @@ async function framePhone(browser: Browser, screen: string, chrome: string) {
 }
 
 // ── main ─────────────────────────────────────────────────────────────────
-for (const dir of [SITE, README]) mkdirSync(dir, { recursive: true });
+for (const dir of [SITE, PROMO]) mkdirSync(dir, { recursive: true });
 if (RAW) mkdirSync(RAW, { recursive: true });
 // The story picks up a project with history: the next issue is APP-39.
 process.exit(await play({ project: { name: "App", identifier: "APP", next: 39 }, seed, capture }));

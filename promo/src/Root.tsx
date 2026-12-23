@@ -40,6 +40,18 @@ import {
   MilestoneCard,
 } from "./brand/Release4";
 import { Slither, SLITHER_FPS, SLITHER_FRAMES } from "./brand/Slither";
+import {
+  README_HERO_H,
+  README_HERO_PHONE_H,
+  README_MILESTONE_H,
+  README_MILESTONE_PHONE_H,
+  README_PHONE_W,
+  README_W,
+  ReadmeHero,
+  ReadmeHeroPhone,
+  ReadmeMilestone,
+  ReadmeMilestonePhone,
+} from "./brand/Readme";
 import { TOTAL_FRAMES } from "./timing";
 import { FPS, WIDTH, HEIGHT } from "./theme";
 import "./index.css";
@@ -130,6 +142,11 @@ export const RemotionRoot: React.FC = () => {
       <Still id="Agents4" component={AgentCard} width={CARD_W} height={CARD_H} />
       <Still id="Insights4" component={InsightsCard} width={CARD_W} height={CARD_H} />
       <Still id="Dock4" component={DockCard} width={CARD_W} height={CARD_H} />
+      {/* The README's pictures, wide and for phones */}
+      <Still id="ReadmeHero" component={ReadmeHero} width={README_W} height={README_HERO_H} />
+      <Still id="ReadmeHeroPhone" component={ReadmeHeroPhone} width={README_PHONE_W} height={README_HERO_PHONE_H} />
+      <Still id="ReadmeMilestone" component={ReadmeMilestone} width={README_W} height={README_MILESTONE_H} />
+      <Still id="ReadmeMilestonePhone" component={ReadmeMilestonePhone} width={README_PHONE_W} height={README_MILESTONE_PHONE_H} />
       {/* og.png, LificHero.png and GitHub's social preview */}
       <Still id="LinkPreview" component={LinkPreview} width={1200} height={630} />
     </>

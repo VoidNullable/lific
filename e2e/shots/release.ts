@@ -271,6 +271,12 @@ const VIEWS: View[] = [
       const work = await box(page.locator("[data-planning-instrument]"));
       return span(work.x - 20, verdict.y - 22, right(work) + 20, bottom(work) + 18);
     } },
+  { name: "gate-phone", path: "/PAY/milestones/PAY-MS-1", theme: "dark", width: 390, height: 1400, scale: 3, phone: true,
+    clip: async (page) => {
+      const verdict = await box(page.getByText("Not ready to complete", { exact: true }));
+      const work = await box(page.locator("[data-planning-instrument]"));
+      return span(0, verdict.y - 22, 390, bottom(work) + 18);
+    } },
   { name: "chart", path: "/PAY/insights", theme: "dark", width: 960, height: 1100, scale: 4,
     prepare: async (page) => { await page.getByTestId("insights-scope").selectOption("project"); await settle(page, 1200); } },
   { name: "rail", path: "/PAY/overview", theme: "light", width: 1100, height: 680, scale: 4 },

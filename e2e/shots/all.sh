@@ -6,6 +6,10 @@
 #
 # Build web/dist and the server first. Needs magick, pngquant, ffmpeg, and
 # node_modules in e2e/ and promo/. Look at each image before committing it.
+#
+# crates.io shows older versions with images from the default branch. That's
+# why LificHero.png and docs/assets/readme-{activity,board,cards,cards-mobile,
+# logo-dark,logo-light} have to stay, though the README no longer uses them.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root=$PWD
@@ -25,6 +29,12 @@ picture() { # composition, file, options
 }
 tmp=$(mktemp -d)
 brand=docs/assets/brand
+
+# The README's, wide and for phones.
+for part in Hero Milestone; do
+  picture Readme$part docs/assets/readme-${part,,}.png
+  picture Readme${part}Phone docs/assets/readme-${part,,}-phone.png
+done
 
 # What a link shows: lific.dev, GitHub (uploaded in the repository's settings)
 # and anywhere that wants 16:9.
