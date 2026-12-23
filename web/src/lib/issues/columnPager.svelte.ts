@@ -39,23 +39,49 @@ function scrollRow(row: HTMLElement, status: string, behavior: ScrollBehavior): 
   return true;
 }
 
+/** Holding a card at the edge turns one column after EDGE_FIRST_MS, then one
+ *  more every EDGE_NEXT_MS. */
+const EDGE_FIRST_MS = 500;
+const EDGE_NEXT_MS = 1000;
+/** The drag library pauses its edge scrolling for about 200ms at a time. */
+const EDGE_PAUSE_MS = 450;
+
+/** The column each project's board was left on, so Back from an issue returns
+ *  to it. Kept for as long as the page is open. */
+const leftOn = new Map<string, string>();
+
 export class ColumnPager {
   current = $state<string | null>(null);
+  #project: string;
   #rows = new Set<HTMLElement>();
   /** The row the person last touched. Its scroll position decides. */
   #lead: HTMLElement | null = null;
   /** Where a jump is heading, so the marker doesn't step through every
    *  column on the way. */
   #target: string | null = null;
+  #edge = { direction: 0, seen: 0, turnAt: 0 };
   #enabled: () => boolean;
 
-  constructor(enabled: () => boolean) {
+  constructor(project: string, enabled: () => boolean) {
+    this.#project = project;
     this.#enabled = enabled;
+    this.current = leftOn.get(project) ?? null;
+  }
+
+  /** The board now shows another project. */
+  open(project: string): void {
+    if (project === this.#project) return;
+    this.#project = project;
+    this.#target = null;
+    this.current = leftOn.get(project) ?? null;
+    if (this.#enabled() && !this.current) for (const row of this.#rows) row.scrollTo({ left: 0, behavior: "instant" });
+    this.settle();
   }
 
   jump(status: string): void {
     this.#target = status;
     this.current = status;
+    leftOn.set(this.#project, status);
     // The column may have been opened by the same tap.
     tick().then(() => {
       for (const row of this.#rows) scrollRow(row, status, motionReduced() ? "instant" : "smooth");
@@ -75,7 +101,8 @@ export class ColumnPager {
   #measure(): void {
     if (!this.#enabled()) return;
     const lead = this.#lead ?? this.#rows.values().next().value;
-    const shown = lead ? mostVisible(lead) : null;
+    if (!lead) return;
+    const shown = mostVisible(lead);
     if (this.#target) {
       if (shown === this.#target) this.#target = null;
       return;
@@ -83,8 +110,27 @@ export class ColumnPager {
     if (shown === this.current) return;
     this.current = shown;
     if (!shown) return;
+    leftOn.set(this.#project, shown);
     for (const row of this.#rows)
       if (row !== lead) scrollRow(row, shown, motionReduced() ? "instant" : "smooth");
+  }
+
+  /** svelte-dnd-action calls scrollBy on every frame while a held card is at
+   *  the edge. Each call would snap one column further, so the board raced to
+   *  its end and the card landed wherever it had got to. */
+  #turn(row: HTMLElement, direction: number): void {
+    const now = performance.now();
+    const edge = this.#edge;
+    if (edge.direction !== direction || now - edge.seen > EDGE_PAUSE_MS)
+      this.#edge = { direction, seen: now, turnAt: now + EDGE_FIRST_MS };
+    else edge.seen = now;
+    if (now < this.#edge.turnAt) return;
+    this.#edge.turnAt = now + EDGE_NEXT_MS;
+    const order = panels(row).map(statusOf);
+    const next = order[order.indexOf(this.current ?? "") + direction];
+    if (next) this.jump(next);
+    // Past the last open column there may still be collapsed rails.
+    else row.scrollTo({ left: direction > 0 ? row.scrollWidth : 0 });
   }
 
   /** Action for each horizontal scroller. */
@@ -96,6 +142,10 @@ export class ColumnPager {
     const onScroll = () => {
       if (!this.#lead || this.#lead === node) this.#measure();
     };
+    node.scrollBy = ((x: number, y: number) => {
+      if (this.#enabled()) this.#turn(node, Math.sign(x));
+      else Element.prototype.scrollBy.call(node, x, y);
+    }) as typeof node.scrollBy;
     this.#rows.add(node);
     if (this.#enabled() && this.current) scrollRow(node, this.current, "instant");
     node.addEventListener("pointerdown", lead, { passive: true });

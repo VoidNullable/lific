@@ -80,6 +80,7 @@
          hover:border-[var(--text-faint)]
          transition-colors group"
   tabindex="0"
+  data-board-card={issue.identifier}
   use:holdToDrag={draggable}
   use:longpress={{
     onLongPress: () => {
@@ -140,6 +141,7 @@
                [@media(hover:hover)]:group-hover:opacity-100
                focus-visible:opacity-100
                pointer-coarse:flex pointer-coarse:opacity-100 pointer-coarse:size-7"
+        aria-label={`Preview ${issue.identifier}`}
         onclick={(e) => {
           e.stopPropagation();
           onPeek(issue);
@@ -189,10 +191,12 @@
         +{issue.labels.length - 3}
       </span>
     {/if}
-    <div class="flex-1"></div>
-    <AssigneeMarker {issue} />
-    <span class="text-micro text-[var(--text-faint)] tabular-nums">
-      <TimeAgo date={issue.updated_at} />
-    </span>
+    <!-- One group, so it stays at the right when it wraps under the labels. -->
+    <div class="ml-auto shrink-0 flex items-center gap-1.5">
+      <AssigneeMarker {issue} />
+      <span class="text-micro text-[var(--text-faint)] tabular-nums">
+        <TimeAgo date={issue.updated_at} />
+      </span>
+    </div>
   </div>
 </article>

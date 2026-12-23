@@ -202,6 +202,11 @@ async function assertDropIndicators(page: Page, expectedStatus: string) {
     assert.equal(indicator.borderStyle, "dashed", "the drop-zone highlight is dashed");
     assert.equal(indicator.background, "rgba(0, 0, 0, 0)", "the drop-zone highlight has no fill");
   }
+  assert.deepEqual(
+    await page.locator("[data-drop-target]").evaluateAll((els) => els.map((el) => el.closest("[data-board-column]")!.getAttribute("data-board-column"))),
+    [`__all__::${expectedStatus}`],
+    "only the column the card would land in has the strong highlight",
+  );
   assert.deepEqual(state.zoneOutlines, [], "the library does not outline zones directly");
   assert.equal(state.draggedOutline, "none", "the dragged card clone has no focus ring outline");
 }
@@ -291,7 +296,7 @@ type Point = { x: number; y: number };
 /** Real touch input: Chromium turns it into scrolls, flings and taps. */
 async function touch(page: Page) {
   const cdp = await page.context().newCDPSession(page);
-  const send = (type: "touchStart" | "touchMove" | "touchEnd", points: Point[]) =>
+  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", points: Point[]) =>
     cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
   const move = async (from: Point, to: Point) => {
     for (let i = 1; i <= 12; i++) {
@@ -302,6 +307,7 @@ async function touch(page: Page) {
   return {
     down: (at: Point) => send("touchStart", [at]),
     up: () => send("touchEnd", []),
+    cancel: () => send("touchCancel", []),
     move,
     swipe: async (from: Point, to: Point) => {
       await send("touchStart", [from]);
@@ -348,6 +354,228 @@ async function expectColumn(page: Page, status: string, what: string) {
     await page.waitForTimeout(50);
   }
   assert.equal(last, want, what);
+}
+
+async function expectFocus(page: Page, identifier: string, what: string) {
+  await page
+    .waitForFunction((id) => document.activeElement?.getAttribute("data-board-card") === id, identifier, { timeout: 3_000 })
+    .catch(() => assert.fail(`${what} returns focus to ${identifier}`));
+}
+
+/** Notes which cell is highlighted at the instant a held card is let go. */
+async function recordDrops(page: Page) {
+  await page.evaluate(() => {
+    const note = () => {
+      if (!document.getElementById("dnd-action-dragged-el")) return;
+      (window as any).dropped = [...document.querySelectorAll("[data-drop-target]")]
+        .map((el) => el.closest("[data-board-column]")!.getAttribute("data-board-column"));
+    };
+    addEventListener("touchend", note, true);
+    addEventListener("mouseup", note, true);
+  });
+  return async () => {
+    const cells = await page.evaluate(() => (window as any).dropped as string[]);
+    assert.equal(cells?.length, 1, `one cell is highlighted at the drop: ${cells}`);
+    return cells[0];
+  };
+}
+
+/** A card lands where the highlight was, however the board moves under it. */
+async function dropScenario(browser: Browser, base: string, projectId: number, errors: string[]) {
+  const phone = await browser.newContext({ viewport: { width: 390, height: 720 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });
+  const page = await signIn(phone, base, "mia", PASSWORD);
+  page.setDefaultTimeout(15_000);
+  page.on("pageerror", (err) => errors.push(`drops: ${err}`));
+  const issue = await api(page, "POST", "/issues", { project_id: projectId, title: "Drop me", status: "backlog", priority: "urgent" });
+  const reset = (fields: object) => api(page, "PUT", `/issues/${issue.id}`, { status: "backlog", priority: "urgent", ...fields });
+  const cardAt = (cell: string, on = page) => on.locator(`[data-board-cell="${cell}"] [data-board-card="${issue.identifier}"]`);
+  const finger = await touch(page);
+  const cdp = await phone.newCDPSession(page);
+  await page.goto(`${base}/MOVE/board`);
+  await cardAt("__all__::backlog").waitFor();
+  const landed = await recordDrops(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+  const seen: Record<string, number> = {};
+  for (let i = 0; i < 36; i++) {
+    await page.locator('[data-column-tab="backlog"]').tap();
+    await expectColumn(page, "backlog", `drop ${i} starts on backlog`);
+    const from = middle((await cardAt("__all__::backlog").boundingBox())!);
+    await finger.down(from);
+    await page.locator("[data-held]").waitFor();
+    // Thirds: beside the edge, at the edge while the board turns, and back
+    // from the edge into the middle.
+    const edge = { x: i % 3 === 0 ? 350 : 382, y: from.y + 20 };
+    await finger.move(from, edge);
+    await page.waitForTimeout(i % 3 === 0 ? (i * 37) % 400 : 300 + ((i * 173) % 2_300));
+    if (i % 3 === 2) await finger.move(edge, { x: 190, y: from.y + 40 });
+    await finger.up();
+    const cell = await landed();
+    const status = cell.split("::")[1];
+    seen[status] = (seen[status] ?? 0) + 1;
+    await page.locator("#dnd-action-dragged-el").waitFor({ state: "detached" });
+    await cardAt(cell).waitFor();
+    await expectStoredStatus(page, issue.id, status, `drop ${i} lands on its highlight`);
+    await reset({});
+    await cardAt("__all__::backlog").waitFor({ state: "attached" });
+  }
+  assert.ok(Object.keys(seen).length >= 3, `the drops covered several columns: ${JSON.stringify(seen)}`);
+
+  // Resting at the edge turns the board a column at a time.
+  await page.locator('[data-column-tab="backlog"]').tap();
+  await expectColumn(page, "backlog", "back for the edge");
+  const from = middle((await cardAt("__all__::backlog").boundingBox())!);
+  await finger.down(from);
+  await page.locator("[data-held]").waitFor();
+  await finger.move(from, { x: 382, y: from.y });
+  await page.locator('[data-column-tab="todo"][aria-current]').waitFor();
+  const at = Date.now();
+  await page.locator('[data-column-tab="active"][aria-current]').waitFor();
+  assert.ok(Date.now() - at > 600, "the board pauses on each column");
+  await finger.up();
+  await phone.close();
+  console.log(`ok   36 throttled touch drops landed on their highlight: ${JSON.stringify(seen)}`);
+
+  const desk = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const wide = await signIn(desk, base, "mia", PASSWORD);
+  wide.setDefaultTimeout(10_000);
+  wide.on("pageerror", (err) => errors.push(`desktop drops: ${err}`));
+  await reset2(wide);
+  async function reset2(on: Page) {
+    await api(on, "PUT", `/issues/${issue.id}`, { status: "backlog", priority: "urgent" });
+  }
+  const open = async () => {
+    await wide.goto(`${base}/MOVE/board`);
+    await wide.reload();
+    await wide.locator(`[data-board-card="${issue.identifier}"]`).waitFor();
+    return recordDrops(wide);
+  };
+  const drop = async (cell: string, read: () => Promise<string>) => {
+    const start = middle((await wide.locator(`[data-board-card="${issue.identifier}"]`).boundingBox())!);
+    await wide.mouse.move(start.x, start.y);
+    await wide.mouse.down();
+    await wide.mouse.move(start.x + 10, start.y + 10, { steps: 3 });
+    const box = (await wide.locator(`[data-board-column="${cell}"]`).boundingBox())!;
+    await wide.mouse.move(box.x + box.width / 2, Math.min(box.y + 140, 860), { steps: 12 });
+    await wide.locator(`[data-board-column="${cell}"] [data-drop-target]`).waitFor();
+    await wide.mouse.up();
+    assert.equal(await read(), cell);
+    await wide.locator("#dnd-action-dragged-el").waitFor({ state: "detached" });
+  };
+  const stored = async (status: string, priority: string, what: string) => {
+    await expectStoredStatus(wide, issue.id, status, what);
+    assert.equal((await api(wide, "GET", `/issues/${issue.id}`)).priority, priority, what);
+  };
+
+  // A search is on, Todo is hidden and Active is a rail.
+  let read = await open();
+  await wide.getByRole("textbox", { name: "Search issues" }).fill("Drop me");
+  await wide.getByRole("group", { name: "Visible columns" }).getByRole("button", { name: /todo/i }).click();
+  await wide.getByRole("button", { name: "Collapse active column" }).click();
+  await drop("__all__::active", read);
+  await stored("active", "urgent", "a filtered drop on a collapsed column");
+  await wide.getByRole("button", { name: "Expand active column" }).click();
+  await cardAt("__all__::active", wide).waitFor();
+  await drop("__all__::done", read);
+  await stored("done", "urgent", "a filtered drop past a hidden column");
+  await wide.getByRole("group", { name: "Visible columns" }).getByRole("button", { name: /todo/i }).click();
+
+  // Swimlanes: across, down, and both at once.
+  await reset2(wide);
+  await wide.getByRole("button", { name: "View options" }).click();
+  await wide.getByRole("button", { name: "Priority", exact: true }).first().click();
+  await wide.keyboard.press("Escape");
+  await cardAt("urgent::backlog", wide).waitFor();
+  await drop("urgent::active", read);
+  await stored("active", "urgent", "a drop across a lane");
+  await cardAt("urgent::active", wide).waitFor();
+  await drop("high::active", read);
+  await stored("active", "high", "a drop into the next lane");
+  await cardAt("high::active", wide).waitFor();
+  await drop("urgent::done", read);
+  await stored("done", "urgent", "a drop across lane and column");
+  await wide.getByRole("button", { name: "View options" }).click();
+  await wide.getByRole("button", { name: "None", exact: true }).click();
+  await wide.keyboard.press("Escape");
+  await wide.getByRole("textbox", { name: "Search issues" }).fill("");
+  console.log("ok   drops with a search, a hidden and a collapsed column, and swimlanes");
+
+  // The first card is still saving when the next one is picked up.
+  const slow = await api(wide, "POST", "/issues", { project_id: projectId, title: "Slow save", status: "todo", priority: "urgent" });
+  await reset2(wide);
+  read = await open();
+  await wide.route(`**/api/issues/${slow.id}`, async (route) => {
+    if (route.request().method() !== "GET") await new Promise((r) => setTimeout(r, 1_200));
+    await route.continue();
+  });
+  await dragCard(wide, slow.identifier, "done");
+  await wide.locator("#dnd-action-dragged-el").waitFor({ state: "detached" });
+  const second = middle((await cardAt("__all__::backlog", wide).boundingBox())!);
+  const target = (await wide.locator('[data-board-column="__all__::active"]').boundingBox())!;
+  await wide.mouse.move(second.x, second.y);
+  await wide.mouse.down();
+  await wide.mouse.move(target.x + 150, target.y + 150, { steps: 12 });
+  await wide.getByText(`${slow.identifier} → Done`).waitFor();
+  await wide.waitForTimeout(500);
+  await wide.mouse.up();
+  assert.equal(await read(), "__all__::active");
+  await stored("active", "urgent", "a drop made while another card was saving");
+  await expectStoredStatus(wide, slow.id, "done", "the slow card kept its own drop");
+  await cardAt("__all__::active", wide).waitFor();
+  console.log("ok   a card held while another one saves still lands");
+
+  // Preview from the card, then move the card from inside the preview.
+  await wide.getByRole("button", { name: `Preview ${issue.identifier}`, exact: true }).focus();
+  await cardAt("__all__::active", wide).click({ modifiers: ["Control"] });
+  const sheet = wide.getByRole("dialog").filter({ hasText: "Drop me" });
+  await sheet.waitFor();
+  await reset2(wide);
+  await cardAt("__all__::backlog", wide).waitFor({ state: "attached" });
+  await wide.keyboard.press("Escape");
+  await expectFocus(wide, issue.identifier, "closing a preview whose card moved");
+  console.log("ok   a closed preview gives focus back to its card");
+  await desk.close();
+}
+
+/** Assignee and time stay at the right, and menu icons keep their size. */
+async function cardScenario(browser: Browser, base: string, projectId: number) {
+  const setup = await browser.newContext();
+  const page = await signIn(setup, base, "mia", PASSWORD);
+  const labels = Array.from({ length: 10 }, (_, i) => `label number ${i}`);
+  for (const name of labels) await api(page, "POST", "/labels", { project_id: projectId, name, color: "#2DD4BF" });
+  await api(page, "POST", "/modules", { project_id: projectId, name: "A module whose name is far too long for a small menu to show" });
+  await api(page, "POST", "/issues", { project_id: projectId, title: "Many labels", status: "backlog", labels, assignees: ["mia"] });
+  await setup.storageState();
+  for (const [width, height, scale] of [[390, 844, "md"], [320, 640, "lg"], [820, 600, "md"], [1440, 900, "md"]] as const) {
+    const context = await browser.newContext({ viewport: { width, height }, storageState: await setup.storageState() });
+    await context.addInitScript((scale) => localStorage.setItem("lific_font_scale", scale), scale);
+    const board = await context.newPage();
+    await board.goto(`${base}/MOVE/board`);
+    await board.locator("[data-board-card]", { hasText: "Many labels" }).waitFor();
+    const gaps = await board.locator("[data-board-card]").evaluateAll((cards) =>
+      cards.map((card) => {
+        const time = card.lastElementChild!.lastElementChild!;
+        return Math.round(card.getBoundingClientRect().right - time.getBoundingClientRect().right);
+      }),
+    );
+    assert.equal(new Set(gaps).size, 1, `every time ends at the same edge at ${width}: ${gaps}`);
+    if (width === 1440) {
+      await board.goto(`${base}/MOVE/issues`);
+      const row = board.getByRole("group", { name: /^MOVE-/ }).first();
+      await row.waitFor();
+      await board.keyboard.press("j");
+      await board.keyboard.press("m");
+      const long = board.getByRole("menuitemradio", { name: /A module whose/ });
+      assert.equal(await long.locator("svg").first().evaluate((el) => parseFloat(getComputedStyle(el).width)), 13, "row menu icon");
+      await board.keyboard.press("Escape");
+      await board.keyboard.press("x");
+      await board.locator("[data-bulk-bar]").getByRole("button", { name: "Module", exact: true }).click();
+      const item = board.getByRole("menu", { name: "Set module" }).getByRole("menuitem", { name: /A module whose/ });
+      assert.equal(await item.locator("svg").evaluate((el) => parseFloat(getComputedStyle(el).width)), 14, "bulk menu icon");
+    }
+    await context.close();
+  }
+  await setup.close();
+  console.log("ok   card times stay at the right and module icons keep their size");
 }
 
 async function phoneScenario(browser: Browser, base: string, projectId: number, errors: string[]) {
@@ -415,18 +643,72 @@ async function phoneScenario(browser: Browser, base: string, projectId: number, 
   assert.ok(await preview.isVisible(), "the preview outlives the touch");
   await page.keyboard.press("Escape");
   await preview.waitFor({ state: "hidden" });
+  await expectFocus(page, held.identifier, "closing a held preview");
   assert.match(page.url(), /\/MOVE\/board$/, "holding a card doesn't open the issue");
 
   from = middle((await card.boundingBox())!);
   await finger.down(from);
   await page.waitForTimeout(220);
-  await finger.move(from, { x: from.x + 215, y: from.y + 20 });
-  await page.waitForTimeout(250);
+  // Over Todo's edge, short of the strip that turns the board.
+  await finger.move(from, { x: 350, y: from.y + 20 });
+  await page.locator('[data-board-column="__all__::todo"] [data-drop-target]').waitFor();
   await assertDropIndicators(page, "todo");
   await finger.up();
   await expectStoredStatus(page, held.id, "todo", "a touch drag stored the status");
   await expectPlacement(page, () => cardColumn(page, held.identifier), "todo", "touch drag");
+
+  // The system takes the touch away, over the next column and over its own.
+  for (const x of [350, 170]) {
+    const taken = cardIn("backlog");
+    await tab("backlog").tap();
+    await expectColumn(page, "backlog", "ready to lift a card");
+    const order = await page.locator('[data-board-cell$="::backlog"] article').evaluateAll((els) => els.map((el) => el.getAttribute("data-board-card")));
+    from = middle((await taken.boundingBox())!);
+    let writes = 0;
+    const count = (r: { method(): string }) => void (r.method() === "PUT" && writes++);
+    page.on("request", count);
+    await finger.down(from);
+    await page.locator("[data-held]").waitFor();
+    await finger.move(from, { x, y: from.y + 30 });
+    await page.locator(`[data-board-column="__all__::${x === 350 ? "todo" : "backlog"}"] [data-drop-target]`).waitFor();
+    await finger.cancel();
+    await page.locator("#dnd-action-dragged-el").waitFor({ state: "detached", timeout: 2_000 });
+    await page.locator("[data-board-drop-indicator]").first().waitFor({ state: "detached", timeout: 2_000 });
+    await page.waitForTimeout(400);
+    assert.deepEqual(await page.locator('[data-board-cell$="::backlog"] article').evaluateAll((els) => els.map((el) => el.getAttribute("data-board-card"))), order, "the card is back in its place");
+    page.off("request", count);
+    assert.equal(writes, 0, "a cancelled touch stores nothing");
+  }
+  // The next press after a preview works at once, on the board and a list.
+  for (const path of ["board", "issues"]) {
+    await page.goto(`${base}/MOVE/${path}`);
+    const target = page.locator(path === "board" ? '[data-board-cell$="::backlog"] article' : "[data-issue-id]").first();
+    await target.waitFor();
+    await page.waitForTimeout(300);
+    const dialog = page.getByRole("dialog");
+    from = middle((await target.boundingBox())!);
+    await finger.down(from);
+    await dialog.waitFor();
+    await finger.up();
+    await page.waitForTimeout(150);
+    assert.ok(await dialog.isVisible(), "lifting the finger doesn't close the preview");
+    const close = middle((await dialog.getByRole("button", { name: /close/i }).first().boundingBox())!);
+    await finger.down(close);
+    await finger.up();
+    await dialog.waitFor({ state: "hidden", timeout: 1_500 });
+  }
+  console.log("ok   phone: a cancelled touch puts the card back, and a preview closes on the first tap");
+
+  // Back from an issue returns to the column it was opened from.
   await page.goto(`${base}/MOVE/board`);
+  await tab("active").tap();
+  await expectColumn(page, "active", "the column to leave");
+  await cardIn("active").tap();
+  await page.waitForURL(/\/issues\/MOVE-\d+$/);
+  await page.goBack();
+  await expectColumn(page, "active", "Back returns to the column");
+  await tab("backlog").tap();
+  await expectColumn(page, "backlog", "and on to the first column");
   const tapped = cardIn("backlog");
   const tappedId = (await tapped.locator("span.font-mono").innerText()).trim();
   await tapped.tap();
@@ -475,7 +757,9 @@ async function phoneScenario(browser: Browser, base: string, projectId: number, 
   await page.keyboard.press("Escape");
   await page.getByText("All columns are hidden").waitFor();
   await page.getByRole("button", { name: "Show hidden columns" }).tap();
-  await expectColumn(page, "backlog", "every column is back");
+  await expectColumn(page, "cancelled", "every column is back, on the last one shown");
+  await tab("backlog").tap();
+  await expectColumn(page, "backlog", "back to the start");
   console.log("ok   phone: View hides a column and brings it back");
 
   // A collapsed column opens when its label is tapped.
@@ -546,7 +830,30 @@ async function phoneScenario(browser: Browser, base: string, projectId: number, 
     }
     assert.equal(await publicPage.evaluate(() => document.documentElement.scrollWidth), 320);
     const signIn = publicPage.locator("[data-issue-toolbar] [data-sign-in]");
-    assert.ok(await signIn.evaluate((el) => el.scrollHeight <= el.clientHeight), "Sign in stays on one line");
+    const lines = await signIn.evaluate((el) => {
+      const text = document.createRange();
+      text.selectNodeContents([...el.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim())!);
+      return new Set([...text.getClientRects()].map((r) => Math.round(r.top))).size;
+    });
+    assert.equal(lines, 1, "Sign in stays on one line");
+  }
+  // The strip glides with the board, and holds still with reduced motion.
+  for (const reduced of [false, true]) {
+    await publicPage.emulateMedia({ reducedMotion: reduced ? "reduce" : "no-preference" });
+    await publicPage.locator('[data-column-tab="backlog"]').click();
+    await expectColumn(publicPage, "backlog", "before the glide");
+    await publicPage.waitForTimeout(500);
+    const steps = await publicPage.evaluate(async () => {
+      const strip = document.querySelector("[data-board-columns]")!;
+      const at = [strip.scrollLeft];
+      document.querySelector<HTMLElement>('[data-column-tab="done"]')!.click();
+      for (let i = 0; i < 60; i++) {
+        await new Promise(requestAnimationFrame);
+        if (strip.scrollLeft !== at.at(-1)) at.push(strip.scrollLeft);
+      }
+      return at.length - 1;
+    });
+    assert.ok(reduced ? steps === 1 : steps > 3, `strip moved in ${steps} steps, reduced ${reduced}`);
   }
   await publicPage.goto(`${base}/BARE/issues`);
   await publicPage.getByText("All quiet here").waitFor();
@@ -575,7 +882,7 @@ async function main(): Promise<number> {
     console.error("status move test deadline exceeded");
     server?.kill("SIGKILL");
     process.exit(1);
-  }, 240_000);
+  }, 480_000);
 
   try {
     cli(config, db, [
@@ -616,6 +923,8 @@ async function main(): Promise<number> {
     await scenario(browser, base, project.id, false, errors);
     await keyboardDrag(browser, base, project.id, errors);
     await phoneScenario(browser, base, project.id, errors);
+    await dropScenario(browser, base, project.id, errors);
+    await cardScenario(browser, base, project.id);
 
     assert.deepEqual(errors, [], "no page errors");
     console.log("status move: all checks passed");

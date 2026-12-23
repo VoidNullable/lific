@@ -46,10 +46,15 @@ export function longpress(node: HTMLElement, options: LongPressOptions) {
     };
     window.addEventListener("contextmenu", swallow, { capture: true });
     window.addEventListener("click", swallow, { capture: true });
-    window.setTimeout(() => {
+    const stop = () => {
+      clearTimeout(expiry);
       window.removeEventListener("contextmenu", swallow, { capture: true });
       window.removeEventListener("click", swallow, { capture: true });
-    }, SWALLOW_WINDOW_MS);
+      window.removeEventListener("pointerdown", stop, { capture: true });
+    };
+    const expiry = window.setTimeout(stop, SWALLOW_WINDOW_MS);
+    // The next press is a new gesture, such as closing the preview at once.
+    window.addEventListener("pointerdown", stop, { capture: true });
   }
 
   function onWindowMove(e: PointerEvent) {
