@@ -69,7 +69,7 @@ The [upgrade guide](https://lific.dev/docs/upgrading#v40) has the commands.
 ### Fixes
 
 - Editing a plan step, milestone or feature no longer replaces text someone else saved in the meantime. You see that it changed and choose which version to keep. Unsaved plan text is kept until you close the tab.
-- Text you type while a comment is posting stays in the box.
+- Text you type while a comment is posting stays in the box, and typing right after a paste no longer lands in the wrong place.
 - Inbox shortcuts and bulk actions change only the issues on screen.
 - The command palette could break after you left an issue, page or plan before it had loaded.
 - Issues, Board, Pages and Modules show an error with **Try again** when a project can't load. They used to keep loading, or looked empty.
