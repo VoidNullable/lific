@@ -21,7 +21,7 @@ import { shortcutHelpState } from "./shortcutHelpState.svelte";
 import { contextMenuState } from "./contextMenuState.svelte"; // LIF-248
 import { mobileNavState } from "./mobileNavState.svelte";
 
-export type ShortcutScope = "global" | "list" | "board" | "pages" | "inbox" | "detail" | "peek" | "palette" | "editor";
+export type ShortcutScope = "global" | "list" | "board" | "pages" | "files" | "inbox" | "detail" | "peek" | "palette" | "editor";
 
 export interface ShortcutEntry {
   /** Display form. Space-separated tokens render as separate <kbd> chips,
@@ -31,13 +31,14 @@ export interface ShortcutEntry {
   scope: ShortcutScope;
 }
 
-export const SCOPE_ORDER: ShortcutScope[] = ["global", "list", "board", "pages", "inbox", "detail", "peek", "palette", "editor"];
+export const SCOPE_ORDER: ShortcutScope[] = ["global", "list", "board", "pages", "files", "inbox", "detail", "peek", "palette", "editor"];
 
 export const SCOPE_LABEL: Record<ShortcutScope, string> = {
   global: "Global",
   list: "Issue list",
   board: "Board",
   pages: "Pages",
+  files: "Files",
   inbox: "Inbox",
   detail: "Issue and page view",
   peek: "Peek panel",
@@ -98,6 +99,10 @@ export const SHORTCUTS: ShortcutEntry[] = [
   { keys: "/", label: "Focus search", scope: "pages" },
   { keys: "Right-click", label: "Page actions (press and hold on touch)", scope: "pages" },
   { keys: "Esc", label: "Close a popover, clear the selection or the preview", scope: "pages" },
+
+  // ── Files (Files.svelte onKeydown) ───────────────────────
+  { keys: "/", label: "Focus search", scope: "files" },
+  { keys: "F", label: "Filter and sort", scope: "files" },
 
   // ── Issue and page view (DocumentDetail.svelte, IssueDetail.svelte) ──
   { keys: "E", label: "Edit the description", scope: "detail" },

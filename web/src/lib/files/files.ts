@@ -1,14 +1,15 @@
 // LIF-418: pure helpers behind the project Files view.
 //
 // Everything here is a plain function over plain data so it can be unit
-// tested (web/tests/files.test.ts) without mounting a component: the filter
-// chip set, the sweep countdown wording, the delete-confirm sentence, the
+// tested (web/tests/files.test.ts) without mounting a component: the type
+// choices, a row's preview, the empty-result wording, the sweep countdown wording, the delete-confirm sentence, the
 // client-side permission mirror, and the route a linked-entity chip navigates
 // to. Files.svelte holds only rendering and fetching.
 
 import type { LinkedEntity, MimeClass, ProjectAttachment } from "../api";
+import { routeWithCommentTarget } from "../commentLinks";
 
-/** The filter chips, in display order. `null` is the "All" chip. */
+/** The type choices, in display order. `null` leaves every type in. */
 export const MIME_FILTERS: { value: MimeClass | null; label: string }[] = [
   { value: null, label: "All" },
   { value: "image", label: "Images" },
@@ -29,7 +30,7 @@ export const SORT_OPTIONS: {
   { value: "filename", label: "Name A to Z" },
 ];
 
-/** Human label for a class, used by the row subtitle and the empty state. */
+/** Human label for a class, used by the filter chip. */
 export function mimeClassLabel(cls: MimeClass): string {
   return MIME_FILTERS.find((f) => f.value === cls)?.label ?? "Other";
 }
@@ -97,10 +98,11 @@ export function entityHref(
   projectIdentifier: string,
   entity: LinkedEntity,
 ): string | null {
-  if (entity.page_id !== null) {
+  if (entity.page_id != null) {
     return `/${projectIdentifier}/pages/${entity.page_id}`;
   }
-  if (entity.identifier) {
+  // The where-used answer names a page without the id its route needs.
+  if (entity.identifier && entity.entity_type !== "page") {
     return `/${projectIdentifier}/issues/${entity.identifier}`;
   }
   return null;
@@ -113,12 +115,62 @@ export function entityChipLabel(entity: LinkedEntity): string {
   return entity.entity_type === "comment" ? `${base} (comment)` : base;
 }
 
-/** The distinct uploader usernames present in a set of rows, sorted, for the
- *  uploader filter dropdown. */
-export function uploaderOptions(items: ProjectAttachment[]): string[] {
-  const names = new Set<string>();
-  for (const item of items) {
-    if (item.uploader) names.add(item.uploader);
-  }
-  return [...names].sort((a, b) => a.localeCompare(b));
+/** Where a file's source link goes: the comment itself when a comment uses
+ *  the file, otherwise the issue or page. */
+export function sourceHref(projectIdentifier: string, entity: LinkedEntity): string | null {
+  const route = entityHref(projectIdentifier, entity);
+  if (!route) return null;
+  return `#${entity.entity_type === "comment" ? routeWithCommentTarget(route, `comment-${entity.entity_id}`) : route}`;
+}
+
+/** Largest original a row may load as its own preview. */
+const SMALL_ORIGINAL_BYTES = 128 * 1024;
+
+/**
+ * Which picture a row shows, or null for the type icon.
+ *
+ * The server makes no thumbnail for an image that already fits a thumbnail's
+ * box, so such an original stands in for it while its bytes are small too (a
+ * short animation can be megabytes at 200 px). Uploads from before dimensions
+ * were recorded get their thumbnail made on request.
+ */
+export function rowPreview(
+  file: Pick<ProjectAttachment, "mime" | "size_bytes" | "width" | "height" | "has_thumbnail">,
+): "thumbnail" | "original" | null {
+  if (!/^image\/(png|jpeg|gif|webp)$/.test(file.mime)) return null;
+  if (file.has_thumbnail || file.width === null || file.height === null) return "thumbnail";
+  return file.size_bytes <= SMALL_ORIGINAL_BYTES ? "original" : null;
+}
+
+export interface FileQuery {
+  search: string;
+  mime: MimeClass | null;
+  uploader: string;
+  sort: "created_at" | "size" | "filename";
+}
+
+const CLASS_NOUN: Record<MimeClass, string> = {
+  image: "images",
+  video: "videos",
+  audio: "audio files",
+  text: "text files",
+  pdf: "PDFs",
+  archive: "archives",
+  other: "other files",
+};
+
+/** Whether a query leaves any file out. Sorting does not. */
+export function isNarrowed(query: FileQuery): boolean {
+  return !!(query.search || query.mime || query.uploader);
+}
+
+/** Names what found nothing, and the way back. */
+export function emptyResult(query: FileQuery): { title: string; clear: string } {
+  const filtered = !!(query.mime || query.uploader);
+  const noun = query.mime ? CLASS_NOUN[query.mime] : "files";
+  const from = query.uploader ? ` from ${query.uploader}` : "";
+  return {
+    title: query.search ? `No ${noun}${from} match "${query.search}"` : `No ${noun}${from}`,
+    clear: query.search && filtered ? "Clear search and filters" : query.search ? "Clear search" : "Clear filters",
+  };
 }

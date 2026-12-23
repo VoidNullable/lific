@@ -1932,6 +1932,9 @@ export interface ProjectAttachment {
   mime: string;
   mime_class: MimeClass;
   size_bytes: number;
+  width: number | null;
+  height: number | null;
+  has_thumbnail: boolean;
   uploader_id: number | null;
   uploader: string | null;
   uploader_display_name: string | null;
@@ -1946,9 +1949,13 @@ export interface ProjectAttachmentPage {
   /** Count and bytes for the whole filtered set, not just this page. */
   total_count: number;
   total_bytes: number;
+  /** Everyone who uploaded a file in the project, whatever the filters. */
+  uploaders: string[];
 }
 
 export interface ProjectAttachmentParams {
+  /** Text the filename must contain, ignoring case. */
+  search?: string | null;
   mime_class?: MimeClass | null;
   uploader?: string | null;
   entity_type?: AttachmentEntity | null;

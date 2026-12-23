@@ -6,7 +6,10 @@ import {
   entityHref,
   formatSweepCountdown,
   mimeClassLabel,
-  uploaderOptions,
+  emptyResult,
+  rowPreview,
+  sourceHref,
+  type FileQuery,
 } from "../src/lib/files/files";
 import type { LinkedEntity, ProjectAttachment } from "../src/lib/api";
 
@@ -28,6 +31,9 @@ function attachment(partial: Partial<ProjectAttachment> = {}): ProjectAttachment
     mime: "image/png",
     mime_class: "image",
     size_bytes: 10,
+    width: 1600,
+    height: 900,
+    has_thumbnail: true,
     uploader_id: 7,
     uploader: "blake",
     uploader_display_name: "Blake",
@@ -111,6 +117,8 @@ describe("linked entity chips", () => {
   });
 
   test("an unresolvable link has no route", () => {
+    const { page_id: _, ...unrouted } = entity({ entity_type: "page", identifier: "LIF-DOC-2" });
+    expect(entityHref("LIF", unrouted as LinkedEntity)).toBeNull();
     expect(entityHref("LIF", entity({ identifier: null }))).toBeNull();
   });
 
@@ -123,20 +131,50 @@ describe("linked entity chips", () => {
 });
 
 describe("filter options", () => {
-  test("uploader options are distinct, sorted, and skip deleted accounts", () => {
-    expect(
-      uploaderOptions([
-        attachment({ id: 1, uploader: "zoe" }),
-        attachment({ id: 2, uploader: "blake" }),
-        attachment({ id: 3, uploader: "zoe" }),
-        attachment({ id: 4, uploader: null }),
-      ]),
-    ).toEqual(["blake", "zoe"]);
-  });
-
   test("every class has a label", () => {
     expect(mimeClassLabel("image")).toBe("Images");
     expect(mimeClassLabel("archive")).toBe("Archives");
     expect(mimeClassLabel("other")).toBe("Other");
+  });
+});
+
+describe("source links", () => {
+  test("a comment's file opens at that comment", () => {
+    expect(sourceHref("LIF", entity())).toBe("#/LIF/issues/LIF-1");
+    expect(sourceHref("LIF", entity({ entity_type: "comment", entity_id: 5 }))).toBe("#/LIF/issues/LIF-1?comment=5");
+    expect(sourceHref("LIF", entity({ entity_type: "comment", entity_id: 5, page_id: 42 }))).toBe("#/LIF/pages/42?comment=5");
+    expect(sourceHref("LIF", entity({ identifier: null }))).toBeNull();
+  });
+});
+
+describe("row previews", () => {
+  const small = { width: 200, height: 100, has_thumbnail: false };
+
+  test("never load a large original", () => {
+    expect(rowPreview(attachment({ size_bytes: 9_000_000 }))).toBe("thumbnail");
+    expect(rowPreview(attachment({ ...small, mime: "image/gif", size_bytes: 9_000_000 }))).toBeNull();
+    expect(rowPreview(attachment({ mime: "image/svg+xml", width: null, height: null, has_thumbnail: false }))).toBeNull();
+    expect(rowPreview(attachment({ mime: "application/pdf", mime_class: "pdf" }))).toBeNull();
+  });
+
+  test("an image too small for a thumbnail shows itself", () => {
+    expect(rowPreview(attachment({ ...small, size_bytes: 4_000 }))).toBe("original");
+  });
+
+  test("an upload without recorded dimensions asks for a thumbnail", () => {
+    expect(rowPreview(attachment({ width: null, height: null, has_thumbnail: false }))).toBe("thumbnail");
+  });
+});
+
+describe("empty results", () => {
+  const all: FileQuery = { search: "", mime: null, uploader: "", sort: "created_at" };
+
+  test("name what did not match and how to undo it", () => {
+    expect(emptyResult({ ...all, search: "100%" })).toEqual({ title: 'No files match "100%"', clear: "Clear search" });
+    expect(emptyResult({ ...all, mime: "video" })).toEqual({ title: "No videos", clear: "Clear filters" });
+    expect(emptyResult({ search: "invoice", mime: "pdf", uploader: "max", sort: "size" })).toEqual({
+      title: 'No PDFs from max match "invoice"',
+      clear: "Clear search and filters",
+    });
   });
 });

@@ -1,14 +1,10 @@
 <script lang="ts">
-  // LIF-418 — the project Files manager.
+  // The project Files page: find a file by name, recognize it, open it, or go
+  // to the issue, page or comment that uses it.
   //
-  // Every file attached anywhere in the project, in one place: filter by type
-  // and uploader, sort, see the total the project is carrying, and jump from a
-  // file to the issue, page, or comment that uses it. Below it, collapsed, the
-  // uploads that never got linked and are counting down to the orphan sweeper.
-  //
-  // All the decision logic (chip sets, countdown wording, the delete-permission
-  // mirror, entity routes) lives in lib/files/files.ts so it can be unit
-  // tested; this component fetches and renders.
+  // The server searches, filters and sorts before paging, so a match shows up
+  // however many rows are loaded. The wording and preview rules live in
+  // lib/files/files.ts, where they are unit tested.
 
   import {
     listProjects,
@@ -17,52 +13,46 @@
     getAttachmentLinks,
     deleteAttachment,
     downloadAttachment,
+    attachmentUrl,
     formatBytes,
     me,
-    type AttachmentLinks,
-    type LinkedEntity,
-    type MimeClass,
     type PendingOrphan,
     type Project,
     type ProjectAttachment,
+    type ProjectAttachmentPage,
   } from "../lib/api";
   import {
-    MIME_FILTERS,
-    SORT_OPTIONS,
     canDeleteAttachment,
     deleteConfirmMessage,
-    entityChipLabel,
-    entityHref,
+    emptyResult,
     formatSweepCountdown,
-    uploaderOptions,
+    isNarrowed,
+    type FileQuery,
   } from "../lib/files/files";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte";
   import { isSignedOut } from "../lib/signedOut";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
-  import TimeAgo from "../lib/TimeAgo.svelte";
+  import { shortcutsSuppressed } from "../lib/shortcuts";
+  import { openContextMenu, type ContextMenuItem } from "../lib/contextMenuState.svelte";
+  import { viewerKindFor } from "../lib/attachments/viewers/kind";
+  import ImageLightbox from "../lib/attachments/ImageLightbox.svelte";
+  import FilesTopbar from "../lib/files/FilesTopbar.svelte";
+  import FileRow from "../lib/files/FileRow.svelte";
+  import FileDialog from "../lib/files/FileDialog.svelte";
   import ErrorState from "../lib/ErrorState.svelte";
+  import Mascot from "../lib/Mascot.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
   import { toast } from "../lib/toast/toast.svelte";
-  import {
-    ChevronDown,
-    ChevronRight,
-    File,
-    FileArchive,
-    FileText,
-    FileType,
-    Image,
-    Music,
-    Paperclip,
-    Trash2,
-    TriangleAlert,
-    Video,
-  } from "lucide-svelte";
-  import { getContext } from "svelte";
+  import { ChevronDown, Download, Info, Maximize2, Trash2 } from "lucide-svelte";
+  import { getContext, onDestroy, tick, untrack } from "svelte";
 
   const PAGE_SIZE = 50;
+  /** The most rows the server returns at once. */
+  const MAX_PAGE = 500;
+  const SEARCH_DELAY_MS = 150;
 
   let {
-    navigate,
+    navigate: _navigate,
     projectIdentifier,
   }: {
     navigate: (path: string) => void;
@@ -78,192 +68,260 @@
     return () => topbarCtx?.set(undefined);
   });
 
+  const ALL_FILES: FileQuery = { search: "", mime: null, uploader: "", sort: "created_at" };
+
   let project = $state<Project | null>(null);
+  let query = $state<FileQuery>({ ...ALL_FILES });
   let items = $state<ProjectAttachment[]>([]);
-  let totalCount = $state(0);
-  let totalBytes = $state(0);
-  let hasMore = $state(false);
-  let loading = $state(true);
+  /** The answer on screen and the query it answers, which trails what is
+   *  being typed. */
+  let shown = $state<{ query: FileQuery; page: Omit<ProjectAttachmentPage, "items"> } | null>(null);
   let loadingMore = $state(false);
   let error = $state("");
+  let popover = $state(false);
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+  let listEl = $state<HTMLDivElement | null>(null);
 
-  // Filters + sort.
-  let mimeFilter = $state<MimeClass | null>(null);
-  let uploaderFilter = $state<string>("");
-  let sort = $state<"created_at" | "size" | "filename">("created_at");
+  const narrowed = $derived(!!shown && isNarrowed(shown.query));
+  /** Nothing in the project at all, as opposed to nothing that matches. */
+  const bare = $derived(!!shown && !narrowed && shown.page.total_count === 0 && !isNarrowed(query));
+  const empty = $derived(shown ? emptyResult(shown.query) : null);
 
-  // Row expansion (where-used) and the inline delete confirm.
-  let expandedId = $state<number | null>(null);
-  let links = $state<Record<number, AttachmentLinks | null>>({});
-  let confirmingId = $state<number | null>(null);
-  let deletingId = $state<number | null>(null);
-
-  // Orphans: collapsed by default. This is a cleanup surface, not the point
-  // of the page, and an empty one is the healthy state.
-  let orphansOpen = $state(false);
   let orphans = $state<PendingOrphan[]>([]);
   let orphanBytes = $state(0);
+  let orphansOpen = $state(false);
 
-  // The signed-in user, for the client-side half of the delete gate.
   let viewerId = $state<number | null>(null);
   const canEdit = $derived(projectRole.canEdit);
   const isAdmin = $derived(projectRole.isAdmin);
 
-  // Uploader options come from the loaded rows. Narrowing by uploader can
-  // therefore only offer names the current filter has seen, which is the
-  // honest thing to offer without a separate roster fetch.
-  let uploaders = $derived(uploaderOptions(items));
+  // ── Loading ────────────────────────────────────────────────────
+  // Only the newest list request may land; an older answer is dropped.
+  let seq = 0;
+  let asked = "";
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
   $effect(() => {
     const ident = projectIdentifier;
-    resetView();
-    void loadProject(ident);
+    untrack(() => {
+      query = { ...ALL_FILES };
+      popover = false;
+      orphans = [];
+      orphansOpen = false;
+      lightboxAt = null;
+      detail = null;
+      confirming = null;
+      void loadProject(ident);
+    });
   });
 
-  // Refetch when a filter or the sort changes. `lastQueryKey` is a plain (non
-  // reactive) local, so the initial load kicked off by loadProject can record
-  // its own key and this effect won't fire a duplicate request for it.
-  let lastQueryKey = "";
-  function queryKey(projectId: number): string {
-    return [projectId, mimeFilter ?? "", uploaderFilter, sort].join("|");
+  async function loadProject(ident: string) {
+    seq++;
+    project = null;
+    items = [];
+    shown = null;
+    loadingMore = false;
+    error = "";
+    const projects = await listProjects();
+    if (ident !== projectIdentifier) return;
+    if (!projects.ok) {
+      error = projects.error;
+      return;
+    }
+    const found = projects.data.find((p) => p.identifier.toLowerCase() === ident.toLowerCase());
+    if (!found) {
+      error = `Project ${ident} not found`;
+      return;
+    }
+    project = found;
+    void loadProjectRole(found.id);
+    if (viewerId === null && !isSignedOut()) {
+      void me().then((who) => { if (who.ok) viewerId = who.data.id; });
+    }
+    void loadOrphans(found.id);
+    await load();
   }
 
+  function wanted(): FileQuery {
+    return { ...query, search: query.search.trim() };
+  }
+
+  const keyOf = (q: FileQuery) => JSON.stringify([q.search, q.mime, q.uploader, q.sort]);
+
+  // Typing waits for a pause. A type, uploader or sort change does not.
   $effect(() => {
-    const key = project ? queryKey(project.id) : "";
-    if (!project || key === lastQueryKey) return;
-    void loadPage(project.id, true);
+    const next = wanted();
+    if (!project) return;
+    untrack(() => {
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = null;
+      if (keyOf(next) === asked) return;
+      const typed = shown !== null && next.search !== "" && next.search !== shown.query.search;
+      searchTimer = setTimeout(() => void load(), typed ? SEARCH_DELAY_MS : 0);
+    });
   });
+  onDestroy(() => {
+    seq++;
+    if (searchTimer) clearTimeout(searchTimer);
+  });
+
+  function fetchPage(projectId: number, q: FileQuery, limit: number, offset: number) {
+    return listProjectAttachments(projectId, {
+      search: q.search,
+      mime_class: q.mime,
+      uploader: q.uploader,
+      sort: q.sort,
+      limit,
+      offset,
+    });
+  }
+
+  /** Load the first page of the current query. A `refresh` keeps every row
+   *  already loaded, and keeps them on screen if it fails. */
+  async function load(refresh = false) {
+    if (!project) return;
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = null;
+    const mine = ++seq;
+    const q = wanted();
+    asked = keyOf(q);
+    loadingMore = false;
+    const limit = refresh ? Math.min(MAX_PAGE, Math.max(PAGE_SIZE, items.length)) : PAGE_SIZE;
+    const res = await fetchPage(project.id, q, limit, 0);
+    if (mine !== seq) return;
+    if (!res.ok) {
+      if (!refresh || !shown) error = res.error;
+      return;
+    }
+    const moved = shown !== null && keyOf(shown.query) !== asked;
+    const { items: rows, ...page } = res.data;
+    items = rows;
+    shown = { query: q, page };
+    error = "";
+    if (confirming && !rows.some((row) => row.id === confirming?.id) && !orphans.some((o) => o.id === confirming?.id)) {
+      confirming = null;
+    }
+    if (moved) listEl?.scrollTo(0, 0);
+  }
+
+  async function loadMore() {
+    if (!project || !shown || loadingMore) return;
+    const mine = ++seq;
+    loadingMore = true;
+    const res = await fetchPage(project.id, shown.query, PAGE_SIZE, items.length);
+    if (mine !== seq) return;
+    loadingMore = false;
+    if (!res.ok) {
+      toast(`Couldn't load more files: ${res.error}`, { kind: "error" });
+      return;
+    }
+    // An upload since the last page shifts the offset, so a row can repeat.
+    const have = new Set(items.map((row) => row.id));
+    const { items: rows, ...page } = res.data;
+    items = [...items, ...rows.filter((row) => !have.has(row.id))];
+    shown = { query: shown.query, page };
+  }
+
+  async function loadOrphans(projectId: number) {
+    if (isSignedOut()) return;
+    const res = await listProjectOrphans(projectId);
+    if (!res.ok || project?.id !== projectId) return;
+    orphans = res.data.items;
+    orphanBytes = res.data.total_bytes;
+  }
 
   $effect(() =>
     startAutoRefresh({
       refresh: async () => {
-        if (project) await loadPage(project.id, true);
+        if (project) await Promise.all([load(true), loadOrphans(project.id)]);
       },
-      isBusy: () => loading || loadingMore || deletingId !== null,
+      isBusy: () => !shown || loadingMore || searchTimer !== null || keyOf(wanted()) !== keyOf(shown.query) || deleting,
       shouldRefresh: (event) =>
         event.type === "resync.required" ||
         (typeof event.project_id === "number" && event.project_id === project?.id),
     }),
   );
 
-  function resetView() {
-    lastQueryKey = "";
-    items = [];
-    totalCount = 0;
-    totalBytes = 0;
-    expandedId = null;
-    confirmingId = null;
-    links = {};
-    orphans = [];
-    orphansOpen = false;
+  function clearAll() {
+    query = { ...ALL_FILES, sort: query.sort };
+    searchInputEl?.focus();
   }
 
-  async function loadProject(ident: string) {
-    loading = true;
-    error = "";
-    const projects = await listProjects();
-    if (!projects.ok) {
-      error = projects.error;
-      loading = false;
-      return;
-    }
-    const found = projects.data.find(
-      (p) => p.identifier.toLowerCase() === ident.toLowerCase(),
-    );
-    if (!found) {
-      error = `Project ${ident} not found`;
-      loading = false;
-      return;
-    }
-    project = found;
-    void loadProjectRole(found.id);
-    if (viewerId === null && !isSignedOut()) {
-      const who = await me();
-      if (who.ok) viewerId = who.data.id;
-    }
-    await Promise.all([loadPage(found.id, true), loadOrphans(found.id)]);
-    loading = false;
-  }
+  // ── Keyboard ───────────────────────────────────────────────────
 
-  async function loadPage(projectId: number, replace: boolean) {
-    const offset = replace ? 0 : items.length;
-    lastQueryKey = queryKey(projectId);
-    if (!replace) loadingMore = true;
-    const res = await listProjectAttachments(projectId, {
-      mime_class: mimeFilter,
-      uploader: uploaderFilter || null,
-      sort,
-      limit: PAGE_SIZE,
-      offset,
-    });
-    if (res.ok) {
-      items = replace ? res.data.items : [...items, ...res.data.items];
-      totalCount = res.data.total_count;
-      totalBytes = res.data.total_bytes;
-      hasMore = res.data.has_more;
-      error = "";
-    } else {
-      error = res.error;
-    }
-    loadingMore = false;
-  }
-
-  async function loadOrphans(projectId: number) {
-    const res = await listProjectOrphans(projectId);
-    if (res.ok) {
-      orphans = res.data.items;
-      orphanBytes = res.data.total_bytes;
+  function onKeydown(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || bare) return;
+    if (shortcutsSuppressed() || detail || lightboxAt !== null) return;
+    if (e.key === "/") {
+      e.preventDefault();
+      popover = false;
+      searchInputEl?.focus();
+    } else if (e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      popover = true;
     }
   }
 
-  /** Expand a row and fetch its where-used detail.
-   *
-   *  `/api/attachments/{id}/links` is served by a sibling workstream. When it
-   *  isn't there we simply show the entities the listing already carries, so
-   *  the expander works either way. */
-  async function toggleExpand(row: ProjectAttachment) {
-    if (expandedId === row.id) {
-      expandedId = null;
-      return;
-    }
-    expandedId = row.id;
-    if (links[row.id] !== undefined) return;
-    const res = await getAttachmentLinks(row.id);
-    links = { ...links, [row.id]: res.ok ? res.data : null };
+  /** Enter or Down in the search box: go to the first match for what is
+   *  typed, not for the answer still on screen. */
+  async function toFirstRow() {
+    const from = document.activeElement;
+    if (keyOf(wanted()) !== asked) await load();
+    await tick();
+    if (document.activeElement !== from) return;
+    listEl?.querySelector<HTMLElement>("[data-file-open]")?.focus();
   }
 
-  /** The entities to show in an expanded row: the richer where-used answer
-   *  when we have it, otherwise the project-scoped links from the listing. */
-  function shownEntities(row: ProjectAttachment): LinkedEntity[] {
-    return links[row.id]?.entities ?? row.entities;
+  // ── Opening ────────────────────────────────────────────────────
+
+  let lightboxAt = $state<number | null>(null);
+  let lightboxImages = $state<ProjectAttachment[]>([]);
+  let detail = $state<ProjectAttachment | null>(null);
+  let opener: HTMLElement | null = null;
+
+  const isImage = (file: ProjectAttachment) => viewerKindFor(file) === "image";
+
+  function openFile(file: ProjectAttachment, trigger: HTMLElement) {
+    if (!isImage(file)) return openDetails(file, trigger);
+    opener = trigger;
+    // A copy, so a refresh behind the lightbox can't change its place.
+    lightboxImages = items.filter(isImage);
+    lightboxAt = lightboxImages.findIndex((image) => image.id === file.id);
   }
 
-  function goToEntity(entity: LinkedEntity) {
-    const href = entityHref(projectIdentifier, entity);
-    if (href) navigate(href);
+  function openDetails(file: ProjectAttachment, trigger: HTMLElement) {
+    opener = trigger;
+    detail = file;
   }
 
-  async function confirmDelete(id: number, referenceCount: number) {
-    deletingId = id;
-    const res = await deleteAttachment(id);
-    deletingId = null;
-    confirmingId = null;
-    if (!res.ok) {
-      toast(`Couldn't delete the file: ${res.error}`, { kind: "error" });
-      return;
-    }
-    toast(
-      referenceCount > 0
-        ? `File deleted, along with ${referenceCount} reference${referenceCount === 1 ? "" : "s"}.`
-        : "File deleted.",
-      { kind: "success" },
-    );
-    // Refresh both lists: a deleted file leaves the listing, and deleting an
-    // orphan changes the pending set.
-    if (project) {
-      await Promise.all([loadPage(project.id, true), loadOrphans(project.id)]);
-    }
+  function closeViewer(navigated = false) {
+    lightboxAt = null;
+    detail = null;
+    const back = opener;
+    opener = null;
+    if (!navigated) void tick().then(() => { if (back?.isConnected) back.focus(); });
   }
+
+  function openMenu(file: ProjectAttachment, e: MouseEvent, trigger: HTMLElement) {
+    e.preventDefault();
+    e.stopPropagation();
+    const items: ContextMenuItem[] = [{ label: "Open", icon: Maximize2, action: () => openFile(file, trigger) }];
+    if (isImage(file)) items.push({ label: "Details", icon: Info, action: () => openDetails(file, trigger) });
+    items.push({ label: "Download", icon: Download, action: () => void downloadAttachment(file.id, file.filename) });
+    if (mayDelete(file.uploader_id)) {
+      items.push({ label: "Delete", icon: Trash2, action: () => void startDelete(file.id, file.filename, trigger) });
+    }
+    const box = trigger.getBoundingClientRect();
+    const byPointer = e.type === "contextmenu" && e.clientX > 0;
+    openContextMenu(byPointer ? e.clientX : box.right, byPointer ? e.clientY : box.bottom, items, trigger);
+  }
+
+  // ── Deleting ───────────────────────────────────────────────────
+
+  /** `references` is null while the server counts them. */
+  let confirming = $state<{ id: number; filename: string; references: number | null } | null>(null);
+  let confirmFrom: HTMLElement | null = null;
+  let deleting = $state(false);
 
   function mayDelete(uploaderId: number | null): boolean {
     // LIF-583: the check fails open on an unknown viewer; a signed-out
@@ -271,495 +329,217 @@
     if (isSignedOut()) return false;
     return canDeleteAttachment({ uploaderId, viewerId, isAdmin, canEdit });
   }
+
+  async function startDelete(id: number, filename: string, trigger: HTMLElement) {
+    confirming = { id, filename, references: null };
+    confirmFrom = trigger;
+    await tick();
+    listEl?.querySelector<HTMLElement>("[data-confirm-cancel]")?.focus();
+    const res = await getAttachmentLinks(id);
+    if (confirming?.id !== id) return;
+    if (res.ok) {
+      confirming = { id, filename, references: res.data.entities.length };
+      return;
+    }
+    cancelDelete();
+    toast(`Couldn't check where ${filename} is used: ${res.error}`, { kind: "error" });
+  }
+
+  function cancelDelete() {
+    confirming = null;
+    if (confirmFrom?.isConnected) confirmFrom.focus();
+    confirmFrom = null;
+  }
+
+  async function confirmDelete() {
+    if (!confirming || confirming.references === null || deleting) return;
+    const { id, references } = confirming;
+    deleting = true;
+    const res = await deleteAttachment(id);
+    deleting = false;
+    if (!res.ok) {
+      cancelDelete();
+      toast(`Couldn't delete the file: ${res.error}`, { kind: "error" });
+      return;
+    }
+    confirming = null;
+    toast(
+      references > 0
+        ? `File deleted, along with ${references} reference${references === 1 ? "" : "s"}.`
+        : "File deleted.",
+      { kind: "success" },
+    );
+    if (project) await Promise.all([load(true), loadOrphans(project.id)]);
+    await tick();
+    if (document.activeElement === document.body) listEl?.focus({ preventScroll: true });
+  }
 </script>
 
-{#snippet typeIcon(cls: MimeClass, size: number)}
-  {#if cls === "image"}
-    <Image {size} class="shrink-0 text-[var(--accent)]" />
-  {:else if cls === "video"}
-    <Video {size} class="shrink-0 text-[var(--accent)]" />
-  {:else if cls === "audio"}
-    <Music {size} class="shrink-0 text-[var(--accent)]" />
-  {:else if cls === "text"}
-    <FileText {size} class="shrink-0 text-[var(--text-muted)]" />
-  {:else if cls === "pdf"}
-    <FileType {size} class="shrink-0 text-[var(--text-muted)]" />
-  {:else if cls === "archive"}
-    <FileArchive {size} class="shrink-0 text-[var(--text-muted)]" />
-  {:else}
-    <File {size} class="shrink-0 text-[var(--text-faint)]" />
+<svelte:window onkeydown={onKeydown} />
+
+{#snippet topbarContent()}
+  <FilesTopbar bind:query bind:popover bind:searchInputEl
+    totals={shown && !error ? { count: shown.page.total_count, bytes: shown.page.total_bytes } : null}
+    uploaders={shown?.page.uploaders ?? []} {bare} onSearchDone={() => void toFirstRow()} />
+{/snippet}
+
+{#snippet emptyState(title: string, body: string, action: { label: string; run: () => void } | null = null)}
+  <div class="flex flex-col items-center py-16 gap-3 px-6 max-w-[440px] mx-auto text-center" data-testid="files-empty">
+    <Mascot src="/LizzyReading.png" nativeW={527} nativeH={674} scale={0.16} />
+    <p class="text-heading font-medium text-[var(--text)] max-w-full [overflow-wrap:anywhere]">{title}</p>
+    {#if body}<p class="text-body-sm text-[var(--text-muted)] leading-relaxed">{body}</p>{/if}
+    {#if action}
+      <button
+        class="mt-1 text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)]
+               px-3 py-1.5 pointer-coarse:min-h-11 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
+        onclick={action.run}
+      >
+        {action.label}
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
+<!-- Inline, not a modal: the row stays in view, so it is clear which file is
+     about to go. -->
+{#snippet confirm(id: number)}
+  {#if confirming?.id === id}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div class="confirm" role="group" aria-label="Delete {confirming.filename}?"
+      onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelDelete(); } }}>
+      <span>{confirming.references === null ? "Checking where it is used..." : deleteConfirmMessage(confirming.references)}</span>
+      <button class="danger" disabled={deleting || confirming.references === null} onclick={() => void confirmDelete()}>
+        {deleting ? "Deleting..." : "Delete"}
+      </button>
+      <button data-confirm-cancel disabled={deleting} onclick={cancelDelete}>Cancel</button>
+    </div>
   {/if}
 {/snippet}
 
-{#snippet entityChips(entities: LinkedEntity[])}
-  <div class="flex flex-wrap items-center gap-1">
-    {#each entities as entity (entity.entity_type + entity.entity_id)}
-      <button
-        class="text-micro font-mono px-1.5 py-0.5 pointer-coarse:py-1 rounded
-               bg-[var(--bg-subtle)] text-[var(--text-muted)]
-               hover:text-[var(--accent)] transition-colors"
-        title={entity.title}
-        onclick={() => goToEntity(entity)}
-      >
-        {entityChipLabel(entity)}
-      </button>
-    {/each}
-    {#if entities.length === 0}
-      <span class="text-micro text-[var(--text-faint)]">no references</span>
-    {/if}
-  </div>
-{/snippet}
-
-{#snippet topbarContent()}
-  <div class="flex items-center gap-3 px-6 py-2 w-full">
-    <div class="flex items-center gap-1.5 shrink-0">
-      <button
-        class="text-body-sm font-mono font-medium text-[var(--text-muted)]
-               hover:text-[var(--text)] transition-colors"
-        onclick={() => navigate(`/${projectIdentifier}/overview`)}
-      >
-        {projectIdentifier}
-      </button>
-      <ChevronRight size={12} class="text-[var(--text-faint)]" />
-      <span class="text-body-sm font-medium text-[var(--text)]">Files</span>
-      {#if !loading}
-        <span class="ml-1 text-micro text-[var(--text-faint)] font-medium tabular-nums">
-          {totalCount}
-        </span>
-      {/if}
-    </div>
-    {#if !loading}
-      <span class="text-caption text-[var(--text-faint)] tabular-nums">
-        {formatBytes(totalBytes)} total
-      </span>
-    {/if}
-  </div>
-{/snippet}
-
-<div class="h-full flex flex-col">
-  <div class="files-pane flex-1 min-h-0 overflow-y-auto @container">
-    <div class="px-4 py-4 @xl:px-8 @xl:py-6 max-w-[1100px] mx-auto">
-      {#if loading}
-        <div class="flex flex-col gap-2">
-          <Skeleton variant="bar" class="h-6 w-64 mb-4" />
-          {#each Array(6) as _, i (i)}
-            <div class="flex items-center gap-3 px-2.5 py-2">
-              <Skeleton variant="circle" class="size-4" />
-              <Skeleton variant="bar" class="h-3 flex-1 max-w-[360px]" />
-              <Skeleton variant="bar" class="h-2.5 w-12 shrink-0" />
-              <Skeleton variant="bar" class="h-2.5 w-16 shrink-0" />
-            </div>
-          {/each}
-        </div>
-      {:else if error}
-        <ErrorState title="Couldn't load files" message={error}>
-          <button
-            class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)]
-                   px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-            onclick={() => loadProject(projectIdentifier)}
-          >
-            Try again
-          </button>
-        </ErrorState>
-      {:else}
-        <!-- Filters: type chips, uploader, sort, and what it all adds up to. -->
-        <div class="flex flex-wrap items-center gap-2 mb-5">
-          <div class="flex flex-wrap items-center gap-1">
-            {#each MIME_FILTERS as chip (chip.label)}
-              <button
-                class="text-caption px-2.5 py-1 pointer-coarse:py-1.5 rounded-full border transition-colors
-                       {mimeFilter === chip.value
-                  ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-subtle)] font-medium'
-                  : 'border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
-                aria-pressed={mimeFilter === chip.value}
-                onclick={() => (mimeFilter = chip.value)}
-              >
-                {chip.label}
-              </button>
-            {/each}
-          </div>
-
-          <div class="hidden @xl:block flex-1"></div>
-
-          <!-- On a narrow pane the two selects share one row. -->
-          <div class="flex items-center gap-2 w-full @xl:w-auto">
-            <select
-              class="min-w-0 flex-1 @xl:flex-none h-7 pointer-coarse:h-9 px-2 rounded-md text-caption bg-[var(--bg)]
-                     border border-[var(--border)] text-[var(--text-muted)]"
-              aria-label="Filter by uploader"
-              bind:value={uploaderFilter}
-            >
-              <option value="">All uploaders</option>
-              {#each uploaders as name (name)}
-                <option value={name}>{name}</option>
-              {/each}
-            </select>
-
-            <select
-              class="min-w-0 flex-1 @xl:flex-none h-7 pointer-coarse:h-9 px-2 rounded-md text-caption bg-[var(--bg)]
-                     border border-[var(--border)] text-[var(--text-muted)]"
-              aria-label="Sort files"
-              bind:value={sort}
-            >
-              {#each SORT_OPTIONS as option (option.value)}
-                <option value={option.value}>{option.label}</option>
-              {/each}
-            </select>
+<div class="h-full min-w-0">
+  <div class="files-pane h-full overflow-y-auto @container outline-none" tabindex="-1" bind:this={listEl}>
+    {#if error}
+      <ErrorState title="Couldn't load files" message={error}>
+        <button
+          class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)]
+                 px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
+          onclick={() => void (project ? load() : loadProject(projectIdentifier))}
+        >
+          Try again
+        </button>
+      </ErrorState>
+    {:else if !shown}
+      {#each Array(6) as _, i (i)}
+        <div class="skeleton">
+          <Skeleton variant="block" class="w-14 h-[2.625rem] shrink-0" />
+          <div class="flex-1 flex flex-col gap-2">
+            <Skeleton variant="bar" class="h-3.5 w-full max-w-[280px]" />
+            <Skeleton variant="bar" class="h-2.5 w-3/5 max-w-[180px]" />
           </div>
         </div>
-
-        <div class="flex items-baseline gap-2 mb-3">
-          <span class="text-body-sm text-[var(--text)] font-medium tabular-nums">
-            {totalCount} file{totalCount === 1 ? "" : "s"}
-          </span>
-          <span class="text-caption text-[var(--text-faint)] tabular-nums">
-            {formatBytes(totalBytes)}
-          </span>
-        </div>
-
-        {#if items.length === 0}
-          <div class="flex flex-col items-center py-20 gap-3 text-center">
-            <Paperclip size={32} class="text-[var(--text-faint)]" />
-            <p class="text-body-lg text-[var(--text-muted)]">No files here yet</p>
-            <p class="text-body-sm text-[var(--text-faint)] max-w-[420px]">
-              Files appear once they are attached to an issue, page, or comment
-              in this project.
-            </p>
-          </div>
+      {/each}
+    {:else}
+      {#if items.length === 0}
+        {#if narrowed && empty}
+          {@render emptyState(empty.title, shown.query.search ? "Search looks at file names." : "", { label: empty.clear, run: clearAll })}
         {:else}
-          <div class="flex flex-col divide-y divide-[var(--border)]">
-            {#each items as row (row.id)}
-              {@const expanded = expandedId === row.id}
-              <div class="py-2" data-file-row>
-                <!-- Narrow panes stack the name over its details so the name
-                     keeps the width; wide panes keep one aligned line. -->
-                <div class="file-row flex items-start gap-3">
-                  <button
-                    class="row-icon-btn size-5 flex items-center justify-center rounded
-                           text-[var(--text-faint)] hover:text-[var(--text)]
-                           hover:bg-[var(--bg-subtle)] transition-colors shrink-0"
-                    title={expanded ? "Hide where this is used" : "Show where this is used"}
-                    aria-label={`${expanded ? "Hide" : "Show"} where ${row.filename} is used`}
-                    aria-expanded={expanded}
-                    onclick={() => toggleExpand(row)}
-                  >
-                    {#if expanded}
-                      <ChevronDown size={14} />
-                    {:else}
-                      <ChevronRight size={14} />
-                    {/if}
-                  </button>
-
-                  <span class="file-type h-5 flex items-center shrink-0">
-                    {@render typeIcon(row.mime_class, 16)}
-                  </span>
-
-                  <div class="file-main min-w-0 flex-1">
-                    <button
-                      class="file-name min-w-0 text-left text-body-sm text-[var(--text)]
-                             hover:text-[var(--accent)] transition-colors"
-                      class:full={expanded}
-                      title="Download {row.filename}"
-                      onclick={() => void downloadAttachment(row.id, row.filename)}
-                    >
-                      {row.filename}
-                    </button>
-
-                    <div class="file-meta text-caption">
-                      <div class="file-refs">
-                        {@render entityChips(row.entities)}
-                      </div>
-                      <span class="file-size text-[var(--text-faint)] tabular-nums">
-                        {formatBytes(row.size_bytes)}
-                      </span>
-                      <span class="file-uploader text-[var(--text-muted)] truncate">
-                        {row.uploader ?? "unknown"}
-                      </span>
-                      <span class="file-time text-[var(--text-faint)]">
-                        <TimeAgo date={row.created_at} />
-                      </span>
-                    </div>
-                  </div>
-
-                  {#if mayDelete(row.uploader_id)}
-                    <button
-                      class="row-icon-btn size-6 flex items-center justify-center rounded shrink-0
-                             text-[var(--text-faint)] hover:text-[var(--error)]
-                             hover:bg-[var(--bg-subtle)] transition-colors"
-                      title="Delete {row.filename}"
-                      disabled={deletingId === row.id}
-                      onclick={() =>
-                        (confirmingId = confirmingId === row.id ? null : row.id)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  {/if}
-                </div>
-
-                <!-- Inline confirm, not a modal: the row stays in view so it's
-                     obvious which file is about to go. -->
-                {#if confirmingId === row.id}
-                  <div class="flex flex-wrap items-center gap-2 mt-2 ml-8 pl-3 border-l-2 border-[var(--error)]">
-                    <span class="text-caption text-[var(--text-muted)]">
-                      {deleteConfirmMessage(shownEntities(row).length)}
-                    </span>
-                    <button
-                      class="text-caption font-medium px-2 py-1 pointer-coarse:py-2 pointer-coarse:px-3 rounded-md
-                             text-[var(--error-text)] bg-[var(--error)]
-                             hover:opacity-90 transition-opacity"
-                      disabled={deletingId === row.id}
-                      onclick={() => confirmDelete(row.id, shownEntities(row).length)}
-                    >
-                      {deletingId === row.id ? "Deleting…" : "Delete"}
-                    </button>
-                    <button
-                      class="text-caption text-[var(--text-muted)] px-2 py-1 pointer-coarse:py-2 pointer-coarse:px-3 rounded-md
-                             hover:bg-[var(--bg-subtle)] transition-colors"
-                      onclick={() => (confirmingId = null)}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                {/if}
-
-                {#if expanded}
-                  <div class="mt-2 ml-8 flex flex-col gap-2">
-                    <div class="flex flex-col gap-1">
-                      <span class="text-micro uppercase tracking-widest text-[var(--text-faint)] font-semibold">
-                        Used by
-                      </span>
-                      {@render entityChips(shownEntities(row))}
-                    </div>
-                    {#if links[row.id]?.duplicates?.length}
-                      <div class="flex flex-col gap-1">
-                        <span class="text-micro uppercase tracking-widest text-[var(--text-faint)] font-semibold">
-                          Identical file also attached to
-                        </span>
-                        {#each links[row.id]!.duplicates as duplicate (duplicate.attachment_id)}
-                          <div class="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
-                            <span class="min-w-0 max-w-full text-caption text-[var(--text-muted)] [overflow-wrap:anywhere]">
-                              {duplicate.filename}
-                            </span>
-                            {@render entityChips(duplicate.entities)}
-                          </div>
-                        {/each}
-                      </div>
-                    {/if}
-                    <span class="text-micro text-[var(--text-faint)]">
-                      {row.mime}
-                    </span>
-                  </div>
-                {/if}
-              </div>
-            {/each}
-          </div>
-
-          {#if hasMore}
-            <div class="flex justify-center py-4">
-              <button
-                class="text-body-sm text-[var(--text-muted)] border border-[var(--border)]
-                       px-3 py-1.5 pointer-coarse:py-2.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
-                disabled={loadingMore}
-                onclick={() => project && loadPage(project.id, false)}
-              >
-                {loadingMore ? "Loading…" : "Load more"}
-              </button>
-            </div>
-          {/if}
+          {@render emptyState("No files here yet", "Files appear once they are attached to an issue, page or comment in this project.")}
         {/if}
+      {:else}
+        {#each items as file (file.id)}
+          <div class="file-item">
+            <FileRow {file} {projectIdentifier} onOpen={openFile} onDetails={openDetails} onMenu={openMenu} />
+            {@render confirm(file.id)}
+          </div>
+        {/each}
+        {#if shown.page.has_more}
+          <div class="flex justify-center py-4">
+            <button
+              class="text-body-sm text-[var(--text-muted)] border border-[var(--border)]
+                     px-3 py-1.5 pointer-coarse:min-h-11 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
+              disabled={loadingMore}
+              onclick={() => void loadMore()}
+            >
+              {loadingMore ? "Loading..." : "Load more"}
+            </button>
+          </div>
+        {/if}
+      {/if}
 
-        <!-- Pending cleanup. Collapsed by default: it is a warning surface,
-             and most of the time it is empty. -->
-        <section class="mt-10 border-t border-[var(--border)] pt-4">
-          <button
-            class="w-full flex flex-wrap items-center gap-x-2 gap-y-0.5 py-1 pointer-coarse:py-2 text-left"
-            aria-expanded={orphansOpen}
-            onclick={() => (orphansOpen = !orphansOpen)}
-          >
-            {#if orphansOpen}
-              <ChevronDown size={14} class="text-[var(--text-faint)]" />
-            {:else}
-              <ChevronRight size={14} class="text-[var(--text-faint)]" />
-            {/if}
-            <TriangleAlert size={14} class="text-[var(--error)]" />
-            <span class="text-body-sm font-medium text-[var(--text)]">
-              Pending cleanup
-            </span>
-            <span class="text-caption text-[var(--text-faint)] tabular-nums">
-              {orphans.length}
-              {#if orphans.length > 0}
-                · {formatBytes(orphanBytes)}
-              {/if}
-            </span>
+      {#if orphans.length > 0 && !narrowed}
+        <section class="cleanup" data-testid="files-cleanup">
+          <button class="cleanup-head" aria-expanded={orphansOpen} onclick={() => (orphansOpen = !orphansOpen)}>
+            <ChevronDown size={15} class={orphansOpen ? "" : "-rotate-90"} />
+            <span class="font-medium text-[var(--text)]">Pending cleanup</span>
+            <span class="tabular-nums">{orphans.length} · {formatBytes(orphanBytes)}</span>
           </button>
-
           {#if orphansOpen}
-            <p class="text-caption text-[var(--text-muted)] mt-2 mb-3 max-w-[560px]">
-              Uploads by this project's members that were never attached to
-              anything. The server deletes them automatically once their grace
-              window runs out.
+            <p>
+              Uploads by this project's members that were never attached to anything. The server deletes them
+              when their time runs out.
             </p>
-            {#if orphans.length === 0}
-              <p class="text-caption text-[var(--text-faint)]">
-                Nothing waiting to be swept.
-              </p>
-            {:else}
-              <div class="flex flex-col divide-y divide-[var(--border)]">
-                {#each orphans as orphan (orphan.id)}
-                  <div class="file-row flex items-start gap-3 py-2">
-                    <span class="h-5 flex items-center shrink-0">
-                      <TriangleAlert size={14} class="text-[var(--error)]" />
-                    </span>
-                    <div class="file-main min-w-0 flex-1">
-                      <span class="file-name min-w-0 text-body-sm text-[var(--text-muted)]" title={orphan.filename}>
-                        {orphan.filename}
-                      </span>
-                      <div class="file-meta text-caption">
-                        <span class="file-size text-[var(--text-faint)] tabular-nums">
-                          {formatBytes(orphan.size_bytes)}
-                        </span>
-                        <span class="file-uploader text-[var(--text-muted)] truncate">
-                          {orphan.uploader ?? "unknown"}
-                        </span>
-                        <span class="file-sweep text-[var(--text-muted)]">
-                          {formatSweepCountdown(orphan.seconds_until_sweep)}
-                        </span>
-                      </div>
-                    </div>
-                    {#if mayDelete(orphan.uploader_id)}
-                      <button
-                        class="row-icon-btn size-6 flex items-center justify-center rounded shrink-0
-                               text-[var(--text-faint)] hover:text-[var(--error)]
-                               hover:bg-[var(--bg-subtle)] transition-colors"
-                        title="Delete {orphan.filename} now"
-                        disabled={deletingId === orphan.id}
-                        onclick={() =>
-                          (confirmingId = confirmingId === orphan.id ? null : orphan.id)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    {/if}
-                  </div>
-                  {#if confirmingId === orphan.id}
-                    <div class="flex flex-wrap items-center gap-2 py-2 pl-3 border-l-2 border-[var(--error)]">
-                      <span class="text-caption text-[var(--text-muted)]">
-                        {deleteConfirmMessage(0)}
-                      </span>
-                      <button
-                        class="text-caption font-medium px-2 py-1 pointer-coarse:py-2 pointer-coarse:px-3 rounded-md
-                               text-[var(--error-text)] bg-[var(--error)]
-                               hover:opacity-90 transition-opacity"
-                        disabled={deletingId === orphan.id}
-                        onclick={() => confirmDelete(orphan.id, 0)}
-                      >
-                        {deletingId === orphan.id ? "Deleting…" : "Delete"}
-                      </button>
-                      <button
-                        class="text-caption text-[var(--text-muted)] px-2 py-1 pointer-coarse:py-2 pointer-coarse:px-3 rounded-md
-                               hover:bg-[var(--bg-subtle)] transition-colors"
-                        onclick={() => (confirmingId = null)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  {/if}
-                {/each}
+            {#each orphans as orphan (orphan.id)}
+              <div class="orphan">
+                <div class="min-w-0 flex-1">
+                  <span class="block text-body-sm text-[var(--text)] [overflow-wrap:anywhere]">{orphan.filename}</span>
+                  <span class="block">
+                    {formatBytes(orphan.size_bytes)}{orphan.uploader ? ` · ${orphan.uploader}` : ""} · {formatSweepCountdown(orphan.seconds_until_sweep)}
+                  </span>
+                </div>
+                {#if mayDelete(orphan.uploader_id)}
+                  <button class="orphan-delete" aria-label="Delete {orphan.filename}" title="Delete now"
+                    onclick={(e) => void startDelete(orphan.id, orphan.filename, e.currentTarget)}><Trash2 size={15} /></button>
+                {/if}
               </div>
-            {/if}
+              {@render confirm(orphan.id)}
+            {/each}
           {/if}
         </section>
       {/if}
-    </div>
+    {/if}
   </div>
 </div>
 
+{#if lightboxAt !== null && lightboxAt >= 0}
+  <ImageLightbox start={lightboxAt} onClose={() => closeViewer()}
+    images={lightboxImages.map((file) => ({ src: attachmentUrl(file.id), alt: file.filename, name: file.filename }))} />
+{/if}
+{#if detail}
+  {#key detail.id}<FileDialog file={detail} onClose={closeViewer} />{/key}
+{/if}
+
 <style>
-  /* Narrow panes (phones, or a desktop pane squeezed by the expanded dock):
-     the name takes the full row width and wraps to two lines, with size,
-     age and where-used chips on a line under it. The chips stay visible so
-     a file can always hand off to the issue or page that uses it. */
-  .file-main {
-    display: flex;
-    flex-direction: column;
-    gap: 0.125rem;
-  }
-  .file-name {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    overflow: hidden;
-    overflow-wrap: anywhere;
-  }
-  /* An expanded row shows the whole name. */
-  .file-name.full {
-    display: block;
-    -webkit-line-clamp: unset;
-    line-clamp: none;
-    overflow: visible;
-  }
-  .file-meta {
+  .files-pane { padding-block: 0.35rem 1.5rem; }
+  .skeleton { display: flex; align-items: center; gap: 0.9rem; padding: 0.6rem 1.7rem; }
+  .confirm {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    column-gap: 0.625rem;
-    row-gap: 0.25rem;
+    gap: 0.4rem 0.5rem;
+    padding: 0.1rem 1.7rem 0.75rem 6.1rem;
+    color: var(--text-muted);
+    font-size: var(--text-caption);
   }
-  .file-refs {
-    order: 3;
+  .confirm button { min-height: 1.9rem; padding-inline: 0.7rem; font-weight: 500; border-radius: 0.375rem; }
+  .confirm button:disabled { opacity: 0.55; }
+  .confirm .danger { color: var(--error-text); background: var(--error); }
+  .cleanup { margin-top: 2rem; padding: 0.5rem 1.7rem 0; color: var(--text-muted); font-size: var(--text-caption); border-top: 1px solid var(--border); }
+  .cleanup-head { display: flex; align-items: center; gap: 0.5rem; min-height: 2.25rem; font-size: var(--text-body-sm); }
+  .cleanup p { max-width: 35rem; margin: 0.15rem 0 0.5rem; line-height: 1.5; }
+  .orphan { display: flex; align-items: center; gap: 0.75rem; padding-block: 0.45rem; }
+  .cleanup .confirm { padding-inline: 0; }
+  .orphan-delete { display: grid; flex: none; place-items: center; width: 2rem; height: 2rem; border-radius: 0.35rem; }
+  @media (hover: hover) {
+    .confirm button:not(.danger):hover, .orphan-delete:hover { color: var(--text); background: var(--bg-subtle); }
+    .confirm .danger:hover { opacity: 0.9; }
   }
-  .file-uploader {
-    display: none;
-  }
-  @container (min-width: 36rem) {
-    .file-row {
-      align-items: center;
-    }
-    .file-main {
-      flex-direction: row;
-      align-items: center;
-      gap: 0.75rem;
-    }
-    .file-name {
-      display: block;
-      flex: 1;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-    }
-    .file-name.full {
-      white-space: normal;
-    }
-    .file-meta {
-      flex-wrap: nowrap;
-      flex-shrink: 0;
-      column-gap: 0.75rem;
-    }
-    .file-refs {
-      order: 0;
-      max-width: 16rem;
-    }
-    .file-size,
-    .file-time {
-      width: 4rem;
-      text-align: right;
-    }
-    .file-sweep {
-      width: 10rem;
-      text-align: right;
-    }
-  }
-  @container (min-width: 48rem) {
-    .file-uploader {
-      display: block;
-      width: 6rem;
-    }
-  }
-  /* Finger-sized hit areas without making the rows taller. */
   @media (pointer: coarse) {
-    .row-icon-btn {
-      width: 2.25rem;
-      height: 2.25rem;
-      margin: -0.5rem -0.375rem;
-    }
+    .confirm button, .cleanup-head { min-height: 44px; }
+    .orphan-delete { width: 44px; height: 44px; }
+  }
+  @container (width < 44rem) {
+    .skeleton { padding-inline: 1rem; }
+    .confirm { padding-inline: 1rem; }
+    .cleanup { padding-inline: 1rem; }
   }
 </style>
