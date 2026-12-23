@@ -92,10 +92,6 @@ pub(super) fn manual_snippet(format: Format, entry: &CompiledEntry) -> String {
     }
 }
 
-pub(crate) fn config_contents(path: &Path) -> Result<Option<String>, WriteError> {
-    read_existing(path).map(|existing| existing.map(|file| file.contents))
-}
-
 /// Merge `entry` into an already-read file. Split out so the write path reads
 /// the existing config exactly once — the same open descriptor supplies both
 /// the contents we merge into and the mode we preserve, leaving no window for
