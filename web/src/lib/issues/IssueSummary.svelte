@@ -9,13 +9,13 @@
   // control, passed as `status`), module, a human owner, urgent or high
   // priority, the due date, a live claim and linked features or milestones.
   // Below it, one line per live hold: an open blocking issue or an
-  // uncleared wait. Only a completed prerequisite clears a block.
+  // uncleared wait (see holds.ts).
   //
   // Everything else (labels, start date, low priorities, closed relations)
   // lives in Details. Items here either link to their record or open
   // Details at the matching field.
   import type { Snippet } from "svelte";
-  import { CalendarDays, Lock, User, Hourglass, CalendarClock, CalendarCheck, CircleAlert } from "lucide-svelte";
+  import { CalendarDays, Lock, User } from "lucide-svelte";
   import type { Issue, Module } from "../api";
   import ProjectIcon from "../ProjectIcon.svelte";
   import PriorityIcon from "../PriorityIcon.svelte";
@@ -32,9 +32,11 @@
   import PersonAvatar from "./PersonAvatar.svelte";
   import { assignmentKind, personName } from "./assignees";
   import { claimHolder, claimRemaining, claimTitle, liveClaim } from "./claims";
-  import { TERMINAL_STATUSES, priorityLabel } from "./grouping";
+  import { priorityLabel } from "./grouping";
+  import { describeDue, holdsOf } from "./holds";
   import { openPeek } from "./peek.svelte";
-  import { describeWait, formatDay, localDay } from "./waits";
+  import { formatDay } from "./waits";
+  import WaitIcon from "./WaitIcon.svelte";
 
   let {
     issue,
@@ -79,23 +81,7 @@
   const claimAt = $derived(serverNow(clock));
   const claim = $derived(liveClaim(issue.claim, claimAt));
 
-  const today = $derived(localDay(new Date(clock)));
-  const due = $derived.by(() => {
-    const day = issue.target_date;
-    if (!day) return null;
-    const date = formatDay(day);
-    if (TERMINAL_STATUSES.includes(issue.status)) return { text: `Due ${date}`, tone: "" };
-    if (day < today) return { text: `Overdue, due ${date}`, tone: "text-[var(--error)] font-medium" };
-    if (day === today) return { text: "Due today", tone: "text-[var(--warn-text)]" };
-    const ahead = (days: number) => {
-      const d = new Date(clock);
-      d.setDate(d.getDate() + days);
-      return localDay(d);
-    };
-    if (day === ahead(1)) return { text: "Due tomorrow", tone: "text-[var(--warn-text)]" };
-    if (day <= ahead(3)) return { text: `Due ${date}`, tone: "text-[var(--warn-text)]" };
-    return { text: `Due ${date}`, tone: "" };
-  });
+  const due = $derived(describeDue(issue, clock));
 
   const firstFeature = $derived(planning.features[0]);
   const firstMilestone = $derived(planning.milestones[0]);
@@ -108,23 +94,14 @@
 
   // ── Holds ────────────────────────────────────────────
 
-  const blockers = $derived(
-    [...new Set(issue.blocked_by ?? [])]
-      .map((id) => ({ id, other: related.get(id) }))
-      .filter(({ other }) => (other ? other.status !== "done" : relatedReady)),
+  const holds = $derived(holdsOf(issue, related, relatedReady, serverDay(clock)));
+  // A hidden blocker has no entry in Details, so it is never the one cut.
+  const room = $derived(MAX_HOLDS - (holds.hidden ? 1 : 0));
+  const shownBlockers = $derived(holds.blockers.slice(0, room));
+  const shownWaits = $derived(holds.waits.slice(0, room - shownBlockers.length));
+  const moreHolds = $derived(
+    holds.blockers.length + holds.waits.length - shownBlockers.length - shownWaits.length,
   );
-
-  const waitDay = $derived(serverDay(clock));
-  const PROMINENCE = { overdue: 0, holding: 1, due: 2 } as const;
-  const waits = $derived(
-    (issue.waits ?? [])
-      .map((wait) => ({ wait, ...describeWait(wait, waitDay) }))
-      .sort((a, b) => PROMINENCE[a.state] - PROMINENCE[b.state]),
-  );
-
-  const shownBlockers = $derived(blockers.slice(0, MAX_HOLDS));
-  const shownWaits = $derived(waits.slice(0, Math.max(0, MAX_HOLDS - shownBlockers.length)));
-  const moreHolds = $derived(blockers.length + waits.length - shownBlockers.length - shownWaits.length);
 
   const WAIT_TONE = {
     holding: "hold-warn",
@@ -269,7 +246,7 @@
     {/if}
   </div>
 
-  {#if shownBlockers.length || shownWaits.length}
+  {#if shownBlockers.length || shownWaits.length || holds.hidden || holds.checking}
     <ul class="holds" data-testid="issue-holds" aria-label="What this issue is waiting on">
       {#each shownBlockers as { id, other } (id)}
         <li class="hold hold-warn" data-testid="issue-hold-blocker">
@@ -287,20 +264,18 @@
           </a>
         </li>
       {/each}
+      {#if holds.checking}
+        <li class="hold" data-testid="issue-hold-checking"><span class="hold-kind">Checking blockers</span></li>
+      {/if}
+      {#if holds.hidden}
+        <li class="hold hold-warn" data-testid="issue-hold-hidden">
+          <span class="hold-kind">Blocked by an issue you can't see</span>
+        </li>
+      {/if}
       {#each shownWaits as { wait, state, headline } (wait.id)}
         <li class="hold {WAIT_TONE[state]}" data-testid="issue-hold-wait" data-wait-state={state}>
           <button type="button" class="hold-link" title="Show in Details" onclick={(e) => open("holds", e)}>
-            <span class="hold-icon">
-              {#if state === "overdue"}
-                <CircleAlert size={13} />
-              {:else if wait.kind === "user"}
-                <Hourglass size={13} />
-              {:else if state === "due"}
-                <CalendarCheck size={13} />
-              {:else}
-                <CalendarClock size={13} />
-              {/if}
-            </span>
+            <span class="hold-icon"><WaitIcon {wait} {state} /></span>
             <span class="hold-kind">{headline}</span>
             {#if wait.note}<span class="hold-title">{wait.note}</span>{/if}
           </button>
@@ -414,6 +389,10 @@
     font-size: var(--text-body-sm);
     font-weight: 500;
     color: var(--hold-kind, var(--text-muted));
+  }
+  /* A line without a link keeps the height of one with. */
+  .hold > .hold-kind {
+    display: block;
   }
   .hold-icon {
     display: inline-flex;

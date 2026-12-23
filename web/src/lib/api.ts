@@ -1014,6 +1014,9 @@ export interface Issue {
   labels: string[];
   blocks?: string[];
   blocked_by?: string[];
+  /** An unfinished blocker is missing from `blocked_by` because the reader
+   *  can't open its project. Absent when there is none. */
+  hidden_blocker?: boolean;
   relates_to?: string[];
   duplicates?: string[];
   duplicated_by?: string[];

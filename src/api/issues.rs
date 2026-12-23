@@ -1655,7 +1655,8 @@ mod tests {
             }
         };
 
-        let scoped = reads(identity_of(viewer)).await;
+        let scoped_identity = identity_of(viewer);
+        let scoped = reads(scoped_identity.clone()).await;
         let visible = scoped.last().unwrap().1.clone();
         for (surface, body) in &scoped[..scoped.len() - 1] {
             assert!(!body.contains(&hidden), "{surface} leaked {hidden}: {body}");
@@ -1666,6 +1667,34 @@ mod tests {
             scoped[0].1
         );
 
+        // The reader learns that something hidden holds the issue, until it
+        // is done. Cancelling it does not clear the block.
+        let hidden_id = {
+            let conn = db.read().unwrap();
+            crate::db::queries::resolve_identifier(&conn, &hidden).unwrap()
+        };
+        for (status, holds) in [("cancelled", true), ("done", false), ("todo", true)] {
+            db.write()
+                .unwrap()
+                .execute(
+                    "UPDATE issues SET status = ?1 WHERE id = ?2",
+                    rusqlite::params![status, hidden_id],
+                )
+                .unwrap();
+            let body = reads(scoped_identity.clone()).await[1].1.clone();
+            assert_eq!(
+                body.contains("\"hidden_blocker\":true"),
+                holds,
+                "{status}: {body}"
+            );
+            assert!(!body.contains(&hidden), "{status} leaked {hidden}: {body}");
+        }
+        assert!(
+            !scoped[0].1.contains("hidden_blocker"),
+            "a hidden issue this one blocks does not hold it: {}",
+            scoped[0].1
+        );
+
         let full = reads(identity_of(admin)).await;
         assert!(
             full[0].1.contains(&hidden),
@@ -1673,7 +1702,7 @@ mod tests {
             full[0].1
         );
         assert!(
-            full[1].1.contains(&hidden),
+            full[1].1.contains(&hidden) && !full[1].1.contains("hidden_blocker"),
             "admin sees blocked_by: {}",
             full[1].1
         );

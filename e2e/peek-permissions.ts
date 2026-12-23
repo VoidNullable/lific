@@ -2,7 +2,7 @@
 // Exercise the shipped preview and role derivation with bounded synthetic HTTP responses.
 import { strict as assert } from "node:assert";
 import { resolve } from "node:path";
-import { chromium } from "playwright";
+import { chromium, type Browser } from "playwright";
 import { createServer } from "../web/node_modules/vite/dist/node/index.js";
 
 const root = resolve(import.meta.dir, "../web");
@@ -21,6 +21,172 @@ const fixture = `<script>
 <button onclick={() => openPeek('VIEW-1')}>Preview issue</button>
 <PeekPanel navigate={() => {}} />`;
 
+const base = {
+  project_id: 2, description: "", status: "todo", priority: "none", module_id: null, labels: [], blocks: [], blocked_by: [], relates_to: [], duplicates: [],
+  created_at: "2026-09-18 10:00:00", updated_at: "2026-09-18 10:00:00",
+};
+type Row = typeof base & { id: number; identifier: string; title: string; [field: string]: unknown };
+
+/** What still holds an issue, who has it, and following a relation and back. */
+async function holdsAndRelations(reader: string) {
+  const issues = new Map<string, Row>();
+  const add = (n: number, title: string, fields: object = {}) =>
+    issues.set(`VIEW-${n}`, { ...base, id: 100 + n, identifier: `VIEW-${n}`, title, ...fields });
+  add(1, "Held issue", {
+    description: "Long text. ".repeat(200),
+    blocked_by: ["VIEW-2", "VIEW-3", "VIEW-4"], blocks: ["VIEW-9"], relates_to: ["VIEW-2"],
+    needs_human: true, assignees: [{ user_id: 5, username: "max" }, { user_id: 6, username: "ada", display_name: "Ada L" }],
+    target_date: "2020-01-02",
+    waits: [
+      { id: 1, issue_id: 101, kind: "user", username: "max", note: "Pick the stores", state: "holding" },
+      { id: 2, issue_id: 101, kind: "date", earliest: "2090-01-02", latest: "2090-01-02", state: "holding" },
+    ],
+  });
+  add(2, "Finished blocker", { status: "done" });
+  add(3, "Cancelled blocker", { status: "cancelled" });
+  add(4, "Open blocker", { blocks: ["VIEW-1"] });
+  add(5, "Free issue");
+  add(6, "Held out of sight", { hidden_blocker: true });
+  add(7, "Held by many", { blocked_by: ["VIEW-3", "VIEW-4", "VIEW-5", "VIEW-9", "VIEW-10"] });
+  add(8, "Only finished blockers", { blocked_by: ["VIEW-2"] });
+  add(9, "Another open issue");
+  add(10, "One more open issue");
+
+  const context = await browser!.newContext({ viewport: { width: 390, height: 700 }, hasTouch: true, isMobile: true, reducedMotion: "reduce", locale: "en-US" });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8_000);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  // Reads of anything but the previewed issue wait here while it is set.
+  let gate: Promise<void> | null = null;
+  let previewed = "VIEW-1";
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const id = path.split("/issues/resolve/")[1];
+    if (id) {
+      if (id !== previewed) await gate;
+      const found = issues.get(id);
+      return route.fulfill(found ? { json: found } : { status: 404, json: { error: "Not found" } });
+    }
+    if (path.endsWith("/my-role")) return route.fulfill({ json: { role: reader === "signed-out" ? null : reader, is_admin: false } });
+    if (path === "/api/clock") return route.fulfill({ json: { utc_offset_minutes: 0, now_ms: Date.now() } });
+    return route.fulfill({ json: [] });
+  });
+  const preview = (id: string) => page.getByRole("dialog", { name: `${id} preview`, exact: true });
+  const open = async (id: string) => {
+    previewed = id;
+    await page.evaluate((next) => (window as unknown as { openPreview(id: string): void }).openPreview(next), id);
+    await preview(id).waitFor();
+  };
+  const close = async () => {
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+  };
+  const blockers = () => page.locator("[data-peek-blockers] [data-peek-relation]").evaluateAll((all) => all.map((el) => el.getAttribute("data-peek-relation")));
+  const checking = page.locator("[data-peek-checking]");
+  const changed = (issue_id: number) => page.evaluate((id) => {
+    window.dispatchEvent(new CustomEvent("lific:realtime", { detail: { type: "issue.updated", project_id: 2, issue_id: id } }));
+  }, issue_id);
+
+  await page.goto(server.resolvedUrls!.local[0]);
+  let release!: () => void;
+  gate = new Promise<void>((done) => (release = done));
+  await open("VIEW-1");
+  const panel = page.getByRole("dialog");
+  await panel.getByText("max, Ada L", { exact: true }).waitFor();
+  await panel.getByText(/Overdue, Jan 2/).waitFor();
+  await panel.getByText("Waiting on @max", { exact: true }).waitFor();
+  await panel.getByText("Pick the stores", { exact: true }).waitFor();
+  await panel.getByText(/Waiting until Jan 2/).waitFor();
+  // The preview is up while the statuses are not: no false blocker, no all-clear.
+  await checking.waitFor();
+  assert.deepEqual(await blockers(), []);
+  release();
+  await checking.waitFor({ state: "hidden" });
+  assert.deepEqual(await blockers(), ["VIEW-3", "VIEW-4"], "done clears a blocker, cancelled does not");
+  assert.doesNotMatch(await panel.innerText(), /⛔|→/);
+
+  // Live: another blocker finishes, then a new one is linked.
+  issues.get("VIEW-3")!.status = "done";
+  await changed(103);
+  await page.waitForFunction(() => document.querySelectorAll("[data-peek-blockers] [data-peek-relation]").length === 1);
+  assert.deepEqual(await blockers(), ["VIEW-4"]);
+  issues.get("VIEW-1")!.blocked_by = ["VIEW-2", "VIEW-3", "VIEW-4", "VIEW-9"];
+  await changed(101);
+  await page.waitForFunction(() => document.querySelectorAll("[data-peek-blockers] [data-peek-relation]").length === 2);
+  assert.deepEqual(await blockers(), ["VIEW-4", "VIEW-9"]);
+
+  // Follow a relation by touch and by keyboard. Back restores the place.
+  await panel.getByRole("button", { name: "Show more", exact: true }).tap();
+  await panel.getByRole("button", { name: "Show less", exact: true }).waitFor();
+  const body = page.locator("[data-peek-body]");
+  const back = page.getByRole("button", { name: "Back to VIEW-1", exact: true });
+  for (const input of ["touch", "keyboard"]) {
+    const link = page.locator('[data-peek-blockers] [data-peek-relation="VIEW-4"]');
+    assert.equal(await link.getAttribute("href"), "#/VIEW/issues/VIEW-4");
+    await link.scrollIntoViewIfNeeded();
+    const before = await body.evaluate((el) => el.scrollTop);
+    assert(before > 100, `the link sits below the fold, scrolled ${before}`);
+    previewed = "VIEW-4";
+    if (input === "touch") await link.tap();
+    else {
+      await link.focus();
+      await page.keyboard.press("Enter");
+    }
+    await preview("VIEW-4").getByText("Open blocker", { exact: true }).waitFor();
+    await page.waitForFunction(() => document.activeElement?.hasAttribute("data-peek-back"));
+    assert.equal(await body.evaluate((el) => el.scrollTop), 0);
+    previewed = "VIEW-1";
+    if (input === "touch") await back.tap();
+    else await page.keyboard.press("Enter");
+    await preview("VIEW-1").waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute("data-peek-relation") === "VIEW-4");
+    assert(Math.abs((await body.evaluate((el) => el.scrollTop)) - before) <= 1, `${input}: back restores the scroll position`);
+    assert.equal(await back.count(), 0);
+  }
+  for (const link of await page.locator("[data-peek-relation]").all()) {
+    const box = (await link.boundingBox())!;
+    assert(box.width >= 44 && box.height >= 44, `touch target ${box.width}x${box.height}`);
+  }
+  await close();
+
+  // Reopening starts from the issue alone, and never from an old status.
+  issues.get("VIEW-4")!.status = "done";
+  gate = new Promise<void>((done) => (release = done));
+  await open("VIEW-1");
+  await checking.waitFor();
+  assert.deepEqual(await blockers(), []);
+  release();
+  await checking.waitFor({ state: "hidden" });
+  assert.deepEqual(await blockers(), ["VIEW-9"]);
+  await close();
+  issues.get("VIEW-3")!.status = issues.get("VIEW-4")!.status = "todo";
+
+  for (const id of ["VIEW-5", "VIEW-8"]) {
+    await open(id);
+    await checking.waitFor({ state: "hidden" });
+    for (const part of ["[data-peek-blockers]", "[data-peek-relations]", "[data-peek-wait]"]) assert.equal(await page.locator(part).count(), 0, `${id} ${part}`);
+    assert.equal(await panel.getByText(/^(Assigned to|Due)$/).count(), 0);
+    await close();
+  }
+
+  await open("VIEW-6");
+  assert.match(await page.locator("[data-peek-blockers]").innerText(), /^Blocked by\s+An issue you can't see$/);
+  assert.deepEqual(await blockers(), []);
+  await close();
+
+  await open("VIEW-7");
+  await panel.getByRole("button", { name: "2 more", exact: true }).tap();
+  assert.deepEqual(await blockers(), ["VIEW-3", "VIEW-4", "VIEW-5", "VIEW-9", "VIEW-10"]);
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-peek-relation")), "VIEW-9");
+  assert.equal(await body.evaluate((el) => el.scrollWidth - el.clientWidth), 0);
+  await close();
+
+  assert.deepEqual(errors, []);
+  await context.close();
+  console.log(`PASS ${reader}: the preview shows only what still holds, and relations lead back`);
+}
+
 const server = await createServer({
   root,
   logLevel: "error",
@@ -33,13 +199,13 @@ const server = await createServer({
       vite.middlewares.use(async (req, res, next) => {
         if (req.url?.split("?")[0] !== "/") return next();
         res.setHeader("Content-Type", "text/html");
-        res.end(await vite.transformIndexHtml("/", `<!doctype html><div id="app"></div><script type="module">import {mount} from 'svelte'; import Fixture from '/src/PeekPermissionsFixture.svelte'; import '/src/app.css'; mount(Fixture,{target:document.getElementById('app')});</script>`));
+        res.end(await vite.transformIndexHtml("/", `<!doctype html><meta name="viewport" content="width=device-width"><div id="app"></div><script type="module">import {mount} from 'svelte'; import Fixture from '/src/PeekPermissionsFixture.svelte'; import '/src/app.css'; mount(Fixture,{target:document.getElementById('app')});</script>`));
       });
     },
   }],
 });
 const deadline = setTimeout(() => { console.error("Peek permission test deadline exceeded"); process.exit(1); }, 90_000);
-let browser;
+let browser: Browser | undefined;
 try {
   await server.listen();
   const executablePath = process.env.PLAYWRIGHT_EXECUTABLE_PATH;
@@ -143,6 +309,7 @@ try {
     await context.close();
     console.log(`PASS ${policy.name}: issue-project permissions govern peek`);
   }
+  for (const reader of ["maintainer", "viewer", "signed-out"]) await holdsAndRelations(reader);
 } finally {
   await browser?.close();
   await server.close();
