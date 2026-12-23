@@ -35,6 +35,7 @@
   import ErrorState from "../lib/ErrorState.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
   import SubTabs from "../lib/SubTabs.svelte";
+  import { EMPTY_TALLY, progressOf, summaryLine, tallyByModule } from "../lib/modules/progress";
   import { loadSubTab, saveSubTab } from "../lib/subtab";
   import { getContext } from "svelte";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
@@ -224,35 +225,7 @@
     return groups;
   });
 
-  function issueCount(moduleId: number): number {
-    return issues.filter((i) => i.module_id === moduleId).length;
-  }
-
-  // Completion for a single module. Numerator = done-status issues only;
-  // denominator = every issue assigned to the module (cancelled counts in
-  // the total, per the chosen metric). frac is 0..1, guarded against /0.
-  function moduleProgress(moduleId: number): { done: number; total: number; frac: number } {
-    const mine = issues.filter((i) => i.module_id === moduleId);
-    const done = mine.filter((i) => i.status === "done").length;
-    const total = mine.length;
-    return { done, total, frac: total > 0 ? done / total : 0 };
-  }
-
-  // Portfolio rollup across every module-assigned issue — drives the hero
-  // gauge. "In flight" = modules whose lifecycle status is active.
-  let portfolio = $derived.by(() => {
-    const assigned = issues.filter((i) => i.module_id != null);
-    const total = assigned.length;
-    const done = assigned.filter((i) => i.status === "done").length;
-    const inFlight = modules.filter((m) => m.status === "active").length;
-    return {
-      total,
-      done,
-      frac: total > 0 ? done / total : 0,
-      inFlight,
-      moduleCount: modules.length,
-    };
-  });
+  let tallies = $derived(tallyByModule(issues));
 
   // Cheap markdown stripper: takes the first non-empty non-heading line
   // and clears the obvious inline markers. Same heuristic as PageList's
@@ -365,41 +338,23 @@
 
 <!-- Layout follows the space this route actually gets, not the viewport:
      the outer scroller and the centred column are both size containers,
-     so an open or collapsed sidebar reflows the hero and the tile grid. -->
+     so an open or collapsed sidebar reflows the tile grid. -->
 <div class="h-full flex flex-col">
   <div class="flex-1 min-h-0 overflow-y-auto @container">
     {#if loading}
       <!-- LIF-281: structural skeleton mirroring the loaded layout — the
-           centred column, sub tabs, portfolio hero card (compact ring and
-           summary when narrow, ring + four stat blocks when wide), then an
-           Active status group of bento tiles. Replaces a bare centered
+           centred column, sub tabs, the one-line summary, then an Active
+           status group of bento tiles. Replaces a bare centered
            spinner so the frame doesn't shift when data arrives. -->
       <div class="max-w-[1100px] mx-auto px-4 py-4 @2xl:px-6 @2xl:py-6 @container">
-        <div class="mb-6 flex items-center gap-5 border-b border-[var(--border)] pb-2">
+        <div class="mb-4 flex items-center gap-5 border-b border-[var(--border)] pb-2">
           {#each Array(4) as _, i (i)}
             <Skeleton variant="bar" class="h-3 w-14" />
           {/each}
         </div>
 
-        <!-- Portfolio hero: mirrors the loaded card at both sizes. -->
-        <div
-          class="mb-6 @2xl:mb-7 rounded-xl bg-[var(--surface)] p-4 @lg:p-5
-                 shadow-[0_1px_2px_rgba(0,0,0,0.06)]
-                 flex items-center gap-4 @lg:gap-6"
-        >
-          <Skeleton variant="circle" class="size-16 @lg:size-[116px] shrink-0" />
-          <div class="flex flex-col gap-2 flex-1 min-w-0 @lg:hidden">
-            <Skeleton variant="bar" class="h-3.5 w-32" />
-            <Skeleton variant="bar" class="h-2.5 w-24" />
-          </div>
-          <div class="hidden @lg:grid grid-cols-2 @2xl:grid-cols-4 gap-x-8 gap-y-3 flex-1 min-w-0">
-            {#each Array(4) as _, i (i)}
-              <div class="flex flex-col gap-1.5">
-                <Skeleton variant="bar" class="h-6 w-12" />
-                <Skeleton variant="bar" class="h-2.5 w-16" />
-              </div>
-            {/each}
-          </div>
+        <div class="mb-6 px-1 text-body-sm flex h-[1lh] items-center">
+          <Skeleton variant="bar" class="h-3 w-48" />
         </div>
 
         <!-- One status group (Active): header + two-up tile grid. -->
@@ -471,44 +426,15 @@
       </div>
     {:else}
       <div class="max-w-[1100px] mx-auto px-4 py-4 @2xl:px-6 @2xl:py-6 @container">
-        <div class="mb-6">
+        <div class="mb-4">
           <SubTabs tabs={moduleTabs} active={activeTab} onselect={selectTab} />
         </div>
 
-        <!-- Portfolio hero: aggregate completion gauge + headline tallies.
-             The dashboard "moment" unique to the Modules surface. A narrow
-             column gets a small ring and a two-line summary of the same
-             four numbers, so the modules themselves start above the fold. -->
-        <div
-          class="mb-6 @2xl:mb-7 rounded-xl bg-[var(--surface)] p-4 @lg:p-5
-                 shadow-[0_1px_2px_rgba(0,0,0,0.06)]
-                 flex items-center gap-4 @lg:gap-6"
-        >
-          <span class="contents @lg:hidden">
-            <ProgressRing value={portfolio.frac} size={64} stroke={6} color="var(--success)" />
-          </span>
-          <span class="hidden @lg:contents">
-            <ProgressRing value={portfolio.frac} size={116} stroke={9} color="var(--success)" />
-          </span>
-          <div class="@lg:hidden flex-1 min-w-0">
-            <p class="text-body font-medium text-[var(--text)] tabular-nums">
-              {#if portfolio.total > 0}
-                {portfolio.done} of {portfolio.total} {portfolio.total === 1 ? "issue" : "issues"} done
-              {:else}
-                No issues in modules yet
-              {/if}
-            </p>
-            <p class="text-caption text-[var(--text-muted)] tabular-nums mt-0.5">
-              {portfolio.moduleCount} {portfolio.moduleCount === 1 ? "module" : "modules"} · {portfolio.inFlight} in flight
-            </p>
-          </div>
-          <div class="hidden @lg:grid grid-cols-2 @2xl:grid-cols-4 gap-x-8 gap-y-3 flex-1 min-w-0">
-            {@render heroStat(portfolio.moduleCount, "Modules")}
-            {@render heroStat(portfolio.inFlight, "In flight")}
-            {@render heroStat(portfolio.total, "Issues")}
-            {@render heroStat(portfolio.done, "Completed")}
-          </div>
-        </div>
+        {#if visibleModules.length > 0}
+          <p class="mb-6 px-1 text-body-sm text-[var(--text-muted)] tabular-nums" data-testid="modules-summary">
+            {summaryLine(visibleModules, tallies)}
+          </p>
+        {/if}
 
         <!-- Inline-create row. Lives outside any status group because the
              user hasn't picked a status yet — defaults to Active on commit. -->
@@ -630,11 +556,12 @@
                        {isActive ? '' : '@4xl:grid-cols-3'}"
               >
                 {#each group.mods as mod (mod.id)}
-                  {@const prog = moduleProgress(mod.id)}
+                  {@const tally = tallies.get(mod.id) ?? EMPTY_TALLY}
+                  {@const frac = progressOf(tally)}
                   {@const preview = descriptionPreview(mod.description)}
                   {@const ringSize = isActive ? 60 : 48}
                   <button
-                    class="group min-w-0 text-left rounded-xl bg-[var(--surface)] p-4
+                    class="group flex flex-col min-w-0 text-left rounded-xl bg-[var(--surface)] p-4
                            shadow-[0_1px_2px_rgba(0,0,0,0.06)]
                            hover:shadow-[0_6px_16px_rgba(0,0,0,0.10)]
                            transition-[transform,box-shadow] duration-150 ease-[var(--ease-out-expo)]
@@ -646,18 +573,18 @@
                   >
                     <div class="flex items-start gap-3.5">
                       <ProgressRing
-                        value={prog.frac}
+                        value={frac}
                         size={ringSize}
                         stroke={isActive ? 5 : 4}
                         color="var(--success)"
                       >
                         {#snippet label()}
-                          {#if prog.total > 0}
+                          {#if tally.total > 0}
                             <span
                               class="font-semibold tabular-nums text-[var(--text)] leading-none"
                               style="font-size: {Math.round(ringSize * 0.26)}px;"
                             >
-                              {Math.round(prog.frac * 100)}<span class="text-[0.7em] text-[var(--text-muted)]">%</span>
+                              {Math.round(frac * 100)}<span class="text-[0.7em] text-[var(--text-muted)]">%</span>
                             </span>
                           {:else if mod.emoji}
                             <ProjectIcon value={mod.emoji} size={isActive ? 22 : 18} class="text-[var(--text-faint)]" />
@@ -685,8 +612,8 @@
                           </span>
                         </div>
                         <p class="text-caption text-[var(--text-muted)] tabular-nums mt-1">
-                          {#if prog.total > 0}
-                            {prog.done}/{prog.total} done
+                          {#if tally.total > 0}
+                            {tally.done}/{tally.total} done{#if tally.active > 0}{" · "}<span class="text-[var(--accent)]">{tally.active} active</span>{/if}{#if tally.cancelled > 0}{" · "}{tally.cancelled} cancelled{/if}
                           {:else}
                             No issues yet
                           {/if}
@@ -715,18 +642,6 @@
   so modules and issues read as part of the same lifecycle language,
   with planned/paused added for module-specific states.
 -->
-<!-- Portfolio hero stat: big number over an uppercase label. -->
-{#snippet heroStat(value: number, label: string)}
-  <div>
-    <p class="text-title font-display tracking-tight tabular-nums text-[var(--text)] leading-none">
-      {value}
-    </p>
-    <p class="text-micro font-semibold uppercase tracking-widest text-[var(--text-faint)] mt-1">
-      {label}
-    </p>
-  </div>
-{/snippet}
-
 {#snippet statusIcon(status: string, size: number)}
   {#if status === "active"}
     <CircleDot {size} class="text-[var(--accent)]" />
