@@ -18,8 +18,10 @@
  *   PNG, for checking a layout change. Shot names (home, phone, board, cards,
  *   activity, issue, evidence, plan, hero) limit the run.
  *
- * The hero shot is the backdrop of promo/'s Hero composition. Render that
- * afterwards for LificHero.png and site/public/og.png (see Hero.tsx).
+ *   Without OUT it also updates the width and height each site page gives.
+ *
+ * The hero shot is the backdrop of promo/'s Hero composition. shots/all.sh
+ * runs this and then renders that, for every image in one command.
  *
  * The two terminal images on the page (agents-session, everyone-agent) are
  * not the web app; they come from the AgentsStill and EveryoneSplit
@@ -27,7 +29,7 @@
  */
 import { chromium, type Browser, type Locator, type Page } from "playwright";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -371,12 +373,31 @@ function span(left: number, top: number, rightEdge: number, bottomEdge: number):
 }
 
 let scratchDir = "";
-/** Write a PNG as name.webp in a folder and report its size, for the width and height in the page's markup. */
+/** Write a PNG as name.webp in a folder and report its size. */
 function publish(png: string, name: string, dir = SITE) {
   const out = join(dir, `${name}.webp`);
   execFileSync("magick", [png, "-quality", "88", "-define", "webp:method=6", out]);
-  console.log(`${name}.webp ${execFileSync("magick", ["identify", "-format", "%wx%h", out], { encoding: "utf8" })}`);
+  const [width, height] = execFileSync("magick", ["identify", "-format", "%w %h", out], { encoding: "utf8" }).split(" ").map(Number);
+  console.log(`${name}.webp ${width}x${height}`);
+  if (!OUT && dir === SITE) sizeMarkup(name, width, height);
 }
+/** Every page that shows the image names its size, so the page doesn't jump while it loads. */
+function sizeMarkup(name: string, width: number, height: number) {
+  const tag = new RegExp(`(src="/${name}\\.webp"\\s+width=\\{)\\d+(\\}\\s+height=\\{)\\d+`, "g");
+  for (const file of new Bun.Glob("app/**/*.tsx").scanSync({ cwd: join(ROOT, "site"), absolute: true })) {
+    const before = readFileSync(file, "utf8");
+    const after = before.replace(tag, `$1${width}$2${height}`);
+    if (after !== before) writeFileSync(file, after);
+  }
+  // "For teams" sets two windows side by side, level because their columns share the images' widths.
+  published[name] = width;
+  const [history, plan] = [published["teams-activity"], published["teams-plan"]];
+  if (history && plan) {
+    const file = join(ROOT, "site/app/components/sections/ForTeams.tsx");
+    writeFileSync(file, readFileSync(file, "utf8").replace(/grid-cols-\[\d+fr_\d+fr\]/, `grid-cols-[${history}fr_${plan}fr]`));
+  }
+}
+const published: Record<string, number> = {};
 /** Screenshot a clip of the viewport (all of it when RAW is set, as name.full.png) and publish the clip. */
 async function shot(page: Page, name: string, clip: Clip, dir = SITE) {
   await page.mouse.move(1, 1);
@@ -387,17 +408,17 @@ async function shot(page: Page, name: string, clip: Clip, dir = SITE) {
   publish(png, name, dir);
   return png;
 }
-/** Lay element screenshots out as one rounded panel, for the README's strip of board cards. */
+/** Lay element screenshots, each `width` CSS pixels wide, out as one rounded panel: the README's strip of board cards. */
 async function panel(browser: Browser, name: string, width: number, columns: string[][], stacked: boolean) {
-  const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2 });
+  const ctx = await browser.newContext({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 2 });
   const page = await ctx.newPage();
   const cells = columns.map((shots) => `<div>${shots.map((png) => `<img src="data:image/png;base64,${png}">`).join("")}</div>`).join("");
   await page.setContent(`<!doctype html><style>
     body { margin: 0; background: transparent }
-    #panel { display: grid; grid-template-columns: repeat(${stacked ? 1 : columns.length}, minmax(0, 1fr)); overflow: hidden; border-radius: 12px; background: #0d1110 }
+    #panel { display: grid; grid-auto-flow: ${stacked ? "row" : "column"}; width: max-content; overflow: hidden; border-radius: 12px; background: #0d1110 }
     #panel > div { padding: 6px 8px 8px }
     #panel > div + div { border-${stacked ? "top" : "left"}: 1px solid #39413f }
-    img { display: block; width: 100% }
+    img { display: block; width: ${width}px }
   </style><div id="panel">${cells}</div>`);
   await page.evaluate(() => Promise.all([...document.images].map((i) => i.decode())));
   const png = join(RAW ?? scratchDir, `${name}.png`);
@@ -423,12 +444,13 @@ async function capture(browser: Browser, s: Seeded) {
     page.evaluate(([key, value]) => localStorage.setItem(key, value), [`lific:board:hidden-statuses:private:${me}:APP`, JSON.stringify(statuses)]);
 
   // Home, without the sidebar: what waits on Blake, what agents can take,
-  // and what one of them holds right now. Two columns need 1280px.
+  // what one of them holds right now, and the open work below. The phone
+  // on the landing page hangs off this window, so it needs the height.
   if (want("home")) {
     const { ctx, page, go } = await desktop(1280, 1200);
     await go("/");
     const home = await box(page.locator(".home"));
-    const rows = await Promise.all(["needs-you", "agent-queue", "claimed-now"].map((id) => box(page.getByTestId(id))));
+    const rows = await Promise.all(["claimed-now", "open-by-age"].map((id) => box(page.getByTestId(id))));
     await shot(page, "humans-home", span(home.x, home.y, right(home), Math.max(...rows.map(bottom))));
     await ctx.close();
   }
@@ -476,26 +498,35 @@ async function capture(browser: Browser, s: Seeded) {
       if (want("cards")) {
         await page.mouse.move(1, 1);
         const cards: string[][] = [];
+        let width = 0;
         for (const [i, id] of [s.ids.limits, s.ids.retry, s.ids.conflict].entries()) {
           const column = columns.nth(i);
           const card = column.locator("article", { hasText: id });
           await card.scrollIntoViewIfNeeded();
-          // Cards rest on fractions of a pixel. Snap each to a whole one, so the three line up in the strip.
-          await card.evaluate((e) => {
-            const r = e.getBoundingClientRect();
-            e.style.translate = `${Math.round(r.x) - r.x}px ${Math.round(r.y) - r.y}px`;
-          });
-          const [c, b] = [await box(column), await box(card)];
-          const k = { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.ceil(b.height) };
+          const [c, k] = [await box(column), await box(card)];
           // One card stands for its column here, so the heading drops its count and buttons.
           await column.getByText(/^(todo|active|done)$/i).first().evaluate((name) => {
             for (let e = name.nextElementSibling; e; e = e.nextElementSibling) (e as HTMLElement).style.visibility = "hidden";
           });
-          const head = span(k.x, c.y, right(k), c.y + 40);
-          cards.push([(await page.screenshot({ clip: head })).toString("base64"), (await page.screenshot({ clip: k })).toString("base64")]);
+          width = Math.round(k.width);
+          const head = { x: Math.round(k.x), y: Math.round(c.y), width, height: 40 };
+          const heading = (await page.screenshot({ clip: head })).toString("base64");
+          // Cards rest on fractions of a pixel in their columns. A copy on a
+          // whole one keeps the three level with each other in the strip.
+          const clip = { x: 0, y: 0, width, height: Math.ceil(k.height) };
+          await card.evaluate((e, width) => {
+            const copy = document.createElement("div");
+            copy.id = "card-copy";
+            copy.style.cssText = "position: fixed; inset: 0; z-index: 9999; pointer-events: none; background: #0d1110";
+            copy.append(e.cloneNode(true));
+            (copy.firstElementChild as HTMLElement).style.cssText = `width: ${width}px; margin: 0`;
+            document.body.append(copy);
+          }, width);
+          cards.push([heading, (await page.screenshot({ clip })).toString("base64")]);
+          await page.locator("#card-copy").evaluate((e) => e.remove());
         }
-        await panel(browser, "readme-cards", 900, cards, false);
-        await panel(browser, "readme-cards-mobile", 300, cards, true);
+        await panel(browser, "readme-cards", width, cards, false);
+        await panel(browser, "readme-cards-mobile", width, cards, true);
       }
     }
     if (want("activity")) {
