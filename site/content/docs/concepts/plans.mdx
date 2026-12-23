@@ -26,7 +26,7 @@ Plan numbers only increase within their project. Deleting a plan never frees its
 
 Each step has a title, an optional Markdown description, a done state, and optionally one issue it mirrors. A step can have child steps, to any depth.
 
-A step is identified by its **step id**, a number assigned when the step is created. `get_plan` shows it as `#18`. The id never changes, even when the step moves. Its **position** is its place among its siblings, counting from 0, and it changes whenever steps are added, moved or reordered around it. Tools that change a step, such as `update_plan_step` and `edit_plan_step`, take the step id; pass `step_id: 18` for `#18`, not the step's position in the list.
+A step is identified by its **step id**, a number assigned when the step is created. `get_plan` shows it as `#18`. The id never changes, even when the step moves. Its **position** is a sort key among its siblings: lower comes first, and the lower step id breaks a tie. Moving one step doesn't change the others' positions. Tools that change a step, such as `update_plan_step` and `edit_plan_step`, take the step id; pass `step_id: 18` for `#18`, not the step's position in the list.
 
 You can move a step under another parent in the same plan, or to the root, and set its position among its new siblings. A step cannot move into a different plan, or beneath one of its own descendants. Deleting a step deletes every step beneath it.
 
