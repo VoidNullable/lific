@@ -212,6 +212,8 @@ Each backup is one archive named `<database name>_YYYYMMDD_HHMMSS.tar.gz`, such 
 
 The archive covers everything in the database: every project, account, API key, setting and audit record. It does not include `lific.toml`, so keep a copy of that yourself. An interrupted backup leaves staging files behind, which the next cycle removes.
 
+Deleting a lot leaves empty space inside the database file. When at least 16 MB and a quarter of the file are empty, the process that wrote a backup makes the file smaller right after it. Reads carry on, and writes wait a moment at most. It needs free disk space of three times the data that stays, and skips the job when there is less.
+
 `[backup] audit_retention_days` is unrelated to the archives. It is unset by default, which keeps audit history forever; set it to delete audit records older than that many days at the end of each backup cycle.
 
 ### Manual backup and restore

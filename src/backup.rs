@@ -13,6 +13,10 @@
 //!
 //! - [`start_scheduler`]: long-running processes (`lific start`, `lific mcp`).
 //! - [`run_if_due`]: one-shot commands, in-line, after their own work.
+//!
+//! A database whose file is mostly empty space is made smaller right after a
+//! backup was written, so a fresh archive exists whenever that happens; see
+//! [`compact`].
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -27,9 +31,16 @@ use crate::config::{BackupConfig, Config};
 use crate::db::DbPool;
 use crate::dump;
 
+mod compact;
+
 /// How long a long-running process waits before its first check, so the
 /// backup does not compete with startup.
 const STARTUP_DELAY: Duration = Duration::from_secs(5);
+
+/// With backups off there is nothing to run after, so a long-running process
+/// looks for empty space on its own: first after a minute, then hourly.
+const COMPACT_DELAY: Duration = Duration::from_secs(60);
+const COMPACT_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// How long to wait when another process holds the schedule lock. It is
 /// writing the backup this process would have written, so the next check
@@ -94,11 +105,11 @@ enum Attempt {
 }
 
 /// Run automatic backups for as long as this process lives, when `[backup]`
-/// is enabled. For processes that keep running: the HTTP server and the stdio
-/// MCP server.
-pub fn start_scheduler(cfg: &Config, pool: DbPool) -> Option<tokio::task::JoinHandle<()>> {
+/// is enabled, and keep the database file free of empty space either way. For
+/// processes that keep running: the HTTP server and the stdio MCP server.
+pub fn start_scheduler(cfg: &Config, pool: DbPool) -> tokio::task::JoinHandle<()> {
     if !cfg.backup.enabled {
-        return None;
+        return tokio::spawn(compact_on_schedule(cfg.database.path.clone()));
     }
     let plan = Plan::from_config(cfg);
     info!(
@@ -108,7 +119,18 @@ pub fn start_scheduler(cfg: &Config, pool: DbPool) -> Option<tokio::task::JoinHa
         audit_retention_days = plan.audit_retention_days.unwrap_or(0),
         "automatic backups enabled"
     );
-    Some(tokio::spawn(schedule(Arc::new(pool), plan)))
+    tokio::spawn(schedule(Arc::new(pool), plan))
+}
+
+async fn compact_on_schedule(db_path: PathBuf) {
+    tokio::time::sleep(COMPACT_DELAY).await;
+    loop {
+        let db_path = db_path.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || compact::run(&db_path)).await {
+            error!(error = %e, "making the database smaller failed to run to completion");
+        }
+        tokio::time::sleep(COMPACT_INTERVAL).await;
+    }
 }
 
 /// Take a backup now if one is due, when `[backup]` is enabled. For one-shot
@@ -191,6 +213,7 @@ fn backup_if_due(pool: &DbPool, plan: &Plan) -> Attempt {
         plan.retain,
         plan.audit_retention_days,
     ) {
+        compact::run(&plan.db_path);
         Attempt::Written
     } else {
         Attempt::Failed
