@@ -49,7 +49,7 @@ pub(super) fn decode_html_entities(name: &str) -> Option<String> {
 /// Try the original name, then the name without one outer quote pair, then
 /// their HTML-decoded forms in that order. Only a NotFound triggers a retry;
 /// a final miss reports the original name.
-fn with_decoded_retry<T>(
+pub(super) fn with_decoded_retry<T>(
     name: &str,
     lookup: impl Fn(&str) -> Result<T, LificError>,
 ) -> Result<T, LificError> {

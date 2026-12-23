@@ -397,7 +397,7 @@ Creates or updates a project, module, label or folder. Deletion is `delete`.
 | --- | --- | --- | --- |
 | `resource_type` | `string` | Yes | `project`, `module`, `label` or `folder`. |
 | `action` | `string` | Yes | `create` or `update`. |
-| `current_name` | `string` | Depends | The existing name of the module, label or folder to update. Not used for projects. |
+| `current_name` | `string` | Depends | The existing name of the module, label or folder to update. A project update is targeted by `project` instead. |
 | `project` | `string` | Depends | Project identifier. Required for every module, label and folder operation, and to select the project on a project update. |
 | `name` | `string` | Depends | Required on create. On update, the new name. |
 | `identifier` | `string` | Depends | Required when creating a project, e.g. `PRO`. On a project update, the new identifier. |
@@ -410,7 +410,7 @@ Creates or updates a project, module, label or folder. Deletion is `delete`.
 | Resource and action | Required | Fields applied |
 | --- | --- | --- |
 | project, create | `name`, `identifier` | `description`, `emoji`, `conventions`. An authenticated caller becomes the project's primary lead. The project starts with a **Conventions** page holding the chosen template. |
-| project, update | `project` | `name`, `identifier`, `description`, `emoji`, `conventions`. Passing `current_name` without `project` is an error. |
+| project, update | `project` | `name`, `identifier`, `description`, `emoji`, `conventions`. `current_name` is optional, needs `project`, and must match that project's current name or identifier. |
 | module, create | `project`, `name` | `description`, `status`, `emoji` |
 | module, update | `project`, `current_name` | `name`, `description`, `status`, `emoji` |
 | label, create | `project`, `name` | `color` |
@@ -418,7 +418,15 @@ Creates or updates a project, module, label or folder. Deletion is `delete`.
 | folder, create | `project`, `name` | none |
 | folder, update | `project`, `current_name` | `name` |
 
-Updating a project takes `lead`. Module, label and folder changes take `maintainer`. An unsupported pair returns a line naming the accepted types and actions.
+Updating a project takes `lead`. Module, label and folder changes take `maintainer`. An unsupported pair is an error naming the accepted types and actions.
+
+A field the resource and action don't apply, such as `status` on a label, is refused before anything is saved. The error names each one and says where it belongs:
+
+```text
+Error: label create does not use status (modules only), conventions (projects only). Nothing was saved. Retry with only: project, name, color.
+```
+
+`null` and empty values count as not sent, so a client that fills in every parameter still works. The exceptions are `description` and `emoji` on a project or module update, where an empty string clears the field. Creating a project also accepts `project` when it repeats `identifier`, and any create accepts `current_name` when it repeats `name`.
 
 On a project update, a `conventions` template creates the conventions page for a project that has none, and `none` stops the briefing reminding you that it has none. Both are refused while the project has a conventions page. The tool's description asks the agent to check with the user how the project will work with agents before it picks a template.
 
@@ -430,9 +438,9 @@ Deletes one resource.
 | --- | --- | --- | --- |
 | `resource_type` | `string` | Yes | `issue`, `page`, `plan`, `feature`, `milestone`, `project`, `module`, `label` or `folder`. |
 | `identifier` | `string` | Yes | `APP-1` for an issue, `APP-DOC-1` or `DOC-1` for a page, `APP-PLAN-2` for a plan, `APP-FEAT-3` for a feature, `APP-MS-1` for a milestone, `APP` for a project, or the name of a module, label or folder. |
-| `project` | `string` | Depends | Required when deleting a module, label or folder, since those are found by name within a project. |
+| `project` | `string` | Depends | Required when deleting a module, label or folder, since those are found by name within a project. Optional for the rest, where a project the record is not in is refused. |
 
-A deleted issue goes to the [trash](/docs/concepts/issues#deleting-and-restoring) with its comments. Deleting a project takes `lead`. An unrecognized `resource_type` returns a line naming the accepted values.
+A deleted issue goes to the [trash](/docs/concepts/issues#deleting-and-restoring) with its comments. Deleting a project takes `lead`. An unrecognized `resource_type` is an error naming the accepted values.
 
 ## Pages
 
