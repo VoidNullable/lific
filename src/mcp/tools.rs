@@ -1282,7 +1282,7 @@ impl LificMcp {
     /// | `list_resources` (issue, plan, module, label, folder, feature, milestone) | resolvable | omission is an error today |
     /// | `manage_feature` (create) | resolvable | omission is an error today |
     /// | `manage_milestone` (create) | resolvable | omission is an error today |
-    /// | `manage_feature`, `manage_milestone` (any other action) | meaning-preserved | the identifier names the record; `project` is not read |
+    /// | `manage_feature`, `manage_milestone` (any other action) | meaning-preserved | the identifier names the record; `project` may only repeat its project |
     /// | `list_resources` (page) | meaning-preserved | omission lists pages across every project |
     /// | `list_resources` (project) | meaning-preserved | `project` is ignored for this type |
     /// | `search` | meaning-preserved | omission searches ALL projects |
