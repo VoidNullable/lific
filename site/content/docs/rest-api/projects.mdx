@@ -231,7 +231,7 @@ The activity log records who changed what, through which interface. The per-issu
 
 ### GET `/api/projects/{id}/activity`
 
-The project's activity, newest first. **Viewer.** Query: `limit` (default 50, at most 200) and `offset`.
+The project's activity, newest first. **Viewer.** Query: `limit` (default 50, at most 200), `offset` and `actor`. Set `actor` to an `actor_user_id` from [the actors list](#get-apiprojectsidactivityactors) for one person or agent, or to `system` for changes made without a user. The filter applies before paging, so `offset` and `has_more` count only that actor's entries. Any other value is `400`.
 
 Returns `items` and `has_more`. Each item has:
 
@@ -239,12 +239,14 @@ Returns `items` and `has_more`. Each item has:
 - `actor_user_id`, `actor_username`, `actor_display_name` (null once the account is gone), `actor_is_bot` and, for a connected agent, `actor_owner_username`
 - `transport`: `web`, `mcp`, `api`, `cli` or `system`
 - `entity_type`, `entity_id`, `entity_label`, and `project_id`, `issue_id`, `page_id` where they apply
-- `action`: such as `create`, `update`, `delete`, `attach`, `detach`, `link` or `unlink`
+- `entity_title`, when it still exists and you can open it: the current title of the issue, page, plan, feature or milestone. A step has its plan's title and `plan_id`; a comment has its issue's or page's title.
+- `part_title`: the current title of the plan step or milestone check that changed, while it exists
+- `action`: `create`, `update`, `delete`, `restore`, `attach`, `detach`, `link`, `unlink`, `assign`, `unassign`, `wait`, `unwait`, `mention`, `auto-complete`, `auto-reopen` or `auto-archive`. Expect more in later versions.
 - `field`, `old_value` and `new_value` for a field change. A page content edit has `field` set to `content_diff`, `old_value` null and `new_value` holding a unified diff of the change (hunks with three lines of context, no file header) instead of both full bodies. Entries written before this format, or by a direct database update, carry `field: "content"` with the full old and new content.
 
 ### GET `/api/projects/{id}/activity/actors`
 
-Totals per actor in the project. **Viewer.** Each entry has `actor_user_id`, `username`, `display_name`, `is_bot`, `actions`, `last_ts` and `top_transport` (the interface they used most).
+Totals per actor in the project. **Viewer.** Each entry has `actor_user_id`, `username`, `display_name`, `is_bot`, `actions`, `last_ts` and `top_transport` (the interface they used most). `actions` counts the entries you can read, the same ones the `actor` filter returns.
 
 ### GET `/api/agents/activity`
 

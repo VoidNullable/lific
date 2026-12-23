@@ -1370,11 +1370,24 @@ pub struct Activity {
     pub project_id: Option<i64>,
     pub issue_id: Option<i64>,
     pub page_id: Option<i64>,
-    /// create | update | delete | attach | detach | link | unlink
+    /// create | update | delete | restore | attach | detach | link | unlink |
+    /// assign | unassign | wait | unwait | mention | auto-complete |
+    /// auto-reopen | auto-archive
     pub action: String,
     pub field: Option<String>,
     pub old_value: Option<String>,
     pub new_value: Option<String>,
+    /// Current title of the issue, page, plan, feature or milestone the row
+    /// names, when it still exists and the reader can open it. A step names
+    /// its plan and a comment names its issue or page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entity_title: Option<String>,
+    /// Current title of the plan step or milestone check the row changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_title: Option<String>,
+    /// The plan a step row belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<i64>,
 }
 
 /// A page of activity plus a "there's more" hint for clients.

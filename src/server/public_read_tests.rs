@@ -1081,6 +1081,41 @@ async fn activity_is_whole_for_a_reader_of_both_projects() {
     }
 }
 
+/// LIF-630: filtering by actor applies the same row access and redaction, and
+/// each actor's count is the number of rows that reader can page through.
+#[tokio::test]
+async fn an_actor_filter_keeps_the_readers_access_and_matches_the_counts() {
+    let d = deploy();
+    let base = format!("/api/projects/{}/activity", d.published);
+    let actors = d.feeds_as_readers(&format!("{base}/actors")).await;
+    for (index, (reader, stats)) in actors.into_iter().enumerate() {
+        let stats: Vec<serde_json::Value> = serde_json::from_str(&stats).unwrap();
+        assert!(!stats.is_empty(), "{reader}");
+        for stat in stats {
+            let actor = stat["actor_user_id"]
+                .as_i64()
+                .map_or_else(|| "system".to_string(), |id| id.to_string());
+            let uri = format!("{base}?limit=200&actor={actor}");
+            let (_, body) = d.feeds_as_readers(&uri).await.swap_remove(index);
+            let feed: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let items = feed["items"].as_array().unwrap();
+            assert_eq!(stat["actions"], items.len(), "{reader} {actor}: {body}");
+            assert!(
+                items
+                    .iter()
+                    .all(|row| row["actor_user_id"] == stat["actor_user_id"]),
+                "{reader} {actor}"
+            );
+            for secret in PRIVATE_HISTORY {
+                assert!(!body.contains(secret), "{reader} {actor} leaks {secret}");
+            }
+            if reader != "PUB viewer" {
+                assert!(!body.contains("\"entity_type\":\"member\""), "{reader}");
+            }
+        }
+    }
+}
+
 /// Membership rows say who belongs to the project; publishing it does not
 /// publish that. Members still see them.
 #[tokio::test]
