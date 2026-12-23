@@ -335,6 +335,133 @@ try {
   await page.waitForTimeout(150);
   assert.deepEqual(await names(page), ["answer for replay"], "an older answer never replaces a newer one");
   assert.equal(await search(page).inputValue(), "replay");
+  await page.unroute(/\/api\/projects\/\d+\/attachments\?/);
+
+  // Load more against every other way the list changes, in both orders. Every
+  // query has 80 files named after it, so a row says which query it answers.
+  let gone = 0;
+  let slow: (query: string, offset: number, limit: number) => boolean = () => false;
+  let slowDelete = 0;
+  let requests = 0;
+  const keyOf = (q: URLSearchParams) => [q.get("search"), q.get("mime_class"), q.get("uploader"), q.get("sort")].map((v) => v ?? "").join("/");
+  await page.route(/\/api\/projects\/\d+\/attachments\?/, async (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    const key = keyOf(q), offset = Number(q.get("offset")), limit = Number(q.get("limit"));
+    requests++;
+    const all = Array.from({ length: 80 }, (_, i) => file(i + 1, `${key} ${i + 1}`)).filter((row) => row.id !== gone);
+    if (slow(key, offset, limit)) await Bun.sleep(600);
+    await route.fulfill({ json: { items: all.slice(offset, offset + limit), has_more: offset + limit < all.length, total_count: all.length, total_bytes: 80_000, uploaders: [ADMIN, "zoe"] } }).catch(() => {});
+  });
+  await page.route(/\/api\/attachments\/\d+(\/links)?$/, async (route) => {
+    if (route.request().method() !== "DELETE") return route.fulfill({ json: { entities: [], duplicates: [] } });
+    if (slowDelete) await Bun.sleep(slowDelete);
+    gone = Number(new URL(route.request().url()).pathname.split("/").pop());
+    await route.fulfill({ json: { deleted: true } });
+  });
+  const base = "///created_at";
+  const more = page.getByRole("button", { name: /^Load(ing\.\.\.| more)$/ });
+  const live = () => page.evaluate(() => window.dispatchEvent(new CustomEvent("lific:realtime", { detail: { type: "resync.required" } })));
+  const pick = async (label: string) => {
+    await page.getByRole("button", { name: "Filter and sort" }).click();
+    await filter.getByRole("button", { name: label, exact: true }).click();
+    await page.keyboard.press("Escape");
+  };
+  /** Act, and return once the request it causes is on its way. */
+  const sent = async (act: () => Promise<unknown>) => {
+    const before = requests;
+    await act();
+    await until("the request to leave", async () => requests > before);
+  };
+  const askDelete = async (name: string) => {
+    await row(page, name).getByRole("button", { name: /^Actions/ }).click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
+    await page.getByText("It has no references.").waitFor();
+  };
+  const goDelete = () => page.getByRole("group", { name: /^Delete/ }).getByRole("button", { name: "Delete" }).click();
+  /** The list settles on `count` rows of `query`, stays there past the slow
+   *  answers, and still follows live changes. */
+  const settles = async (what: string, query: string, count: number) => {
+    const right = async () => {
+      const shown = await names(page);
+      return shown.length === count && shown.every((name) => name.startsWith(`${query} `)) && new Set(shown).size === count;
+    };
+    await until(`${what}: ${count} rows of ${query}`, right);
+    await page.waitForTimeout(700);
+    assert.ok(await right(), `${what}: a late answer changed the list to ${(await names(page)).length} rows, first ${(await names(page))[0]}`);
+    slow = () => false;
+    const before = requests;
+    await live();
+    await until(`${what}: a live refresh`, async () => requests > before);
+    await page.waitForTimeout(100);
+    assert.ok(await right(), `${what}: a live refresh changed the list`);
+  };
+  const fresh = async () => {
+    gone = 0;
+    slowDelete = 0;
+    slow = () => false;
+    await page.reload();
+    await until("the first page", async () => (await names(page)).length === 50);
+  };
+  const changes: [string, string, () => Promise<unknown>][] = [
+    ["search", "ledger///created_at", () => search(page).fill("ledger")],
+    ["type", "/image//created_at", () => pick("Images")],
+    ["uploader", "//zoe/created_at", () => pick("zoe")],
+    ["sort", "///size", () => pick("Largest first")],
+  ];
+  for (const [name, query, change] of changes) {
+    await fresh();
+    slow = (key) => key === query;
+    await sent(change);
+    await more.click();
+    await settles(`${name}, then Load more`, query, 50);
+    await fresh();
+    slow = (_, offset) => offset > 0;
+    await more.click();
+    await change();
+    await settles(`Load more, then ${name}`, query, 50);
+    if (name === "sort") continue;
+    const clear = () => name === "search" ? page.getByRole("button", { name: "Clear search" }).click() : page.getByRole("button", { name: "Clear", exact: true }).click();
+    slow = (key) => key === base;
+    await sent(clear);
+    await more.click();
+    await settles(`clearing ${name}, then Load more`, base, 50);
+    await change();
+    await until(`${name} again`, async () => (await names(page))[0]?.startsWith(`${query} `));
+    slow = (_, offset) => offset > 0;
+    await more.click();
+    await clear();
+    await settles(`Load more, then clearing ${name}`, base, 50);
+  }
+
+  // Load more keeps its click when the list behind it refreshes.
+  await fresh();
+  slow = (_, offset) => offset === 0;
+  await sent(live);
+  await more.click();
+  await settles("live refresh, then Load more", base, 80);
+  await fresh();
+  slow = (_, offset) => offset > 0;
+  await more.click();
+  await live();
+  await settles("Load more, then live refresh", base, 80);
+  await fresh();
+  slow = (key) => key === base;
+  await sent(live);
+  await search(page).fill("ledger");
+  await settles("live refresh, then search", "ledger///created_at", 50);
+
+  for (const [name, query, count, act] of [
+    ["Load more, then delete", base, 79, async () => { slow = (_, offset) => offset > 0; await more.click(); await goDelete(); }],
+    ["delete, then Load more", base, 79, async () => { slow = (_, offset) => offset === 0; await goDelete(); await until("the file to go", async () => gone > 0); await more.click(); }],
+    ["search, then delete", "ledger///created_at", 50, async () => { slow = (key) => key !== base; await search(page).fill("ledger"); await goDelete(); }],
+    ["delete, then search", "ledger///created_at", 50, async () => { slowDelete = 400; await goDelete(); await search(page).fill("ledger"); }],
+  ] as [string, string, number, () => Promise<void>][]) {
+    await fresh();
+    await askDelete(`${base} 3`);
+    await act();
+    await settles(name, query, count);
+    assert.ok(!(await names(page)).some((row) => row.endsWith(" 3")), `${name}: the deleted file is gone`);
+  }
   console.log("files races and paging: ok");
 } finally {
   await browser?.close();
