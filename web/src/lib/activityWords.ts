@@ -205,16 +205,20 @@ function relation(a: Activity, say: Say): Sentence {
   return linked ? say("linked", `to ${end}`) : say("unlinked", `from ${end}`);
 }
 
+/** A wait is stored as "@max", "2026-12-28" or "2026-12-28..2026-12-30",
+ *  then ": " and its note when it has one. */
 function wait(a: Activity, say: Say): Sentence {
   const started = a.action === "wait";
-  const value = started ? a.new_value : a.old_value;
-  if (a.field === "date" && value) {
-    const [earliest, latest] = value.split("..");
+  const value = (started ? a.new_value : a.old_value) ?? "someone";
+  const split = value.indexOf(": ");
+  const subject = split < 0 ? value : value.slice(0, split);
+  const note = split < 0 ? "" : `: ${clip(value.slice(split + 2))}`;
+  if (a.field === "date") {
+    const [earliest, latest] = subject.split("..");
     const day = formatWindow(earliest, latest ?? earliest);
-    return started ? say("set", `to wait until ${day}`) : say(`cleared the wait until ${day} on`);
+    return started ? say("set", `to wait until ${day}${note}`) : say(`cleared the wait until ${day} on`);
   }
-  const who = value ?? "someone";
-  return started ? say("set", `to wait on ${who}`) : say(`cleared the wait on ${who} from`);
+  return started ? say("set", `to wait on ${subject}${note}`) : say(`cleared the wait on ${subject} from`);
 }
 
 function status(a: Activity, say: Say): Sentence {
