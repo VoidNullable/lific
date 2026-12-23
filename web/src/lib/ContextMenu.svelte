@@ -92,7 +92,7 @@
   }
 
   const itemClass = (i: number, disabled?: boolean) =>
-    `w-full flex items-center gap-2.5 px-3 py-1.5 min-h-11 sm:min-h-8 text-left text-body-sm outline-none transition-colors text-[var(--text)] ${disabled ? 'opacity-40 cursor-not-allowed' : i === highlighted ? 'bg-[var(--bg-subtle)]' : ''}`;
+    `w-full flex items-center gap-2.5 px-3 py-1.5 min-h-11 sm:min-h-8 sm:pointer-coarse:min-h-11 text-left text-body-sm outline-none transition-colors text-[var(--text)] ${disabled ? 'opacity-40 cursor-not-allowed' : i === highlighted ? 'bg-[var(--bg-subtle)]' : ''}`;
 </script>
 
 <svelte:window
