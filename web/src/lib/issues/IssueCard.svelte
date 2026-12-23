@@ -9,6 +9,7 @@
   import TimeAgo from "../TimeAgo.svelte";
   import { PanelRight, ExternalLink, Copy } from "lucide-svelte";
   import { longpress } from "../actions/longpress"; // press-and-hold peek on touch
+  import { holdToDrag, HOLD_RELEASE } from "../actions/holdtodrag";
   import { openContextMenu } from "../contextMenuState.svelte"; // LIF-248
   import { projectCodeOf } from "../references"; // LIF-248
   import { copyToClipboard } from "../clipboard";
@@ -19,12 +20,15 @@
   let {
     issue,
     labels,
+    draggable = false,
     onOpen,
     onPeek,
   }: {
     issue: Issue;
     /** Project labels, used to resolve each label chip's color. */
     labels: Label[];
+    /** The parent zone accepts drags, so a resting touch may start one. */
+    draggable?: boolean;
     /** Invoked when the card is clicked (parent navigates to the issue). */
     onOpen: (issue: Issue) => void;
     /** LIF-244: opens the peek panel on this issue — mod-click (cmd/ctrl),
@@ -34,6 +38,8 @@
      *  modifiers are safe to wire directly on the card body here. */
     onPeek: (issue: Issue) => void;
   } = $props();
+
+  let card = $state<HTMLElement | null>(null);
 
   // LIF-248: right-click → preview / open-in-new-tab. Doesn't touch
   // selection or navigation — a separate event from `onclick` below, so
@@ -67,12 +73,20 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions a11y_no_noninteractive_element_interactions a11y_click_events_have_key_events -->
 <article
+  bind:this={card}
   class="bg-[var(--surface)] border border-[var(--border)]
          rounded-md p-2.5 cursor-grab active:cursor-grabbing
+         pointer-coarse:select-none data-held:border-[var(--accent)]
          hover:border-[var(--text-faint)]
          transition-colors group"
   tabindex="0"
-  use:longpress={{ onLongPress: () => onPeek(issue) }}
+  use:holdToDrag={draggable}
+  use:longpress={{
+    onLongPress: () => {
+      card?.dispatchEvent(new Event(HOLD_RELEASE));
+      onPeek(issue);
+    },
+  }}
   onclick={(e) => {
     if (e.ctrlKey || e.metaKey || e.shiftKey) {
       e.preventDefault();

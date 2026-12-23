@@ -2176,6 +2176,7 @@
                 <span class="text-caption font-semibold uppercase tracking-widest text-[var(--text-muted)] truncate">
                   {lane.label}
                 </span>
+                        draggable={canEdit}
                 <span class="text-caption text-[var(--text-faint)] tabular-nums">
                   {lane.issues.length}
                 </span>
