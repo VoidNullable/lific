@@ -258,6 +258,19 @@ async function main(): Promise<number> {
     assert.equal((await api("GET", "/milestones/resolve/PILOT-MS-1")).figures.scope, before);
     ok("a step added to the Plan later does not join the committed scope");
 
+    // ── A blocker outside the scope says so where it is listed ──
+    await api("POST", "/issues/link", { source: extra.identifier, target: ledger.identifier, relation_type: "blocks" });
+    await api("POST", "/issues/link", { source: retry.identifier, target: button.identifier, relation_type: "blocks" });
+    await page.reload();
+    await page
+      .locator(`[data-scope-issue="${ledger.identifier}"]`)
+      .getByText(`Blocked by ${extra.identifier}, not in this milestone`)
+      .waitFor();
+    const held = page.locator('[data-field="blocking"] li');
+    await held.filter({ hasText: extra.identifier }).getByText("Not in this milestone").waitFor();
+    assert.equal(await held.filter({ hasText: button.identifier }).locator("[data-blocker-outside]").count(), 0);
+    ok("a blocker outside the milestone is named as outside; one in scope is not");
+
     // ── Acceptance: closed work is not a verified outcome ──
     ms = await api("POST", `/milestones/${ms.id}/checks`, {
       title: "Replay each accepted refund 100 times",

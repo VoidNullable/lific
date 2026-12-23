@@ -31,6 +31,9 @@ export const editorTheme = EditorView.theme({
     backgroundColor: "color-mix(in srgb, var(--accent) 22%, transparent) !important",
   },
   ".cm-placeholder": { color: "var(--text-faint)", fontStyle: "italic" },
+  // An empty document is one blank line, but its prompt is text and may wrap.
+  // It takes the editor's own line height, so typing starts where it stood.
+  ".cm-content .cm-line.cm-md-blank:has(.cm-placeholder)": { lineHeight: "inherit" },
 
   // Syntax revealed around the caret: present but quiet.
   ".cm-md-syntax": { color: "var(--text-faint)", fontWeight: "400", fontStyle: "normal" },

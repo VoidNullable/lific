@@ -134,8 +134,13 @@ describe("scopeRows", () => {
       issues: [issue(13, "todo", { blocked_by: [blocker] }), issue(14, "done", { blocked_by: [blocker] })],
     });
     const rows = scopeRows(m, NOW);
-    expect(rows[0].note).toBe("Blocked by PAY-10");
+    expect(rows[0].note).toBe("Blocked by PAY-10, not in this milestone");
     expect(rows[1].note).toBeNull();
+
+    // One in scope is already listed; the other has to be named as outside.
+    const inScope = { ...blocker, id: 12, identifier: "PAY-12" };
+    const both = milestone({ issues: [issue(12, "todo"), issue(13, "todo", { blocked_by: [inScope, blocker] })] });
+    expect(scopeRows(both, NOW)[1].note).toBe("Blocked by PAY-12 · Blocked by PAY-10, not in this milestone");
   });
 });
 

@@ -270,7 +270,7 @@
   </form>
 {/snippet}
 
-<div class="milestones h-full overflow-y-auto" data-milestone-list>
+<div class="milestones relative h-full overflow-y-auto" data-milestone-list>
   <div class="page max-w-[1320px] mx-auto pt-7 pb-14">
     <header class="pb-5 border-b border-[var(--border)]">
       <h1 class="font-display text-display font-semibold tracking-tight leading-tight text-[var(--text)]">Milestones</h1>

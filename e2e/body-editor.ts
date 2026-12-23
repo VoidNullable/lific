@@ -12,6 +12,7 @@
 //   - the selection toolbar formats text;
 //   - selected text stays visible in inline code, references and attachments;
 //   - each code block copies its literal contents without editing the body;
+//   - an empty body's prompt wraps without overlapping and typing starts in place;
 //   - a phone-width viewport does not overflow.
 //
 // Run:  cd e2e && bun body-editor.ts   (SHOTS=dir saves screenshots)
@@ -316,6 +317,35 @@ try {
   assert.ok(widths.table <= widths.column + 1, `the table fits the column: ${JSON.stringify(widths)}`);
   assert.ok(widths.tableScrolls, "the table scrolls sideways in its own box");
 
+  // ── an empty body's prompt wraps legibly ───────────────
+  const blankHeight = await page.evaluate(() => {
+    const blank = document.querySelector(".cm-line.cm-md-blank")!;
+    return parseFloat(getComputedStyle(blank).lineHeight) / parseFloat(getComputedStyle(blank).fontSize);
+  });
+  assert.ok(Math.abs(blankHeight - 0.75) < 0.01, `blank lines keep their short height: ${blankHeight}`);
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.locator(".cm-content").blur();
+  await page.evaluate(() => (window as unknown as { __remote(t: string, s: number): void }).__remote("", 501));
+  await page.locator(".cm-placeholder").waitFor();
+  const promptRows = () =>
+    page.evaluate(() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector(".cm-placeholder") ?? document.querySelector(".cm-line")!);
+      return [...range.getClientRects()].map((r) => ({ top: r.top, bottom: r.bottom }));
+    });
+  const resting = await promptRows();
+  await shot(page, "8-empty-prompt");
+  assert.ok(resting.length > 1, `the prompt wraps at 320px: ${JSON.stringify(resting)}`);
+  for (let i = 1; i < resting.length; i++) {
+    assert.ok(resting[i].top >= resting[i - 1].bottom - 1, `prompt lines do not overlap: ${JSON.stringify(resting)}`);
+  }
+  await page.locator(".cm-content").focus();
+  assert.deepEqual(await promptRows(), resting, "focus does not move the prompt");
+  await page.keyboard.type("R");
+  assert.equal((await promptRows())[0].top, resting[0].top, "the first character stands where the prompt did");
+  await page.evaluate(() => (window as unknown as { __ref(): { flush(): Promise<void> } }).__ref().flush());
+  await page.setViewportSize({ width: 1000, height: 1400 });
+
   // ── copy fenced code ───────────────────────────────────
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const text = "  one line  ";
@@ -334,7 +364,7 @@ try {
   await page.evaluate((t) => {
     // The mounted fixture exposes remote updates on window.
     const fixture = window as Window & { __remote(text: string, seq: number): void };
-    fixture.__remote(t, 501);
+    fixture.__remote(t, 600);
   }, fences);
   const copy = page.getByRole("button", { name: "Copy code", exact: true });
   await copy.last().waitFor();

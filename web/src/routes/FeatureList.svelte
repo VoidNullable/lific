@@ -340,7 +340,7 @@
             {/if}
             <button class="toggle" type="button" aria-pressed={openOnly}
               onclick={() => { openOnly = !openOnly; scrollEl.scrollTop = 0; }}>
-              <CircleDot size={15} /> Open work
+              <CircleDot size={15} /> Open issues
             </button>
           </div>
         {/if}

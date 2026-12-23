@@ -32,6 +32,7 @@
     type Milestone,
   } from "../lib/api";
   import { getContext } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import { Archive, ArchiveRestore, Link2, Plus } from "lucide-svelte";
   import DocumentDetail from "../lib/DocumentDetail.svelte";
   import ActivityTimeline from "../lib/ActivityTimeline.svelte";
@@ -127,6 +128,7 @@
       return;
     }
     feature = res.data;
+    openedEmpty = !res.data.description.trim();
     places = new Map();
     alsoLinkedTo = {};
     milestones = [];
@@ -176,6 +178,12 @@
     const res = await listFeatureActivity(feature.id);
     if (res.ok) activity = res.data.items;
   }
+
+  // The statement's prompt wraps to two lines on a phone. Keep that height
+  // for the visit, or the page below jumps up at the first character.
+  let openedEmpty = $state(false);
+  const phone = new MediaQuery("max-width: 36rem");
+  const statementMinHeight = $derived(openedEmpty && canEdit && phone.current ? "3rem" : "1.5rem");
 
   function markSaved() {
     savedAt = Date.now();
@@ -405,7 +413,7 @@
   bodyNoun="This statement"
   bodyPlaceholder="What can people do with this today? Describe the behavior, not the work."
   bodyEmptyReadText="No statement yet."
-  bodyProseMinHeight="1.5rem"
+  bodyProseMinHeight={statementMinHeight}
   onSaveBody={saveBody}
   autofocusWhenEmpty
   {saving}
