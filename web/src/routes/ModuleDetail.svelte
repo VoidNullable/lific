@@ -50,6 +50,8 @@
   import { getContext } from "svelte";
   import { pageTitle, PAGE_TITLE_CONTEXT } from "../lib/pageTitle";
   import ModuleFeatures from "../lib/planning/shared/ModuleFeatures.svelte";
+  import SignInButton from "../lib/SignInButton.svelte";
+  import { isSignedOut } from "../lib/signedOut";
 
   // LIF-226: metadata sidebar is an off-canvas panel toggled from the
   // topbar, docked beside the content when there is room. "Room" is the
@@ -456,6 +458,8 @@
             onDelete={handleDelete}
             align="right"
           />
+        {:else if isSignedOut()}
+          <SignInButton />
         {/if}
 
         <!-- Show the properties toggle when the panel isn't docked. -->

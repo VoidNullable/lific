@@ -374,10 +374,14 @@ async function main(): Promise<number> {
     seedDb.run("UPDATE projects SET is_public = 1 WHERE identifier = 'DEMO'");
     seedDb.run("INSERT INTO plans (project_id, sequence, title) VALUES (?, 1, 'Public plan')", [demoId]);
     seedDb.run("INSERT INTO plans (project_id, sequence, title) VALUES (?, 1, 'Classified plan')", [privId]);
+    seedDb.run("INSERT INTO modules (project_id, name) VALUES (?, 'Public module')", [demoId]);
+    seedDb.run("INSERT INTO features (project_id, sequence, title) VALUES (?, 1, 'Public feature')", [demoId]);
+    seedDb.run("INSERT INTO milestones (project_id, sequence, title) VALUES (?, 1, 'Public milestone with a long name')", [demoId]);
     const one = <T>(sql: string, ...args: (string | number)[]) => seedDb.query(sql).get(...args) as T;
     const demoPage = one<{ id: number }>("SELECT id FROM pages WHERE title = 'Public page'").id;
     const privPage = one<{ id: number }>("SELECT id FROM pages WHERE title = 'Classified page'").id;
     const demoPlan = one<{ id: number }>("SELECT id FROM plans WHERE title = 'Public plan'").id;
+    const demoModule = one<{ id: number }>("SELECT id FROM modules WHERE name = 'Public module'").id;
     const privPlan = one<{ id: number }>("SELECT id FROM plans WHERE title = 'Classified plan'").id;
     const demoComment = one<{ id: number }>("SELECT id FROM comments WHERE content = 'A public comment body'").id;
     const privComment = one<{ id: number }>("SELECT id FROM comments WHERE content = 'classified comment'").id;
@@ -907,6 +911,62 @@ async function main(): Promise<number> {
         for (const err of w.pageErrors) fail(scenario, `uncaught page error: ${err}`);
       },
     );
+
+    // ---- 6b. every view offers Sign in where its actions would be --------
+    // At 320px with large text, the tightest a top bar gets, and on a laptop.
+    for (const [size, context] of [
+      ["small phone", { viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true }],
+      ["laptop", { viewport: { width: 1280, height: 900 } }],
+    ] as const) {
+      await run(`sign in on every view, ${size}`, { context }, async (w, context) => {
+        const scenario = `sign in on every view, ${size}`;
+        await context.addInitScript(() => localStorage.setItem("lific_font_scale", "lg"));
+        for (const route of [
+          "overview", "insights", "issues", "board", "graph", "pages", "conventions", "plans", "modules", "features",
+          "milestones", "activity", "issues/DEMO-1", `pages/${demoPage}`, `plans/${demoPlan}`, `modules/${demoModule}`,
+          "milestones/DEMO-MS-1", "features/DEMO-FEAT-1",
+        ]) {
+          await w.page.goto(`${base}/#/DEMO/${route}`, { waitUntil: "load", timeout: 15_000 });
+          const bar = w.page.locator("[data-dock-content]");
+          const button = bar.locator("[data-sign-in]:visible").first();
+          if (!(await button.waitFor({ timeout: 10_000 }).then(() => true).catch(() => false))) {
+            fail(scenario, `${route} has no Sign in in its top bar`);
+            continue;
+          }
+          await w.page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
+          if (route === "activity") {
+            // The person filter shares the bar once one is chosen.
+            const unfold = w.page.getByRole("button", { name: /^Actors/ });
+            await w.page.locator("#activity-actors button").last().waitFor({ state: "attached" });
+            if (await unfold.isVisible()) await unfold.click();
+            await w.page.locator("#activity-actors button").last().click();
+            await w.page.getByLabel("Clear actor filter").waitFor();
+          }
+          if (route === "insights") await w.page.getByTestId("insights-scope").waitFor({ state: "attached" });
+          const problem = await button.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            if (box.top > 170) return "is not in the top bar";
+            if (box.left < 0 || box.right > innerWidth) return "leaves the screen";
+            if (el.scrollWidth > el.clientWidth + 1 || box.height > 48) return "is squeezed";
+            const main = document.querySelector("main")!;
+            for (const other of document.querySelectorAll<HTMLElement>("[data-dock-content] :is(a, button, h1, label, nav span)")) {
+              if (main.contains(other) || other === el || el.contains(other) || other.contains(el)) continue;
+              // The board's status strip scrolls sideways on purpose.
+              if (other.closest(".overflow-x-auto")) continue;
+              const r = other.getBoundingClientRect();
+              if (r.width < 2 || r.height < 2 || getComputedStyle(other).visibility === "hidden") continue;
+              if (r.right > innerWidth + 1) return `pushes ${other.innerText || other.ariaLabel} off the screen`;
+              if (r.left < box.right - 1 && r.right > box.left + 1 && r.top < box.bottom - 1 && r.bottom > box.top + 1) {
+                return `overlaps ${other.innerText || other.ariaLabel}`;
+              }
+            }
+            return null;
+          });
+          if (problem) fail(scenario, `Sign in on ${route} ${problem}`);
+        }
+        for (const err of w.pageErrors) fail(scenario, `uncaught page error: ${err}`);
+      });
+    }
 
     // ---- 7. unpublishing closes a page that is already open -------------
     await run("unpublish closes the project", { context: {} }, async (w) => {
