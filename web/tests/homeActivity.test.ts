@@ -1,71 +1,62 @@
 import { describe, expect, test } from "bun:test";
-import type { Activity } from "../src/lib/api";
 import { homeActivityText } from "../src/lib/home/activity";
+import { parse, read, row, ROWS, triggerRows } from "./activityRows";
 
-function say(over: Partial<Activity>): string {
-  const { verb, target, detail } = homeActivityText(
-    {
-      id: 1,
-      ts: "2026-12-16 15:00:00",
-      actor_user_id: 1,
-      actor_username: "blake",
-      actor_display_name: "Blake",
-      actor_is_bot: false,
-      transport: "web",
-      entity_type: "issue",
-      entity_id: 1,
-      entity_label: "PAY-1",
-      project_id: 1,
-      issue_id: null,
-      page_id: null,
-      action: "update",
-      field: null,
-      old_value: null,
-      new_value: null,
-      ...over,
-    },
-    "PAY",
-  );
-  return [verb, target, detail].filter(Boolean).join(" ");
-}
+/** Rows whose sentence names no record of the project, as Home says them. */
+const WITHOUT_RECORD: Record<string, string[]> = {
+  "module create": ["created module Billing in PAY"],
+  "module delete": ["deleted module Billing in PAY"],
+  "module update name": ["renamed module Billing from “Money” in PAY"],
+  "module update description": ["edited the description of module Billing in PAY"],
+  "module update status": ["marked module Billing as paused in PAY"],
+  "module update emoji": ["changed the icon of module Billing in PAY"],
+  "label create": ["created label bug in PAY"],
+  "label delete": ["deleted label bug in PAY"],
+  "folder create": ["created folder Runbooks in PAY"],
+  "folder delete": ["deleted folder Runbooks in PAY"],
+  "folder update name": ["renamed folder Runbooks from “Docs” in PAY"],
+  "project create": ["created the project in PAY"],
+  "project delete": ["deleted the project in PAY"],
+  "project update name": ["renamed the project to “Payments” in PAY"],
+  "project update identifier": ["changed the project identifier from PMT to PAY"],
+  "project update description": ["edited the project description in PAY"],
+  "project update emoji": ["changed the project icon in PAY"],
+  "project update lead": ["made @max the project lead in PAY", "removed @max as project lead in PAY"],
+  "project update is_public": ["published the project in PAY", "unpublished the project in PAY"],
+  "member create": ["added @max to the project as a maintainer in PAY"],
+  "member delete": ["removed @max from the project in PAY"],
+  "member update role": ["made @max a lead in PAY"],
+  "repo_binding create": ["bound a repository to PAY"],
+  "repo_binding delete": ["unbound a repository from PAY"],
+  "repo_binding update project": ["moved a repository binding to PAY from OPS"],
+  "repo_identity create": ["added the repository remote github.com/ada/pay in PAY"],
+  "repo_identity delete": ["removed the repository root commit github.com/ada/pay in PAY"],
+};
+
+const NO_IDENTIFIER = /^(module|label|folder|project|member|repo_\w+) /;
 
 describe("Home activity wording", () => {
-  test("no audit field name reaches the page", () => {
-    const fields: Record<string, string[]> = {
-      issue: ["title", "description", "status", "priority", "module", "sort_order", "start_date", "target_date"],
-      page: ["title", "content", "content_diff", "folder_id", "sort_order", "status"],
-      plan: ["title", "description", "status", "anchor_issue_id"],
-      plan_step: ["title", "description", "done", "parent_step_id", "issue_id", "position"],
-      project: ["name", "description", "is_public", "lead_user_id"],
-      feature: ["title", "module", "emoji", "status"],
-      milestone: ["goal", "start_date", "target_date", "check C1 required"],
-      member: ["role"],
-      repo_binding: ["project_id"],
-      repo_identity: ["canonical_key"],
-    };
-    for (const [entity_type, names] of Object.entries(fields)) {
-      for (const field of names) {
-        const text = say({ entity_type, field, old_value: null, new_value: null });
-        expect(text).not.toMatch(/_|content.diff/);
-      }
+  test("every row the audit triggers write is a whole sentence that says which project", () => {
+    const said: Record<string, string[]> = {};
+    for (const entry of ROWS) {
+      const text = read(homeActivityText(parse(entry), "PAY"));
+      if (NO_IDENTIFIER.test(entry[0])) (said[entry[0]] ??= []).push(text);
+      // An identifier already says it: the project feed's sentence, unchanged.
+      else expect(text).toBe(entry[3]);
+      expect(text).toMatch(/\bPAY\b/);
     }
-    expect(say({ entity_type: "page", entity_label: "PAY-DOC-1", field: "content_diff" })).toMatch(/^(edited|updated) PAY-DOC-1$/);
+    expect(said).toEqual(WITHOUT_RECORD);
+    const covered = new Set(ROWS.map(([key]) => key));
+    expect([...triggerRows()].filter((key) => !covered.has(key))).toEqual([]);
   });
 
-  test("no raw entity name reaches the page", () => {
-    for (const entity_type of ["issue", "page", "plan", "plan_step", "module", "label", "folder", "member", "project", "feature", "milestone", "repo_binding", "repo_identity"]) {
-      for (const action of ["create", "update", "delete"]) {
-        expect(say({ entity_type, action, entity_label: null })).not.toContain("_");
-      }
-    }
-  });
-
-  test("rows say what changed, and name the project when there is no record", () => {
-    expect(say({ field: "status", old_value: "todo", new_value: "active" })).toBe("moved PAY-1 to Active");
-    expect(say({ action: "assign", new_value: "@sam" })).toBe("assigned PAY-1 to @sam");
-    expect(say({ entity_type: "comment", action: "create" })).toBe("commented on PAY-1");
-    expect(say({ entity_type: "milestone", entity_label: "PAY-MS-1", action: "attach", field: "issue", new_value: "PAY-1" })).toBe("added PAY-1 to PAY-MS-1");
-    expect(say({ entity_type: "member", entity_label: "max", action: "create" })).toBe("added a member to PAY");
-    expect(say({ entity_type: "repo_binding", entity_label: null, action: "create" })).toBe("connected a repository to PAY");
+  test("a record without this project's identifier gets the project too", () => {
+    const say = (over: Parameters<typeof row>[0], project = "PAY") => read(homeActivityText(row(over), project));
+    // Written before the project's identifier changed.
+    expect(say({ action: "delete", entity_label: "PMT-7" })).toBe("deleted PMT-7 in PAY");
+    // A module named like an identifier is still a name.
+    expect(say({ entity_type: "module", action: "create", entity_label: "PAY-2" })).toBe("created module PAY-2 in PAY");
+    // A project the reader's list does not hold.
+    expect(say({ entity_type: "project", field: "emoji" }, "")).toBe("changed the project icon");
   });
 });

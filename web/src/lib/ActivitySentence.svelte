@@ -1,16 +1,19 @@
 <script lang="ts">
-  // One audit row's words, after the actor's name. Both project feeds use it.
+  // One audit row's words, after the actor's name.
   import type { ActivityWords } from "./activityWords";
 
   let {
     words,
     linked = false,
+    href,
     onOpen,
   }: {
     words: Pick<ActivityWords, "verb" | "target" | "detail" | "failed">;
     /** The whole row is a link, so its target looks like one. */
     linked?: boolean;
-    /** Makes the target a link of its own, for a row that is not one. */
+    /** Makes the target a link of its own, for a row that does nothing else. */
+    href?: string;
+    /** The same, for a row that already answers a click. */
     onOpen?: () => void;
   } = $props();
 
@@ -19,7 +22,9 @@
 </script>
 
 {#each verb as part, i (i)}{#if i === 1}<span class="font-medium text-[var(--error)]">{part}</span>{:else}{part}{/if}{/each}
-{#if words.target && onOpen}
+{#if words.target && href}
+  <a {href} class="font-mono text-caption text-[var(--accent)] hover:underline">{words.target}</a>
+{:else if words.target && onOpen}
   <button
     class="font-mono text-caption text-[var(--accent)] hover:underline"
     onclick={(e) => { e.stopPropagation(); onOpen(); }}

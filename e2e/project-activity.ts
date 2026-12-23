@@ -10,6 +10,8 @@
  *   * System changes (no user) can be chosen too.
  *   * A signed-out reader's counts match the entries they can page through.
  *   * Both feeds name a failed check, and nothing prints a raw action.
+ *   * An issue's own history and Home use the same words: the history calls
+ *     the issue "this", and Home says which project a row is about.
  *
  * Run:  cd e2e && bun project-activity.ts   ($LIFIC_BIN, else target/debug/lific)
  * Screenshots: $SHOTS, else a folder in the temp dir.
@@ -67,7 +69,7 @@ try {
     const res = await fetch(`${f.base}/api${path}`, {
       method,
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
     assert.ok(res.ok, `${method} ${path}: ${res.status} ${await res.clone().text()}`);
   };
@@ -111,6 +113,39 @@ try {
   ]) assert.ok(text.includes(phrase), `the log says "${phrase}"`);
   assert.doesNotMatch(text, /plan_step|target_date|relates_to|\bmention PAY|\bassign PAY|\bwait PAY/);
   await words.close();
+
+  // Home and a record's own history use the same words.
+  const { ledger } = issue;
+  await call(f.token, "POST", `/issues/${ledger.id}/comments`, { content: "@max please look" });
+  await call(f.token, "DELETE", `/issues/${ledger.id}`, undefined);
+  await call(f.token, "POST", `/issues/${ledger.id}/restore`, undefined);
+  await call(f.token, "PUT", `/issues/${ledger.id}`, { target_date: "2031-12-28", status: "active" });
+  const history = await open(`/${P}/issues/${ledger.identifier}`);
+  await history.getByRole("region", { name: "Discussion" }).getByRole("button", { name: /^Activity/ }).click();
+  const timeline = history.getByRole("region", { name: "Activity", exact: true });
+  await timeline.getByRole("button", { name: /^Show all/ }).click();
+  const lines = (await timeline.locator("li").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").replace(/ · .*/, ""));
+  for (const line of [
+    "ada moved this to Active (was Todo)",
+    "ada set the target date to Dec 28, 2031",
+    "ada restored this",
+    "ada deleted this",
+    "ada mentioned @max",
+    "ada added this to PAY-MS-1 Refunds pilot",
+    "ada marked this as a blocker of PAY-7",
+    "ada opened this issue",
+  ]) assert.ok(lines.includes(line), `the issue's history says "${line}": ${lines.join(" | ")}`);
+  assert.ok(!lines.some((l) => l.includes(ledger.identifier)), "the issue's own identifier goes unsaid");
+  await history.close();
+
+  const projects = await (await fetch(`${f.base}/api/projects`, { headers: { Authorization: `Bearer ${f.token}` } })).json();
+  const pay = projects.find((p: { identifier: string }) => p.identifier === P);
+  await call(f.token, "PUT", `/projects/${pay.id}`, { description: "Checkout, billing and refunds." });
+  const home = await open("/");
+  const latest = home.locator("section", { has: home.getByRole("heading", { name: "Recent activity" }) }).locator("ol li").first();
+  await latest.waitFor();
+  assert.equal((await latest.innerText()).replace(/\s+/g, " ").trim(), "ada edited the project description in PAY");
+  await home.close();
 
   for (let i = 1; i <= OLD; i++) await call(max, "POST", `/issues/${issue.vat.id}/comments`, { content: `old ${i}` });
   for (let i = 1; i <= RECENT; i++) await call(f.token, "PUT", `/issues/${issue.vat.id}`, { priority: i % 2 ? "high" : "low" });

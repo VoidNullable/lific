@@ -343,7 +343,7 @@ async function main(): Promise<number> {
     await page.getByRole("region", { name: "Discussion" }).getByRole("button", { name: /^Activity/ }).click();
     const activity = page.getByRole("region", { name: "Activity", exact: true });
     await activity.getByRole("button", { name: /^Show all/ }).click().catch(() => {});
-    for (const line of ["marked for any person", "assigned @ada", "assigned @mia", "removed the any-person mark", "unassigned @mia"]) {
+    for (const line of ["marked this for any person", "assigned this to @ada", "assigned this to @mia", "cleared the any-person mark", "unassigned @mia"]) {
       await activity.getByText(line, { exact: false }).first().waitFor();
     }
     console.log("ok   activity timeline reads assign and unassign entries");

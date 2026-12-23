@@ -321,9 +321,100 @@ function update(a: Activity, say: Say, kind: string): Sentence {
 function other(a: Activity, say: Say): Sentence {
   const kind = kindBefore(a.entity_type);
   if (a.action === "update") {
-    return say(a.field ? `changed the ${spaced(a.field)} of ${kind}`.trimEnd() : `updated ${kind}`.trimEnd());
+    if (!a.field) return say(`updated ${kind}`.trimEnd());
+    return say(`changed the ${spaced(a.field)} of ${kind}`.trimEnd(), a.new_value && `to ${clip(a.new_value)}`);
   }
   return say(`recorded “${spaced(a.action)}” on ${kind}`.trimEnd());
+}
+
+/** Whether the row changed text too long for a sentence. */
+export function isLongText(a: Activity): boolean {
+  return a.action === "update" && /^(description|content|content_diff|goal|check C\d+ description)$/.test(a.field ?? "");
+}
+
+/** The value a change replaced, when the sentence does not already say it. */
+export function previousValue(a: Activity): string | null {
+  const old = a.old_value;
+  if (a.action !== "update" || !old || isLongText(a)) return null;
+  switch (a.field) {
+    case "done":
+    case "project":
+    case "emoji":
+      return null;
+    case "status":
+      // "activated", "completed" and "archived" each have one way in.
+      if (isPlanningActivity(a)) return null;
+      return a.entity_type === "issue" ? statusLabel(old) : spaced(old);
+    case "priority":
+      return old === "none" ? null : old;
+    case "title":
+      return quoted(old);
+    case "start_date":
+    case "target_date":
+      return formatDay(old);
+    case "module":
+    case "folder":
+    case "anchor_issue":
+    case "issue":
+      return a.new_value ? old : null;
+  }
+  if (a.field?.startsWith("check ")) return a.field.endsWith(" title") ? quoted(old) : null;
+  return clip(old);
+}
+
+/** The record a page's own history belongs to. */
+export interface PageRecord {
+  types: Set<string>;
+  /** Every identifier it has had: an issue keeps its history when it moves. */
+  labels: Set<string>;
+}
+
+const DOCUMENT = ["issue", "page", "comment"];
+
+/** Whose history `items` is. A Feature or Milestone page says so (`self`), and
+ *  `document` is an issue or page. Otherwise a feed without a row of an issue
+ *  or page is a plan's, since plan rows also land on the issues they link. */
+export function pageRecord(items: Activity[], self?: string, document = false): PageRecord {
+  const kind = self ? parsePlanningIdentifier(self)?.kind : null;
+  const types = new Set(
+    kind ? [kind] : document || items.some((a) => DOCUMENT.includes(a.entity_type)) ? DOCUMENT : ["plan", "plan_step"],
+  );
+  const labels = new Set(items.filter((a) => types.has(a.entity_type)).flatMap((a) => a.entity_label ?? []));
+  return { types, labels };
+}
+
+/** One row as words on a record's own page, where that record is "this" or
+ *  goes without saying: "assigned this to @max", "commented". */
+export function wordsOnPage(a: Activity, page: PageRecord): ActivityWords {
+  const words = activityWords(a);
+  if (!page.types.has(a.entity_type)) {
+    // Another record's row names this one as its value.
+    const named = [a.old_value, a.new_value].find((v) => v !== null && page.labels.has(v));
+    const here = (text: string) => text.split(" ").map((word) => (word === named ? "this" : word)).join(" ");
+    return named ? { ...words, verb: here(words.verb), detail: words.detail && here(words.detail) } : words;
+  }
+  // The page shows the record's title; only a step or check needs naming.
+  const part = a.entity_type === "plan_step" || a.field === "check" || a.field?.startsWith("check ");
+  const own = { ...words, target: null, title: part ? words.title : null };
+  if (a.action === "create" && a.entity_type !== "comment" && a.entity_type !== "plan_step") {
+    return { ...own, verb: `${words.verb.split(" ")[0]} this ${spaced(a.entity_type)}` };
+  }
+  const verb = words.verb.replace(/ (of|on|to|from|in)$/, "");
+  return { ...own, verb: verb === words.verb ? `${verb} this` : verb };
+}
+
+const IN_PROJECT = new Set(["project", "member", "repo_identity", ...NAMED]);
+
+/** One row as words in a list of several projects. An identifier says which
+ *  project it is in; a sentence without one ends "in PAY". */
+export function wordsAcrossProjects(a: Activity, project: string): ActivityWords {
+  const words = activityWords(a);
+  const named =
+    words.target === project ||
+    (!IN_PROJECT.has(a.entity_type) && words.target?.startsWith(`${project}-`)) ||
+    (a.field === "identifier" && a.new_value === project);
+  if (named || !project) return words;
+  return { ...words, detail: [words.detail, `in ${project}`].filter(Boolean).join(" ") };
 }
 
 /** Where a row leads inside `project`, or null when there is nothing to

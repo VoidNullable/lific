@@ -3,22 +3,20 @@
   //
   // A quiet, text-first history: each entry is one line of "who did what
   // via which door", newest first, with a hairline gutter rail tying the
-  // entries together. Field changes render old → new; status/priority
-  // reuse the shared icon vocabulary; long values (descriptions, page
-  // content) collapse behind a details-style expander instead of flooding
-  // the page. Collapsed to the latest few entries by default — history
+  // entries together. The words are activityWords.ts's, with the replaced
+  // value after them; long values (descriptions, page content) collapse
+  // behind a details-style expander instead of flooding the page.
+  // Collapsed to the latest few entries by default: history
   // should be available, not loud.
 
   import type { Activity } from "./api";
   import { formatDate } from "./format";
   import { ownedName } from "./agentName";
   import TimeAgo from "./TimeAgo.svelte";
-  import StatusIcon from "./StatusIcon.svelte";
-  import PriorityIcon from "./PriorityIcon.svelte";
+  import ActivitySentence from "./ActivitySentence.svelte";
+  import { activityRoute, isLongText, pageRecord, previousValue, wordsOnPage } from "./activityWords";
   import { History, ChevronDown } from "lucide-svelte";
-  import { assignActivity } from "./issues/assignees";
-  import { fieldLabel, parseStoredDiff, STORED_DIFF_FIELD } from "./linediff";
-  import { isPlanningActivity, planningActivityText } from "./planning/shared/activity";
+  import { parseStoredDiff, STORED_DIFF_FIELD } from "./linediff";
 
   let {
     items,
@@ -26,7 +24,8 @@
     initialCount = 6,
     embedded = false,
     /** The Feature or Milestone whose own feed this is: its rows leave out
-     *  their own identifier ("marked C1 failed", not "... on PAY-MS-1"). */
+     *  their own identifier ("marked C1 failed", not "... on PAY-MS-1").
+     *  The history of an issue, page or plan is recognized by its rows. */
     self,
   }: {
     items: Activity[];
@@ -53,11 +52,6 @@
     return ownedName(a.actor_display_name || a.actor_username || "system", a.actor_owner_username);
   }
 
-  /** Long-form fields get the expandable old/new treatment. */
-  function isLongField(a: Activity): boolean {
-    return a.field === "description" || a.field === "content" || a.field === STORED_DIFF_FIELD;
-  }
-
   function shortValue(v: string | null, max = 80): string {
     if (!v) return "(none)";
     const flat = v.replace(/\n+/g, " ").trim();
@@ -65,89 +59,13 @@
     return flat.length > max ? flat.slice(0, max) + "…" : flat;
   }
 
-  /** Human verb for the entry, excluding the value rendering. */
-  function verb(a: Activity): string {
-    // ── Plans: phrase step/plan mutations as readable diffs, not raw
-    //    "created this plan_step" noise (LIF-177 follow-up). ──
-    if (a.entity_type === "plan_step") {
-      switch (a.action) {
-        case "create":
-          return "added step";
-        case "delete":
-          return "removed step";
-        case "auto-complete":
-          return "auto-completed a step (issue closed)";
-        case "auto-reopen":
-          return "reopened a step (issue reopened)";
-        case "update":
-          if (a.field === "done")
-            return a.new_value === "1" ? "completed a step" : "reopened a step";
-          if (a.field === "title") return "renamed a step";
-          if (a.field === "description") return "edited a step’s description";
-          if (a.field === "issue")
-            return a.new_value ? "linked a step to" : "unlinked a step from";
-          return `changed a step’s ${a.field}`;
-      }
-    }
-    if (a.entity_type === "plan") {
-      switch (a.action) {
-        case "create":
-          return "created this plan";
-        case "delete":
-          return "deleted the plan";
-        case "auto-archive":
-          return "archived the plan (anchor issue closed)";
-        case "auto-complete":
-          return "completed the plan (every step resolved)";
-        case "auto-reopen":
-          return "reopened the plan (a step reopened)";
-        case "update":
-          if (a.field === "status") return "set status to";
-          if (a.field === "title") return "renamed the plan";
-          if (a.field === "anchor_issue")
-            return a.new_value ? "set anchor to" : "cleared the anchor";
-          return `changed ${a.field}`;
-      }
-    }
+  const page = $derived(pageRecord(items, self, embedded));
 
-    switch (a.action) {
-      case "create":
-        return a.entity_type === "comment" ? "commented" : `created this ${a.entity_type}`;
-      case "delete":
-        return a.entity_type === "comment" ? "deleted a comment" : `deleted ${a.entity_type}`;
-      case "update":
-        return a.entity_type === "comment"
-          ? "edited a comment"
-          : `changed ${fieldLabel(a.field)}`;
-      case "attach":
-        return "added label";
-      case "detach":
-        return "removed label";
-      case "link":
-        return `linked ${(a.field ?? "relates_to").replace("_", " ")}`;
-      case "unlink":
-        return `unlinked ${(a.field ?? "relates_to").replace("_", " ")}`;
-      // LIF-484: user and date blockers. The value is the rendered wait.
-      case "wait":
-        return "started waiting on";
-      case "unwait":
-        return "stopped waiting on";
-      // LIF-147: the value is "@username" or "human".
-      case "assign":
-      case "unassign":
-        return assignActivity(a.action, a.action === "assign" ? a.new_value : a.old_value).verb;
-      default:
-        return a.action;
-    }
-  }
-
-  /** Steps/plans carry a title in new_value (create) / old_value (delete);
-   *  show it in quotes so "added step" reads as "added step “schema”". */
-  function titleValue(a: Activity): string | null {
-    if (a.entity_type !== "plan_step" && a.entity_type !== "plan") return null;
-    if (a.action === "create") return a.new_value;
-    if (a.action === "delete") return a.old_value;
-    return null;
+  /** The page of another record a row names. Its identifier starts with its
+   *  project's, which can differ from this page's. */
+  function hrefOf(a: Activity): string | undefined {
+    const route = activityRoute(a, a.entity_label?.split("-")[0] ?? "");
+    return route ? `#${route}` : undefined;
   }
 </script>
 
@@ -171,6 +89,8 @@
       ></div>
 
       {#each visible as a (a.id)}
+        {@const words = wordsOnPage(a, page)}
+        {@const was = previousValue(a)}
         <li class="relative pl-5 pb-3 last:pb-0">
           <!-- Timeline dot -->
           <span
@@ -192,62 +112,18 @@
               </span>
             {/if}
 
-            <!-- Verb + values -->
-            {#if isPlanningActivity(a)}
-              <!-- Feature and Milestone rows name both sides, so they read
-                   right in the record's feed and in a linked Issue's. -->
-              {@const planning = planningActivityText(a)!}
-              {planning.verb}
-              {#if planning.value}
-                <span class="{/\s/.test(planning.value) ? '' : 'font-mono text-caption'} text-[var(--text)]">{planning.value}</span>
-              {/if}
-              {#if self && planning.target === self}
-                {#if !planning.value}this {a.entity_type}{/if}
-              {:else}
-              {#if planning.joiner}{planning.joiner}{/if}
-              {#if planning.target && planning.targetRoute}
-                <a href={`#${planning.targetRoute}`} class="font-mono text-caption text-[var(--accent)] hover:underline">{planning.target}</a>
-              {:else if planning.target}
-                <span class="font-mono text-caption text-[var(--text)]">{planning.target}</span>
-              {/if}
-              {/if}
-            {:else}
-            {verb(a)}
+            <ActivitySentence {words} href={hrefOf(a)} />
+            {#if a.entity_type === "comment" && a.action === "create"}
+              <span class="text-[var(--text-faint)] italic">“{shortValue(a.new_value, 60)}”</span>
+            {:else if words.title}
+              <span class="text-[var(--text-faint)]">{words.title}</span>
             {/if}
-            {#if isPlanningActivity(a)}
-              <!-- phrased above -->
-            {:else if titleValue(a)}
-              <span class="text-[var(--text-faint)] italic">“{shortValue(titleValue(a), 60)}”</span>
-            {:else if a.action === "update" && a.field === "done"}
-              <!-- verb already reads "completed/reopened a step" -->
-            {:else if a.action === "update" && (a.field === "issue" || a.field === "anchor_issue")}
-              <span class="font-mono text-caption text-[var(--accent)]">{a.new_value ?? a.old_value}</span>
-            {:else if a.action === "update" && a.field === "status" && a.entity_type === "plan"}
-              <span class="capitalize text-[var(--text)] mx-0.5">{a.new_value}</span>
-            {:else if a.action === "update" && a.field === "status"}
-              <span class="inline-flex items-center gap-1 align-middle mx-0.5">
-                <StatusIcon status={a.old_value ?? ""} size={12} />
-                <span class="capitalize">{a.old_value}</span>
-              </span>
-              <span class="text-[var(--text-faint)]">→</span>
-              <span class="inline-flex items-center gap-1 align-middle mx-0.5">
-                <StatusIcon status={a.new_value ?? ""} size={12} />
-                <span class="capitalize text-[var(--text)]">{a.new_value}</span>
-              </span>
-            {:else if a.action === "update" && a.field === "priority"}
-              <span class="inline-flex items-center gap-1 align-middle mx-0.5">
-                <PriorityIcon priority={a.old_value ?? "none"} size={12} />
-                <span class="capitalize">{a.old_value}</span>
-              </span>
-              <span class="text-[var(--text-faint)]">→</span>
-              <span class="inline-flex items-center gap-1 align-middle mx-0.5">
-                <PriorityIcon priority={a.new_value ?? "none"} size={12} />
-                <span class="capitalize text-[var(--text)]">{a.new_value}</span>
-              </span>
-            {:else if a.action === "update" && isLongField(a)}
+            {#if was}<span class="text-[var(--text-faint)]">(was {was})</span>{/if}
+            {#if isLongText(a)}
               <button
                 class="text-caption text-[var(--accent)] hover:underline
                        inline-flex items-center gap-0.5 align-baseline"
+                aria-expanded={openValues.has(a.id)}
                 onclick={() => toggleValue(a.id)}
               >
                 {openValues.has(a.id) ? "hide" : "show"} change
@@ -256,34 +132,6 @@
                   class="transition-transform {openValues.has(a.id) ? 'rotate-180' : ''}"
                 />
               </button>
-            {:else if a.action === "update"}
-              <span class="text-[var(--text-faint)]">{shortValue(a.old_value, 40)}</span>
-              <span class="text-[var(--text-faint)]">→</span>
-              <span class="text-[var(--text)]">{shortValue(a.new_value, 40)}</span>
-            {:else if a.action === "attach" || a.action === "detach"}
-              <span
-                class="text-micro font-medium px-1.5 py-0.5 rounded-full
-                       border border-[var(--border)] align-middle"
-              >
-                {a.action === "attach" ? a.new_value : a.old_value}
-              </span>
-            {:else if a.action === "link" || a.action === "unlink"}
-              <span class="font-mono text-caption text-[var(--accent)]">
-                {a.action === "link" ? a.new_value : a.old_value}
-              </span>
-            {:else if a.action === "wait" || a.action === "unwait"}
-              <span class="text-[var(--text)]">
-                {shortValue(a.action === "wait" ? a.new_value : a.old_value, 60)}
-              </span>
-            {:else if a.action === "assign" || a.action === "unassign"}
-              {@const subject = assignActivity(a.action, a.action === "assign" ? a.new_value : a.old_value).subject}
-              {#if subject}
-                <span class="text-[var(--text)]">{subject}</span>
-              {/if}
-            {:else if a.action === "create" && a.entity_type === "comment"}
-              <span class="text-[var(--text-faint)] italic">
-                “{shortValue(a.new_value, 60)}”
-              </span>
             {/if}
 
             <!-- Time + transport, quiet, at the end of the line -->
@@ -319,7 +167,7 @@
                 {/if}
               {/each}
             </div>
-          {:else if a.action === "update" && isLongField(a) && openValues.has(a.id)}
+          {:else if isLongText(a) && openValues.has(a.id)}
             <div class="mt-2 mb-1 flex flex-col gap-1.5 max-w-[640px]">
               <div
                 class="text-caption leading-relaxed px-3 py-2 rounded-md
