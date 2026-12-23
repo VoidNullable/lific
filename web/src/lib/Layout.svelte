@@ -1501,7 +1501,10 @@
                   {project.identifier.slice(0, 2)}
                 </span>
               {/if}
-              <span class="truncate flex-1">{project.name}</span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate leading-tight">{project.name}</span>
+                <span class="project-identifier block font-mono font-normal text-micro">{project.identifier}</span>
+              </span>
               </a>
               {#if !signedOut}
               <button class="switch-action" class:pinned={pinned.has(project.id)}
@@ -1934,6 +1937,10 @@
   }
   .project-switcher .switch-action.pinned { color: var(--sidebar-accent); }
   .project-switcher :global(.switch-action:hover) { background: var(--sidebar-hover); color: var(--text); }
+  .project-switcher .sidebar-project-link { padding-block: 0.25rem; }
+  .project-identifier { line-height: 1.2; overflow-wrap: anywhere; color: var(--text-faint); }
+  /* Faint is too faint on the current project's fill. */
+  [aria-current] .project-identifier { color: var(--text-muted); }
   .project-switcher .sidebar-project-link:focus-visible .truncate,
   .recent-link:focus-visible .truncate { white-space: normal; overflow-wrap: anywhere; }
   .project-subnav[hidden] { display: none; }
