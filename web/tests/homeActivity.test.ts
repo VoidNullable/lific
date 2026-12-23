@@ -62,7 +62,7 @@ describe("Home activity wording", () => {
 
   test("rows say what changed, and name the project when there is no record", () => {
     expect(say({ field: "status", old_value: "todo", new_value: "active" })).toBe("moved PAY-1 to Active");
-    expect(say({ action: "assign", new_value: "@sam" })).toBe("assigned PAY-1 @sam");
+    expect(say({ action: "assign", new_value: "@sam" })).toBe("assigned PAY-1 to @sam");
     expect(say({ entity_type: "comment", action: "create" })).toBe("commented on PAY-1");
     expect(say({ entity_type: "milestone", entity_label: "PAY-MS-1", action: "attach", field: "issue", new_value: "PAY-1" })).toBe("added PAY-1 to PAY-MS-1");
     expect(say({ entity_type: "member", entity_label: "max", action: "create" })).toBe("added a member to PAY");
