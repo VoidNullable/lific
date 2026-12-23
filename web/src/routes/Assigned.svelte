@@ -61,7 +61,7 @@
     const [projectsRes, ...results] = await Promise.all([
       listProjects(),
       ...OPEN_STATUS_ORDER.map((status) =>
-        listIssues({ assignee: "me", status, order_by: "updated", order: "desc", limit: ROW_LIMIT }),
+        listIssues({ assignee: "me", status, order_by: "priority", limit: ROW_LIMIT }),
       ),
     ]);
     if (projectsRes.ok) projects = projectsRes.data;
@@ -95,7 +95,7 @@
 </script>
 
 {#snippet capNote()}
-  Showing the {ROW_LIMIT} most recently updated.
+  Showing the {ROW_LIMIT} highest priority.
 {/snippet}
 
 {#snippet topbarContent()}

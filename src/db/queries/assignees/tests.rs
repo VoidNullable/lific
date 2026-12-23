@@ -384,3 +384,56 @@ fn blocked_issues_are_hidden_before_the_attention_cap() {
     assert_eq!(ids, [workable]);
     assert_eq!(filtered.hidden.unwrap().assigned.len(), blocked);
 }
+
+#[test]
+fn attention_orders_by_priority_before_the_cap() {
+    let f = fixture();
+    let conn = f.db.write().unwrap();
+    let add = |title: &str, names: &[&str], priority: &str, updated: &str| {
+        let id = new_issue(&conn, f.project, title, Some(names));
+        conn.execute(
+            "INSERT INTO issue_waits (issue_id, kind, user_id) VALUES (?1, 'user', ?2)",
+            params![id, f.alice],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE issues SET priority = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, priority, updated],
+        )
+        .unwrap();
+        id
+    };
+    for names in [&["alice"][..], &["human"][..]] {
+        let old = "2020-01-01 00:00:00";
+        let new = "2020-01-02 00:00:00";
+        // Oldest of all, so ordering by last update would cut the first five.
+        let none = add("none", names, "none", old);
+        let low = add("low", names, "low", old);
+        let urgent = add("urgent", names, "urgent", old);
+        let high_old = add("high, older", names, "high", old);
+        let high_new = add("high, newer", names, "high", new);
+        let high_tie = add("high, newer, higher id", names, "high", new);
+        for n in 0..ATTENTION_LIMIT {
+            add(
+                &format!("medium {n}"),
+                names,
+                "medium",
+                "2026-01-01 00:00:00",
+            );
+        }
+        let found = attention(&conn, f.alice, None, false).unwrap();
+        let group = if names == ["alice"] {
+            &found.assigned
+        } else {
+            &found.human
+        };
+        for group in [group, &found.waiting] {
+            let ids: Vec<i64> = group.iter().map(|i| i.id).collect();
+            assert_eq!(ids.len() as i64, ATTENTION_LIMIT);
+            assert_eq!(ids[..4], [urgent, high_tie, high_new, high_old]);
+            assert!(!ids.contains(&low) && !ids.contains(&none));
+        }
+        // The next pass starts with an empty `waiting` group.
+        conn.execute("DELETE FROM issue_waits", []).unwrap();
+    }
+}
