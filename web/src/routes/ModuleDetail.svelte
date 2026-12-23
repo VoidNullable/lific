@@ -17,9 +17,12 @@
     updateModule,
     deleteModule,
     getProjectIndex,
+    type Issue,
     type Module,
   } from "../lib/api";
-  import type { IssueRow } from "../lib/sync/types";
+  import { toIssue } from "../lib/sync/adapt";
+  import { groupByOpenStatus, serverTime } from "../lib/workspace/issues";
+  import { EMPTY_TALLY, progressOf, tallyByModule } from "../lib/modules/progress";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
   import EditableMarkdown from "../lib/EditableMarkdown.svelte";
   import type { BodySaveResult } from "../lib/editor/bodySync";
@@ -29,6 +32,7 @@
   import ProjectIcon from "../lib/ProjectIcon.svelte";
   import PriorityIcon from "../lib/PriorityIcon.svelte";
   import StatusIcon from "../lib/StatusIcon.svelte";
+  import WaitChip from "../lib/issues/WaitChip.svelte";
   import ProgressRing from "../lib/ProgressRing.svelte";
   import Mascot from "../lib/Mascot.svelte";
   import ErrorState from "../lib/ErrorState.svelte";
@@ -141,7 +145,7 @@
     if (!mod) return;
     titleCtx?.set(pageTitle(mod.name, projectIdentifier));
   });
-  let issues = $state.raw<IssueRow[]>([]);
+  let issues = $state.raw<Issue[]>([]);
   let loading = $state(true);
   let error = $state("");
 
@@ -166,16 +170,15 @@
     { value: "cancelled", label: "Cancelled" },
   ];
 
-  // Status vocabulary for the issues list inside the module —
-  // mirrors IssueDetail's STATUSES list so the icons/colors stay
-  // consistent across surfaces.
-  const ISSUE_STATUS_ORDER = ["backlog", "todo", "active", "done", "cancelled"];
+  // Closed issues stay folded until asked for.
+  let closedOpen = $state(false);
 
   $effect(() => {
     const id = moduleId;
     // Reset volatile state when navigating between modules.
     editingName = false;
     statusOpen = false;
+    closedOpen = false;
     lastSaved = null;
     loadModule(id);
   });
@@ -200,7 +203,9 @@
     const res = await getProjectIndex(module.project_id);
     if (module.id !== moduleId) return;
     if (!res.ok) { error = res.error; return; }
-    issues = res.data.issues.filter((i) => i.module_id === module.id);
+    issues = res.data.issues
+      .filter((i) => i.module_id === module.id)
+      .map((i) => toIssue(i, module.project_id));
     error = "";
   }
 
@@ -377,25 +382,16 @@
     return STATUSES.find((s) => s.value === value)?.label ?? value;
   }
 
-  // Issue rollup — by status, in lifecycle order. Drives the small
-  // "{n} backlog · {n} active · {n} done" header above the issues
-  // list, which is the at-a-glance health summary for the module.
-  let issueStatusCounts = $derived.by(() => {
-    const counts: Record<string, number> = {};
-    for (const s of ISSUE_STATUS_ORDER) counts[s] = 0;
-    for (const i of issues) {
-      counts[i.status] = (counts[i.status] ?? 0) + 1;
-    }
-    return counts;
-  });
+  // Open work first: Active, Todo, Backlog, each by priority then recency.
+  // Closed work is history, so it reads newest first whatever its priority.
+  let openGroups = $derived(groupByOpenStatus(issues));
+  let closedIssues = $derived(
+    issues
+      .filter((i) => i.status === "done" || i.status === "cancelled")
+      .sort((a, b) => serverTime(b.updated_at) - serverTime(a.updated_at)),
+  );
 
-  // Module completion for the header ring. done ÷ total (total includes
-  // cancelled), matching the list-view metric.
-  let progress = $derived.by(() => {
-    const total = issues.length;
-    const done = issues.filter((i) => i.status === "done").length;
-    return { done, total, frac: total > 0 ? done / total : 0 };
-  });
+  let tally = $derived((mod && tallyByModule(issues).get(mod.id)) ?? EMPTY_TALLY);
 </script>
 
 <svelte:window onclick={handleWindowClick} onkeydown={handleKeydown} />
@@ -626,18 +622,24 @@
 
             <!-- Completion ring. The module's branding anchor: done ÷ total
                  of its issues. Hidden for an empty module so the header
-                 doesn't show a meaningless 0%. -->
-            {#if progress.total > 0}
+                 doesn't show a meaningless 0%. Cancelled issues count in
+                 the total, so they are named. -->
+            {#if tally.total > 0}
               <div class="shrink-0 flex flex-col items-center gap-1 @lg:pl-2">
                 <span class="contents @lg:hidden">
-                  <ProgressRing value={progress.frac} size={48} stroke={4} color="var(--success)" />
+                  <ProgressRing value={progressOf(tally)} size={48} stroke={4} color="var(--success)" />
                 </span>
                 <span class="hidden @lg:contents">
-                  <ProgressRing value={progress.frac} size={56} stroke={5} color="var(--success)" />
+                  <ProgressRing value={progressOf(tally)} size={56} stroke={5} color="var(--success)" />
                 </span>
                 <span class="text-micro text-[var(--text-muted)] tabular-nums">
-                  {progress.done}/{progress.total} done
+                  {tally.done}/{tally.total} done
                 </span>
+                {#if tally.cancelled > 0}
+                  <span class="text-micro text-[var(--text-muted)] tabular-nums">
+                    {tally.cancelled} cancelled
+                  </span>
+                {/if}
               </div>
             {/if}
           </div>
@@ -661,33 +663,13 @@
 
           <!-- Issues section -->
           <section>
-            <!-- Section header: count rollup + new-issue affordance. The
-                 rollup is the at-a-glance health for the module —
-                 "what's queued, what's in progress, what's done." -->
-            <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 mb-3 pb-2">
-              <div class="flex items-baseline gap-2">
-                <h2 class="text-micro font-semibold uppercase tracking-widest text-[var(--text-muted)]">
-                  Issues
-                </h2>
-                <span class="text-micro text-[var(--text-faint)] tabular-nums">
-                  {issues.length}
-                </span>
-              </div>
-              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-[var(--text-faint)]">
-                {#each ISSUE_STATUS_ORDER as s}
-                  {#if issueStatusCounts[s] > 0}
-                    <span
-                      class="flex items-center gap-1"
-                      title="{issueStatusCounts[s]} {s}"
-                      aria-label="{issueStatusCounts[s]} {s}"
-                      role="img"
-                    >
-                      <StatusIcon status={s} size={11} />
-                      <span class="tabular-nums">{issueStatusCounts[s]}</span>
-                    </span>
-                  {/if}
-                {/each}
-              </div>
+            <div class="flex items-baseline gap-2 mb-3 pb-2">
+              <h2 class="text-micro font-semibold uppercase tracking-widest text-[var(--text-muted)]">
+                Issues
+              </h2>
+              <span class="text-micro text-[var(--text-faint)] tabular-nums">
+                {issues.length}
+              </span>
             </div>
 
             {#if issues.length === 0}
@@ -711,46 +693,51 @@
               </div>
             {:else}
               {@const idWidth = idColumnWidth(issues.map((i) => i.identifier))}
-              <div class="flex flex-col -mx-2">
-                {#each [...issues].sort((a, b) => {
-                  // Group by lifecycle status (backlog → todo → active → done → cancelled),
-                  // then by created_at desc within each group so recent
-                  // arrivals float to the top of their status bucket.
-                  const sa = ISSUE_STATUS_ORDER.indexOf(a.status);
-                  const sb = ISSUE_STATUS_ORDER.indexOf(b.status);
-                  if (sa !== sb) return sa - sb;
-                  return b.created_at.localeCompare(a.created_at);
-                }) as issue (issue.id)}
-                  <!-- Titles get two lines, then an ellipsis with the
-                       full title on hover. The icons, id and priority sit
-                       on the first line's centre whatever the wrap. -->
-                  <button
-                    class="flex items-start gap-3 px-2 py-2 -mx-0 rounded-md
-                           text-left text-body hover:bg-[var(--bg-subtle)]
-                           transition-colors group"
-                    onclick={() => navigate(`/${projectIdentifier}/issues/${issue.identifier}`)}
-                  >
-                    <span class="flex h-[1lh] shrink-0 items-center">
-                      <StatusIcon status={issue.status} size={14} />
-                    </span>
-                    <span class="flex h-[1lh] shrink-0 items-center" style:width={idWidth}>
-                      <span class="text-caption font-mono text-[var(--text-faint)] tabular-nums whitespace-nowrap">
-                        {issue.identifier}
-                      </span>
-                    </span>
-                    <span
-                      class="text-[var(--text)] flex-1 min-w-0 line-clamp-2 [overflow-wrap:anywhere]"
-                      title={issue.title}
-                    >
-                      {issue.title}
-                    </span>
-                    {#if issue.priority && issue.priority !== "none"}
-                      <span class="flex h-[1lh] shrink-0 items-center">
-                        <PriorityIcon priority={issue.priority} size={13} />
-                      </span>
-                    {/if}
-                  </button>
+              <div class="flex flex-col gap-5 -mx-2">
+                {#each openGroups as group (group.status)}
+                  <section class="flex flex-col" data-group={group.status}>
+                    <h3 class="flex items-baseline gap-2 px-2 pb-1 font-body font-normal tracking-normal">
+                      <span class="text-caption font-medium text-[var(--text-muted)]">{group.label}</span>
+                      <span class="text-micro text-[var(--text-faint)] tabular-nums">{group.items.length}</span>
+                    </h3>
+                    {#each group.items as issue (issue.id)}
+                      {@render issueRow(issue, idWidth)}
+                    {/each}
+                  </section>
+                {:else}
+                  <p class="px-2 text-body-sm text-[var(--text-muted)]">Every issue here is closed.</p>
                 {/each}
+                {#if closedIssues.length > 0}
+                  <section class="flex flex-col" data-group="closed">
+                    <h3 class="font-body font-normal tracking-normal">
+                      <button
+                        type="button"
+                        class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left touch-target pointer-coarse:min-h-11
+                               hover:bg-[var(--bg-subtle)] transition-colors
+                               focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                        aria-expanded={closedOpen}
+                        aria-controls="module-closed-issues"
+                        onclick={() => { closedOpen = !closedOpen; }}
+                      >
+                        <span class="text-caption font-medium text-[var(--text-muted)]">Closed</span>
+                        <span class="text-micro text-[var(--text-faint)] tabular-nums">{closedIssues.length}</span>
+                        <ChevronDown
+                          size={13}
+                          class="shrink-0 text-[var(--text-faint)] transition-transform duration-150 motion-reduce:transition-none
+                                 {closedOpen ? 'rotate-180' : ''}"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </h3>
+                    <div id="module-closed-issues" class="flex flex-col" hidden={!closedOpen}>
+                      {#if closedOpen}
+                        {#each closedIssues as issue (issue.id)}
+                          {@render issueRow(issue, idWidth)}
+                        {/each}
+                      {/if}
+                    </div>
+                  </section>
+                {/if}
               </div>
             {/if}
           </section>
@@ -900,6 +887,48 @@
     </div>
   </div>
 {/if}
+
+{#snippet issueRow(issue: Issue, idWidth: string)}
+  <!-- Titles get two lines, then an ellipsis with the
+       full title on hover. The icons, id and priority sit
+       on the first line's centre whatever the wrap. -->
+  <button
+    data-identifier={issue.identifier}
+    class="flex items-start gap-3 px-2 py-2 -mx-0 rounded-md
+           text-left text-body hover:bg-[var(--bg-subtle)]
+           transition-colors group"
+    onclick={() => navigate(`/${projectIdentifier}/issues/${issue.identifier}`)}
+  >
+    <span class="flex h-[1lh] shrink-0 items-center">
+      <StatusIcon status={issue.status} size={14} />
+    </span>
+    <span class="flex h-[1lh] shrink-0 items-center" style:width={idWidth}>
+      <span class="text-caption font-mono text-[var(--text-faint)] tabular-nums whitespace-nowrap">
+        {issue.identifier}
+      </span>
+    </span>
+    <!-- A wait sits under the title in a narrow column and
+         beside it once there is room. -->
+    <span class="flex flex-1 min-w-0 flex-col items-start gap-1 @lg:flex-row @lg:gap-3">
+      <span
+        class="text-[var(--text)] min-w-0 @lg:flex-1 line-clamp-2 [overflow-wrap:anywhere]"
+        title={issue.title}
+      >
+        {issue.title}
+      </span>
+      {#if issue.waits?.length}
+        <span class="flex shrink-0 items-center @lg:h-[1lh]">
+          <WaitChip waits={issue.waits} />
+        </span>
+      {/if}
+    </span>
+    {#if issue.priority && issue.priority !== "none"}
+      <span class="flex h-[1lh] shrink-0 items-center">
+        <PriorityIcon priority={issue.priority} size={13} />
+      </span>
+    {/if}
+  </button>
+{/snippet}
 
 {#snippet moduleStatusIcon(status: string, size: number)}
   {#if status === "active"}
