@@ -131,6 +131,123 @@ async function newProject(browser: Browser, f: Fixture) {
   console.log("ok   New project states its rule, its lead and where Back goes");
 }
 
+// ── A create that outlives its form ───────────────────────────────────────
+async function slowCreate(browser: Browser, f: Fixture) {
+  const page = await open(browser, f, DESKTOP, true);
+  const name = page.locator("#project-name");
+  const back = page.getByRole("button", { name: "Back", exact: true });
+  const field = () => name.inputValue();
+  let release!: () => void;
+  let refuse: { status: number; error: string } | null = null;
+  await page.route("**/api/projects", async (r) => {
+    if (r.request().method() !== "POST") return r.fallback();
+    const fail = refuse;
+    await new Promise<void>((done) => { release = done; });
+    return fail ? r.fulfill({ status: fail.status, json: { error: fail.error } }) : r.continue();
+  });
+  await page.goto(`${f.base}/#/${POPULATED}/issues`);
+  await page.locator("[data-new-issue]").waitFor();
+  /** Submit a project from a page, then leave while the server holds it. */
+  const submitAndLeave = async (title: string) => {
+    await go(page, `/${POPULATED}/issues`);
+    await go(page, "/projects/new");
+    await name.fill(title);
+    const sent = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/projects"));
+    await page.getByRole("button", { name: "Create project" }).click();
+    await sent;
+    await back.click();
+    await at(page, `/${POPULATED}/issues`);
+  };
+
+  // Typing elsewhere is left alone; the toast opens the project.
+  await submitAndLeave("Yonder");
+  await go(page, `/${POPULATED}/issues/new`);
+  await page.getByLabel("Issue title").fill("Still typing");
+  release();
+  await page.getByText("Yonder was created").waitFor();
+  assert.ok(page.url().endsWith(`#/${POPULATED}/issues/new`), "a finished create does not move the person");
+  assert.equal(await page.getByLabel("Issue title").inputValue(), "Still typing");
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await at(page, "/YONDE/overview");
+  await go(page, "/projects/new");
+  await name.waitFor();
+  assert.equal(await field(), "", "the submitted draft is cleared");
+
+  // A new draft in the reopened form survives the first create.
+  await submitAndLeave("Quarry");
+  await go(page, "/projects/new");
+  await name.fill("Second idea");
+  release();
+  await page.getByText("Quarry was created").waitFor();
+  assert.ok(page.url().endsWith("#/projects/new"));
+  assert.equal(await field(), "Second idea");
+  await back.click();
+  await go(page, "/projects/new");
+  await name.waitFor();
+  assert.equal(await field(), "Second idea", "only the submitted draft was cleared");
+
+  // Reopened and untouched, the form starts over: that draft is a project.
+  await submitAndLeave("Walnut");
+  await go(page, "/projects/new");
+  await name.waitFor();
+  assert.equal(await field(), "Walnut");
+  release();
+  await page.waitForFunction(() => (document.querySelector("#project-name") as HTMLInputElement).value === "");
+
+  // A failure is told where the person is, and the draft is still there.
+  for (const [title, refusal, text] of [
+    ["Marble", { status: 503, error: "the server is busy" }, "Couldn't create Marble: the server is busy"],
+    ["Granite", { status: 403, error: "recent authentication required" }, "Couldn't create Granite: create it again from the form"],
+  ] as const) {
+    refuse = refusal;
+    await submitAndLeave(title);
+    release();
+    await page.getByText(text).waitFor();
+    assert.ok(page.url().endsWith(`#/${POPULATED}/issues`), "a failed create does not move the person");
+    await page.getByRole("button", { name: "Open draft", exact: true }).last().click();
+    await name.waitFor();
+    assert.equal(await field(), title, "the failed draft is kept");
+  }
+  await page.context().close();
+  console.log("ok   a create that outlives its form reports by toast and spares newer drafts");
+}
+
+// ── Back from the import page ─────────────────────────────────────────────
+async function importReturn(browser: Browser, f: Fixture) {
+  const page = await open(browser, f, DESKTOP, true);
+  const form = page.getByRole("button", { name: "New project", exact: true });
+  const back = page.getByRole("button", { name: "Back", exact: true });
+  await page.goto(`${f.base}/#/projects/import`);
+  await page.locator("#project-archive").waitFor();
+  await form.first().click();
+  await back.click();
+  await at(page, "/");
+
+  // Round trips do not trap anyone between the two pages, and the browser's
+  // own Back button agrees.
+  await go(page, `/${POPULATED}/plans`);
+  await go(page, "/projects/new");
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole("button", { name: /Import a project archive/ }).click();
+    await page.locator("#project-archive").waitFor();
+    if (i) await page.goBack();
+    else await form.first().click();
+    await page.locator("#project-name").waitFor();
+  }
+  await back.click();
+  await at(page, `/${POPULATED}/plans`);
+
+  // After an import whose result was lost, the list to check is on Home.
+  const me = await page.evaluate(async () => (await (await fetch("/api/auth/me")).json()).id);
+  await page.evaluate((id) => sessionStorage.setItem(`lific:archive-import-pending:${id}`, "1"), me);
+  await page.goto(`${f.base}/#/projects/import`);
+  await page.reload();
+  await page.getByRole("button", { name: "Check project list" }).click();
+  await at(page, "/");
+  await page.context().close();
+  console.log("ok   Back from the import page leads out of New project");
+}
+
 // ── Sign in on one line ───────────────────────────────────────────────────
 async function signInButton(browser: Browser, f: Fixture) {
   const P = POPULATED;
@@ -362,7 +479,7 @@ try {
     headers: { Authorization: `Bearer ${fixture.token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ is_public: true }),
   });
-  for (const check of [newProject, signInButton, errorScreens, auth]) {
+  for (const check of [newProject, slowCreate, importReturn, signInButton, errorScreens, auth]) {
     try {
       await check(browser, fixture);
     } catch (e) {

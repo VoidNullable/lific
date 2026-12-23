@@ -7,6 +7,7 @@
     me,
     type AuthUser,
     type CreateProjectInput,
+    type Project,
     type ConventionTemplateKey,
   } from "../lib/api";
   import {
@@ -21,12 +22,13 @@
   import ProjectIcon from "../lib/ProjectIcon.svelte";
   import StatusIcon from "../lib/StatusIcon.svelte";
   import { ArrowLeft, ArrowRight, ChevronRight, CircleAlert, FileText, Lock, PackageOpen } from "lucide-svelte";
-  import { getContext, onMount } from "svelte";
+  import { getContext, onDestroy, onMount } from "svelte";
   import { readModelScope } from "../lib/sync/account";
   import {
     emptyProjectDraft,
     hasProjectDraft,
     readProjectDraft,
+    sameProjectDraft,
     writeProjectDraft,
     type ProjectDraft,
   } from "../lib/projectDraft";
@@ -51,6 +53,9 @@
 
   const account = readModelScope();
   const RESTORE_EVENT = "lific:new-project-draft-restore";
+  const CREATED_EVENT = "lific:new-project-created";
+  let disposed = false;
+  onDestroy(() => { disposed = true; });
   const kept = readProjectDraft(account) ?? emptyProjectDraft();
   let name = $state(kept.name);
   let identifier = $state(kept.identifier);
@@ -79,6 +84,8 @@
     input: CreateProjectInput;
     groupId: number | null;
     userId: number;
+    /** The form as it was submitted; the fields may change while it runs. */
+    draft: ProjectDraft;
   };
   let pendingCreate = $state<PendingCreate | null>(null);
   let reauthPassword = $state("");
@@ -136,9 +143,18 @@
     const stored = readProjectDraft(account);
     if (stored && !hasProjectDraft(draft)) restore(stored);
   }
+  // A form reopened while its draft was still being created: that draft is a
+  // project now, so start over unless something else was typed.
+  function onCreated(e: Event) {
+    if (!saving && sameProjectDraft(draft, (e as CustomEvent<ProjectDraft>).detail)) restore(emptyProjectDraft());
+  }
   $effect(() => {
     window.addEventListener(RESTORE_EVENT, onRestoreRequest);
-    return () => window.removeEventListener(RESTORE_EVENT, onRestoreRequest);
+    window.addEventListener(CREATED_EVENT, onCreated);
+    return () => {
+      window.removeEventListener(RESTORE_EVENT, onRestoreRequest);
+      window.removeEventListener(CREATED_EVENT, onCreated);
+    };
   });
 
   let canSave = $derived(name.trim().length > 0 && identifier.trim().length > 0 && !identifierError);
@@ -167,6 +183,38 @@
     return refreshed;
   }
 
+  /** Clear the stored draft only if it is still the one that was submitted. */
+  function endSubmitted(submitted: ProjectDraft) {
+    draftEnded = true;
+    const stored = readProjectDraft(account);
+    if (stored && sameProjectDraft(stored, submitted)) writeProjectDraft(account, null);
+  }
+
+  // Once the form is gone its result goes to a toast, never to the page the
+  // person has moved on to, and never to another account.
+  function reportCreated(project: Project, submitted: ProjectDraft) {
+    if (readModelScope() !== account) return;
+    window.dispatchEvent(new CustomEvent(CREATED_EVENT, { detail: submitted }));
+    toast(`${project.name} was created`, {
+      kind: "success",
+      action: {
+        label: "Open",
+        fn: () => { if (readModelScope() === account) navigate(`/${project.identifier}/overview`); },
+      },
+    });
+  }
+
+  function reportFailed(submitted: ProjectDraft, reason: string) {
+    if (readModelScope() !== account) return;
+    const stored = readProjectDraft(account);
+    toast(`Couldn't create ${submitted.name.trim()}: ${reason}`, {
+      kind: "error",
+      action: stored && sameProjectDraft(stored, submitted)
+        ? { label: "Open draft", fn: () => { if (readModelScope() === account) navigate("/projects/new"); } }
+        : undefined,
+    });
+  }
+
   async function attemptCreate(pending: PendingCreate, recover = true) {
     const res = await retryOnceAfterReauth(
       () => createProject(pending.input),
@@ -187,15 +235,20 @@
       // silently dropped.
       if (pending.groupId !== null) {
         const assigned = await assignProjectGroup(res.data.id, pending.groupId);
-        if (!assigned.ok) {
+        if (!assigned.ok && readModelScope() === account) {
           toast(`Project created, but it wasn't added to the group: ${assigned.error}`, {
             kind: "error",
           });
         }
       }
       pendingCreate = null;
-      endDraft();
-      navigate(`/${res.data.identifier}/overview`);
+      endSubmitted(pending.draft);
+      if (disposed) reportCreated(res.data, pending.draft);
+      else navigate(`/${res.data.identifier}/overview`);
+      return;
+    }
+    if (disposed) {
+      reportFailed(pending.draft, needsReauth(res) ? "create it again from the form to confirm it's you" : res.error);
       return;
     }
     if (needsReauth(res)) {
@@ -213,16 +266,8 @@
     if (!canSave || saving || pendingCreate) return;
     saving = true;
     error = "";
-    if (currentUserId == null) {
-      const user = await me();
-      if (user.ok) currentUser = user.data;
-    }
-    if (currentUserId == null) {
-      error = "Couldn't verify the current user. Reload and try again.";
-      saving = false;
-      return;
-    }
-    await attemptCreate({
+    const pending = {
+      draft,
       input: {
         name: name.trim(),
         identifier: identifier.trim().toUpperCase(),
@@ -232,8 +277,18 @@
         conventions,
       },
       groupId,
-      userId: currentUserId,
-    });
+    };
+    if (currentUserId == null) {
+      const user = await me();
+      if (user.ok) currentUser = user.data;
+    }
+    if (currentUserId == null) {
+      error = "Couldn't verify the current user. Reload and try again.";
+      if (disposed) reportFailed(pending.draft, error);
+      saving = false;
+      return;
+    }
+    await attemptCreate({ ...pending, userId: currentUserId });
   }
 
   async function submitReauth() {

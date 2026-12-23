@@ -98,7 +98,7 @@
       </div>
     {:else if archiveImport.phase === "unknown"}
       <p role="alert" class="text-body-sm text-[var(--error)]">{archiveImport.error}</p>
-      <button class="toolbar-pill" onclick={() => navigate("/settings")}>Check project list</button>
+      <button class="toolbar-pill" onclick={() => navigate("/")}>Check project list</button>
       <div><button class="text-body-sm text-[var(--text-muted)] underline" onclick={resetArchiveImport}>I've checked the project list</button></div>
     {:else}
       <p class="text-body-sm text-[var(--text-muted)]">Create a private project from a Lific archive. You become its lead. Accounts and permissions do not transfer; imported author names are text only.</p>
