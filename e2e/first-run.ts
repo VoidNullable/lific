@@ -340,8 +340,9 @@ async function errorScreens(browser: Browser, f: Fixture) {
     for (const [route, title] of [
       ["/agents", "Couldn't load agent activity"],
       ["/inbox", "Couldn't load your inbox"],
-      ["/NOPE/board", "Couldn't load this board"],
-      ["/NOPE/issues", "Couldn't load issues"],
+      ["/NOPE/board", "Couldn't find NOPE"],
+      [`/${EMPTY}/board`, "Couldn't load this board"],
+      [`/${EMPTY}/issues`, "Couldn't load issues"],
       [`/${EMPTY}/plans`, "Couldn't load plans"],
       [`/${EMPTY}/graph`, "Couldn't load the graph"],
       [`/${EMPTY}/files`, "Couldn't load files"],

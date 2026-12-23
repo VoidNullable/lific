@@ -55,7 +55,8 @@
   import GraphCanvas from "../lib/graph/GraphCanvas.svelte";
   import IssueHoverCard from "../lib/IssueHoverCard.svelte";
   import Mascot from "../lib/Mascot.svelte";
-  import ErrorState from "../lib/ErrorState.svelte";
+  import ProjectLoadError from "../lib/ProjectLoadError.svelte";
+  import { PROJECT_NOT_FOUND, isGone, projectFailure } from "../lib/sync/failure";
   import Skeleton from "../lib/Skeleton.svelte";
   import StatusIcon from "../lib/StatusIcon.svelte";
   import { toast } from "../lib/toast/toast.svelte";
@@ -98,6 +99,7 @@
   let labels = $state<Label[]>([]);
   let loading = $state(true);
   let error = $state("");
+  let failure = $derived(projectFailure(error, null));
   let canvas = $state<"linked" | "unlinked">("linked");
   /** Bumped after every successful link/unlink; keys the canvas remount so
    *  both views relayout with fresh data (positions are never persisted). */
@@ -169,7 +171,7 @@
     if (ident !== projectIdentifier) return;
     if (!projRes.ok) { error = projRes.error; loading = false; return; }
     const found = projRes.data.find((p) => p.identifier === ident);
-    if (!found) { error = `Project ${ident} not found`; loading = false; return; }
+    if (!found) { error = PROJECT_NOT_FOUND; loading = false; return; }
     project = found;
     loadProjectRole(found.id); // role-gates editing affordances (LIF-234)
     // Without a saved scope, a graph opened directly shows open work; one
@@ -203,7 +205,9 @@
     const res = await getGraphIndex(id);
     if (request !== requestId || project?.id !== id) return false;
     if (!res.ok || !res.data.relations) {
-      error = res.ok ? "The server did not return the project links." : res.error;
+      if (!res.ok && isGone(res.status)) error = PROJECT_NOT_FOUND;
+      // A refresh that failed on the way leaves the graph on screen.
+      else if (loading || error) error = res.ok ? "The server did not return the project links." : res.error;
       return false;
     }
     error = "";
@@ -649,15 +653,8 @@
     <div class="flex-1 p-6">
       <Skeleton variant="block" class="h-full w-full rounded-xl" />
     </div>
-  {:else if error}
-    <ErrorState title="Couldn't load the graph" message={error}>
-      <button
-        class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-        onclick={() => loadProject(projectIdentifier)}
-      >
-        Try again
-      </button>
-    </ErrorState>
+  {:else if failure}
+    <ProjectLoadError {failure} title="Couldn't load the graph" project={projectIdentifier} {navigate} onretry={() => loadProject(projectIdentifier)} />
   {:else if !hasAnyIssues}
     <div class="flex flex-col overflow-y-auto items-center py-8 md:py-20 gap-4 px-6 max-w-[480px] mx-auto text-center">
       <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.25} />

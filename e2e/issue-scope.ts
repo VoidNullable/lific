@@ -159,7 +159,13 @@ async function checkProject(page: Page, base: string, sql: Database, pid: number
   await work.locator('[data-identifier="CAP-2"]').waitFor();
   assert.deepEqual(await ids(work), ["CAP-2"]);
   await page.route("**/index?view=overview", failRead);
+  // A failed refresh keeps the last answer; a failed first load says so.
+  const refresh = page.waitForResponse((r) => r.url().includes("/index?view=overview"));
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await refresh;
+  await page.waitForTimeout(300);
+  assert.deepEqual(await ids(work), ["CAP-2"]);
+  await page.reload();
   await page.getByText("Fixture read failed").waitFor();
   assert.equal(await work.count(), 0);
   await page.unroute("**/index?view=overview");
@@ -228,7 +234,12 @@ async function checkProject(page: Page, base: string, sql: Database, pid: number
   await page.reload();
   await labels.getByTitle("View beyond issues").waitFor();
   await page.route(`**/projects/${pid}/index`, failRead);
+  const usage = page.waitForResponse((r) => r.url().endsWith(`/projects/${pid}/index`));
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await usage;
+  await page.waitForTimeout(300);
+  assert.ok(await labels.getByTitle("View beyond issues").isVisible());
+  await page.reload();
   await labels.getByText(/Couldn't load label usage/).waitFor();
   assert.doesNotMatch(await labels.innerText(), /unused/);
   await page.unroute(`**/projects/${pid}/index`);

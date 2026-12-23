@@ -50,7 +50,8 @@
   import { getContext, untrack } from "svelte";
   import Select from "../lib/Select.svelte";
   import Mascot from "../lib/Mascot.svelte";
-  import ErrorState from "../lib/ErrorState.svelte";
+  import ProjectLoadError from "../lib/ProjectLoadError.svelte";
+  import { PROJECT_NOT_FOUND, projectFailure } from "../lib/sync/failure";
   import Skeleton from "../lib/Skeleton.svelte";
   import { now } from "../lib/now.svelte";
   import { fuzzyMatch, buildSnippet } from "../lib/fuzzy";
@@ -127,6 +128,7 @@
   let projectLoading = $state(true);
   let loading = $derived(model === null ? projectLoading : model.coldStart);
   let error = $state("");
+  let failure = $derived(projectFailure(error, model));
   let mutationsInFlight = $state(0);
   let dragId = $state<number | null>(null);
   /** A folder, or null for Unfiled (the list's group header). */
@@ -201,7 +203,7 @@
       cacheProjects(projRes.data);
       const found = projRes.data.find((p: Project) => p.identifier === ident);
       if (!found) {
-        error = `Project ${ident} not found`;
+        error = PROJECT_NOT_FOUND;
         projectLoading = false;
         return;
       }
@@ -992,7 +994,7 @@
       bind:this={listEl}
       data-testid="pages-list"
     >
-      {#if loading}
+      {#if loading && !failure}
         <div class="flex flex-col">
           {#each [0, 1, 2, 3, 4, 5] as i (i)}
             <div class="page-loading flex items-center gap-3 pr-5 min-h-[3.4rem] border-b border-[var(--border)]">
@@ -1004,15 +1006,8 @@
             </div>
           {/each}
         </div>
-      {:else if error}
-        <ErrorState title="Couldn't load pages" message={error}>
-          <button
-            class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-            onclick={() => loadData(projectIdentifier)}
-          >
-            Try again
-          </button>
-        </ErrorState>
+      {:else if failure}
+        <ProjectLoadError {failure} title="Couldn't load pages" project={projectIdentifier} {navigate} onretry={() => loadData(projectIdentifier)} />
       {:else if searching}
         {#if searchHits.length === 0}
           {@render emptyState(`No pages match "${view.search.trim()}"`, "Search looks at titles, identifiers, labels and the opening text.", {

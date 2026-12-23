@@ -24,6 +24,7 @@
 
 import { getProjectChanges, getProjectIndex, type Project } from "../api";
 import type { ChangesPage, IssueRow, PageRow, SyncEvent } from "./types";
+import { failureOf, isGone, type LoadFailure } from "./failure";
 import { onReadModelAccountChange, onReadModelProjects, readModelAccount, readModelScope } from "./account";
 import { loadSnapshot, removeScopeSnapshots, removeSnapshot, snapshotOf, storeSnapshot } from "./persistence";
 
@@ -54,9 +55,9 @@ export class ProjectReadModel {
   cursor = $state(0);
 
   status = $state<ReadModelStatus>("cold");
-  /** Last bootstrap failure, for a route that wants to surface it. Cleared
-   *  by the next successful bootstrap. */
-  error = $state("");
+  /** Last bootstrap failure or lost access. Cleared by the next successful
+   *  bootstrap. Routes read `failure`. */
+  private lastFailure = $state<LoadFailure | null>(null);
 
   issueList = $derived([...this.issues.values()]);
   pageList = $derived([...this.pages.values()]);
@@ -66,6 +67,13 @@ export class ProjectReadModel {
    *  keeps navigation between the list, the board and the page tree free of
    *  loading skeletons. */
   coldStart = $derived(this.status !== "ready" && this.issues.size === 0 && this.pages.size === 0);
+
+  /** Why there is nothing to render: the first load failed, or access was
+   *  lost. It stays while another try runs, so a page does not flash back to
+   *  its skeleton, and is null whenever there are rows to show. */
+  failure = $derived(
+    this.coldStart && this.lastFailure ? { ...this.lastFailure, retrying: this.status === "loading" } : null,
+  );
 
   // Non-reactive plumbing.
   private pullTimer: ReturnType<typeof setTimeout> | null = null;
@@ -116,7 +124,9 @@ export class ProjectReadModel {
     }, WRITE_BEHIND_MS);
   }
 
-  reset(): Promise<void> {
+  /** Start over from a fresh snapshot. The rows stay on screen until it
+   *  lands, unless `discard` says they belong to another database. */
+  reset(discard = false): Promise<void> {
     if (!this.inScope()) return Promise.resolve();
     if (this.resetRun) return this.resetRun;
     this.revision++;
@@ -124,8 +134,10 @@ export class ProjectReadModel {
     if (this.writeTimer) clearTimeout(this.writeTimer);
     if (this.pullTimer) clearTimeout(this.pullTimer);
     this.writeTimer = this.pullTimer = null;
-    this.issues = new Map();
-    this.pages = new Map();
+    if (discard) {
+      this.issues = new Map();
+      this.pages = new Map();
+    }
     this.cursor = 0;
     this.databaseId = "";
     this.epoch = null;
@@ -164,7 +176,7 @@ export class ProjectReadModel {
           this.pages = new Map(cached.snapshot.pages.map(row => [row.id, row]));
           this.cursor = cached.snapshot.cursor;
           this.databaseId = cached.snapshot.database_id;
-          this.error = "";
+          this.lastFailure = null;
           this.status = "ready";
           this.pullAfterBootstrap = true;
           return;
@@ -185,12 +197,17 @@ export class ProjectReadModel {
         // raced the bootstrap is re-delivered by the first pull rather than
         // silently skipped. Never move a cursor backwards.
         if (res.data.cursor > this.cursor) this.cursor = res.data.cursor;
-        this.error = "";
+        this.lastFailure = null;
         this.status = "ready";
         this.persist();
         this.pullAfterBootstrap = true;
       } else {
-        this.error = res.error;
+        // Revoked access must not leave private rows on screen.
+        if (res.status === 401 || isGone(res.status)) {
+          this.issues = new Map();
+          this.pages = new Map();
+        }
+        this.lastFailure = failureOf(res);
         this.status = "cold";
       }
     })().finally(() => {
@@ -269,15 +286,15 @@ export class ProjectReadModel {
           if (!this.inScope() || revision !== this.revision) return;
           if (!res.ok) {
             // Revoked access must not leave cached private rows on screen.
-            if (res.status === 401 || res.status === 403 || res.status === 404) {
+            if (res.status === 401 || isGone(res.status)) {
               this.dispose();
-              this.error = res.error;
+              this.lastFailure = failureOf(res);
               void removeSnapshot(this.key);
             }
             return;
           }
           if (res.data.reset || res.data.database_id !== this.databaseId) {
-            await this.reset();
+            await this.reset(true);
             return;
           }
           this.applyChanges(res.data);

@@ -13,7 +13,8 @@
     type ProjectReadModel,
   } from "../lib/sync/readModel.svelte";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte";
-  import ErrorState from "../lib/ErrorState.svelte";
+  import ProjectLoadError from "../lib/ProjectLoadError.svelte";
+  import { PROJECT_NOT_FOUND, projectFailure } from "../lib/sync/failure";
   import Skeleton from "../lib/Skeleton.svelte";
   import ConventionsChooser from "../lib/pages/ConventionsChooser.svelte";
   import { conventionsState, pagesRoute } from "../lib/pages/conventions";
@@ -65,7 +66,7 @@
     cacheProjects(res.data);
     const found = res.data.find((p) => p.identifier.toLowerCase() === ident.toLowerCase());
     if (!found) {
-      error = `Project ${ident} not found`;
+      error = PROJECT_NOT_FOUND;
       return;
     }
     attach(found);
@@ -94,21 +95,11 @@
     }
   });
 
-  // The project index failed to load: the model goes back to cold and keeps
-  // the reason. Without a page to show, that is the answer to give.
-  const indexError = $derived(
-    model !== null && model.status === "cold" && model.error && conv.kind === "none" ? model.error : "",
-  );
-  const shownError = $derived(error || indexError);
+  const failure = $derived(projectFailure(error, model));
 
   // A model still loading may not hold the page yet; wait rather than
   // offer templates for a page that exists.
-  const waiting = $derived(!shownError && (model === null || (!ready && conv.kind === "none")));
-
-  function retry() {
-    if (error || !model) void load(projectIdentifier);
-    else void model.bootstrap();
-  }
+  const waiting = $derived(!failure && (model === null || (!ready && conv.kind === "none")));
 
   // Esc goes back to Pages from the templates, a load or an error, as it
   // does from the page itself (DocumentDetail handles that one).
@@ -121,21 +112,15 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-{#if shownError}
-  <ErrorState title="Couldn't load conventions" message={shownError}>
-    <button
-      class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-      onclick={retry}
-    >
-      Try again
-    </button>
-    <button
-      class="text-body-sm text-[var(--text-muted)] border border-[var(--border)] px-3 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
-      onclick={() => navigate(pagesRoute(projectIdentifier))}
-    >
-      Back to pages
-    </button>
-  </ErrorState>
+{#if failure}
+  <ProjectLoadError
+    {failure}
+    title="Couldn't load conventions"
+    project={projectIdentifier}
+    {navigate}
+    onretry={() => load(projectIdentifier)}
+    back={{ label: "Back to pages", path: pagesRoute(projectIdentifier) }}
+  />
 {:else if editingId !== null}
   <PageDetail {navigate} {projectIdentifier} pageId={editingId} conventionsTab />
 {:else if waiting || !project}

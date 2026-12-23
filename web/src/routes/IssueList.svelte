@@ -17,7 +17,8 @@
   import StatusIcon, { statusCssColor } from "../lib/StatusIcon.svelte";
   import ProjectIcon from "../lib/ProjectIcon.svelte";
   import Mascot from "../lib/Mascot.svelte";
-  import ErrorState from "../lib/ErrorState.svelte";
+  import ProjectLoadError from "../lib/ProjectLoadError.svelte";
+  import { PROJECT_NOT_FOUND, projectFailure } from "../lib/sync/failure";
   import Skeleton from "../lib/Skeleton.svelte";
   import { dndzone, SOURCES, TRIGGERS, type DndEvent } from "svelte-dnd-action";
   import { flip } from "svelte/animate";
@@ -159,6 +160,7 @@
    *  returning from an issue) renders instantly instead of flashing a
    *  skeleton over rows we already have. */
   let loading = $derived(model === null ? projectLoading : model.coldStart);
+  let failure = $derived(projectFailure(error, model));
 
   // LIF-161 / LIF-442: per-status tallies. Derived from the replica, which
   // holds every live issue in the project, so they stay authoritative
@@ -385,7 +387,7 @@
         (p: Project) => p.identifier.toLowerCase() === identifier.toLowerCase()
       );
       if (!found) {
-        error = `Project ${identifier} not found`;
+        error = PROJECT_NOT_FOUND;
         projectLoading = false;
         return;
       }
@@ -1904,7 +1906,7 @@
   <div class="h-full flex flex-col">
     <!-- Board body. Column visibility lives in the Topbar's toolbar tier
          (the boardColumns snippet below). -->
-    {#if loading}
+    {#if loading && !failure}
       <!-- LIF-281: board skeleton with shape+position parity to the loaded
            flat board. Column widths now match the loaded snap panels
            (w-[85vw] md:w-[300px]) instead of a fixed w-[300px] that
@@ -1953,22 +1955,9 @@
           {/each}
         </div>
       </div>
-    {:else if error}
-      <div class="flex-1 flex items-center justify-center">
-        <ErrorState title="Couldn't load this board" message={error}>
-          <button
-            class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-            onclick={() => loadProject(projectIdentifier)}
-          >
-            Try again
-          </button>
-          <button
-            class="text-body-sm text-[var(--text-muted)] border border-[var(--border)] px-3 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
-            onclick={() => navigate(`/${projectIdentifier}/overview`)}
-          >
-            Project overview
-          </button>
-        </ErrorState>
+    {:else if failure}
+      <div class="flex-1 min-h-0 overflow-y-auto">
+        <ProjectLoadError {failure} title="Couldn't load this board" project={projectIdentifier} {navigate} onretry={() => loadProject(projectIdentifier)} />
       </div>
     {:else}
       <!-- One column: a status cell within a given lane (or NO_LANE when
@@ -2394,7 +2383,7 @@
     data-bottom-reserve={bulkReserve}
     style:scroll-padding-bottom={bulkReserve ? `${bulkReserve}px` : null}
   >
-    {#if loading}
+    {#if loading && !failure}
       <!-- LIF-281: grouped-list skeleton with shape+position parity to the
            loaded state. The default view (groupBy="status", density=
            "compact") renders status group headers with rows beneath them,
@@ -2442,21 +2431,8 @@
           </div>
         {/each}
       </div>
-    {:else if error}
-      <ErrorState title="Couldn't load issues" message={error}>
-        <button
-          class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-          onclick={() => loadProject(projectIdentifier)}
-        >
-          Try again
-        </button>
-        <button
-          class="text-body-sm text-[var(--text-muted)] border border-[var(--border)] px-3 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
-          onclick={() => navigate(`/${projectIdentifier}/overview`)}
-        >
-          Project overview
-        </button>
-      </ErrorState>
+    {:else if failure}
+      <ProjectLoadError {failure} title="Couldn't load issues" project={projectIdentifier} {navigate} onretry={() => loadProject(projectIdentifier)} />
     {:else if subTabIssues.length === 0}
       {#if view.hasActiveFilters() || view.searchQuery || view.issueSubTab !== "all"}
         <!-- Filtered-empty: the work exists, something is hiding it. Say
