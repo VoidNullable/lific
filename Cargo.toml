@@ -74,7 +74,6 @@ serde_yaml = "0.9"
 # resolution. rmcp-macros is listed only to hold it to the same minor as rmcp.
 rmcp = { version = "~3.9", features = ["server", "transport-io", "transport-streamable-http-server", "macros"] }
 rmcp-macros = "~3.9"
-schemars = "0.8"
 anyhow = "1"
 
 # CLI
@@ -101,7 +100,9 @@ keyring = { version = "3", features = [
     "vendored",
 ] }
 
-zip = { version = "2", default-features = false, features = ["deflate"] }
+# Project exports. "deflate" would also bring in zopfli, a slower compressor
+# nothing here asks for.
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 # Backup/restore archive format (LIF-266): `lific dump` / `lific restore`
 # produce a single self-contained tar.gz (gitea-dump style). flate2 is already
 # in the tree transitively; tar is the new direct dep.
