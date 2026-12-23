@@ -302,6 +302,180 @@ try {
   await page.getByTestId("inbox-pane").waitFor();
   assert.equal(await page.getByTestId("inbox-bar").count(), 0, "desktop keeps its own toolbar");
   for (const title of ["Project", "Sort by", "Group by"]) await page.getByTitle(title, { exact: true }).waitFor();
+
+  // ── Keys and bulk actions only change rows on screen ──
+  // A small inbox again: the two fixture issues and three more in PAY.
+  for (const i of (await api("GET", `/issues?project_id=${long.id}&limit=200`)) as { id: number }[]) await api("PUT", `/issues/${i.id}`, { status: "done" });
+  const { vat, sdk, receipt } = fixture.ids.issues;
+  const mine = [retry, pilot, vat, sdk, receipt];
+  const reset = async () => {
+    for (const i of mine) {
+      await api("PUT", `/issues/${i.id}`, { status: "todo", assignees: ["ada"] });
+      for (const w of (await api("GET", `/issues/${i.id}`)).waits ?? []) await api("DELETE", `/issues/${i.id}/waits/${w.id}`);
+    }
+  };
+  /** What an action could have changed on the server. */
+  const saved = async () => Object.fromEntries(await Promise.all(mine.map(async (i) => {
+    const issue = await api("GET", `/issues/${i.id}`);
+    return [i.identifier, `${issue.status}${(issue.waits ?? []).length ? " put off" : ""}`];
+  }))) as Record<string, string>;
+  for (const width of [900, 1440]) {
+    await reset();
+    const p = await open({ name: `keys-${width}`, width, height: 900, scale: "md", theme: "light" }, false);
+    await p.goto(`${base}/#/inbox`);
+    const list = p.getByTestId("inbox-scroller").locator("[data-identifier]");
+    const bulk = p.getByTestId("inbox-bulk");
+    const search = p.getByRole("searchbox", { name: "Search the inbox" });
+    // Out of the field too, so the next key is a shortcut again.
+    const clearSearch = async () => { await search.fill(""); await search.blur(); };
+    const at = () => p.url().split("#")[1];
+    const readStamp = () => p.evaluate(() => localStorage.getItem("lific_inbox_read"));
+    const five = () => eventually("five rows", async () => (await list.count()) === 5);
+    const cursor = () => p.locator('[data-identifier][data-active="true"]');
+    await five();
+    /** Every key that acts on an issue, with nothing on screen to act on. */
+    const nothingHappens = async (what: string) => {
+      const before = await saved(), read = await readStamp(), url = at();
+      for (const key of ["e", "l", "u", "x", "o", "Enter", "Shift+A"]) await p.keyboard.press(key);
+      await Bun.sleep(400);
+      assert.deepEqual(await saved(), before, `${width}, ${what}: a hidden issue changed`);
+      assert.equal(await readStamp(), read, `${width}, ${what}: a hidden issue changed its read state`);
+      assert.equal(at(), url, `${width}, ${what}: a hidden issue opened`);
+      assert.equal(await bulk.count(), 0, `${width}, ${what}: a hidden issue was selected`);
+    };
+    const group = p.locator("h2 button[aria-expanded]").first();
+
+    // The cursor's row hidden by each tab that is empty, a search and a group.
+    await p.keyboard.press("j");
+    await cursor().waitFor();
+    for (const n of ["2", "3", "4", "5", "6"]) {
+      await p.keyboard.press("1");
+      await five();
+      await p.keyboard.press("j");
+      await p.keyboard.press(n);
+      if (n === "3") { await five(); continue; }
+      await p.getByTestId("inbox-empty").waitFor();
+      await nothingHappens(`tab ${n}`);
+    }
+    await p.keyboard.press("1");
+    await five();
+    await p.keyboard.press("j");
+    await search.fill("no such issue");
+    await p.getByTestId("inbox-empty").waitFor();
+    await search.blur();
+    await nothingHappens("search");
+    await clearSearch();
+    await five();
+    await p.keyboard.press("j");
+    await group.click();
+    await eventually("a collapsed group", async () => (await list.count()) === 0);
+    await group.blur();
+    await nothingHappens("collapsed group");
+    await group.click();
+    await five();
+
+    // A row that leaves the selection's screen leaves the selection.
+    const selectAll = async () => {
+      await p.keyboard.press("j");
+      await p.keyboard.press("x");
+      await bulk.waitFor();
+      if (await bulk.getByRole("button", { name: "All", exact: true }).count()) await bulk.getByRole("button", { name: "All", exact: true }).click();
+      await bulk.getByText("5 selected").waitFor();
+    };
+    const only = (state: string) => ({ ...Object.fromEntries(mine.map((i) => [i.identifier, "todo"])), [vat.identifier]: state });
+    await selectAll();
+    await group.click();
+    await bulk.waitFor({ state: "detached" });
+    await group.click();
+    await five();
+    assert.equal(await bulk.count(), 0, "a collapsed selection does not come back");
+    for (const [how, act, want] of [
+      ["Mark done", () => bulk.getByRole("button", { name: "Mark done" }).click(), "done"],
+      ["E", () => p.keyboard.press("e"), "done"],
+      ["Put off", () => bulk.getByRole("button", { name: "Put off until tomorrow" }).click(), "todo put off"],
+      ["L", () => p.keyboard.press("l"), "todo put off"],
+    ] as const) {
+      await reset();
+      await five();
+      await selectAll();
+      await search.fill("VAT");
+      await bulk.getByText("1 selected").waitFor();
+      assert.equal(await list.count(), 1);
+      await search.blur();
+      await act();
+      await eventually(`${how} changes the issue on screen`, async () => (await saved())[vat.identifier] === want);
+      await Bun.sleep(300);
+      assert.deepEqual(await saved(), only(want), `${width}, ${how}: only the issue on screen changes`);
+      await clearSearch();
+      await eventually("the rest are back", async () => (await list.count()) === 4);
+      assert.equal(await bulk.count(), 0, `${how}: hidden rows do not come back selected`);
+      if (want === "todo put off") {
+        await p.keyboard.press("6");
+        await eventually("the put-off row", async () => (await list.count()) === 1);
+        await p.keyboard.press("j");
+        await p.keyboard.press("x");
+        await bulk.waitFor();
+        assert.equal(await bulk.getByRole("button", { name: "Put off until tomorrow" }).count(), 0, "nothing to put off twice");
+        await p.keyboard.press("1");
+      }
+    }
+    await reset();
+    await five();
+    await selectAll();
+    await search.fill("VAT");
+    await bulk.getByText("1 selected").waitFor();
+    await bulk.getByRole("button", { name: /^Mark (un)?read$/ }).click();
+    await clearSearch();
+    await five();
+    const unread = await p.locator('[data-identifier][data-unread="true"]').count();
+    assert.ok(unread === 1 || unread === 4, `${width}: read state changed for ${unread} of 5 rows`);
+
+    // A live change elsewhere takes a row from the cursor and the selection.
+    await p.getByRole("button", { name: "Clear selection" }).click().catch(() => {});
+    await selectAll();
+    await api("PUT", `/issues/${sdk.id}`, { assignees: [] });
+    await bulk.getByText("4 selected").waitFor();
+    await bulk.getByRole("button", { name: "Mark done" }).click();
+    await eventually("the four on screen close", async () => Object.values(await saved()).filter((s) => s === "done").length === 4);
+    assert.equal((await saved())[sdk.identifier], "todo", `${width}: an issue that left was closed`);
+
+    // Enter: from search it only moves to the first match; then it opens it.
+    await reset();
+    await five();
+    await search.fill("VAT");
+    await eventually("one match", async () => (await list.count()) === 1);
+    await search.press("Enter");
+    await eventually("the cursor is on the match", async () => (await cursor().getAttribute("data-identifier")) === vat.identifier);
+    await Bun.sleep(200);
+    assert.equal(at(), "/inbox", "Enter in search opens nothing");
+    await clearSearch();
+    await five();
+    // On a control it presses that control; on a row it tabbed to, that row.
+    await p.getByRole("tab", { name: /^Assigned/ }).focus();
+    await p.keyboard.press("Enter");
+    await eventually("Enter presses the tab", async () => (await p.locator('[data-tab="assigned"]').getAttribute("aria-selected")) === "true");
+    assert.equal(at(), "/inbox");
+    const third = list.nth(2), name = await third.getAttribute("data-identifier");
+    await p.keyboard.press("Tab");
+    await third.getByRole("link").focus();
+    await eventually("the cursor follows focus", async () => (await cursor().getAttribute("data-identifier")) === name);
+
+    if (width === 1440) {
+      // The pane may outlive its row; its own buttons still act on it.
+      await p.keyboard.press("6");
+      await p.getByTestId("inbox-empty").waitFor();
+      const shown = p.getByTestId("inbox-pane");
+      await shown.getByText(name!).first().waitFor();
+      await nothingHappens("pane only");
+      await shown.getByRole("button", { name: /done/i }).click();
+      await eventually("the pane closes its issue", async () => (await saved())[name!] === "done");
+      assert.equal(Object.values(await saved()).filter((s) => s === "done").length, 1);
+    } else {
+      await p.keyboard.press("Enter");
+      await p.waitForURL(`**/issues/${name}`);
+    }
+    await p.context().close();
+  }
   assert.deepEqual(errors, []);
   console.log("ok  Inbox on phones: first row, Filter sheet, active filters, search, tabs, steady rows, 0, 2 and 60 issues");
 } finally {
