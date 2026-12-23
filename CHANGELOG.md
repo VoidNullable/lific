@@ -2,6 +2,8 @@
 
 ## v4.0.0 (2026-12-22)
 
+![Lific 4](https://raw.githubusercontent.com/VoidNullable/lific/v4.0.0/docs/assets/lific-4.0.png)
+
 You can now agree on what a delivery has to prove, and Lific won't mark it complete until those checks pass. Milestones and features are optional: a project that ignores them works as it did. Agents edit text through fewer tools and can no longer replace a whole description or page without saying which revision they read. The web UI has new navigation and issue, page and Insights views. Read Before you upgrade first. A 3.1.1 binary can't open the upgraded database, and some agents connected by 3.1.1 have more access than you intended.
 
 ### Before you upgrade
@@ -77,6 +79,7 @@ The [upgrade guide](https://lific.dev/docs/upgrading#v40) has the commands.
 - Agent activity no longer shows the new title of an issue that moved to a project you can't open. Found through PR #135 by [@ssalentin](https://github.com/ssalentin).
 - Sign-in refuses an address that hides its real host behind an `@`, such as `http://localhost:3000@example.com/`.
 - In the editor, the text cursor stays on its line when a picture loads, and pictures no longer blink as the cursor passes them.
+- The home-screen icon no longer cuts off the top of Lizzy's head on iPhone or shows a square inside itself on Android. Every Lific icon is redrawn and sharper.
 
 ## v3.1.1 (2026-12-17)
 
