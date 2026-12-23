@@ -105,6 +105,14 @@ pub(crate) const STORE_LOCK_FILE: &str = ".lific-attachments.lock";
 /// Directory name for archived projects' files, in the data dir.
 pub(crate) const ARCHIVED_PROJECTS_DIR: &str = "archived-projects";
 
+fn read_error(error: std::io::Error) -> LificError {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        LificError::NotFound("attachment bytes not found on disk".into())
+    } else {
+        LificError::Internal(format!("read attachment: {error}"))
+    }
+}
+
 fn lock_is_busy(error: &std::io::Error) -> bool {
     if error.kind() == std::io::ErrorKind::WouldBlock {
         return true;
@@ -627,14 +635,15 @@ impl AttachmentStore {
     /// Read the bytes for a content hash. `NotFound` when the sidecar file is
     /// missing (e.g. the DB row survived but the blob was manually removed).
     pub fn read(&self, sha256: &str) -> Result<Vec<u8>, LificError> {
-        let path = self.path_for(sha256)?;
-        std::fs::read(&path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                LificError::NotFound("attachment bytes not found on disk".into())
-            } else {
-                LificError::Internal(format!("read attachment: {e}"))
-            }
-        })
+        std::fs::read(self.path_for(sha256)?).map_err(read_error)
+    }
+
+    /// Open the file for a content hash, for a caller that sends it on without
+    /// holding all of it. Same errors as [`read`](Self::read).
+    pub fn open(&self, sha256: &str) -> Result<(File, u64), LificError> {
+        let file = File::open(self.path_for(sha256)?).map_err(read_error)?;
+        let len = file.metadata().map_err(read_error)?.len();
+        Ok((file, len))
     }
 
     /// Open a regular blob without following links. Unix reads are anchored to

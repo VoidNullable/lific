@@ -26,7 +26,9 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
+use tokio::io::AsyncReadExt;
 
 use crate::authz;
 use crate::db::models::*;
@@ -660,8 +662,7 @@ pub(super) async fn download_attachment(
         return super::anonymous::download(&reads, &store, &attachment);
     }
 
-    let bytes = store.read(&attachment.sha256)?;
-    let total = bytes.len() as u64;
+    let (file, total) = store.open(&attachment.sha256)?;
     let inline_safe = storage::is_inline_safe_mime(&attachment.mime);
     let content_type = if attachment.mime == "image/svg+xml" {
         "application/octet-stream"
@@ -685,8 +686,8 @@ pub(super) async fn download_attachment(
         .and_then(|v| v.to_str().ok())
         .map_or(RangeRequest::Whole, |v| parse_range(v, total));
 
-    let (status, body, content_range) = match requested {
-        RangeRequest::Whole => (StatusCode::OK, bytes, None),
+    let (status, start, len, content_range) = match requested {
+        RangeRequest::Whole => (StatusCode::OK, 0, total, None),
         RangeRequest::Unsatisfiable => {
             // RFC 9110: a 416 carries the resource's real length so the client
             // can re-ask sensibly, and no body worth reading.
@@ -698,20 +699,20 @@ pub(super) async fn download_attachment(
                 .body(Body::empty())
                 .map_err(|e| LificError::Internal(format!("build response: {e}")));
         }
-        RangeRequest::Partial { start, end } => {
-            let slice = bytes[start as usize..=end as usize].to_vec();
-            (
-                StatusCode::PARTIAL_CONTENT,
-                slice,
-                Some(format!("bytes {start}-{end}/{total}")),
-            )
-        }
+        RangeRequest::Partial { start, end } => (
+            StatusCode::PARTIAL_CONTENT,
+            start,
+            end - start + 1,
+            Some(format!("bytes {start}-{end}/{total}")),
+        ),
     };
+    let body = file_body(file, start, len)
+        .map_err(|e| LificError::Internal(format!("read attachment: {e}")))?;
 
     let mut builder = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
-        .header(header::CONTENT_LENGTH, body.len())
+        .header(header::CONTENT_LENGTH, len)
         .header(header::ACCEPT_RANGES, "bytes")
         // Content-addressed: the same id always returns the same bytes.
         .header(
@@ -733,8 +734,38 @@ pub(super) async fn download_attachment(
     }
 
     builder
-        .body(Body::from(body))
+        .body(body)
         .map_err(|e| LificError::Internal(format!("build response: {e}")))
+}
+
+/// Most of a file a download holds in memory at once.
+const DOWNLOAD_CHUNK_BYTES: u64 = 256 * 1024;
+
+/// `len` bytes of `file` from `start`. Up to one chunk is read here; anything
+/// longer is read as the client takes it, because an imported file can be
+/// hundreds of megabytes and a video player asks for the rest of it on every
+/// seek.
+fn file_body(mut file: std::fs::File, start: u64, len: u64) -> std::io::Result<Body> {
+    file.seek(SeekFrom::Start(start))?;
+    if len <= DOWNLOAD_CHUNK_BYTES {
+        let mut bytes = vec![0; len as usize];
+        file.read_exact(&mut bytes)?;
+        return Ok(Body::from(bytes));
+    }
+    let mut file = tokio::fs::File::from_std(file);
+    file.set_max_buf_size(DOWNLOAD_CHUNK_BYTES as usize);
+    Ok(Body::from_stream(futures_util::stream::try_unfold(
+        (file, len),
+        |(mut file, left)| async move {
+            if left == 0 {
+                return Ok::<_, std::io::Error>(None);
+            }
+            let mut chunk = vec![0; left.min(DOWNLOAD_CHUNK_BYTES) as usize];
+            file.read_exact(&mut chunk).await?;
+            let left = left - chunk.len() as u64;
+            Ok(Some((axum::body::Bytes::from(chunk), (file, left))))
+        },
+    )))
 }
 
 /// What a `Range` header asked for, resolved against the resource length.
@@ -3073,6 +3104,38 @@ mod media_tests {
         let resp = range_get(&app, &format!("/api/attachments/{id}"), "frames=1-2").await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(body_bytes(resp).await, bytes);
+    }
+
+    /// Imported files can be hundreds of megabytes, and a player asks for the
+    /// rest of the file on every seek.
+    #[tokio::test]
+    async fn a_long_download_is_sent_in_pieces() {
+        let app = test_app();
+        let mut bytes = mp4_bytes();
+        bytes.extend((0..700_000_u32).map(|n| (n % 251) as u8));
+        let id = parse_json(upload(&app, "v.mp4", "video/mp4", &bytes, None).await).await["id"]
+            .as_i64()
+            .unwrap();
+        let uri = format!("/api/attachments/{id}");
+
+        for (range, expected) in [
+            ("bytes=0-", &bytes[..]),
+            ("bytes=5-600000", &bytes[5..=600_000]),
+        ] {
+            let resp = range_get(&app, &uri, range).await;
+            assert_eq!(
+                header(&resp, "content-length").unwrap(),
+                expected.len().to_string()
+            );
+            let mut body = resp.into_body();
+            let mut got = Vec::new();
+            while let Some(frame) = http_body_util::BodyExt::frame(&mut body).await {
+                let data = frame.unwrap().into_data().unwrap();
+                assert!(data.len() as u64 <= super::DOWNLOAD_CHUNK_BYTES);
+                got.extend_from_slice(&data);
+            }
+            assert_eq!(got, expected, "{range}");
+        }
     }
 
     #[tokio::test]
