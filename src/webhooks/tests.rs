@@ -454,3 +454,35 @@ fn a_full_queue_resumes_at_the_first_unread_row() {
     ingest(&pool).unwrap();
     assert_eq!(claim(&pool).unwrap().unwrap().event, "issue.created");
 }
+
+#[tokio::test(start_paused = true)]
+async fn nothing_polls_until_a_webhook_is_saved_and_then_it_starts_at_once() {
+    let pool = db::open_memory().unwrap();
+    issue(&pool, project(&pool, "WEB"));
+    let mut waiting = Box::pin(wait_until_used(&pool));
+    let idle = tokio::time::timeout(10 * POLL_UNUSED + POLL, &mut waiting).await;
+    assert!(idle.is_err(), "no webhook, nothing to poll for");
+
+    configure(
+        &pool,
+        None,
+        json!({"mode":"custom","url":"https://example.org","secret":KEY}),
+    );
+    let saved = tokio::time::Instant::now();
+    wake();
+    waiting.await;
+    assert!(saved.elapsed() < POLL);
+}
+
+#[tokio::test(start_paused = true)]
+async fn deliveries_of_a_removed_webhook_are_still_settled() {
+    let (pool, project) = enabled();
+    issue(&pool, project);
+    ingest(&pool).unwrap();
+    let remove = "UPDATE webhook_settings SET url = NULL, secret = NULL";
+    pool.write().unwrap().execute_batch(remove).unwrap();
+    assert!(in_use(&pool).unwrap());
+
+    assert!(claim(&pool).unwrap().is_none(), "cancelled, not sent");
+    assert!(!in_use(&pool).unwrap());
+}

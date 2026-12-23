@@ -59,8 +59,11 @@ tower-http = { version = "0.6", features = ["cors", "compression-gzip", "compres
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
 
 # Database
-rusqlite = { version = "0.32", features = ["bundled", "vtab", "backup", "hooks"] }
-crossbeam-queue = "0.3"
+# 0.40.2 bundles SQLite 3.53.2. Never go below 3.51.3: older versions can
+# corrupt a database two processes write to (sqlite.org/wal.html#walresetbug).
+# `fallible_uint` keeps u64 and usize usable as SQL values. The default features
+# are `cache` and a WebAssembly build of SQLite.
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled", "cache", "fallible_uint", "vtab", "backup", "hooks"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -74,7 +77,6 @@ serde_yaml = "0.9"
 # resolution. rmcp-macros is listed only to hold it to the same minor as rmcp.
 rmcp = { version = "~3.9", features = ["server", "transport-io", "transport-streamable-http-server", "macros"] }
 rmcp-macros = "~3.9"
-schemars = "0.8"
 anyhow = "1"
 
 # CLI
@@ -101,10 +103,9 @@ keyring = { version = "3", features = [
     "vendored",
 ] }
 
-# Static assets (embedded frontend)
-rust-embed = { version = "8", features = ["mime-guess", "interpolate-folder-path"] }
-mime_guess = "2"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+# Project exports. "deflate" would also bring in zopfli, a slower compressor
+# nothing here asks for.
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 # Backup/restore archive format (LIF-266): `lific dump` / `lific restore`
 # produce a single self-contained tar.gz (gitea-dump style). flate2 is already
 # in the tree transitively; tar is the new direct dep.
@@ -166,8 +167,13 @@ windows-sys = { version = "0.61", features = [
 
 # Embeds the Windows application manifest (consoleAllocationPolicy) from
 # build.rs, including when cross-linking the MSVC release from Linux.
+#
+# brotli and flate2 compress the web UI into the binary. Both are already in
+# the tree, and pure Rust, so `cargo install` still needs nothing else.
 [build-dependencies]
 embed-manifest = "1.5"
+brotli = "8"
+flate2 = "1"
 
 [dev-dependencies]
 assert_cmd = "2"
@@ -186,6 +192,7 @@ tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.28"
 # tests/build_contract.rs compiles build.rs as a module.
 embed-manifest = "1.5"
+brotli = "8"
 
 # Argon2 password hashing is memory-hard by design; in unoptimized debug
 # builds each hash/verify costs ~0.4s of CPU, and the test suite performs
@@ -219,6 +226,10 @@ opt-level = 3
 [profile.release]
 opt-level = 3
 strip = true
+
+# build.rs compresses the web UI at brotli's slowest setting.
+[profile.release.build-override]
+opt-level = 3
 
 # For distribution builds (AUR, GitHub releases):
 # cargo build --profile dist
