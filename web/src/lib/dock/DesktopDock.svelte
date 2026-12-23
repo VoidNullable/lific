@@ -95,6 +95,8 @@
     // Keep native link and button activation. Page shortcuts would otherwise
     // open or preview the last issue under the pointer when a menu closes.
     if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+    // Focus follows the toggle, so a held Enter would fold back and forth.
+    if (e.key === "Enter" && e.repeat && (e.target as Element).closest("[data-dock-toggle]")) e.preventDefault();
   }
 
   let themePref = $derived($themePreference);
@@ -165,9 +167,47 @@
   // The column eases in when the dock expands, not on every page load.
   let enter = $state(false);
   let wasCollapsed = untrack(() => collapsed);
+
+  // ── Folding under a still pointer ──────────────────────────
+  // Folding slides other controls to where the pointer rests. A small clear
+  // patch covers that spot until the pointer moves off it, so a double-click
+  // can't land on Search or an issue row and no hover or tooltip appears.
+  // Touch has no resting pointer: there the patch only outlasts a double tap.
+  const MOUSE_PATCH = 12;
+  const TOUCH_PATCH = 44;
+  const DOUBLE_TAP_MS = 500;
+  let dockEl = $state<HTMLElement | null>(null);
+  let patch = $state<{ x: number; y: number; size: number } | null>(null);
+  let pointer: { x: number; y: number; touch: boolean } | null = null;
+  let toggleHadFocus = false;
+  let pointerWasInside = false;
+
+  function trackPointer(e: PointerEvent) {
+    pointer = { x: e.clientX, y: e.clientY, touch: e.pointerType === "touch" };
+    if (patch && Math.max(Math.abs(e.clientX - patch.x), Math.abs(e.clientY - patch.y)) > patch.size / 2) patch = null;
+  }
+  function pointerInside(): boolean {
+    if (!pointer || !dockEl) return false;
+    const r = dockEl.getBoundingClientRect();
+    return pointer.x >= r.left && pointer.x < r.right && pointer.y >= r.top && pointer.y < r.bottom;
+  }
+
+  $effect.pre(() => {
+    if (collapsed === wasCollapsed) return;
+    pointerWasInside = pointerInside();
+    toggleHadFocus = !!document.activeElement?.matches("[data-dock-toggle]");
+  });
   $effect(() => {
-    if (wasCollapsed && !collapsed) enter = true;
+    if (collapsed === wasCollapsed) return;
+    if (wasCollapsed) enter = true;
     wasCollapsed = collapsed;
+    // Each state has its own toggle; keep the keyboard on it.
+    if (toggleHadFocus) dockEl?.querySelector<HTMLElement>("[data-dock-toggle]")?.focus({ preventScroll: true });
+    if (!pointer || !(pointerWasInside || pointerInside())) return;
+    patch = { x: pointer.x, y: pointer.y, size: pointer.touch ? TOUCH_PATCH : MOUSE_PATCH };
+    if (!pointer.touch) return;
+    const timer = setTimeout(() => { patch = null; }, DOUBLE_TAP_MS);
+    return () => clearTimeout(timer);
   });
 </script>
 
@@ -230,7 +270,9 @@
   {/if}
 {/snippet}
 
-<div class="dock sidebar-theme" role="presentation"
+<svelte:window onpointermovecapture={trackPointer} onpointerdowncapture={trackPointer} />
+
+<div class="dock sidebar-theme" role="presentation" bind:this={dockEl}
   data-dock data-collapsed={collapsed || undefined} onpointerdown={dockPress} onkeydown={dockKeydown}>
   <!-- ── Strip ─────────────────────────────────────────────── -->
   <div class="dock-strip">
@@ -426,6 +468,11 @@
     </div>
   {/if}
 </div>
+
+{#if patch}
+  <div use:portal class="dock-patch" data-dock-patch aria-hidden="true" onwheel={() => { patch = null; }}
+    style={`top: ${patch.y - patch.size / 2}px; left: ${patch.x - patch.size / 2}px; width: ${patch.size}px; height: ${patch.size}px`}></div>
+{/if}
 
 {#if tipState}
   <div use:portal role="tooltip" class="dock-tip"
@@ -733,6 +780,8 @@
     .dock-scroll :global(.sidebar-recents-heading) { padding-inline: 0.25rem; }
     .dock-foot .dock-row { padding-inline: 0.4rem 0.15rem; gap: 0.43rem; }
   }
+
+  .dock-patch { position: fixed; z-index: 60; touch-action: manipulation; }
 
   /* ── Tooltip (portaled to <body>) ── */
   .dock-tip {
