@@ -562,6 +562,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         if !matches!(cli.command, Command::GitHook { .. }) {
             backup::run_if_due(&cfg, &pool);
         }
+        pool.leave_to_exit();
         return result;
     }
 

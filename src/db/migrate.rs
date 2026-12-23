@@ -469,7 +469,13 @@ pub fn latest_version() -> i64 {
 /// binary. This is an integrity check against accidentally edited history, not
 /// a defense against an attacker who already controls the database file.
 fn checksum(sql: &str) -> String {
-    let normalized = sql.replace("\r\n", "\n");
+    // Every open hashes every migration, and looking for the pair costs more
+    // than the hash. No file that needs folding is without a `\r`.
+    let normalized = if sql.contains('\r') {
+        std::borrow::Cow::Owned(sql.replace("\r\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(sql)
+    };
     format!("{:x}", Sha256::digest(normalized.as_bytes()))
 }
 

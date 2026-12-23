@@ -30,11 +30,13 @@ const READ_POOL_SIZE: usize = 8;
 /// [`open`].
 #[derive(Clone)]
 pub struct DbPool {
-    writer: Arc<Writer>,
     readers: Arc<ArrayQueue<Connection>>,
     /// The connection [`open`] checked the migrations on. It serves reads
     /// (`query_only`) until the first write takes it over as the writer.
     first: Arc<ArrayQueue<Connection>>,
+    /// Below the read connections because fields drop in order, and only the
+    /// last connection to close can check the WAL in. See [`Writer`]'s `Drop`.
+    writer: Arc<Writer>,
     path: PathBuf,
     export_slots: Arc<Semaphore>,
     /// LIF-467: whole-project archive export/import. One at a time per
@@ -54,6 +56,35 @@ struct Writer {
     connection: OnceLock<Mutex<Connection>>,
     /// Held while opening, so two first writes don't both open one.
     opening: Mutex<()>,
+}
+
+/// WAL size above which the last process to write copies it back on exit.
+const WAL_KEPT_ON_EXIT: u64 = 1024 * 1024;
+
+impl Writer {
+    fn left_a_large_wal(&self) -> bool {
+        let Some(Ok(connection)) = self.connection.get().map(Mutex::lock) else {
+            return false;
+        };
+        connection
+            .path()
+            .and_then(|path| std::fs::metadata(format!("{path}-wal")).ok())
+            .is_some_and(|wal| wal.len() > WAL_KEPT_ON_EXIT)
+    }
+}
+
+/// The next process has to read the whole WAL back, so a small one is left
+/// for it and a large one is not. Without this it would only ever grow: a
+/// command that writes once and exits never gives SQLite the second write
+/// that starts the file over.
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if self.left_a_large_wal()
+            && let Some(Ok(connection)) = self.connection.get_mut().map(Mutex::get_mut)
+        {
+            let _ = connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false);
+        }
+    }
 }
 
 /// RAII guard that returns the read connection to where it came from on drop.
@@ -119,6 +150,15 @@ impl DbPool {
             conn: Some(open_read_connection(&self.path)?),
             pool: Arc::clone(&self.readers),
         })
+    }
+
+    /// Let go of the pool at the end of a process. Freeing a parsed schema
+    /// piece by piece takes longer than most queries, and the exit does it
+    /// anyway, so the connections only close when there is a WAL to check in.
+    pub fn leave_to_exit(self) {
+        if !self.writer.left_a_large_wal() {
+            std::mem::forget(self);
+        }
     }
 
     fn lock_writer(&self) -> Result<std::sync::MutexGuard<'_, Connection>, LificError> {
@@ -188,9 +228,8 @@ fn open_write_connection(path: &Path) -> Result<Connection, LificError> {
     // on the write connection (used for many reads in CLI/tests too) keeps
     // every distinct static query compiled. See open_read_connection().
     conn.set_prepared_statement_cache_capacity(64);
-    // Leave the WAL for the next process instead of copying it back, with an
-    // fsync, at the end of a command that may only have read. SQLite still
-    // checkpoints on its own every 1000 pages.
+    // Copying the WAL back when the last connection closes means an fsync, at
+    // the end of a command that may only have read. `Writer` decides instead.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     Ok(conn)
 }
@@ -498,6 +537,59 @@ mod tests {
 
         let conn = pool.read().unwrap();
         assert_eq!(queries::list_projects(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn one_write_per_process_does_not_grow_the_wal_without_end() {
+        let (dir, pool) = file_pool();
+        let path = dir.path().join("lific.db");
+        let wal = dir.path().join("lific.db-wal");
+        drop(pool);
+        let title = "x".repeat(200_000);
+        let mut largest = 0;
+        for n in 0..20 {
+            let pool = open(&path).unwrap();
+            let _ = queries::list_projects(&pool.read().unwrap()).unwrap();
+            pool.write()
+                .unwrap()
+                .execute(
+                    "INSERT INTO projects (name, identifier, description) VALUES (?1, ?1, ?2)",
+                    rusqlite::params![format!("P{n}"), title],
+                )
+                .unwrap();
+            // A read after the write, so the writer isn't the only connection.
+            let _ = queries::list_projects(&pool.read().unwrap()).unwrap();
+            drop(pool);
+            largest = largest.max(std::fs::metadata(&wal).map_or(0, |file| file.len()));
+        }
+        assert!(largest <= WAL_KEPT_ON_EXIT, "{largest} bytes of WAL left");
+
+        let pool = open(&path).unwrap();
+        let projects = queries::list_projects(&pool.read().unwrap()).unwrap();
+        assert_eq!(projects.len(), 20);
+    }
+
+    #[test]
+    fn a_process_that_only_reads_leaves_a_large_wal_alone() {
+        let (dir, pool) = file_pool();
+        let path = dir.path().join("lific.db");
+        let wal = dir.path().join("lific.db-wal");
+        pool.write()
+            .unwrap()
+            .execute(
+                "INSERT INTO projects (name, identifier, description) VALUES ('A', 'A', ?1)",
+                ["x".repeat(2_000_000)],
+            )
+            .unwrap();
+        // Ends without closing, as a killed process would.
+        std::mem::forget(pool);
+        let before = std::fs::metadata(&wal).unwrap().len();
+        assert!(before > WAL_KEPT_ON_EXIT);
+
+        let pool = open(&path).unwrap();
+        let _ = queries::list_projects(&pool.read().unwrap()).unwrap();
+        drop(pool);
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), before);
     }
 
     #[test]
