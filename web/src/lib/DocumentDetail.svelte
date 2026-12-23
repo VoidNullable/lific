@@ -151,7 +151,8 @@
     title: string;
     titleSize?: "md" | "lg";
     titleIcon?: Snippet;
-    onSaveTitle: (next: string, opened?: string) => Promise<void> | void;
+    /** `opened` is the title as it stood when editing began. */
+    onSaveTitle: (next: string, opened: string) => Promise<void> | void;
     body: string;
     bodySeq?: number | null;
     bodyDocId?: number | null;
@@ -285,7 +286,7 @@
             prompt: {
               placeholder: `New ${noun} title`,
               initial: title,
-              submit: (v) => void onSaveTitle(v),
+              submit: (v) => void onSaveTitle(v, title),
             },
           },
           ...(bodyContent

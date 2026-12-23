@@ -91,6 +91,20 @@
     };
   });
 
+  // Focus goes back to what opened the picker, unless the pick moved it on.
+  let overlayEl = $state<HTMLDivElement | null>(null);
+  $effect(() => {
+    if (!open) return;
+    const active = document.activeElement;
+    const opener = active instanceof HTMLElement && active !== document.body ? active : null;
+    return () => {
+      const now = document.activeElement;
+      if (opener?.isConnected && (!now || now === document.body || !now.isConnected || overlayEl?.contains(now))) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  });
+
   // Open transition: focus the input and seed the list with recent /
   // identifier-shaped results.
   $effect(() => {
@@ -220,6 +234,7 @@
 {#if open}
   <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
   <div
+    bind:this={overlayEl}
     class="fixed inset-0 z-[100] bg-black/25 flex items-start justify-center
            sm:pt-[14dvh] sm:px-4"
     onclick={close}

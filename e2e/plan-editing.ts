@@ -19,7 +19,13 @@
  *   - Enter adds a step and keeps the field open; Escape or an empty Enter
  *     closes it;
  *   - Move up and Move down change places with one neighbour, tied sort keys
- *     included, and keep focus on the moved row.
+ *     included, and keep focus on the moved row;
+ *   - text someone else saved meanwhile is shown, not replaced;
+ *   - unsaved text survives leaving the plan, until it is saved or cancelled;
+ *   - closing the issue picker, or losing the step being deleted, keeps focus
+ *     in the tree, and a tap below an open field is not lost;
+ *   - opening, typing in and closing a field moves nothing around it, at 1440,
+ *     390 and 320 px with large text.
  *
  * Run:  cd e2e && bun plan-editing.ts
  * Binary: $LIFIC_BIN, else target/debug/lific (debug rust-embed reads
@@ -68,14 +74,15 @@ const newPlan = async () =>
 const steps = async (id: number): Promise<Step[]> => (await api("GET", `/plans/${id}`)).steps;
 
 /** Signed-in page that records plan writes. */
-async function open(browser: Browser, touch: boolean) {
+async function open(browser: Browser, touch: boolean, viewport = touch ? { width: 390, height: 844 } : { width: 1440, height: 900 }, large = false) {
   const context = await browser.newContext({
-    viewport: touch ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+    viewport,
     hasTouch: touch,
     isMobile: touch,
     serviceWorkers: "block",
   });
   await context.addCookies([{ name: "lific_token", value: f.token, url: f.base, httpOnly: true, sameSite: "Lax" }]);
+  if (large) await context.addInitScript(() => localStorage.setItem("lific_font_scale", "lg"));
   const page = await context.newPage();
   page.setDefaultTimeout(8_000);
   const writes: Write[] = [];
@@ -479,6 +486,271 @@ async function moving(browser: Browser, touch: boolean) {
   console.log(`ok moving (${size})`);
 }
 
+async function conflicts(browser: Browser, touch: boolean) {
+  const { context, page } = await open(browser, touch);
+  const size = touch ? "touch" : "desktop";
+  const id = await newPlan();
+  await visit(page, id);
+  const alpha = async () => (await steps(id)).find((s) => s.title.startsWith("Alpha"))!;
+  const other = async (body: unknown) => api("PUT", `/plans/${id}/steps/${(await alpha()).id}`, body);
+  const note = page.getByLabel("Step details");
+  const save = page.getByRole("button", { name: "Save", exact: true });
+
+  await menu(page, "Alpha", "Add details", touch);
+  await note.fill("mine");
+  await other({ description: "theirs, at length" });
+  await save.click();
+  await page.getByRole("alert").filter({ hasText: /ada changed these details/i }).waitFor();
+  await page.locator(".step-text").getByText("theirs, at length").waitFor();
+  assert.equal(await note.inputValue(), "mine", "the draft stays");
+  assert.equal((await alpha()).description, "theirs, at length", "nothing is replaced unasked");
+  await shot(page, `conflict-${size}`);
+  // It can change again while the question is up.
+  await other({ description: "theirs again" });
+  await page.getByRole("button", { name: "Save mine" }).click();
+  await page.locator(".step-text").getByText("theirs again").waitFor();
+  await page.getByRole("button", { name: "Save mine" }).click();
+  await note.waitFor({ state: "detached" });
+  assert.equal((await alpha()).description, "mine");
+
+  await menu(page, "Alpha", "Edit details", touch);
+  await note.fill("mine, second");
+  await other({ description: "theirs, second" });
+  await save.click();
+  await page.getByRole("button", { name: "Keep theirs" }).click();
+  await page.locator(".prose-step").getByText("theirs, second").waitFor();
+  assert.equal((await alpha()).description, "theirs, second");
+
+  // Opened, left alone and saved: not an edit.
+  await menu(page, "Alpha", "Edit details", touch);
+  await other({ description: "theirs, third" });
+  await save.click();
+  await quiet(page);
+  assert.equal((await alpha()).description, "theirs, third");
+
+  await menu(page, "Alpha", "Rename", touch);
+  const rename = page.getByLabel("Step title", { exact: true });
+  await rename.fill("Alpha mine");
+  await other({ title: "Alpha theirs" });
+  await rename.press("Enter");
+  await page.locator(".step-problem").filter({ hasText: "changed this title to “Alpha theirs”" }).waitFor();
+  assert.equal((await alpha()).title, "Alpha theirs");
+  assert.equal(await rename.inputValue(), "Alpha mine");
+  await page.getByRole("button", { name: "Save mine" }).click();
+  await title(page, "Alpha mine").waitFor();
+  assert.equal((await alpha()).title, "Alpha mine");
+
+  // The plan's own title.
+  await page.getByRole("button", { name: "Ship refunds" }).click();
+  await page.getByLabel("Title", { exact: true }).fill("Plan mine");
+  await api("PUT", `/plans/${id}`, { title: "Plan theirs" });
+  await page.keyboard.press("Enter");
+  await page.locator(".step-problem").filter({ hasText: "Plan theirs" }).waitFor();
+  assert.equal((await api("GET", `/plans/${id}`)).title, "Plan theirs");
+  await page.getByRole("button", { name: "Save mine" }).click();
+  await page.getByRole("button", { name: "Plan mine" }).waitFor();
+  assert.equal((await api("GET", `/plans/${id}`)).title, "Plan mine");
+  await context.close();
+  console.log(`ok conflicts (${size})`);
+}
+
+async function unsaved(browser: Browser, touch: boolean) {
+  const { context, page, writes } = await open(browser, touch);
+  const size = touch ? "touch" : "desktop";
+  const id = await newPlan();
+  await visit(page, id);
+  const note = page.getByLabel("Step details");
+  const sub = page.getByLabel("New sub-step title");
+  const add = page.getByLabel("New step title");
+  const leave = async () => {
+    await page.getByRole("link", { name: "Plans", exact: true }).first().click();
+    await page.getByLabel("New step title").or(page.locator("[data-step-title]")).first().waitFor({ state: "detached" });
+    await quiet(page);
+  };
+
+  await menu(page, "Alpha", "Add details", touch);
+  await note.fill("a long note");
+  await menu(page, "Beta", "Add sub-step", touch);
+  await sub.fill("half a st");
+  await leave();
+  assert.deepEqual(writes, [], "leaving adds and saves nothing");
+  await visit(page, id);
+  assert.equal(await note.inputValue(), "a long note");
+  assert.equal(await sub.inputValue(), "half a st");
+  await shot(page, `restored-${size}`);
+
+  // Another plan doesn't get them, and a reload keeps them.
+  await visit(page, await newPlan());
+  assert.equal(await note.count() + await sub.count(), 0);
+  await visit(page, id);
+  await page.reload();
+  await note.waitFor();
+
+  // Saved and cancelled drafts are over.
+  await sub.press("Escape");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await note.waitFor({ state: "detached" });
+  await leave();
+  await visit(page, id);
+  assert.equal(await note.count() + await sub.count(), 0);
+  assert.equal((await steps(id))[0].description, "a long note");
+
+  // A step refused after the reader left is waiting when they return.
+  await page.route("**/api/plans/*/steps", async (r) => {
+    await Bun.sleep(900);
+    await r.fulfill({ status: 500, contentType: "application/json", body: '{"error":"disk full"}' });
+  }, { times: 1 });
+  await page.locator(".step-add").click();
+  await add.fill("Refused late");
+  await add.press("Enter");
+  await leave();
+  await page.waitForTimeout(700);
+  await visit(page, id);
+  await page.locator(".step-problem").filter({ hasText: "“Refused late” wasn't added" }).getByRole("button", { name: "Try again" }).click();
+  await title(page, "Refused late").waitFor();
+  await add.press("Escape");
+
+  // The step is deleted while the note is unsaved: the text is still there.
+  await menu(page, "Delta", "Add details", touch);
+  await note.fill("about delta");
+  await leave();
+  await api("DELETE", `/plans/${id}/steps/${(await steps(id)).find((s) => s.title === "Delta")!.id}`);
+  await visit(page, id);
+  await page.locator(".step-text").getByText("about delta").waitFor();
+  await page.getByRole("button", { name: "Discard" }).click();
+  assert.equal(await page.locator(".step-text").count(), 0);
+  await context.close();
+  console.log(`ok unsaved (${size})`);
+}
+
+async function focusReturns(browser: Browser, touch: boolean) {
+  const { context, page } = await open(browser, touch);
+  const size = touch ? "touch" : "desktop";
+  const id = await newPlan();
+  await visit(page, id);
+  const inRow = (name: string) => row(page, name).evaluate((el) => el.contains(document.activeElement));
+
+  await menu(page, "Alpha", /Link an issue/, touch);
+  const search = page.getByPlaceholder(/^Search PAY issues/);
+  await search.press("Escape");
+  await search.waitFor({ state: "detached" });
+  assert.ok(await inRow("Alpha"), "Escape in the picker returns to the step");
+  assert.match(page.url(), /plans\/\d+$/);
+
+  await menu(page, "Gamma", /Delete step/, touch);
+  await dialog(page).waitFor();
+  await api("DELETE", `/plans/${id}/steps/${(await steps(id)).find((s) => s.title === "Gamma")!.id}`);
+  await dialog(page).waitFor({ state: "detached" });
+  await page.getByText("Someone already deleted “Gamma”.").waitFor();
+  assert.ok(await inRow("Delta"), "focus lands on the next step");
+
+  // A tap on a row below an open sub-step field does what it was aimed at.
+  for (const typed of ["", "Beta three"]) {
+    await menu(page, "Beta", "Add sub-step", touch);
+    const sub = page.getByLabel("New sub-step title");
+    await sub.fill(typed);
+    const done = await row(page, "Delta").locator(".step-box-done").count();
+    const box = (await row(page, "Delta").locator(".step-check").boundingBox())!;
+    const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
+    if (touch) await page.touchscreen.tap(...at);
+    else await page.mouse.click(...at);
+    await row(page, "Delta").locator(".step-box-done").waitFor({ state: done ? "detached" : "attached" });
+    await sub.waitFor({ state: "detached" });
+  }
+  await title(page, "Beta three").waitFor();
+  await context.close();
+  console.log(`ok focus and taps (${size})`);
+}
+
+/** Opening, typing in and closing a field leaves everything else in place. */
+async function steady(browser: Browser, width: number, large: boolean) {
+  const touch = width < 768;
+  const { context, page } = await open(browser, touch, { width, height: 900 }, large);
+  const id = (await api("POST", "/plans", {
+    project_id: projectId,
+    title: "Ship refunds to every pilot store",
+    steps: [
+      { title: "Alpha" },
+      { title: "Beta", steps: [{ title: "Beta one" }] },
+      { title: "Gamma", issue_id: f.ids.issues.vat.id },
+      { title: "Replay each accepted refund one hundred times at every pilot store and read the ledger", issue_id: f.ids.issues.pilot.id },
+      { title: "Delta" },
+    ],
+  })).id;
+  // A web font arriving halfway would reflow the page by itself.
+  await page.route("https://fonts.g*.com/**", (r) => r.abort());
+  await visit(page, id);
+  await quiet(page);
+  // Rows, their checkboxes and chips, the add row's icon, and what follows.
+  const places = () => page.evaluate(() => {
+    const out: Record<string, [number, number]> = {};
+    const put = (key: string, el: Element | null | undefined) => {
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      out[key] = [r.x, r.y];
+    };
+    for (const el of document.querySelectorAll(".step-box")) put(`box ${el.closest("button")!.getAttribute("aria-label")}`, el);
+    for (const el of document.querySelectorAll(".step-chip")) put(`chip ${el.textContent!.trim()}`, el);
+    let scroller = document.querySelector(".step-tree")!.parentElement!;
+    while (scroller.parentElement && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    out.scroll = [0, -scroller.scrollTop];
+    put("plus", [...document.querySelectorAll(".step-tree svg.lucide-plus")].at(-1));
+    put("strip", document.querySelector(".plan-strip"));
+    put("activity", [...document.querySelectorAll("h2, h3, button, span")].find((el) => /^\s*activity/i.test(el.textContent ?? "") && !el.closest("nav, [data-dock]") && el.getBoundingClientRect().x > (innerWidth > 800 ? 256 : 0)));
+    return out;
+  });
+  const same = (a: Record<string, [number, number]>, b: Record<string, [number, number]>, what: string) => {
+    // A long page may scroll to show the field; that is not a shift.
+    const scrolled = b.scroll[1] - a.scroll[1];
+    assert.ok("activity" in a && "plus" in a, "the page is measured to its end");
+    for (const key of Object.keys(a)) {
+      assert.ok(b[key], `${what}: ${key} is still there`);
+      const moved = Math.max(Math.abs(b[key][0] - a[key][0]), Math.abs(b[key][1] - a[key][1] - scrolled));
+      assert.ok(moved <= 0.5, `${width}px, ${what}: ${key} moved ${moved.toFixed(2)}px`);
+    }
+  };
+  const check = async (what: string, field: ReturnType<Page["getByLabel"]>, start: () => Promise<void>) => {
+    const before = await places();
+    await start();
+    await field.waitFor();
+    same(before, await places(), `${what}, opening`);
+    await quiet(page);
+    same(before, await places(), `${what}, open`);
+    await field.fill("A much longer title than the one before it, long enough to pass the end of the line");
+    same(before, await places(), `${what}, typing`);
+    await shot(page, `steady-${what.replace(/\W+/g, "-")}-${width}`);
+    await field.press("Escape");
+    await field.waitFor({ state: "detached" });
+    same(before, await places(), `${what}, closed`);
+  };
+  await check("add step", page.getByLabel("New step title"), () => page.locator(".step-add").click());
+  for (const name of ["Alpha", "Beta one", "Gamma", "Replay each accepted refund.*"]) {
+    await check(`rename ${name}`, page.getByLabel("Step title", { exact: true }), () => menu(page, name, "Rename", touch));
+  }
+
+  // The plan's title wraps as it grows, so only opening and closing count.
+  const before = await places();
+  await page.getByRole("button", { name: "Ship refunds to every pilot store" }).click();
+  const heading = page.getByLabel("Title", { exact: true });
+  await heading.waitFor();
+  same(before, await places(), "plan title, open");
+  await heading.press("Escape");
+  await heading.waitFor({ state: "detached" });
+  same(before, await places(), "plan title, closed");
+
+  // A sub-step needs a row of its own: it takes one, and typing takes no more.
+  await menu(page, "Alpha", "Add sub-step", touch);
+  const sub = page.getByLabel("New sub-step title");
+  await sub.waitFor();
+  await quiet(page);
+  const opened = await places();
+  await sub.fill("A much longer title than the one before it, long enough to pass the end of the line");
+  same(opened, await places(), "sub-step, typing");
+  await sub.press("Escape");
+  await context.close();
+  console.log(`ok steady (${width}px${large ? ", large text" : ""})`);
+}
+
 const scratch = mkdtempSync(join(tmpdir(), "plan-editing-"));
 f = await startFixture(BIN, scratch);
 const browser = await chromium.launch();
@@ -490,7 +762,11 @@ try {
     await failing(browser, touch);
     await adding(browser, touch);
     await moving(browser, touch);
+    await conflicts(browser, touch);
+    await unsaved(browser, touch);
+    await focusReturns(browser, touch);
   }
+  for (const width of [1440, 390, 320]) await steady(browser, width, width === 320);
   await quickEdits(browser);
   console.log("plan-editing: all checks passed");
 } finally {

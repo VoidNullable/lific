@@ -9,7 +9,7 @@
   }: {
     title: string;
     editable: boolean;
-    onSaveTitle: (next: string) => Promise<void> | void;
+    onSaveTitle: (next: string, opened: string) => Promise<void> | void;
     bodyRef: EditableMarkdown | null;
     notice?: Snippet;
     children: Snippet;

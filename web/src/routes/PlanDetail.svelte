@@ -20,7 +20,7 @@
     type UpdatePlanInput,
     type UpdateStepInput,
   } from "../lib/api";
-  import { getContext, tick } from "svelte";
+  import { getContext, onDestroy, tick } from "svelte";
   import { pageTitle, PAGE_TITLE_CONTEXT } from "../lib/pageTitle";
   import DocumentDetail from "../lib/DocumentDetail.svelte";
   import PlanningLinks from "../lib/planning/shared/PlanningLinks.svelte";
@@ -28,6 +28,8 @@
   import type { PlanningKind } from "../lib/planning/shared/routes";
   import IssuePickerModal from "../lib/IssuePickerModal.svelte";
   import Markdown from "../lib/Markdown.svelte";
+  import { ownedName } from "../lib/agentName";
+  import { readPlanDrafts, writePlanDrafts, type PlanDrafts } from "../lib/plans/drafts";
   import DeleteStepDialog from "../lib/plans/DeleteStepDialog.svelte";
   import { focusAfterDelete, locateStep, moveWrites, type MoveDirection } from "../lib/plans/steps";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
@@ -91,18 +93,75 @@
   // Open fields, by what they edit: `title:<step>`, `note:<step>` and
   // `add:<parent>` (ROOT for the plan itself). A field stays open, text and
   // all, until its save lands.
-  interface Draft { value: string; saving: boolean; error: string; focus: boolean }
+  interface Draft {
+    value: string;
+    /** The stored text when editing began. */
+    base: string;
+    saving: boolean;
+    error: string;
+    focus: boolean;
+    /** Someone else's text, found where `base` was expected. */
+    conflict: { text: string; who: string } | null;
+  }
   const ROOT = -1;
   let drafts = $state<Record<string, Draft>>({});
 
   // Failed edits that have no field to stay in, shown where they were made:
   // `step:<step>`, `add:<parent>:<n>`, or one of the plan's own fields.
-  interface Failure { message: string; retry: () => void }
+  interface Failure {
+    message: string;
+    retry: () => void;
+    /** Button labels, where Try again and Dismiss don't fit. */
+    retryLabel?: string;
+    dropLabel?: string;
+    /** A new step that hasn't been added. */
+    title?: string;
+  }
   let failures = $state<Record<string, Failure>>({});
+
+  // Unsaved text outlives the page for this tab. The plan whose text the
+  // fields hold; null until restored, so empty fields never overwrite it.
+  let draftsFor = $state<number | null>(null);
+  let gone = false;
+  onDestroy(() => (gone = true));
+
+  $effect(() => {
+    if (draftsFor === null) return;
+    const fields: PlanDrafts["fields"] = {};
+    for (const [key, { value, base }] of Object.entries(drafts)) {
+      if (key.startsWith("add:") ? value.trim() : value !== base) fields[key] = { value, base };
+    }
+    const unsent = Object.entries(failures).flatMap(([spot, { title }]) =>
+      title ? [{ parent: Number(spot.split(":")[1]), title }] : []);
+    writePlanDrafts(draftsFor, { fields, unsent });
+  });
+
+  function restoreDrafts(id: number) {
+    const stored = readPlanDrafts(id);
+    for (const [key, draft] of Object.entries(stored.fields)) {
+      openDraft(key, draft.value, false, draft.base);
+      if (key.startsWith("note:")) expand(Number(key.slice(5)));
+    }
+    for (const { parent, title } of stored.unsent) {
+      if (!drafts[`add:${parent}`]) openDraft(`add:${parent}`, "", false);
+      failAdd(parent, title, `“${title}” wasn't added.`);
+    }
+    draftsFor = id;
+  }
+
+  // Text whose step someone else deleted: shown until it is discarded.
+  const strayDrafts = $derived(
+    Object.entries(drafts).filter(([key, { value, base }]) => {
+      const id = Number(key.split(":")[1]);
+      return id !== ROOT && value.trim() && value !== base && plan && !locateStep(plan.steps, id);
+    }),
+  );
 
   // Inline UI state.
   let collapsed = $state<Set<number>>(new Set());
   let statusOpen = $state(false);
+  let statusEl = $state<HTMLButtonElement | null>(null);
+  let anchorEl = $state<HTMLElement | null>(null);
 
   // Issue-picker modal (LIF-202): replaces the old window.prompt flow for
   // both anchoring a plan and linking a step to an issue.
@@ -128,7 +187,8 @@
         writing > 0 ||
         statusOpen ||
         pickerOpen ||
-        Object.keys(drafts).length > 0,
+        // A row moved by a refresh would blur the field being typed in.
+        !!document.activeElement?.closest("[data-draft]"),
       shouldRefresh: (event) =>
         event.type === "resync.required" ||
         (event.type.startsWith("project.") &&
@@ -142,6 +202,7 @@
     const request = ++loadRequest;
     loading = true;
     error = "";
+    draftsFor = null;
     drafts = {};
     failures = {};
     deletingId = null;
@@ -154,6 +215,7 @@
       return;
     }
     plan = res.data;
+    restoreDrafts(id);
     loadProjectRole(plan.project_id); // LIF-234
     recordRecent({ type: "plan", routeId: String(plan.id), identifier: plan.identifier, title: plan.title, project: projectIdentifier }); // LIF-237
     const act = await listPlanActivity(id);
@@ -238,17 +300,50 @@
 
   // ── Plan-level ──
 
-  async function saveTitle(next: string) {
+  async function saveTitle(next: string, opened: string) {
     if (!plan || next === plan.title) return;
+    const id = plan.id;
+    let theirs: string | undefined;
     saving = true;
-    const res = await attempt("title", "rename the plan", (p) => sendPlan(p.id, { title: next }));
+    const res = await attempt("title", "rename the plan", async (p) => {
+      const now = await getPlan(p.id);
+      if (!now.ok) return now;
+      theirs = changedText(now.data.title, opened, next);
+      return theirs === undefined ? sendPlan(p.id, { title: next }) : { ok: false, error: "", plan: now.data };
+    });
     saving = false;
-    if (res.ok) markSaved();
+    if (res.ok) { markSaved(); return; }
+    if (theirs === undefined) return;
+    const current = theirs;
+    delete failures.title;
+    const who = await changedBy(id, "plan", id, "title");
+    if (plan?.id !== id) return;
+    failures.title = {
+      message: `${who} changed the title to “${current}”. Yours is “${next}”.`,
+      retry: () => void saveTitle(next, current),
+      retryLabel: "Save mine",
+      dropLabel: "Keep theirs",
+    };
+  }
+
+  /** The stored text, when it is neither what the editor started from nor
+   *  what they are saving. The API saves whatever it is sent, so each text
+   *  save reads the plan first. */
+  function changedText(stored: string, base: string, mine: string): string | undefined {
+    return stored !== base && stored !== mine ? stored : undefined;
+  }
+
+  async function changedBy(planId: number, type: "plan" | "plan_step", id: number, field: string): Promise<string> {
+    const res = await listPlanActivity(planId);
+    const change = res.ok && res.data.items.find((a) => a.entity_type === type && a.entity_id === id && a.field === field);
+    const name = change && (change.actor_display_name || change.actor_username);
+    return name ? ownedName(name, change.actor_owner_username) : "Someone";
   }
 
   async function setStatus(status: string) {
     statusOpen = false;
     if (!plan || status === plan.status) return;
+    statusEl?.focus();
     await attempt("status", "change the status", (p) => sendPlan(p.id, { status }));
   }
 
@@ -264,6 +359,8 @@
   async function applyAnchor(issueId: number | null) {
     if (!plan) return;
     await attempt("anchor", "change the anchor issue", (p) => sendPlan(p.id, { issue_id: issueId }));
+    await tick();
+    if (document.activeElement === document.body) anchorEl?.querySelector<HTMLElement>("button:last-of-type")?.focus();
   }
 
   async function removePlan(): Promise<boolean> {
@@ -321,10 +418,10 @@
 
   const draftField = (key: string) => document.querySelector<HTMLElement>(`[data-draft="${key}"]`);
 
-  function openDraft(key: string, value: string, focus = true) {
+  function openDraft(key: string, value: string, focus = true, base = value) {
     // Already open, from the menu a second time: keep what is typed.
     if (drafts[key]) { draftField(key)?.focus(); return; }
-    drafts[key] = { value, saving: false, error: "", focus };
+    drafts[key] = { value, base, saving: false, error: "", focus, conflict: null };
   }
 
   /** Esc, Discard, or a save that landed. */
@@ -364,7 +461,10 @@
     // Switching windows blurs the field without moving focus off it.
     const field = e.currentTarget;
     if (document.activeElement === field) return;
+    const here = location.hash;
     afterPress(() => {
+      // Following a link keeps a half-typed step instead of adding it.
+      if (gone || location.hash !== here) return;
       // The press was on this field's own Try again, which hands focus back.
       if (document.activeElement === field) return;
       const draft = drafts[`add:${parent}`];
@@ -383,8 +483,14 @@
       const sent = await addPlanStep(p.id, { parent_step_id: parent === ROOT ? undefined : parent, title });
       return sent.ok ? { ok: true, plan: sent.data } : sent;
     });
-    if (plan?.id !== from) return;
     const key = `add:${parent}`;
+    if (gone || plan?.id !== from) {
+      if (res.ok || from === undefined) return;
+      const stored = readPlanDrafts(from);
+      stored.unsent.push({ parent, title });
+      writePlanDrafts(from, stored);
+      return;
+    }
     if (res.ok) {
       await tick();
       const field = draftField(key);
@@ -398,19 +504,21 @@
       drafts[key].error = `Couldn't add the step. ${res.error}`;
       return;
     }
-    const spot = `${key}:${++unsent}`;
-    failures[spot] = {
-      message: `Couldn't add “${title}”. ${res.error}`,
-      retry: () => { delete failures[spot]; void addStep(parent, title); },
-    };
+    failAdd(parent, title, `Couldn't add “${title}”. ${res.error}`);
+  }
+
+  function failAdd(parent: number, title: string, message: string) {
+    const spot = `add:${parent}:${++unsent}`;
+    failures[spot] = { message, title, retry: () => { delete failures[spot]; void addStep(parent, title); } };
   }
 
   // Closing a field on blur moves the rows below it. Wait for the press that
   // caused the blur to finish, or its click misses what it was aimed at.
+  // Mouse events, because a tap sends them after its pointer events are over.
   let pressing = false;
   function afterPress(run: () => void) {
     if (!pressing) { run(); return; }
-    window.addEventListener("pointerup", () => setTimeout(run), { once: true });
+    window.addEventListener("mouseup", () => setTimeout(run), { once: true });
   }
 
   // ── Renaming and notes ──
@@ -422,10 +530,10 @@
   async function commitEditTitle(id: number, blurred = false) {
     const key = `title:${id}`;
     const draft = drafts[key];
-    if (!plan || !draft || draft.saving || (blurred && draft.error)) return;
+    if (!plan || !draft || draft.saving || (blurred && (draft.error || draft.conflict))) return;
     const title = draft.value.trim();
-    if (!title || title === locateStep(plan.steps, id)?.step.title) { closeDraft(key, id, !blurred); return; }
-    await saveDraft(key, id, "rename the step", { title }, !blurred);
+    if (!title || title === draft.base || title === locateStep(plan.steps, id)?.step.title) { closeDraft(key, id, !blurred); return; }
+    await saveDraft(key, id, "title", title, !blurred);
   }
 
   function startEditDesc(step: PlanStep) {
@@ -437,19 +545,49 @@
     const key = `note:${id}`;
     const draft = drafts[key];
     if (!plan || !draft || draft.saving) return;
-    if (draft.value === locateStep(plan.steps, id)?.step.description) { closeDraft(key, id); return; }
-    await saveDraft(key, id, "save the details", { description: draft.value }, true);
+    if (draft.value === draft.base || draft.value === locateStep(plan.steps, id)?.step.description) { closeDraft(key, id); return; }
+    await saveDraft(key, id, "description", draft.value, true);
   }
 
-  async function saveDraft(key: string, id: number, what: string, input: UpdateStepInput, refocus: boolean) {
+  async function saveDraft(key: string, id: number, field: "title" | "description", value: string, refocus: boolean) {
     const draft = drafts[key];
+    const planId = plan!.id;
+    let theirs: string | undefined;
     draft.saving = true;
     draft.error = "";
-    const res = await write((p) => sendStep(p.id, id, input));
-    if (drafts[key] !== draft) return;
+    const res = await write(async (p) => {
+      const now = await getPlan(p.id);
+      if (!now.ok) return now;
+      const stored = locateStep(now.data.steps, id)?.step[field];
+      if (stored === undefined) return { ok: false, error: "Someone deleted this step.", plan: now.data };
+      theirs = changedText(stored, draft.base, value);
+      return theirs === undefined ? sendStep(p.id, id, { [field]: value }) : { ok: false, error: "", plan: now.data };
+    });
+    if (gone || drafts[key] !== draft) {
+      // Left while it was saving: what landed is no longer a draft.
+      const stored = readPlanDrafts(planId);
+      if (res.ok && stored.fields[key]?.value === draft.value) {
+        delete stored.fields[key];
+        writePlanDrafts(planId, stored);
+      }
+      return;
+    }
+    if (res.ok) { draft.saving = false; closeDraft(key, id, refocus); return; }
+    if (theirs !== undefined) draft.conflict = { text: theirs, who: await changedBy(planId, "plan_step", id, field) };
+    else draft.error = `Couldn't ${field === "title" ? "rename the step" : "save the details"}. ${res.error}`;
     draft.saving = false;
-    if (res.ok) closeDraft(key, id, refocus);
-    else draft.error = `Couldn't ${what}. ${res.error}`;
+    await tick();
+    if (refocus && document.activeElement === document.body) draftField(key)?.focus();
+  }
+
+  /** Save over the other person's text, now that it has been seen. */
+  function keepMine(key: string, save: () => Promise<void>) {
+    const draft = drafts[key];
+    if (!draft?.conflict) return;
+    draft.base = draft.conflict.text;
+    draft.conflict = null;
+    draftField(key)?.focus();
+    void save();
   }
 
   // ── Deleting ──
@@ -470,6 +608,22 @@
     deleteError = "";
     deletingId = step.id;
   }
+
+  // Someone else deleted it while the question was open.
+  let deleteNext: number | null = null;
+  let deleteTitle = "";
+  $effect(() => {
+    if (!plan || deletingId === null || deleteBusy) return;
+    if (deletingStep) {
+      deleteNext = focusAfterDelete(plan.steps, deletingId);
+      deleteTitle = deletingStep.title;
+      return;
+    }
+    const next = deleteNext !== null && locateStep(plan.steps, deleteNext) ? deleteNext : ROOT;
+    deletingId = null;
+    toast(`Someone already deleted “${deleteTitle}”.`);
+    void restoreFocus(next);
+  });
 
   async function cancelRemoveStep() {
     deletingId = null;
@@ -498,12 +652,16 @@
 
   // ── Linking ──
 
-  function detachIssue(step: PlanStep) {
-    return attempt(`step:${step.id}`, `unlink ${step.issue_identifier ?? "the issue"}`, (p) =>
+  async function detachIssue(step: PlanStep) {
+    await attempt(`step:${step.id}`, `unlink ${step.issue_identifier ?? "the issue"}`, (p) =>
       sendStep(p.id, step.id, { issue_id: null }));
+    // Link and Unlink are different buttons, so the pressed one is gone.
+    void restoreFocus(step.id);
   }
   function attachIssue(step: PlanStep) {
     if (!plan) return;
+    // The picker gives focus back to whatever has it now.
+    if (!document.activeElement?.closest(".step-row")) stepTitleEl(step.id)?.focus({ preventScroll: true });
     pickerTarget = { kind: "step", stepId: step.id };
     pickerTitle = "Link an issue to this step";
     pickerCurrent = step.issue_identifier ?? null;
@@ -511,9 +669,10 @@
     pickerOpen = true;
   }
 
-  function linkStepIssue(stepId: number, issue: Issue) {
-    return attempt(`step:${stepId}`, `link ${issue.identifier}`, (p) =>
+  async function linkStepIssue(stepId: number, issue: Issue) {
+    await attempt(`step:${stepId}`, `link ${issue.identifier}`, (p) =>
       sendStep(p.id, stepId, { issue_id: issue.id }));
+    void restoreFocus(stepId);
   }
 
   // Dispatch a picker selection to whichever target opened it.
@@ -623,8 +782,8 @@
 
   // Revealed content settles in from just above; nothing animates on the way
   // out, so a collapse never delays the next click.
-  function reveal(node: Element) {
-    return fly(node, { y: -4, duration: motionReduced() ? 0 : 160, easing: expoOut });
+  function reveal(node: Element, still = false) {
+    return fly(node, { y: -4, duration: still || motionReduced() ? 0 : 160, easing: expoOut });
   }
 
   let progress = $derived(plan && plan.step_count > 0 ? plan.done_count / plan.step_count : 0);
@@ -708,13 +867,20 @@
         {/each}
       </div>
 
-      {#if plan.steps.length === 0 && !drafts[`add:${ROOT}`]}
+      {#if plan.steps.length === 0}
         <p class="py-2 text-body-sm text-[var(--text-muted)]">
           {canEdit ? "No steps yet. Add the first one, then nest sub-steps under it." : "No steps yet."}
         </p>
       {/if}
 
       {#if canEdit}
+        {#each strayDrafts as [key, draft] (key)}
+          <div class="py-2">
+            <p class="m-0 text-body-sm text-[var(--error)]" role="alert">Someone deleted the step you wrote this for.</p>
+            <div class="step-text mt-1.5">{draft.value}</div>
+            <button class="step-cancel mt-1.5" onclick={() => closeDraft(key, ROOT)}>Discard</button>
+          </div>
+        {/each}
         {#if drafts[`add:${ROOT}`]}
           {@render addField(ROOT, drafts[`add:${ROOT}`])}
         {:else}
@@ -746,11 +912,11 @@
 {/snippet}
 
 <!-- One "couldn't save" line, wherever the edit was made. -->
-{#snippet problem(message: string, onRetry: () => void, dropLabel: string, onDrop: () => void)}
+{#snippet problem(message: string, onRetry: () => void, dropLabel: string, onDrop: () => void, retryLabel = "Try again")}
   <div class="step-problem">
     <span role="alert">{message}</span>
     <span class="step-problem-actions">
-      <button type="button" onclick={onRetry}>Try again</button>
+      <button type="button" onclick={onRetry}>{retryLabel}</button>
       <button type="button" onclick={onDrop}>{dropLabel}</button>
     </span>
   </div>
@@ -758,7 +924,7 @@
 
 {#snippet addField(parent: number, draft: Draft)}
   {@const noun = parent === ROOT ? "step" : "sub-step"}
-  <div role={parent === ROOT ? undefined : "listitem"} in:reveal>
+  <div role={parent === ROOT ? undefined : "listitem"} class={parent === ROOT ? "step-new-root" : ""} in:reveal={parent === ROOT}>
     {#each unsentUnder(parent) as [spot, failure] (spot)}
       <div class="step-new-problem">
         {@render problem(
@@ -800,7 +966,7 @@
 
 {#snippet planProblem(spot: string)}
   {#if failures[spot]}
-    {@render problem(failures[spot].message, failures[spot].retry, "Dismiss", () => delete failures[spot])}
+    {@render problem(failures[spot].message, failures[spot].retry, failures[spot].dropLabel ?? "Dismiss", () => delete failures[spot], failures[spot].retryLabel)}
   {/if}
 {/snippet}
 
@@ -846,9 +1012,20 @@
       <div class="step-main">
         <div class="step-line {canEdit ? 'step-line-editable' : ''}">
           <div class="step-heading">
+            <!-- The title keeps its place, unseen, under the field: a wrapped
+                 title or a chip would otherwise move the rows below. -->
+            <button
+              class="step-title text-body {step.done ? 'step-title-done' : ''} {canEdit ? '' : 'cursor-default'} {titleDraft ? 'invisible' : ''}"
+              data-step-title={step.id}
+              ondblclick={() => { if (canEdit) startEditTitle(step); }}
+              onkeydown={(e) => { if (canEdit && e.key === "F2") { e.preventDefault(); startEditTitle(step); } }}
+              title={canEdit ? "Double-click to rename" : undefined}
+            >
+              {step.title}
+            </button>
             {#if titleDraft}
               <input
-                class="step-input text-body"
+                class="step-input step-rename text-body"
                 aria-label="Step title"
                 data-draft={`title:${step.id}`}
                 aria-invalid={titleDraft.error ? "true" : undefined}
@@ -862,21 +1039,11 @@
                 }}
                 onblur={() => commitEditTitle(step.id, true)}
               />
-            {:else}
-              <button
-                class="step-title text-body {step.done ? 'step-title-done' : ''} {canEdit ? '' : 'cursor-default'}"
-                data-step-title={step.id}
-                ondblclick={() => { if (canEdit) startEditTitle(step); }}
-                onkeydown={(e) => { if (canEdit && e.key === "F2") { e.preventDefault(); startEditTitle(step); } }}
-                title={canEdit ? "Double-click to rename" : undefined}
-              >
-                {step.title}
-              </button>
             {/if}
 
             {#if prov}
               <button
-                class="step-chip text-micro {prov.tone === 'warn'
+                class="step-chip text-micro {titleDraft ? 'invisible' : ''} {prov.tone === 'warn'
                   ? 'text-[var(--warn-text)] bg-[color-mix(in_srgb,var(--warn)_14%,transparent)]'
                   : prov.tone === 'muted'
                     ? 'text-[var(--text-faint)] bg-[var(--bg-subtle)]'
@@ -890,10 +1057,10 @@
           </div>
 
           <!-- row actions (LIF-234: hidden for viewers) -->
-          {#if canEdit && !titleDraft}
+          {#if canEdit}
             <!-- Wide column with a mouse: revealed over the line end on hover
                  or keyboard focus. Phones and narrow columns: one "…" menu. -->
-            <div class="step-actions">
+            <div class="step-actions {titleDraft ? 'invisible' : ''}">
               {#if !hasBody}
                 <button class="step-action" title="Add details" onclick={() => startEditDesc(step)}><AlignLeft size={13} /></button>
               {/if}
@@ -907,7 +1074,7 @@
               <button class="step-action" title="More step actions" aria-haspopup="menu" onclick={(e) => openStepMenu(e, step)}><Ellipsis size={13} /></button>
             </div>
             <button
-              class="step-more"
+              class="step-more {titleDraft ? 'invisible' : ''}"
               title="Step actions"
               aria-label="Actions for {step.title}"
               aria-haspopup="menu"
@@ -918,7 +1085,15 @@
           {/if}
         </div>
 
-        {#if titleDraft?.error}
+        {#if titleDraft?.conflict}
+          {@render problem(
+            `${titleDraft.conflict.who} changed this title to “${titleDraft.conflict.text}”.`,
+            () => keepMine(`title:${step.id}`, () => commitEditTitle(step.id)),
+            "Keep theirs",
+            () => closeDraft(`title:${step.id}`, step.id),
+            "Save mine",
+          )}
+        {:else if titleDraft?.error}
           {@render problem(titleDraft.error, () => { draftField(`title:${step.id}`)?.focus(); void commitEditTitle(step.id); }, "Discard", () => closeDraft(`title:${step.id}`, step.id))}
         {/if}
         {#if failure}
@@ -948,12 +1123,21 @@
                 placeholder="Describe this step… (markdown supported)"
                 onkeydown={(e) => { if (e.isComposing) return; if (e.key === 'Escape') escape(e, () => closeDraft(`note:${step.id}`, step.id)); if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); commitEditDesc(step.id); } }}
               ></textarea>
-              {#if noteDraft.error}
+              {#if noteDraft.conflict}
+                <p class="m-0 mt-1.5 text-body-sm text-[var(--error)] [overflow-wrap:anywhere]" role="alert">
+                  {noteDraft.conflict.who} changed these details after you started. They now read:
+                </p>
+                <div class="step-text mt-1.5">{noteDraft.conflict.text || "Nothing. The text was removed."}</div>
+              {:else if noteDraft.error}
                 <p class="m-0 mt-1.5 text-body-sm text-[var(--error)] [overflow-wrap:anywhere]" role="alert">{noteDraft.error}</p>
               {/if}
               <div class="flex flex-wrap items-center gap-2 mt-1.5">
-                <button class="step-save" onclick={() => commitEditDesc(step.id)}>{noteDraft.error ? "Try again" : "Save"}</button>
-                <button class="step-cancel" onclick={() => closeDraft(`note:${step.id}`, step.id)}>Cancel</button>
+                {#if noteDraft.conflict}
+                  <button class="step-save" onclick={() => keepMine(`note:${step.id}`, () => commitEditDesc(step.id))}>Save mine</button>
+                {:else}
+                  <button class="step-save" onclick={() => commitEditDesc(step.id)}>{noteDraft.error ? "Try again" : "Save"}</button>
+                {/if}
+                <button class="step-cancel" onclick={() => closeDraft(`note:${step.id}`, step.id)}>{noteDraft.conflict ? "Keep theirs" : "Cancel"}</button>
                 <span class="max-md:hidden pointer-coarse:hidden text-micro text-[var(--text-faint)] ml-auto">Markdown · Esc to cancel · ⌘S to save</span>
               </div>
             {:else}
@@ -989,6 +1173,7 @@
         <p class="issue-meta-field-label">Status</p>
         <div class="relative">
           <button
+            bind:this={statusEl}
             class="flex items-center gap-2 text-body-sm rounded-md px-2 py-1 -mx-2 w-full text-left {canEdit ? 'hover:bg-[var(--bg-subtle)]' : 'cursor-default'}"
             onclick={(e) => { if (!canEdit) return; e.stopPropagation(); statusOpen = !statusOpen; }}
           >
@@ -1028,7 +1213,7 @@
       <!-- Anchor issue -->
       <div class="issue-meta-field">
         <p class="issue-meta-field-label">Anchor issue</p>
-        <div class="flex items-center gap-1.5 -mx-2 px-2">
+        <div bind:this={anchorEl} class="flex items-center gap-1.5 -mx-2 px-2">
           {#if plan.anchor_identifier}
             <button class="text-body-sm font-mono text-[var(--accent)] hover:underline flex items-center gap-1"
                     title="Shift-click to preview"
@@ -1076,9 +1261,8 @@
 
 <svelte:window
   onclick={() => (statusOpen = false)}
-  onpointerdowncapture={() => (pressing = true)}
-  onpointerupcapture={() => (pressing = false)}
-  onpointercancelcapture={() => (pressing = false)}
+  onmousedowncapture={() => (pressing = true)}
+  onmouseupcapture={() => (pressing = false)}
 />
 
 <style>
@@ -1154,6 +1338,7 @@
   .step-main { flex: 1; min-width: 0; }
   .step-line { display: flex; align-items: flex-start; gap: 0.25rem; }
   .step-heading {
+    position: relative;
     flex: 1;
     min-width: 0;
     display: flex;
@@ -1192,9 +1377,14 @@
     background: transparent;
     outline: none;
     color: var(--text);
+    height: 1.375rem;
     line-height: 1.375rem;
-    border-bottom: 1px solid var(--accent);
+    /* Drawn, not laid out: a border would make the row a pixel taller. */
+    box-shadow: 0 1px 0 var(--accent);
   }
+  .step-rename { position: absolute; inset: 0 0 auto; }
+  /* The root field stands exactly where the Add step button was. */
+  .step-new-root { margin-top: 0.5rem; }
   .step-new .step-gutter { color: var(--accent); }
 
   .step-problem {
@@ -1229,6 +1419,20 @@
     color: var(--text);
     line-height: 1.6;
     outline: none;
+  }
+  /* Text to compare or copy, exactly as it was typed. */
+  .step-text {
+    max-height: 12rem;
+    overflow-y: auto;
+    padding: 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text);
+    font-size: 0.8125rem;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .step-textarea:focus { border-color: var(--accent); }
   .step-save,

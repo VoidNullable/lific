@@ -16,7 +16,7 @@
     value: string;
     editable?: boolean;
     size?: "md" | "lg" | "document" | "page";
-    /** `opened` is the title the edit started from. */
+    /** `opened` is the title as it stood when editing began. */
     onSave: (next: string, opened: string) => Promise<void> | void;
     onContinue?: () => void;
   } = $props();
@@ -35,7 +35,8 @@
 
   function start() {
     if (!editable) return;
-    draft = opened = value;
+    draft = value;
+    opened = value;
     editing = true;
   }
 
@@ -64,8 +65,8 @@
     if (!editing) return;
     editing = false;
     const trimmed = draft.trim();
-    // An untouched draft never replaces a title that changed meanwhile.
-    if (trimmed && trimmed !== opened.trim() && trimmed !== value) {
+    // Untouched text is not an edit, even if the title changed underneath.
+    if (trimmed && trimmed !== value && trimmed !== opened.trim()) {
       await onSave(trimmed, opened);
     }
   }
@@ -88,16 +89,18 @@
 </script>
 
 {#if editing}
+  <!-- Same box as the title it replaces, so opening it moves nothing: inline,
+       or its margin collapses into the next one, with the line drawn outside. -->
   <!-- svelte-ignore a11y_autofocus -->
   <textarea
     bind:this={field}
     bind:value={draft}
     rows="1"
     aria-label="Title"
+    data-display-field
     class:page-title={size === "page"}
-    class="block w-full {sizeClass} font-display tracking-tight resize-none overflow-hidden
-           bg-transparent border-0 border-b-2 border-solid
-           border-b-[var(--accent)] outline-none
+    class="inline-block align-top w-full {sizeClass} font-display tracking-tight resize-none overflow-hidden
+           bg-transparent border-0 shadow-[0_2px_0_var(--accent)] outline-none
            text-[var(--text)] py-1 [overflow-wrap:anywhere]"
     onblur={commit}
     onkeydown={onKey}
@@ -135,6 +138,7 @@
 <style>
   .page-title, button.page-title:hover {
     display: block;
+    box-shadow: none;
     padding: 0;
     margin: 0;
     border: 0;
