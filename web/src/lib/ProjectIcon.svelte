@@ -29,6 +29,9 @@
     class="{className} inline-flex shrink-0 items-center justify-center"
     style="width: {size}px; height: {size}px; font-size: {size}px; line-height: normal; font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', emoji, sans-serif;"
   >{icon}</span>
+{:else if icon === undefined}
+  <!-- Its box, so nothing moves when the shape arrives. -->
+  <svg width={size} height={size} class="lucide-icon lucide {className}" aria-hidden="true"></svg>
 {:else if icon}
   <LucideIcon iconNode={icon} {size} class={className} />
 {:else if value}

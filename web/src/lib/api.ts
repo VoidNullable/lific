@@ -2,6 +2,8 @@ import type { ChangesPage, IndexSnapshot } from "./sync/types";
 import { clearReadModelAccount, invalidateReadModelAccount, readModelAccount, readModelAccountRevision, readModelScope, reconcileReadModelProjects, setReadModelAccount } from "./sync/account";
 import { clearPrivateSnapshots, pruneProjectSnapshots, removeScopeSnapshots } from "./sync/persistence";
 import { normalizeParentAttachments } from "./attachments/fileIndex";
+import { iconsIn, loadIcons } from "./projectIcons";
+import { whileBusy } from "./parts/quiet";
 
 const BASE = "/api";
 
@@ -34,10 +36,11 @@ export type HeadedResult<T> =
   | { ok: true; data: T; headers: Headers }
   | { ok: false; error: string; status: number | null };
 
-async function requestWithHeaders<T>(
-  path: string,
-  options: RequestInit = {}
-): Promise<HeadedResult<T>> {
+function requestWithHeaders<T>(path: string, options: RequestInit = {}): Promise<HeadedResult<T>> {
+  return whileBusy(send<T>(path, options));
+}
+
+async function send<T>(path: string, options: RequestInit): Promise<HeadedResult<T>> {
   // The session cookie the browser attaches on its own authenticates the
   // request; page script holds no credential.
   const headers: Record<string, string> = {
@@ -59,6 +62,14 @@ async function requestWithHeaders<T>(
 
     if (!res.ok) {
       return { ok: false, error: body.error || `HTTP ${res.status}`, status: res.status };
+    }
+
+    // Modules and features draw with their icon, not a moment before it. A
+    // whole project list is left to whoever shows it: most of its icons are
+    // behind a menu.
+    if (path !== "/projects") {
+      const icons = iconsIn(body);
+      if (icons.length > 0) await loadIcons(icons);
     }
 
     return { ok: true, data: body as T, headers: res.headers };

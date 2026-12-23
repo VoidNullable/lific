@@ -3,6 +3,7 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import iconData from "./src/lib/icons/build";
 
 // Where the dev server proxies /api to. Override with VITE_API_TARGET, e.g.
 //   VITE_API_TARGET=https://lific.example.com bun run dev
@@ -30,7 +31,7 @@ function readCargoVersion(): string {
 const APP_VERSION = readCargoVersion();
 
 export default defineConfig({
-  plugins: [tailwindcss(), svelte()],
+  plugins: [iconData(), tailwindcss(), svelte()],
   define: {
     __APP_VERSION__: JSON.stringify(APP_VERSION),
   },
