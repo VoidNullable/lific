@@ -2439,7 +2439,7 @@
               All quiet here
             </p>
             <p class="text-[var(--text-muted)] text-body">
-              No work on the board. Time for a nap… or a fresh idea.
+              No issues yet. Time for a nap… or a fresh idea.
             </p>
           </div>
           {#if canEdit}
