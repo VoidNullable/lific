@@ -60,7 +60,7 @@ const FAQS: { q: string; a: string }[] = [
   },
   {
     q: "How many context tokens does an issue tracker's MCP server cost?",
-    a: `Lific's 34 tool definitions took 6,600 tokens on ${LIFIC_MEASURED}. On ${STAMP}, Beads took 2,871 tokens (15 tools), Gitea 6,676 (53), a Vikunja community server 7,213 (53), and Plane 30,105 (139). We counted compact tools/list definitions with tiktoken o200k_base. Clients can load definitions on demand.`,
+    a: `Lific's 34 tool definitions took 6,945 tokens on ${LIFIC_MEASURED}. On ${STAMP}, Beads took 2,871 tokens (15 tools), Gitea 6,676 (53), a Vikunja community server 7,213 (53), and Plane 30,105 (139). We counted compact tools/list definitions with tiktoken o200k_base. Clients can load definitions on demand.`,
   },
 ];
 
@@ -482,7 +482,7 @@ export default function Compare() {
                   <>
                     34 tools: issues, nestable plans, features and
                     milestones, pages, comments, attachments, search, audit
-                    history. The full catalog is about 6.6k tokens
+                    history. The full catalog is about 6.9k tokens
                     (measured below).
                   </>,
                 ],
@@ -621,8 +621,8 @@ export default function Compare() {
                     Built in: <Cmd>lific mcp</Cmd>
                   </>,
                   <>34</>,
-                  <>6,600 tokens</>,
-                  <>3.3%</>,
+                  <>6,945 tokens</>,
+                  <>3.5%</>,
                 ],
               },
               {
@@ -714,7 +714,7 @@ export default function Compare() {
           <Body>
             Lific&apos;s tool names, descriptions and input schemas take
             5,654 tokens. Annotations and output schemas account for the
-            remaining 946.
+            remaining 1,291.
           </Body>
           <p className="mt-4 max-w-[75ch] text-caption leading-relaxed text-text-faint">
             Methodology: each server was launched over stdio (the others on{" "}
@@ -840,10 +840,10 @@ export default function Compare() {
                 ),
               },
               {
-                head: "34 tools in 3.3% of a 200k window.",
+                head: "34 tools in 3.5% of a 200k window.",
                 body: (
                   <>
-                    The complete catalog takes about 6.6k tokens as compact
+                    The complete catalog takes about 6.9k tokens as compact
                     JSON. Clients that fetch individual tools can start with less.
                   </>
                 ),
