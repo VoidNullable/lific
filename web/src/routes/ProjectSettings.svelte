@@ -744,7 +744,8 @@
              derivation above. Publishing is a deliberate, normal act, not a
              destructive one, so it stays out of the danger zone. -->
         {#if canPublish}
-          <section id="settings-sharing" class="scroll-mt-6 flex flex-col gap-8">
+          <section id="settings-sharing" class="outline-none" aria-labelledby="settings-sharing-heading">
+            {@render sectionHead("sharing", "Public access", "Let people read this project without an account.")}
             <PublishPanel
               {project}
               onChange={(updated) => { project = updated; }}
