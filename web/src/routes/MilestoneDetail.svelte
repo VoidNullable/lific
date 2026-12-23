@@ -16,14 +16,14 @@
     cancelMilestone,
     completeMilestone,
     deleteMilestone,
+    getMilestone,
     listMilestoneActivity,
     newIdempotencyKey,
     resolveMilestone,
-    updateMilestone,
     type Activity,
     type Milestone,
   } from "../lib/api";
-  import { getContext, tick, untrack } from "svelte";
+  import { getContext, onDestroy, tick, untrack } from "svelte";
   import { pageTitle, PAGE_TITLE_CONTEXT } from "../lib/pageTitle";
   import Breadcrumbs from "../lib/Breadcrumbs.svelte";
   import DeleteMenu, { type MenuItem } from "../lib/DeleteMenu.svelte";
@@ -46,6 +46,8 @@
     milestoneVerdict,
   } from "../lib/planning/shared/milestoneModel";
   import { checkLabel, milestoneRoute, milestonesRoute } from "../lib/planning/shared/routes";
+  import { GuardedEdit, milestoneField } from "../lib/planning/shared/guardedEdit.svelte";
+  import EditNotice from "../lib/planning/shared/EditNotice.svelte";
   import { refreshPresence } from "../lib/planning/shared/presence.svelte";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte";
   import { isSignedOut } from "../lib/signedOut";
@@ -116,6 +118,9 @@
   async function load(ident: string) {
     const mine = ++request;
     if (milestone && milestone.identifier !== ident) {
+      titleEdit.leave();
+      goalEdit.leave();
+      confirming = null;
       milestone = null;
       activity = [];
     }
@@ -139,8 +144,11 @@
   async function reload() {
     if (!milestone) return;
     const mine = request;
+    const seen = writes;
     const res = await resolveMilestone(milestone.identifier);
     if (mine !== request || !res.ok) return;
+    // A write answered meanwhile, so this copy may be older than the page's.
+    if (seen !== writes) return void reload();
     milestone = res.data;
     void refreshActivity();
   }
@@ -152,50 +160,62 @@
     if (res.ok && milestone?.id === id) activity = res.data.items;
   }
 
+  let writes = 0;
+
   /** Every write answers with the whole record. */
   function replace(next: Milestone) {
+    if (milestone?.id !== next.id) return;
+    writes++;
     milestone = next;
     void refreshActivity();
   }
 
   // ── Header editing ──
-  let editingTitle = $state(false);
-  let titleDraft = $state("");
-  let editingGoal = $state(false);
-  let goalDraft = $state("");
+  const titleEdit = new GuardedEdit();
+  const goalEdit = new GuardedEdit();
   let titleButton = $state<HTMLSpanElement | null>(null);
-
-  function startRename() {
-    if (!milestone) return;
-    titleDraft = milestone.title;
-    editingTitle = true;
-  }
   let goalButton = $state<HTMLButtonElement | null>(null);
 
-  async function commitTitle() {
-    if (!milestone || !editingTitle) return;
-    editingTitle = false;
-    const next = titleDraft.trim();
-    if (next && next !== milestone.title) {
-      const res = await updateMilestone(milestone.id, { title: next });
-      if (res.ok) replace(res.data);
-      else toast(res.error, { kind: "error" });
-    }
-    await tick();
-    titleButton?.focus();
+  onDestroy(() => {
+    titleEdit.leave();
+    goalEdit.leave();
+  });
+
+  function startRename() {
+    if (milestone) titleEdit.start(milestone.title, milestoneField(milestone, "title", replace));
   }
 
-  async function commitGoal() {
-    if (!milestone || !editingGoal) return;
-    editingGoal = false;
-    const next = goalDraft.trim();
-    if (next !== milestone.goal) {
-      const res = await updateMilestone(milestone.id, { goal: next });
-      if (res.ok) replace(res.data);
-      else toast(res.error, { kind: "error" });
-    }
+  function startGoal() {
+    if (milestone) goalEdit.start(milestone.goal, milestoneField(milestone, "goal", replace));
+  }
+
+  /** Back to the text that opened the edit, unless focus already moved on. */
+  async function endEdit(edit: GuardedEdit) {
     await tick();
-    goalButton?.focus();
+    if (document.activeElement && document.activeElement !== document.body) return;
+    (edit === titleEdit ? titleButton : goalButton)?.focus();
+  }
+
+  async function commit(edit: GuardedEdit) {
+    if (edit === titleEdit && !edit.draft.trim()) return cancelEdit(edit);
+    if (await edit.save()) await endEdit(edit);
+  }
+
+  /** After a failure the notice decides, and reaching for it blurs the field. */
+  function blurred(edit: GuardedEdit) {
+    if (!edit.error) void commit(edit);
+  }
+
+  async function keepMine(edit: GuardedEdit) {
+    if (await edit.keepMine()) await endEdit(edit);
+  }
+
+  function cancelEdit(edit: GuardedEdit) {
+    if (edit.saving) return;
+    const stale = edit.theirs !== null;
+    edit.discard();
+    if (stale) void reload();
+    void endEdit(edit);
   }
 
   // ── Status moves ──
@@ -206,10 +226,34 @@
   let moveKey = "";
   let primaryEl = $state<HTMLButtonElement | null>(null);
 
+  let askedAt = 0;
+  /** The last try got no answer, so it may have gone through. */
+  let moveSent = false;
+  let verdictEl = $state<HTMLHeadingElement | null>(null);
+
   function ask(move: Move) {
     moveError = "";
+    moveSent = false;
+    askedAt = performance.now();
     moveKey = newIdempotencyKey();
     confirming = move;
+  }
+
+  /** The second click of a double click must not close what the first opened. */
+  function toggleMove(move: Move) {
+    if (confirming !== move) ask(move);
+    else if (performance.now() - askedAt > 400) void dismiss();
+  }
+
+  /** What a confirmation is agreeing to. */
+  function terms(m: Milestone): string {
+    return JSON.stringify([m.status, m.figures, m.can_complete]);
+  }
+
+  async function endMove() {
+    confirming = null;
+    await tick();
+    verdictEl?.focus();
   }
 
   async function dismiss() {
@@ -222,16 +266,44 @@
   async function runMove() {
     if (!milestone || !confirming || moveBusy) return;
     const move = confirming;
+    const shown = milestone;
+    const id = milestone.id;
     moveBusy = true;
     moveError = "";
+    if (!moveSent) {
+      const fresh = await getMilestone(id);
+      if (milestone?.id !== id) {
+        moveBusy = false;
+        return;
+      }
+      if (!fresh.ok) {
+        moveBusy = false;
+        moveError = fresh.error;
+        return;
+      }
+      if (terms(fresh.data) !== terms(shown)) {
+        moveBusy = false;
+        replace(fresh.data);
+        if (fresh.data.status !== shown.status) {
+          toast(`${fresh.data.identifier} is already ${fresh.data.status}`, { kind: "info" });
+          await endMove();
+        } else if (move === "complete" && !fresh.data.can_complete) {
+          moveError = `Locked while this was open: ${blockingReason(fresh.data)}.`;
+        } else {
+          moveError = "The milestone changed while this was open. Check the figures, then confirm again.";
+        }
+        return;
+      }
+    }
     const opts = { idempotencyKey: moveKey };
     const res =
       move === "activate"
-        ? await activateMilestone(milestone.id, opts)
+        ? await activateMilestone(id, opts)
         : move === "complete"
-          ? await completeMilestone(milestone.id, opts)
-          : await cancelMilestone(milestone.id, opts);
+          ? await completeMilestone(id, opts)
+          : await cancelMilestone(id, opts);
     moveBusy = false;
+    moveSent = !res.ok && res.status === null;
     if (!res.ok) {
       moveError = res.error;
       // The server's answer is the truth: refresh, so a lock shows why.
@@ -239,7 +311,7 @@
       return;
     }
     replace(res.data);
-    confirming = null;
+    if (milestone?.id === id) void endMove();
     toast(
       move === "activate"
         ? `Started ${res.data.identifier} with ${res.data.figures.baseline ?? 0} ${res.data.figures.baseline === 1 ? "Issue" : "Issues"}`
@@ -345,8 +417,8 @@
       // they hold choices made against the copy they opened with.
       isBusy: () =>
         moveBusy ||
-        editingTitle ||
-        editingGoal ||
+        titleEdit.open ||
+        goalEdit.open ||
         confirming !== null ||
         document.querySelector("[data-record-picker], [data-plan-scope-dialog], [data-feature-scope-dialog], [role='dialog']") !== null,
       shouldRefresh: (event) =>
@@ -392,6 +464,28 @@
       {/if}
     </div>
   </div>
+{/snippet}
+
+{#snippet notice(edit: GuardedEdit, noun: string)}
+  {#if edit.theirs !== null}
+    <EditNotice
+      message="Someone changed the {noun} while you were editing. Yours isn’t saved."
+      texts={[{ label: `Current ${noun}`, text: edit.theirs }]}
+      actions={[
+        { label: "Save mine", run: () => void keepMine(edit) },
+        { label: "Use the current one", run: () => cancelEdit(edit) },
+      ]}
+    />
+  {:else if edit.error}
+    <EditNotice
+      message="Your {noun} isn’t saved: {edit.error}"
+      actions={[
+        { label: "Try again", run: () => void commit(edit) },
+        { label: "Discard", run: () => cancelEdit(edit) },
+      ]}
+      busy={edit.saving}
+    />
+  {/if}
 {/snippet}
 
 <div class="milestone relative h-full overflow-y-auto" data-milestone-detail>
@@ -440,23 +534,23 @@
       <!-- ── HEADER ─────────────────────────────────────────── -->
       <header class="header pb-5 border-b border-[var(--border)]">
         <div class="min-w-0 flex-1">
-          {#if editingTitle}
+          {#if titleEdit.open}
             <!-- svelte-ignore a11y_autofocus -->
             <input
-              bind:value={titleDraft}
+              bind:value={titleEdit.draft}
+              readonly={titleEdit.saving}
               aria-label="Milestone name"
               class="title-size font-display font-semibold tracking-tight leading-tight bg-transparent outline-none text-[var(--text)]
                      w-full rounded px-1 -mx-1 focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               autofocus
-              onblur={commitTitle}
+              onblur={() => blurred(titleEdit)}
               onkeydown={(e) => {
-                if (e.key === "Enter") commitTitle();
-                if (e.key === "Escape") {
-                  editingTitle = false;
-                  void tick().then(() => titleButton?.focus());
-                }
+                if (e.isComposing) return;
+                if (e.key === "Enter") void commit(titleEdit);
+                if (e.key === "Escape") cancelEdit(titleEdit);
               }}
             />
+            {@render notice(titleEdit, "name")}
           {:else}
             <!-- The status word runs on after the last word of the name, on
                  its baseline, however many lines a long name takes. -->
@@ -495,38 +589,35 @@
             </div>
           {/if}
 
-          {#if editingGoal}
+          {#if goalEdit.open}
             <!-- svelte-ignore a11y_autofocus -->
             <textarea
-              bind:value={goalDraft}
+              bind:value={goalEdit.draft}
+              readonly={goalEdit.saving}
               aria-label="Goal"
               rows="2"
               class="mt-2 w-full max-w-[72ch] text-[0.95rem] bg-transparent border border-[var(--border)] rounded-md px-2.5 py-1.5
                      text-[var(--text)] outline-none resize-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               placeholder="The agreed outcome, in one sentence"
               autofocus
-              onblur={commitGoal}
+              onblur={() => blurred(goalEdit)}
               onkeydown={(e) => {
-                if (e.key === "Escape") {
-                  editingGoal = false;
-                  void tick().then(() => goalButton?.focus());
-                }
+                if (e.isComposing) return;
+                if (e.key === "Escape") cancelEdit(goalEdit);
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  commitGoal();
+                  void commit(goalEdit);
                 }
               }}
             ></textarea>
+            {@render notice(goalEdit, "goal")}
           {:else if canEdit && (m.goal || !closed)}
             <!-- A closed record can still be reworded, but it never asks
                  for a goal it was closed without. -->
             <button
               bind:this={goalButton}
               class="group block text-left mt-1.5 max-w-[72ch] rounded px-1 -mx-1 cursor-text hover:bg-[var(--chart-hover)] transition-colors"
-              onclick={() => {
-                goalDraft = m.goal;
-                editingGoal = true;
-              }}
+              onclick={startGoal}
             >
               {#if m.goal}
                 <span class="text-[0.95rem] text-[var(--text-muted)] leading-relaxed">{m.goal}</span>
@@ -563,7 +654,7 @@
                        text-[var(--btn-success-text)] bg-[var(--btn-success)] hover:bg-[var(--btn-success-hover)]
                        transition-colors motion-safe:active:scale-[0.97]"
                 aria-expanded={confirming === "activate"}
-                onclick={() => (confirming === "activate" ? dismiss() : ask("activate"))}
+                onclick={() => toggleMove("activate")}
                 data-primary="activate"
               >
                 <Play size={14} class="shrink-0" /> Activate
@@ -578,7 +669,7 @@
                   ? 'text-[var(--text-muted)] border border-[var(--border)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]'
                   : 'text-[var(--btn-success-text)] bg-[var(--btn-success)] hover:bg-[var(--btn-success-hover)] motion-safe:active:scale-[0.97]'}"
                 aria-expanded={confirming === "complete"}
-                onclick={() => (confirming === "complete" ? dismiss() : ask("complete"))}
+                onclick={() => toggleMove("complete")}
                 data-primary="complete"
               >
                 <CircleCheckBig size={14} class="shrink-0" /> Complete milestone
@@ -636,7 +727,7 @@
             {/if}
           </span>
           <div class="min-w-0">
-            <h2 id="ms-verdict" class="font-display text-[1.35rem] font-semibold tracking-tight leading-tight text-[var(--text)]">
+            <h2 bind:this={verdictEl} id="ms-verdict" tabindex="-1" class="outline-none font-display text-[1.35rem] font-semibold tracking-tight leading-tight text-[var(--text)]">
               {verdict.title}
             </h2>
             <p class="mt-1 text-[0.95rem] text-[var(--text-muted)] leading-relaxed">
@@ -685,7 +776,7 @@
           />
         </div>
         <div class="ms-aside py-6 min-w-0">
-          <MilestoneAside milestone={m} project={projectIdentifier} editable={canEdit} {navigate} onChange={replace} />
+          <MilestoneAside milestone={m} project={projectIdentifier} editable={canEdit} {navigate} onChange={replace} onStale={() => void reload()} />
         </div>
       </div>
 

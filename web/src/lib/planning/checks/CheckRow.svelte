@@ -40,6 +40,7 @@
     onSaved,
     onDeleted,
     onReplace,
+    onDraft,
   }: {
     milestone: Milestone;
     project: string;
@@ -58,6 +59,8 @@
     onDeleted: (m: Milestone) => void;
     /** Start a new check from this one's recorded wording. */
     onReplace: (seed: CheckSeed) => void;
+    /** The unsaved wording while the check is being edited. */
+    onDraft: (draft: CheckSeed | null) => void;
   } = $props();
 
   let rowEl = $state<HTMLLIElement | null>(null);
@@ -79,6 +82,14 @@
   async function focusIn(selector: string) {
     await tick();
     rowEl?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: false });
+  }
+
+  /** Saving a form closes it, so the second click of a double click on its
+   *  button lands on whatever moved up under the pointer. */
+  function once(run: () => void) {
+    return (event: MouseEvent) => {
+      if (event.detail < 2) run();
+    };
   }
 
   function cancelRecord() {
@@ -132,7 +143,7 @@
     aria-expanded={open}
     aria-controls={bodyId}
     data-check-head
-    onclick={onToggle}
+    onclick={once(onToggle)}
   >
     <span class="glyph" style="color: {meta.color}" aria-hidden="true">
       <meta.icon size={16} />
@@ -152,8 +163,8 @@
     <div class="body-wrap" class:open id={bodyId} inert={!open} role="region" aria-label="{label} details">
       <div class="body-clip">
         <div class="body">
-          {#if mode === "edit"}
-            <CheckForm {milestone} {check} onSaved={saved} onDeleted={onDeleted} {onReplace} onCancel={cancelEdit} />
+          {#if mode === "edit" && changeable}
+            <CheckForm {milestone} {check} onSaved={saved} onDeleted={onDeleted} {onReplace} {onDraft} onCancel={cancelEdit} />
           {:else}
             {#if check.description.trim()}
               <div class="definition">
@@ -174,7 +185,7 @@
             {:else}
               <div class="actions">
                 {#if changeable}
-                  <button type="button" class="act" data-action="record" onclick={() => onMode("record")}>
+                  <button type="button" class="act" data-action="record" onclick={once(() => onMode("record"))}>
                     <Plus size={14} class="shrink-0" aria-hidden="true" />
                     Record a new result
                   </button>
@@ -184,7 +195,7 @@
                   Copy link
                 </button>
                 {#if changeable}
-                  <button type="button" class="act" data-action="edit" onclick={() => onMode("edit")}>
+                  <button type="button" class="act" data-action="edit" onclick={once(() => onMode("edit"))}>
                     <PenLine size={14} class="shrink-0" aria-hidden="true" />
                     Edit
                   </button>

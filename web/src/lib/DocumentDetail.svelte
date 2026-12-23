@@ -151,7 +151,7 @@
     title: string;
     titleSize?: "md" | "lg";
     titleIcon?: Snippet;
-    onSaveTitle: (next: string) => Promise<void> | void;
+    onSaveTitle: (next: string, opened?: string) => Promise<void> | void;
     body: string;
     bodySeq?: number | null;
     bodyDocId?: number | null;

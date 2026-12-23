@@ -22,10 +22,13 @@
   import { Plus } from "lucide-svelte";
   import SectionHeading from "../shared/SectionHeading.svelte";
   import { checkLabel } from "../shared/routes";
+  import { copyToClipboard } from "../../clipboard";
+  import EditNotice from "../shared/EditNotice.svelte";
   import CheckForm from "./CheckForm.svelte";
   import CheckRow from "./CheckRow.svelte";
   import {
     canChange,
+    draftText,
     emptyDraft,
     initiallyOpen,
     orderedChecks,
@@ -84,6 +87,44 @@
       if (!untrack(() => drafts[check.id])) drafts[check.id] = emptyDraft();
     }
   });
+
+  // Someone else can delete the check, or close the milestone, under an open
+  // form. The form goes; what was typed in it stays until it is dismissed.
+  const wording = new SvelteMap<number | "new", CheckSeed>();
+  const labels = new Map<number, string>();
+  $effect.pre(() => {
+    for (const check of checks) labels.set(check.id, checkLabel(check));
+  });
+  let stranded = $derived.by(() => {
+    const closed = milestone.status === "completed" || milestone.status === "cancelled";
+    const why = closed ? `The milestone was ${milestone.status}` : "You can’t change this milestone any more";
+    const lines = (s: CheckSeed | undefined) => (s ? [s.title, s.description].filter(Boolean).join("\n") : "");
+    const out: { key: number | "new"; message: string; text: string }[] = [];
+    for (const [id, mode] of modes) {
+      const gone = !checks.some((c) => c.id === id);
+      if (!gone && changeable) continue;
+      const text = mode === "record" ? (drafts[id] ? draftText(drafts[id]) : "") : lines(wording.get(id));
+      const reason = gone ? `${labels.get(id) ?? "The check"} was deleted` : why;
+      if (text) out.push({ key: id, message: `${reason} while you were writing. This wasn’t saved.`, text });
+    }
+    const added = adding && !changeable ? lines(wording.get("new")) : "";
+    if (added) out.push({ key: "new", message: `${why} while you were writing. This wasn’t saved.`, text: added });
+    return out;
+  });
+
+  function dismissStranded(key: number | "new") {
+    if (key === "new") adding = false;
+    else {
+      modes.delete(key);
+      delete drafts[key];
+      if (checks.some((c) => c.id === key)) drafts[key] = emptyDraft();
+    }
+  }
+
+  function keepWording(key: number | "new", draft: CheckSeed | null) {
+    if (draft) wording.set(key, draft);
+    else wording.delete(key);
+  }
 
   // Arrival: a deep link opens its check; otherwise the first failed check
   // opens once, without taking focus.
@@ -198,7 +239,7 @@
   }
 </script>
 
-{#if checks.length > 0 || changeable}
+{#if checks.length > 0 || changeable || stranded.length > 0}
   <section
     bind:this={sectionEl}
     class="acceptance"
@@ -221,6 +262,17 @@
       <p class="missing" role="status">{milestone.identifier} has no check C{missing}. It may have been deleted.</p>
     {/if}
 
+    {#each stranded as item (item.key)}
+      <EditNotice
+        message={item.message}
+        texts={[{ label: "What you wrote", text: item.text }]}
+        actions={[
+          { label: "Copy my text", run: () => void copyToClipboard(item.text, { label: "your text" }) },
+          { label: "Dismiss", run: () => dismissStranded(item.key) },
+        ]}
+      />
+    {/each}
+
     {#if checks.length > 0}
       <ol class="list">
         {#each checks as check (check.id)}
@@ -240,6 +292,7 @@
               onSaved={(m) => saved(check.id, m)}
               onDeleted={(m) => deleted(check.id, m)}
               onReplace={(from) => replace(check.id, from)}
+              onDraft={(draft) => keepWording(check.id, draft)}
             />
           {/if}
         {/each}
@@ -249,7 +302,7 @@
     {#if adding && changeable}
       <div class="adding">
         {#key seed}
-          <CheckForm {milestone} {seed} onSaved={created} onCancel={cancelAdd} />
+          <CheckForm {milestone} {seed} onSaved={created} onCancel={cancelAdd} onDraft={(draft) => keepWording("new", draft)} />
         {/key}
       </div>
     {/if}

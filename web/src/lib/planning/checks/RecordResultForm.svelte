@@ -16,9 +16,10 @@
   // Idempotency-Key, and every failure keeps the draft with the reason next
   // to the button.
 
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import {
     formatBytes,
+    getMilestoneCheck,
     newIdempotencyKey,
     recordMilestoneCheckResult,
     uploadAttachment,
@@ -31,6 +32,7 @@
   import {
     draftInput,
     draftSignature,
+    judgedDifferently,
     submitLabel,
     urlProblem,
     type ResultDraft,
@@ -59,6 +61,10 @@
     { value: "pending", label: "Pending", icon: CircleDashed, color: "var(--text-faint)", hint: "Clear the result until someone checks again." },
   ];
 
+  // The check as the person read it when they started judging.
+  let judged = $state.raw(untrack(() => check));
+  let changed = $state("");
+  let changedAt = 0;
   let saving = $state(false);
   let error = $state("");
   let urlTouched = $state(false);
@@ -155,10 +161,26 @@
     }
     const signature = draftSignature(draft);
     const previous = attempts.get(check.id);
-    const key = previous && previous.signature === signature ? previous.key : newIdempotencyKey();
-    attempts.set(check.id, { signature, key });
+    const retry = previous?.signature === signature;
+    // The second click of a double click can't have read what the first one found.
+    if (changed && performance.now() - changedAt < 600) return;
     saving = true;
     error = "";
+    changed = "";
+    // A resend may already be recorded: its key settles that, not this read.
+    if (!retry) {
+      const stored = await getMilestoneCheck(milestone.id, check.id);
+      const difference = stored.ok ? judgedDifferently(judged, stored.data) : null;
+      if (stored.ok && difference) {
+        saving = false;
+        judged = stored.data;
+        changed = difference;
+        changedAt = performance.now();
+        return;
+      }
+    }
+    const key = retry ? previous!.key : newIdempotencyKey();
+    attempts.set(check.id, { signature, key });
     const res = await recordMilestoneCheckResult(milestone.id, check.id, prepared.input, { idempotencyKey: key });
     saving = false;
     if (!res.ok) {
@@ -176,7 +198,7 @@
       event.preventDefault();
       event.stopPropagation();
       if (!saving) onCancel();
-    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    } else if (event.key === "Enter" && !event.repeat && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       void submit();
     }
@@ -307,6 +329,9 @@
     </div>
   {/if}
 
+  {#if changed}
+    <p class="changed" role="alert" data-check-changed>{changed} Your result isn’t recorded yet. Record it again to add it.</p>
+  {/if}
   {#if error}
     <p class="error" role="alert">{error}</p>
   {/if}
@@ -502,6 +527,15 @@
     background: var(--error-bg);
     border-radius: 0.375rem;
     padding: 0.375rem 0.625rem;
+  }
+  .changed {
+    margin: 0;
+    padding: 0.375rem 0.625rem;
+    border-radius: 0.375rem;
+    background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+    font-size: var(--text-body-sm);
+    color: var(--text);
+    overflow-wrap: anywhere;
   }
   .actions {
     display: flex;

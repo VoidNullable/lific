@@ -31,7 +31,7 @@
     type Issue,
     type Milestone,
   } from "../lib/api";
-  import { getContext } from "svelte";
+  import { getContext, onDestroy, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
   import { Archive, ArchiveRestore, Link2, Plus } from "lucide-svelte";
   import DocumentDetail from "../lib/DocumentDetail.svelte";
@@ -46,6 +46,8 @@
   import { isSignedOut } from "../lib/signedOut";
   import { navLink } from "../lib/navLink";
   import { toast } from "../lib/toast/toast.svelte";
+  import { GuardedEdit, offerDraft } from "../lib/planning/shared/guardedEdit.svelte";
+  import EditNotice from "../lib/planning/shared/EditNotice.svelte";
   import RecordPicker from "../lib/planning/shared/RecordPicker.svelte";
   import { ensurePresence, inUse, refreshPresence } from "../lib/planning/shared/presence.svelte";
   import { FeatureMark, MilestoneMark, milestoneStatus } from "../lib/planning/shared/marks";
@@ -89,6 +91,7 @@
   let planPickerOpen = $state(false);
   let issuePickerOpen = $state(false);
   let generation = 0;
+  const titleEdit = new GuardedEdit();
 
   const canEdit = $derived(projectRole.canEdit && !isSignedOut());
   const projectId = $derived(feature?.project_id ?? null);
@@ -100,7 +103,11 @@
   });
 
   $effect(() => {
-    void load(featureIdentifier);
+    const ident = featureIdentifier;
+    untrack(() => {
+      titleEdit.leave();
+      void load(ident);
+    });
   });
 
   $effect(() =>
@@ -145,8 +152,12 @@
   async function reload() {
     if (!feature) return;
     const gen = ++generation;
+    const seen = writes;
     const res = await getFeature(feature.id);
     if (gen !== generation || !res.ok) return;
+    // A write answered meanwhile: this copy may be older, and the statement's
+    // editor would take it for someone else's newer text.
+    if (seen !== writes) return void reload();
     feature = res.data;
     await loadContext(gen);
   }
@@ -187,7 +198,10 @@
   const phone = new MediaQuery("max-width: 36rem");
   const statementMinHeight = $derived(openedEmpty && canEdit && phone.current ? "3rem" : "1.5rem");
 
+  let writes = 0;
+
   function markSaved() {
+    writes++;
     savedAt = Date.now();
   }
 
@@ -204,28 +218,79 @@
     void refreshActivity();
   }
 
-  async function saveTitle(next: string) {
+  let left = false;
+  onDestroy(() => {
+    left = true;
+    titleEdit.leave();
+  });
+
+  async function saveTitle(next: string, opened?: string) {
     const f = feature;
     const title = next.trim();
-    if (!f || !title || title === f.title) return;
-    saving = true;
-    const res = await updateFeature(f.id, { title });
-    saving = false;
-    if (res.ok) {
-      feature = res.data;
-      markSaved();
-      void refreshActivity();
-    } else toast(`Couldn't rename: ${res.error}`, { kind: "error" });
+    if (!f || !title) return;
+    titleEdit.start(opened ?? f.title, {
+      noun: `The name of ${f.identifier}`,
+      async read() {
+        const res = await getFeature(f.id);
+        return res.ok ? { ok: true, data: res.data.title } : res;
+      },
+      async write(text) {
+        saving = true;
+        const res = await updateFeature(f.id, { title: text });
+        saving = false;
+        if (res.ok && feature?.id === f.id) {
+          feature = res.data;
+          markSaved();
+          void refreshActivity();
+        }
+        return res;
+      },
+    });
+    titleEdit.draft = title;
+    await titleEdit.save();
   }
+
+  function useCurrentTitle() {
+    titleEdit.discard();
+    void reload();
+  }
+
+  // The statement each Feature's editor last synced with. The API has no
+  // version to save against, so a save compares the stored text with this.
+  const synced = new Map<number, string>();
+  $effect.pre(() => {
+    if (feature) synced.set(feature.id, feature.description);
+  });
 
   async function saveBody(next: string, _seq: number | null, docId: number | null): Promise<BodySaveResult> {
     const id = docId ?? feature?.id;
     if (id == null) return { ok: false, error: "No feature loaded" };
+    const base = synced.get(id);
+    const onScreen = () => !left && feature?.id === id;
+    // The editor keeps the draft while it is on screen. After that nobody does.
+    const failed = (error: string): BodySaveResult => {
+      if (!onScreen()) offerDraft(`Your statement wasn't saved: ${error}`, next);
+      return { ok: false, error };
+    };
     saving = true;
+    const stored = await getFeature(id);
+    if (!stored.ok) {
+      saving = false;
+      return failed(stored.error);
+    }
+    const current = stored.data.description;
+    if (base !== undefined && current !== base && current !== next) {
+      saving = false;
+      if (!onScreen()) return failed("someone changed it while you were editing.");
+      synced.set(id, current);
+      feature = stored.data;
+      return { ok: false, conflict: { body: current, seq: null } };
+    }
     const res = await updateFeature(id, { description: next });
     saving = false;
-    if (!res.ok) return { ok: false, error: res.error };
-    if (feature?.id === id) {
+    if (!res.ok) return failed(res.error);
+    synced.set(id, res.data.description);
+    if (onScreen()) {
       feature = res.data;
       markSaved();
       void refreshActivity();
@@ -469,6 +534,23 @@
 {/snippet}
 
 {#snippet belowTitle(openDetails: () => void, docked: boolean)}
+  {#if titleEdit.theirs !== null}
+    <EditNotice
+      message="Someone changed the name while you were editing. Yours isn’t saved."
+      texts={[{ label: "Current name", text: titleEdit.theirs }, { label: "Yours", text: titleEdit.draft }]}
+      actions={[
+        { label: "Save mine", run: () => void titleEdit.keepMine() },
+        { label: "Use the current one", run: useCurrentTitle },
+      ]}
+    />
+  {:else if titleEdit.error}
+    <EditNotice
+      message="Your name isn’t saved: {titleEdit.error}"
+      texts={[{ label: "Yours", text: titleEdit.draft }]}
+      actions={[{ label: "Try again", run: () => void titleEdit.save() }, { label: "Discard", run: useCurrentTitle }]}
+      busy={titleEdit.saving}
+    />
+  {/if}
   {#if !docked && feature && (feature.module_name || milestones.length > 0)}
     <!-- The aside also folds into a drawer beside a wide desktop dock. -->
     <button

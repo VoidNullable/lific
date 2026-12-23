@@ -4,14 +4,16 @@
   // holding scope. A field appears only when it has something to say; an
   // editor also gets the quiet controls to set the dates.
 
-  import { updateMilestone, type Milestone } from "../../api";
+  import type { Milestone } from "../../api";
   import StatusIcon from "../../StatusIcon.svelte";
   import { navLink } from "../../navLink";
   import { milestoneIsClosed } from "../shared/marks";
   import { parseServerTime, shortDay, targetIsDraft } from "../shared/milestoneModel";
+  import { GuardedEdit, milestoneField } from "../shared/guardedEdit.svelte";
+  import EditNotice from "../shared/EditNotice.svelte";
   import { baselineRows, scopeIds } from "./model";
   import { ChevronDown, X } from "lucide-svelte";
-  import { tick } from "svelte";
+  import { onDestroy, tick } from "svelte";
 
   let {
     milestone,
@@ -19,6 +21,7 @@
     editable,
     navigate,
     onChange,
+    onStale,
   }: {
     milestone: Milestone;
     project: string;
@@ -26,6 +29,8 @@
     editable: boolean;
     navigate: (path: string) => void;
     onChange: (m: Milestone) => void;
+    /** The stored record is newer than this copy: read it again. */
+    onStale: () => void;
   } = $props();
 
   let closed = $derived(milestoneIsClosed(milestone.status));
@@ -49,21 +54,24 @@
   // ── Dates ──
   type DateField = "target_date" | "start_date";
   let editingDate = $state<DateField | null>(null);
-  let dateError = $state("");
-  let saving = $state(false);
+  const edit = new GuardedEdit();
+  onDestroy(() => {
+    if (edit.theirs !== null || edit.error || edit.saving) edit.leave();
+  });
   let dateTrigger: HTMLElement | null = null;
 
   async function startEdit(field: DateField, e: MouseEvent) {
     dateTrigger = e.currentTarget as HTMLElement;
-    dateError = "";
+    edit.start(milestone[field] ?? "", milestoneField(milestone, field, onChange));
     editingDate = field;
     await tick();
     document.querySelector<HTMLInputElement>(`[data-date-input="${field}"]`)?.focus();
   }
 
   async function finishEdit(focusBack = true) {
+    if (edit.saving) return;
     editingDate = null;
-    dateError = "";
+    edit.discard();
     if (focusBack) {
       await tick();
       const field = dateTrigger?.dataset.dateTrigger;
@@ -71,20 +79,18 @@
     }
   }
 
-  async function saveDate(field: DateField, value: string | null) {
-    if ((milestone[field] ?? null) === value) {
-      await finishEdit();
-      return;
-    }
-    saving = true;
-    const res = await updateMilestone(milestone.id, { [field]: value });
-    saving = false;
-    if (!res.ok) {
-      dateError = res.error;
-      return;
-    }
-    onChange(res.data);
-    await finishEdit();
+  async function saveDate(value: string) {
+    edit.draft = value;
+    if (await edit.save()) await finishEdit();
+  }
+
+  function useCurrent() {
+    void finishEdit();
+    onStale();
+  }
+
+  async function keepMine() {
+    if (await edit.keepMine()) await finishEdit();
   }
 
   async function toggleBaseline() {
@@ -102,12 +108,12 @@
       type="date"
       data-date-input={field}
       aria-label={label}
-      value={milestone[field] ?? ""}
-      disabled={saving}
+      bind:value={edit.draft}
+      disabled={edit.saving}
       class="input-field h-8 px-2 rounded-md border border-[var(--border)] bg-[var(--surface)] text-body-sm text-[var(--text)]"
       onchange={(e) => {
         const v = (e.currentTarget as HTMLInputElement).value;
-        if (v) void saveDate(field, v);
+        if (v) void saveDate(v);
       }}
       onkeydown={(e) => {
         if (e.key === "Escape") {
@@ -120,8 +126,8 @@
     {#if milestone[field]}
       <button
         class="h-8 px-2 inline-flex items-center gap-1 rounded-md text-caption text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
-        disabled={saving}
-        onclick={() => saveDate(field, null)}
+        disabled={edit.saving}
+        onclick={() => saveDate("")}
       >
         <X size={12} /> Clear
       </button>
@@ -133,7 +139,22 @@
       Done
     </button>
   </div>
-  {#if dateError}<p class="m-0 mt-1 text-caption text-[var(--error)]" role="alert">{dateError}</p>{/if}
+  {#if edit.theirs !== null}
+    <EditNotice
+      message="Someone changed this date while you were editing. Yours isn’t saved."
+      texts={[{ label: "Current date", text: edit.theirs && shortDay(edit.theirs) }]}
+      actions={[
+        { label: "Save mine", run: () => void keepMine() },
+        { label: "Use the current one", run: useCurrent },
+      ]}
+    />
+  {:else if edit.error}
+    <EditNotice
+      message="Your date isn’t saved: {edit.error}"
+      actions={[{ label: "Try again", run: () => void saveDate(edit.draft) }, { label: "Discard", run: () => void finishEdit() }]}
+      busy={edit.saving}
+    />
+  {/if}
 {/snippet}
 
 <aside class="issue-meta-aside flex flex-col gap-6" aria-label="Milestone details" data-milestone-aside>

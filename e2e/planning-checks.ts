@@ -301,11 +301,12 @@ async function main(): Promise<number> {
       context: BrowserContext,
       who: string,
       query: string,
+      ms = "PAY-MS-1",
     ): Promise<Page> {
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
       page.on("pageerror", (err) => errors.push(String(err)));
-      await page.goto(`${app}/?ms=PAY-MS-1&${query}`);
+      await page.goto(`${app}/?ms=${ms}&${query}`);
       await page.waitForFunction(() => typeof (window as any).__signIn === "function");
       await page.evaluate(([w, p]) => (window as any).__signIn(w, p), [who, PASSWORD]);
       await page.locator("main[data-ready=true] [data-acceptance]").waitFor();
@@ -501,6 +502,106 @@ async function main(): Promise<number> {
     await page.getByText(/Results are final: the milestone was completed on/).waitFor();
     assert.equal(await page.locator('[data-action="record"], [data-action="edit"], [data-add-check]').count(), 0);
     console.log("ok   passing every required check leaves the milestone active until it is completed; then results are final");
+
+    // ── Two sessions on the same checks ────────────────────────────
+    let race = await ok(blake, "POST", "/milestones", {
+      project_id: project.id, title: "Race",
+      checks: ["One", "Two", "Three", "Four"].map((title) => ({ title, description: "Steps." })),
+    });
+    race = await ok(blake, "POST", `/milestones/${race.id}/activate`);
+    const at = (n: number) => `/milestones/${race.id}/checks/${race.checks[n - 1].id}`;
+    const both = await open(desk, "blake", "editable=1", race.identifier);
+    const reload = () => both.evaluate(() => (window as any).__reload());
+    const edit = async (n: number) => {
+      await head(both, n).click();
+      await row(both, n).locator('[data-action="edit"]').click();
+      const f = both.locator(`[data-check-form="${n}"]`);
+      return { f, title: f.locator("input:not([type=checkbox])"), steps: f.locator("textarea"), save: f.locator("button[type=submit]"), notice: f.locator("[data-edit-notice]") };
+    };
+    const one = await edit(1);
+    await one.title.fill("Mine");
+    await ok(agent, "PUT", at(1), { description: "Their steps." });
+    await one.save.click();
+    await one.f.waitFor({ state: "detached" });
+    let read = await ok(blake, "GET", at(1));
+    assert.deepEqual([read.title, read.description], ["Mine", "Their steps."], "different fields both stay");
+    await row(both, 1).locator('[data-action="edit"]').click();
+    await one.steps.fill("My steps.");
+    await one.title.fill("Mine again");
+    await ok(agent, "PUT", at(1), { title: "Theirs", description: "Their newer steps." });
+    await one.save.click();
+    await one.notice.getByText("Their newer steps.").waitFor();
+    assert.equal(await one.title.inputValue(), "Mine again");
+    assert.equal((await ok(blake, "GET", at(1))).title, "Theirs");
+    await shot(both, "check-conflict");
+    await one.notice.getByRole("button", { name: "Save mine" }).click();
+    await one.f.waitFor({ state: "detached" });
+    read = await ok(blake, "GET", at(1));
+    assert.deepEqual([read.title, read.description], ["Mine again", "My steps."]);
+    console.log("ok   a check reworded elsewhere mid-edit is shown before either wording wins; separate fields both stay");
+
+    const two = await edit(2);
+    await two.title.fill("Two, stricter");
+    await ok(agent, "POST", `${at(2)}/results`, { result: "passed" });
+    await two.save.click();
+    await two.f.getByText(/got a result while you were editing/).waitFor();
+    assert.equal(await two.title.inputValue(), "Two, stricter");
+    await two.f.getByRole("button", { name: "Add a new check" }).click();
+    const spawned = both.locator('[data-check-form="new"]');
+    assert.equal(await spawned.locator("input:not([type=checkbox])").inputValue(), "Two, stricter");
+    await spawned.locator("button[type=submit]").dblclick();
+    await row(both, 5).waitFor();
+    await both.waitForTimeout(400);
+    race = await ok(blake, "GET", `/milestones/${race.id}`);
+    assert.equal(race.checks.length, 5, "a double click adds one check");
+    console.log("ok   a result recorded elsewhere mid-edit keeps the new wording, ready to become a new check");
+
+    await head(both, 3).click();
+    await row(both, 3).locator('[data-action="record"]').click();
+    const pass = both.locator('[data-record-form="3"]');
+    await pass.locator('[data-result="passed"]').click();
+    await pass.locator("textarea").fill("Fine here.");
+    await ok(agent, "POST", `${at(3)}/results`, { result: "failed", note: "Not here." });
+    await pass.locator("button[type=submit]").dblclick();
+    await pass.locator("[data-check-changed]").getByText(/another result while you were writing: Failed by opencode-blake/).waitFor();
+    await both.waitForTimeout(700);
+    assert.equal((await ok(blake, "GET", at(3))).history.length, 1, "an unread failure is not covered by a pass");
+    await shot(both, "result-changed");
+    await pass.locator("button[type=submit]").dblclick();
+    await pass.waitFor({ state: "detached" });
+    await both.waitForTimeout(400);
+    assert.equal(await both.locator("[data-record-form], [data-check-form]").count(), 0, "the second click opens nothing else");
+    assert.equal(await head(both, 4).getAttribute("aria-expanded"), "false", "nor the row that moved up under the pointer");
+    assert.equal(await head(both, 3).getAttribute("aria-expanded"), "true");
+    await row(both, 3).locator('[data-action="record"]').click();
+    await pass.locator('[data-result="failed"]').click();
+    await pass.locator("textarea").focus();
+    await both.keyboard.press("Control+Enter");
+    await both.keyboard.press("Control+Enter");
+    await pass.waitFor({ state: "detached" });
+    await both.waitForTimeout(400);
+    assert.equal((await ok(blake, "GET", at(3))).history.length, 3, "each fast submit records once");
+    assert.equal(await head(both, 3).getAttribute("aria-expanded"), "true", "and leaves the result in view");
+    console.log("ok   an unread result stops the first submit; double clicks and repeated keys record once");
+
+    await head(both, 4).click();
+    await row(both, 4).locator('[data-action="record"]').click();
+    await both.locator('[data-record-form="4"] textarea').fill("Half an hour of notes.");
+    await row(both, 5).locator('[data-action="edit"]').click();
+    await both.locator('[data-check-form="5"] textarea').fill("Reworked steps.");
+    await ok(agent, "DELETE", at(4));
+    await reload();
+    const kept = both.locator("[data-acceptance] > [data-edit-notice]");
+    await kept.getByText("C4 was deleted while you were writing.", { exact: false }).waitFor();
+    await kept.getByText("Half an hour of notes.").waitFor();
+    await ok(blake, "POST", `/milestones/${race.id}/cancel`);
+    await reload();
+    await kept.filter({ hasText: "The milestone was cancelled" }).getByText("Reworked steps.").waitFor();
+    await shot(both, "stranded");
+    for (let n = await kept.count(); n > 0; n--) await kept.first().getByRole("button", { name: "Dismiss" }).click();
+    assert.equal(await kept.count(), 0);
+    await both.close();
+    console.log("ok   text typed in a check that is deleted, or a milestone that closes, stays until it is dismissed");
 
     // ── 390px ──────────────────────────────────────────────────────
     const phoneContext = await browser.newContext({
