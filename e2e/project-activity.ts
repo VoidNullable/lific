@@ -188,6 +188,80 @@ try {
   assert.equal(await rows(page).count(), 50, "everyone's first page again");
   await page.close();
 
+  // The label describes the rows on screen, whatever happens to the requests.
+  const race = await open(`/${P}/activity`);
+  await rows(race).first().waitFor();
+  /** The filter label and whose rows are shown, which must agree. */
+  const agree = async (label: string | null, where: string) => {
+    const chip = race.getByRole("button", { name: "Clear actor filter" });
+    assert.equal(await chip.count(), label ? 1 : 0, `${where}: ${label ?? "no"} label`);
+    if (label) assert.match(await chip.locator("..").innerText(), new RegExp(`^${label}\\s+only`), where);
+    const names = new Set((await rows(race).allInnerTexts()).map((t) => t.trim().split(/\s/)[0]));
+    if (label) assert.deepEqual([...names], [label], `${where}: only ${label}'s rows`);
+    else assert.ok(names.size > 1, `${where}: everyone's rows, not ${[...names]}`);
+  };
+  const failure = { status: 500, contentType: "application/json", body: '{"error":"disk full"}' };
+  type Answer = (route: import("playwright").Route) => Promise<void>;
+  /** Answer the next feed requests in turn; later ones reach the server. */
+  const answer = (...answers: Answer[]) =>
+    race.route(/\/activity\?/, (route) => (answers.length ? answers.shift()!(route) : route.continue()));
+  const reset = () => race.unroute(/\/activity\?/);
+  const slow: Answer = async (route) => { await Bun.sleep(700); await route.continue().catch(() => {}); };
+  const fail: Answer = (route) => route.fulfill(failure);
+  const failed = race.getByRole("alert").filter({ hasText: "Couldn't change the filter" });
+
+  // max reads slowly, ada is chosen meanwhile and fails: still everyone's rows.
+  await call(max, "POST", `/issues/${issue.vat.id}/comments`, { content: "race 1" });
+  await rows(race).filter({ hasText: "“race 1”" }).waitFor({ timeout: 15_000 });
+  await answer(slow, fail);
+  await actor(race, "max").click();
+  await agree(null, "while max's rows are on the way");
+  await actor(race, "ada").first().click();
+  await failed.waitFor();
+  await Bun.sleep(900);
+  await agree(null, "after both");
+  assert.equal(await race.locator("#activity-actors button[aria-pressed=true]").count(), 0, "nobody is chosen");
+  await reset();
+
+  // With max shown, a failed change keeps max, even over a Load more in flight.
+  await actor(race, "max").click();
+  await race.getByRole("button", { name: "Clear actor filter" }).waitFor();
+  await agree("max", "max chosen");
+  await answer(slow, fail);
+  await more(race).click();
+  await actor(race, "system").click();
+  await failed.waitFor();
+  await Bun.sleep(900);
+  await agree("max", "a failed change during Load more");
+  await reset();
+  await loadAll(race);
+  await agree("max", "Load more after the failure");
+  assert.equal(await rows(race).count(), await shown(race), "nothing was skipped");
+
+  // A refresh of max's rows is in flight when system is chosen and fails: the
+  // label holds, and the entry that refresh was bringing still arrives.
+  await answer(slow, fail);
+  const refreshing = race.waitForRequest(/\/activity\?.*offset=0/);
+  await call(max, "POST", `/issues/${issue.vat.id}/comments`, { content: "race 2" });
+  await refreshing;
+  await actor(race, "system").click();
+  await failed.waitFor();
+  await rows(race).filter({ hasText: "“race 2”" }).waitFor({ timeout: 15_000 });
+  await agree("max", "a failed change during a refresh");
+  assert.equal(await rows(race).count(), await shown(race), "the refresh was not lost");
+
+  // The same with a change that works: the late refresh must not mix in.
+  await reset();
+  await answer(slow);
+  const late = race.waitForRequest(/\/activity\?.*offset=0/);
+  await call(max, "POST", `/issues/${issue.vat.id}/comments`, { content: "race 3" });
+  await late;
+  await actor(race, "system").click();
+  await rows(race).filter({ hasText: "created the project" }).waitFor();
+  await Bun.sleep(900);
+  await agree("system", "a refresh of max's rows landing after the change");
+  await race.close();
+
   // Signed out, on a phone: the counts leave out what the reader cannot see.
   const visitor = await open(`/${P}/activity`, false, { width: 390, height: 844 });
   await rows(visitor).first().waitFor();
