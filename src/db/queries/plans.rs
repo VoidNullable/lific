@@ -44,15 +44,17 @@ pub fn resolve_plan_identifier(conn: &Connection, identifier: &str) -> Result<i6
     })
 }
 
+/// When a plan `pl` or one of its steps last changed. The column alone moves
+/// only with the plan's own row, and a linked issue can check a step off too.
+const CHANGED_AT: &str = "MAX(pl.updated_at, COALESCE(
+    (SELECT MAX(COALESCE(c.edited_at, c.created_at)) FROM plan_steps c WHERE c.plan_id = pl.id), ''))";
+
 /// Read a plan's header row (no step tree). Computes identifier + anchor.
-/// `updated_at` counts step changes: the column alone moves only when the
-/// plan's own row does, and a linked issue can check a step off too.
 pub(crate) fn read_plan_row(conn: &Connection, id: i64) -> Result<Plan, LificError> {
     conn.query_row(
-        "SELECT pl.id, pl.project_id, pl.sequence, p.identifier, pl.issue_id, pl.title,
-                pl.status, pl.created_at,
-                MAX(pl.updated_at, COALESCE((SELECT MAX(COALESCE(s.edited_at, s.created_at))
-                   FROM plan_steps s WHERE s.plan_id = pl.id), '')),
+        &format!(
+            "SELECT pl.id, pl.project_id, pl.sequence, p.identifier, pl.issue_id, pl.title,
+                pl.status, pl.created_at, {CHANGED_AT},
                 (SELECT ap.identifier || '-' || ai.sequence
                    FROM issues ai JOIN projects ap ON ap.id = ai.project_id
                   WHERE ai.id = pl.issue_id AND ai.deleted_at IS NULL),
@@ -60,7 +62,8 @@ pub(crate) fn read_plan_row(conn: &Connection, id: i64) -> Result<Plan, LificErr
                 (SELECT COUNT(*) FROM plan_steps s WHERE s.plan_id = pl.id AND s.done = 1)
          FROM plans pl
          JOIN projects p ON p.id = pl.project_id
-         WHERE pl.id = ?1",
+         WHERE pl.id = ?1"
+        ),
         params![id],
         |row| {
             let proj: String = row.get(3)?;
@@ -170,15 +173,15 @@ pub fn list_plans(conn: &Connection, q: &ListPlansQuery) -> Result<Vec<Plan>, Li
     // onto just those rows and aggregate. COUNT(s.id) (not COUNT(*)) reports 0
     // for stepless plans, and COALESCE(SUM(s.done),0) folds the done tally into
     // the same single scan. The anchor identifier stays a scalar PK lookup.
-    let mut inner = String::from(
+    let mut inner = format!(
         "SELECT pl.id, pl.project_id, pl.sequence, pl.issue_id, pl.title,
-                pl.status, pl.created_at, pl.updated_at
-         FROM plans pl",
+                pl.status, pl.created_at, {CHANGED_AT} AS changed_at
+         FROM plans pl"
     );
     let mut conditions: Vec<String> = Vec::new();
     let mut pv: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
     let order_by = match q.order_by.as_deref() {
-        None | Some("updated") => "pl.updated_at DESC, pl.id DESC",
+        None | Some("updated") => "changed_at DESC, pl.id DESC",
         Some("id") => "pl.id DESC",
         Some(order_by) => {
             return Err(LificError::BadRequest(format!(
@@ -226,8 +229,7 @@ pub fn list_plans(conn: &Connection, q: &ListPlansQuery) -> Result<Vec<Plan>, Li
 
     let sql = format!(
         "SELECT pl.id, pl.project_id, pl.sequence, p.identifier, pl.issue_id, pl.title,
-                pl.status, pl.created_at,
-                MAX(pl.updated_at, COALESCE(MAX(COALESCE(s.edited_at, s.created_at)), '')),
+                pl.status, pl.created_at, pl.changed_at,
                 (SELECT ap.identifier || '-' || ai.sequence
                    FROM issues ai JOIN projects ap ON ap.id = ai.project_id
                   WHERE ai.id = pl.issue_id AND ai.deleted_at IS NULL),
@@ -884,6 +886,30 @@ mod tests {
         age();
         delete_step(&conn, plan.steps[1].id).unwrap();
         assert_ne!(shown(), OLD, "delete");
+
+        // The order and the cut follow the time shown, not the plan's row.
+        let newer = create_plan(
+            &conn,
+            &CreatePlan {
+                project_id: pid,
+                title: "Newer plan".into(),
+                issue_id: None,
+                steps: vec![],
+            },
+        )
+        .unwrap();
+        age();
+        set_step_title(&conn, plan.steps[0].id, "touched").unwrap();
+        let latest = list_plans(
+            &conn,
+            &ListPlansQuery {
+                project_id: Some(pid),
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(latest[0].id, plan.id, "not {}", newer.identifier);
     }
 
     #[test]
