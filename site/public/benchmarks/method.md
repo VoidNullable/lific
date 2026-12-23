@@ -20,10 +20,10 @@ python weight.py --binary ./lific --revision <commit>
 ```
 
 To measure one tracker and keep the other results, add `--only lific`
-(or `beads`, `vikunja`, `gitea`, `plane`). `--cores 8-11,24-27` keeps
+(or `pad`, `beads`, `vikunja`, `gitea`, `plane`). `--cores 8-11,24-27` keeps
 the trackers and the client on those CPU threads. We used those eight on
-a 16-core machine that was also compiling on its other cores. All five
-take about an hour. The script removes every process, container, volume,
+a 16-core machine that was also compiling on its other cores. All six
+take about 80 minutes. The script removes every process, container, volume,
 network, image and file it added, also when you stop it, and leaves images
 you already had.
 
@@ -32,6 +32,7 @@ you already had.
 | Tracker | Install | Database |
 | --- | --- | --- |
 | Lific | the release executable, `lific init` | SQLite |
+| Pad | the release archive, `pad init` with its default `startup` template | SQLite |
 | Beads | the release archive, `bd init` | embedded Dolt |
 | Vikunja | the release archive with the web app | SQLite |
 | Gitea | the `.xz` release, which is smaller than the plain one | SQLite |
@@ -40,9 +41,18 @@ you already had.
 These are the smallest installs each project documents. Versions and
 SHA-256 digests are in the script, and Plane's image digests are in the
 results. Settings stay at their defaults except ports, URLs, secrets and
-two things: Plane allows 60 API requests a minute, so we raise that limit
-to finish the work, and we turn off Beads' usage metrics so that the test
-doesn't count as usage.
+these:
+
+- Plane allows 60 API requests a minute. We raise that limit to finish the
+  work.
+- Pad allows 600 API requests and 30 searches a minute. We turn its limits off
+  with `PAD_DISABLE_RATE_LIMITS`, a switch it has for its own browser tests.
+- Beads reports which commands run. We turn that off so that the test doesn't
+  count as usage. A self-hosted Pad reports nothing.
+
+Nothing signs up for a hosted service. `pad init` creates an administrator in
+its own database and leaves a server running, which we stop before the
+measurement and start again like the others.
 
 ### What we do
 
@@ -62,9 +72,11 @@ account, a project and an API key, start the server and wait 30 seconds.
 
 Beads has no server and starts a process for every command, so we import
 the 1,000 issues with `bd import`, check that no process stays behind and
-record zero for a server. For Beads and Lific we also run the list, show and
-create commands 33 times each, drop the first three, and record the peak
-memory of one more.
+record zero for a server. For Lific, Pad and Beads we also run the list, show
+and create commands 33 times each, drop the first three, and record the peak
+memory of one more. Lific and Beads open their database directly. Pad's
+commands ask its server, so they run while it is up, and its memory isn't part
+of theirs.
 
 ### What the numbers mean
 
@@ -93,10 +105,13 @@ a process maps.
 `mcp.servers` counts each server's reply to `tools/list` with `o200k_base`,
 as compact JSON. `list_tokens` is the whole list. `model_tokens` keeps only
 the name, description and input schema of each tool, in the order the server
-sent them, which is what clients such as Claude Code put in front of a model.
+sent them. That is what a model reads once its client loads the tool. Claude
+Code loads tools when it needs them, and cuts a description after 4,096
+characters if it loads all of them at the start. Only `pad_item` is longer
+than that. We count it in full.
 Vikunja's built-in server sends nothing else, so its counts are the same.
 
-Vikunja and Lific serve MCP themselves. For the others we use the project's
+Lific, Pad and Vikunja serve MCP themselves. For the others we use the project's
 own server: beads-mcp 1.4.2, gitea-mcp 1.14.0 and plane-mcp-server 0.3.7.
 We also count the community server for Vikunja, `@aimbitgmbh/vikunja-mcp`
 1.1.0, which the [comparison page](https://lific.dev/compare) measured
@@ -105,6 +120,12 @@ on the API token, and ours had every permission. Linear's server needs an
 account, so it isn't here. The replies are in
 [weight-tools.json](weight-tools.json). `--tools-only` fetches and counts
 them again without touching the other results.
+
+`mcp.opening` is for Lific and Pad: the call each one's instructions tell an
+agent to make first in a project, `get_briefing` and `pad_meta` with
+`bootstrap`. We make it after step 4, for the first time in that project, and
+count the text of the reply and the instructions the server sends when a client
+connects. Both are in [weight-openings.json](weight-openings.json).
 
 `create_seconds` and `read_seconds` are how long step 3 took. They depend on
 the client too, so treat them as a check and not as a speed test. Every
