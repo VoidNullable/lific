@@ -244,6 +244,10 @@ impl DbPool {
                     None => open_write_connection(&self.path)?,
                 };
                 connection.pragma_update(None, "query_only", false)?;
+                // Another process may hold the write lock. Say so here:
+                // stamping the actor ignores errors, so a command would wait
+                // out the timeout there and then once more for its write.
+                connection.execute_batch("BEGIN IMMEDIATE; COMMIT")?;
                 let _ = self.writer.connection.set(Mutex::new(connection));
             }
         }
@@ -757,6 +761,23 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_first_write_against_a_locked_database_fails_and_can_be_retried() {
+        let (dir, pool) = file_pool();
+        let other = Connection::open(dir.path().join("lific.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        pool.read()
+            .unwrap()
+            .busy_timeout(std::time::Duration::from_millis(10))
+            .unwrap();
+
+        let error = pool.write().expect_err("the database is locked");
+        assert!(error.to_string().contains("database is locked"), "{error}");
+
+        other.execute_batch("COMMIT").unwrap();
+        new_project(&pool.write().unwrap(), "ONE");
     }
 
     /// The `_actor_state` row outlives the process that stamped it.

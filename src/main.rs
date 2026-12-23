@@ -1193,6 +1193,7 @@ async fn cmd_tool(
         // client stopped (bad arguments end the session before `initialize`).
         let failed = outcome?;
         served?;
+        pool.leave_to_exit();
         failed
     };
 
