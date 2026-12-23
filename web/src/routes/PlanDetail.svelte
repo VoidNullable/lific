@@ -103,6 +103,8 @@
   // Inline UI state.
   let collapsed = $state<Set<number>>(new Set());
   let statusOpen = $state(false);
+  let statusEl = $state<HTMLButtonElement | null>(null);
+  let anchorEl = $state<HTMLElement | null>(null);
 
   // Issue-picker modal (LIF-202): replaces the old window.prompt flow for
   // both anchoring a plan and linking a step to an issue.
@@ -249,6 +251,7 @@
   async function setStatus(status: string) {
     statusOpen = false;
     if (!plan || status === plan.status) return;
+    statusEl?.focus();
     await attempt("status", "change the status", (p) => sendPlan(p.id, { status }));
   }
 
@@ -264,6 +267,8 @@
   async function applyAnchor(issueId: number | null) {
     if (!plan) return;
     await attempt("anchor", "change the anchor issue", (p) => sendPlan(p.id, { issue_id: issueId }));
+    await tick();
+    if (document.activeElement === document.body) anchorEl?.querySelector<HTMLElement>("button:last-of-type")?.focus();
   }
 
   async function removePlan(): Promise<boolean> {
@@ -472,6 +477,22 @@
     deletingId = step.id;
   }
 
+  // Someone else deleted it while the question was open.
+  let deleteNext: number | null = null;
+  let deleteTitle = "";
+  $effect(() => {
+    if (!plan || deletingId === null || deleteBusy) return;
+    if (deletingStep) {
+      deleteNext = focusAfterDelete(plan.steps, deletingId);
+      deleteTitle = deletingStep.title;
+      return;
+    }
+    const next = deleteNext !== null && locateStep(plan.steps, deleteNext) ? deleteNext : ROOT;
+    deletingId = null;
+    toast(`Someone already deleted “${deleteTitle}”.`);
+    void restoreFocus(next);
+  });
+
   async function cancelRemoveStep() {
     deletingId = null;
     await tick();
@@ -499,12 +520,16 @@
 
   // ── Linking ──
 
-  function detachIssue(step: PlanStep) {
-    return attempt(`step:${step.id}`, `unlink ${step.issue_identifier ?? "the issue"}`, (p) =>
+  async function detachIssue(step: PlanStep) {
+    await attempt(`step:${step.id}`, `unlink ${step.issue_identifier ?? "the issue"}`, (p) =>
       sendStep(p.id, step.id, { issue_id: null }));
+    // Link and Unlink are different buttons, so the pressed one is gone.
+    void restoreFocus(step.id);
   }
   function attachIssue(step: PlanStep) {
     if (!plan) return;
+    // The picker gives focus back to whatever has it now.
+    if (!document.activeElement?.closest(".step-row")) stepTitleEl(step.id)?.focus({ preventScroll: true });
     pickerTarget = { kind: "step", stepId: step.id };
     pickerTitle = "Link an issue to this step";
     pickerCurrent = step.issue_identifier ?? null;
@@ -512,9 +537,10 @@
     pickerOpen = true;
   }
 
-  function linkStepIssue(stepId: number, issue: Issue) {
-    return attempt(`step:${stepId}`, `link ${issue.identifier}`, (p) =>
+  async function linkStepIssue(stepId: number, issue: Issue) {
+    await attempt(`step:${stepId}`, `link ${issue.identifier}`, (p) =>
       sendStep(p.id, stepId, { issue_id: issue.id }));
+    void restoreFocus(stepId);
   }
 
   // Dispatch a picker selection to whichever target opened it.
@@ -990,6 +1016,7 @@
         <p class="issue-meta-field-label">Status</p>
         <div class="relative">
           <button
+            bind:this={statusEl}
             class="flex items-center gap-2 text-body-sm rounded-md px-2 py-1 -mx-2 w-full text-left {canEdit ? 'hover:bg-[var(--bg-subtle)]' : 'cursor-default'}"
             onclick={(e) => { if (!canEdit) return; e.stopPropagation(); statusOpen = !statusOpen; }}
           >
@@ -1029,7 +1056,7 @@
       <!-- Anchor issue -->
       <div class="issue-meta-field">
         <p class="issue-meta-field-label">Anchor issue</p>
-        <div class="flex items-center gap-1.5 -mx-2 px-2">
+        <div bind:this={anchorEl} class="flex items-center gap-1.5 -mx-2 px-2">
           {#if plan.anchor_identifier}
             <button class="text-body-sm font-mono text-[var(--accent)] hover:underline flex items-center gap-1"
                     title="Shift-click to preview"
