@@ -412,7 +412,7 @@
        "server": "beads-mcp 1.4.2",
        "tools": 18,
        "list_tokens": 13586,
-       "model_tokens": 3162
+       "model_tokens": 3145
       }
      ]
     }
@@ -647,7 +647,7 @@
        "server": "built in",
        "tools": 34,
        "list_tokens": 11306,
-       "model_tokens": 11339
+       "model_tokens": 11306
       },
       {
        "server": "@aimbitgmbh/vikunja-mcp@1.1.0",
@@ -875,7 +875,7 @@
        "server": "gitea-mcp 1.14.0",
        "tools": 48,
        "list_tokens": 9628,
-       "model_tokens": 8451
+       "model_tokens": 8452
       }
      ]
     }

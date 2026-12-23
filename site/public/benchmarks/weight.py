@@ -778,7 +778,8 @@ def count_tools(tracker):
     servers = []
     for server, tools in tracker.catalog.items():
         # Clients such as Claude Code put only these three fields in front of the model.
-        model = [{key: tool[key] for key in ("name", "description", "inputSchema") if key in tool} for tool in tools]
+        model = [{key: value for key, value in tool.items() if key in ("name", "description", "inputSchema")}
+                 for tool in tools]
         servers.append(dict(server=server, tools=len(tools), list_tokens=tokens(tools), model_tokens=tokens(model)))
     return dict(version=tracker.version, revision=tracker.extra.get("revision"), date=today(), servers=servers)
 

@@ -92,9 +92,9 @@ a process maps.
 
 `mcp.servers` counts each server's reply to `tools/list` with `o200k_base`,
 as compact JSON. `list_tokens` is the whole list. `model_tokens` keeps only
-the name, description and input schema of each tool, which is what clients
-such as Claude Code put in front of a model. A tool without an output schema
-has nearly the same count both ways.
+the name, description and input schema of each tool, in the order the server
+sent them, which is what clients such as Claude Code put in front of a model.
+Vikunja's built-in server sends nothing else, so its counts are the same.
 
 Vikunja and Lific serve MCP themselves. For the others we use the project's
 own server: beads-mcp 1.4.2, gitea-mcp 1.14.0 and plane-mcp-server 0.3.7.
@@ -114,9 +114,8 @@ summary has a median, minimum and maximum, and `runs` has each trial.
 
 Download [run.py](run.py) and [results.json](results.json). Use Linux with
 `/proc` mounted, Python 3.11 or newer, and a trusted local Lific executable.
-The recorded build is an unreleased 4.0 snapshot at
-`c04b3c29c9204a4c2b195a81d94d867dbd06cdc9`. It identifies itself as 3.1.1.
-Installing the published 3.1.1 package won't reproduce this build. Check
+The recorded build is Lific 4.0 at
+`c04b3c29c9204a4c2b195a81d94d867dbd06cdc9`. Check
 `meta` for the executable digest, MCP surface fingerprint and environment.
 
 To test the same source once the revision is available in your clone, use a
