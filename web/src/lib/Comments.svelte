@@ -399,23 +399,48 @@
 
   async function submit() {
     if (!canSend) return;
+    // The posted text leaves the box now, so whatever is typed or attached
+    // while it posts is already the next draft. A failure puts it back.
+    const posted = { text: draft, kind: draftKind };
+    const settled = attach.uploads.items.map((item) => ({ id: item.id, status: item.status }));
     submitting = true;
-    const created = await onSubmit(draft.trim(), draftKind);
+    draft = "";
+    draftKind = "comment";
+    mentionOpen = false;
+    attach.handleEdit();
+    // An alt-text offer points into the text that just left.
+    for (const { id, status } of settled) if (status === "alt") attach.uploads.dismiss(id);
+    requestAnimationFrame(resize);
+    const created = await onSubmit(posted.text.trim(), posted.kind);
     submitting = false;
-    if (created) {
-      draft = "";
-      draftKind = "comment";
-      // The draft the alt-text chips point into is gone, so the offer goes
-      // with it rather than lingering over an empty composer.
-      attach.destroy();
-      requestAnimationFrame(resize);
-      if (decisionsOnly && created.kind !== "decision") {
-        reveal(`comment-${created.id}`);
-      } else if (latestFirst && !historyOpen) {
-        await tick();
-        section?.querySelector(`#comment-${created.id}`)?.scrollIntoView({ block: "nearest" });
-      }
+    if (!created) {
+      await restorePosted(posted);
+      return;
     }
+    for (const { id, status } of settled) if (status === "error") attach.uploads.dismiss(id);
+    // Someone already writing the next comment keeps their place.
+    const writing = draft !== "" || attach.uploads.pending || attach.pendingPaste !== null;
+    if (decisionsOnly && created.kind !== "decision") {
+      if (writing) onFilterDecisions?.(false);
+      else reveal(`comment-${created.id}`);
+    } else if (latestFirst && !historyOpen && !writing) {
+      await tick();
+      section?.querySelector(`#comment-${created.id}`)?.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  /** Put an unposted comment back, ahead of anything written since. */
+  async function restorePosted(posted: { text: string; kind: "comment" | "decision" }) {
+    const el = textareaEl;
+    const prefix = draft === "" ? posted.text : posted.text.trimEnd() + "\n\n";
+    const start = prefix.length + (el?.selectionStart ?? 0);
+    const end = prefix.length + (el?.selectionEnd ?? 0);
+    draft = prefix + draft;
+    if (posted.kind === "decision") draftKind = "decision";
+    await tick();
+    if (!el) return;
+    el.setSelectionRange(start, end);
+    grow(el);
   }
 
   function onKeydown(e: KeyboardEvent, context: Exclude<CommentKeyboardContext, "menu">) {
@@ -556,9 +581,11 @@
     if (editingId === null || updatingId !== null || editAttach.uploads.pending || editDraft.trim() === "" || !onUpdate) return;
     const id = editingId;
     updatingId = id;
-    const updated = await onUpdate(id, editDraft.trim());
+    const saved = editDraft;
+    const updated = await onUpdate(id, saved.trim());
     updatingId = null;
-    if (updated && editingId === id) cancelEdit();
+    // Anything written during the save stays open to be saved next.
+    if (updated && editingId === id && editDraft === saved && !editAttach.uploads.pending && !editAttach.pendingPaste) cancelEdit();
   }
 
   async function confirmDelete(id: number) {
@@ -939,8 +966,6 @@
   }
   .cmt__order select {
     cursor: pointer;
-    text-align: right;
-    text-align-last: right;
     appearance: none;
     field-sizing: content;
     background: transparent;
@@ -949,6 +974,12 @@
   }
   .cmt__order option { color: var(--text); background: var(--surface); }
   .cmt__order:hover, .cmt__tab:hover { color: var(--text); }
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 2.75rem;
+    border-radius: 0.375rem;
+    white-space: nowrap;
   @container (max-width: 20rem) {
     .cmt__tab + .cmt__tab .cmt__count { display: none; }
     .cmt__order select { font-size: var(--text-caption); }
