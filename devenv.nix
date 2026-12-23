@@ -265,6 +265,7 @@ in
             bun run dock-toggle
             bun run modules
             bun run load-failures
+            bun run live-updates
             bun run detail-bar
             bun run settings
             bun run instance-settings

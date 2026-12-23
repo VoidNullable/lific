@@ -248,6 +248,10 @@
   let realtimeReconnect: ReturnType<typeof setTimeout> | null = null;
   let realtimeDelayMs = 1000;
   let realtimeNeedsResync = false;
+  // When this tab began waiting for a connection. Pages load meanwhile, and a
+  // change made after that but before the socket opens reaches nobody.
+  let realtimeWaitingSince: number | null = null;
+  const REALTIME_SLOW_OPEN_MS = 1000;
   let realtimeDisposed = false;
   const realtimeActivity = createActivityRateCounter();
   let realtimeActivityReady = $state(false);
@@ -452,6 +456,7 @@
     }
     realtimeDelayMs = 1000;
     realtimeNeedsResync = false;
+    realtimeWaitingSince = null;
     if (realtimeHeartbeat) {
       clearInterval(realtimeHeartbeat);
       realtimeHeartbeat = null;
@@ -486,6 +491,7 @@
     if (realtimeWanted()) {
       // Idempotent: joins the existing connection, wins the election, or
       // reopens the leader's socket, whichever applies.
+      if (!realtime.hasLiveConnection()) realtimeWaitingSince ??= Date.now();
       realtime.connect();
     } else {
       closeRealtimeSocket();
@@ -548,6 +554,10 @@
   function handleRealtimeOpen() {
     if (realtimeDisposed) return;
     realtimeDelayMs = 1000;
+    if (realtimeWaitingSince !== null && Date.now() - realtimeWaitingSince > REALTIME_SLOW_OPEN_MS) {
+      realtimeNeedsResync = true;
+    }
+    realtimeWaitingSince = null;
     if (realtimeNeedsResync) {
       realtimeNeedsResync = false;
       resetRealtimeActivity();
