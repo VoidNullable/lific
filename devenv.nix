@@ -264,6 +264,7 @@ in
             bun run dock-pins
             bun run dock-toggle
             bun run modules
+            bun run load-failures
             bun run settings
             bun run instance-settings
             bun run inbox-phone

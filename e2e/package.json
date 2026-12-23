@@ -40,6 +40,7 @@
     "dock-pins": "bun dock-pins.ts",
     "dock-toggle": "bun dock-toggle.ts",
     "modules": "bun modules.ts",
+    "load-failures": "bun load-failures.ts",
     "settings": "bun settings.ts",
     "instance-settings": "bun instance-settings.ts",
     "inbox-phone": "bun inbox-phone.ts",
