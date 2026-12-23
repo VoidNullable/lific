@@ -64,6 +64,7 @@ export function chipWaits(issue: Issue, today: string | null): IssueWait[] {
 }
 
 /** Merge the three attention groups into one entry per issue, newest first.
+ *  Every sort starts from this order, so none depends on the server's.
  *  An issue named in several groups carries every reason once. */
 export function buildEntries(attention: Attention, today: string | null): InboxEntry[] {
   const byId = new Map<number, InboxEntry>();
@@ -83,7 +84,7 @@ export function buildEntries(attention: Attention, today: string | null): InboxE
     }
   }
   return [...byId.values()].sort(
-    (a, b) => serverTime(b.issue.updated_at) - serverTime(a.issue.updated_at),
+    (a, b) => serverTime(b.issue.updated_at) - serverTime(a.issue.updated_at) || b.issue.id - a.issue.id,
   );
 }
 
