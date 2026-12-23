@@ -1,7 +1,27 @@
+<script module lang="ts">
+  import DOMPurify from "dompurify";
+  import { isSignedOut } from "./signedOut"; // LIF-583
+
+  // LIF-471: for a signed-out reader an <img> may only point at this
+  // instance's own attachments. Inert for a signed-in reader. An image with
+  // no `src` renders as its alt text. Hooks are global to DOMPurify and
+  // outlive the component, so this is added once here, not by every body.
+  const PUBLIC_IMG_SRC_RE = /^\/api\/attachments\/\d+\/?$/;
+  DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
+    if (!isSignedOut()) return;
+    if (data.attrName !== "src") return;
+    // `<input type="image" src>` fetches too; task-list checkboxes need the
+    // element, so only the attribute goes.
+    if (node.nodeName === "INPUT") data.keepAttr = false;
+    if (node.nodeName === "IMG" && !PUBLIC_IMG_SRC_RE.test(data.attrValue)) {
+      data.keepAttr = false;
+    }
+  });
+</script>
+
 <script lang="ts">
   import { marked } from "marked";
   import { mount, unmount } from "svelte";
-  import DOMPurify from "dompurify";
   import {
     createMermaidBudget,
     mermaidIsTooComplex,
@@ -23,25 +43,8 @@
   import { PanelRight, ExternalLink } from "lucide-svelte";
   import { linkMentionsInText, type MentionUser } from "./mentions"; // LIF-263
   import { attachmentThumbnailUrl, attachmentUrl } from "./api"; // LIF-418
-  import { isSignedOut } from "./signedOut"; // LIF-583
   import { decorateTable } from "./tableCells";
   import { groupCommentImages, THUMBNAIL_EDGE, withImageParagraphs, withImageWidths } from "./imageSize";
-
-  // LIF-471: for a signed-out reader an <img> may only point at this
-  // instance's own attachments. Registered once (hooks are global to
-  // DOMPurify) and inert for a signed-in reader. An image with no `src`
-  // renders as its alt text.
-  const PUBLIC_IMG_SRC_RE = /^\/api\/attachments\/\d+\/?$/;
-  DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
-    if (!isSignedOut()) return;
-    if (data.attrName !== "src") return;
-    // `<input type="image" src>` fetches too; task-list checkboxes need the
-    // element, so only the attribute goes.
-    if (node.nodeName === "INPUT") data.keepAttr = false;
-    if (node.nodeName === "IMG" && !PUBLIC_IMG_SRC_RE.test(data.attrValue)) {
-      data.keepAttr = false;
-    }
-  });
   import AttachmentView from "./attachments/viewers/AttachmentView.svelte"; // LIF-418
   import ImageLightbox, { type LightboxImage } from "./attachments/ImageLightbox.svelte";
 

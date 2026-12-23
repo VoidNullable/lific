@@ -75,8 +75,18 @@
   }
 
   function outside(event: Event) {
-    if (open && !nav?.contains(event.target as Node)) close();
+    if (!nav?.contains(event.target as Node)) close();
   }
+  // Only while open, for the reason in PageBar.
+  $effect(() => {
+    if (!open) return;
+    window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("focusin", outside);
+    return () => {
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("focusin", outside);
+    };
+  });
 
   function escape(event: KeyboardEvent) {
     if (!open || event.defaultPrevented || event.key !== "Escape") return;
@@ -99,7 +109,7 @@
   onDestroy(() => clearTimeout(reset));
 </script>
 
-<svelte:window onpointerdowncapture={outside} onfocusin={outside} onkeydowncapture={escape} />
+<svelte:window onkeydowncapture={escape} />
 
 {#if headings.length}
   <nav

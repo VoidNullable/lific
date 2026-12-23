@@ -95,8 +95,19 @@
   }
 
   function outside(e: Event) {
-    if (opened && !options?.contains(e.target as Node)) dismiss();
+    if (!options?.contains(e.target as Node)) dismiss();
   }
+  // Listening only while open. Svelte attaches a pointer listener a moment
+  // after mounting, and the bar can already be gone: it would keep the page.
+  $effect(() => {
+    if (!opened) return;
+    window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("focusin", outside);
+    return () => {
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("focusin", outside);
+    };
+  });
 
   function closeOnEscape(e: KeyboardEvent) {
     if (!opened || e.key !== "Escape" || e.defaultPrevented) return;
@@ -119,8 +130,6 @@
     try { await onDelete(); } finally { deleting = false; }
   }
 </script>
-
-<svelte:window onpointerdowncapture={outside} onfocusin={outside} />
 
 <div class="page-bar" data-page-bar style:--reader-width="{width}px">
   <nav aria-label="Breadcrumb" class="trail">
