@@ -1954,14 +1954,14 @@ impl LificMcp {
     }
 
     /// LIF-257: return the self-onboarding nudge iff the DB genuinely has
-    /// **zero** projects. Uses the unfiltered `list_projects` (not the
+    /// **zero** projects. Uses the unfiltered `any_project` (not the
     /// authz-filtered visible set) on purpose: "projects exist but none are
     /// visible to this user" is an authz state that must keep its current
     /// output — nudging there would both mislead a real user and leak that
     /// projects exist. Only a truly empty DB gets the nudge.
     fn no_projects_nudge(&self) -> Option<String> {
-        match self.read(queries::list_projects) {
-            Ok(ps) if ps.is_empty() => Some(NO_PROJECTS_NUDGE.to_string()),
+        match self.read(queries::any_project) {
+            Ok(false) => Some(NO_PROJECTS_NUDGE.to_string()),
             _ => None,
         }
     }
@@ -2542,6 +2542,7 @@ impl LificMcp {
                     assignee: input.assignee.clone(),
                     caller_user_id: crate::authz::effective_user(conn, &identity).map(|u| u.id),
                     touched_since: None,
+                    without_description: false,
                 },
             )
         })?;
@@ -4113,6 +4114,7 @@ No issues found."
                 &models::ListIssuesQuery {
                     project_id: Some(pid),
                     limit: Some(BOARD_CAP),
+                    without_description: true,
                     ..Default::default()
                 },
             )
@@ -4809,10 +4811,8 @@ No issues found."
                     )
                 })?;
                 let identity = super::current_identity(&self.db);
-                for plan in &mut plans {
-                    crate::authz::hide_unreadable_plan_issue_refs(&self.db, &identity, plan)
-                        .map_err(|e| e.to_string())?;
-                }
+                crate::authz::hide_unreadable_plans_issue_refs(&self.db, &identity, &mut plans)
+                    .map_err(|e| e.to_string())?;
                 if plans.is_empty() {
                     return Ok(empty("No plans found.".into()));
                 }

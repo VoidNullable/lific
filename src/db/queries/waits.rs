@@ -192,11 +192,10 @@ pub fn waits_by_issue(
         return Ok(by_issue);
     }
     let today = today_text();
-    let placeholders = issue_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let mut stmt = conn.prepare(&format!(
-        "{SELECT} WHERE w.issue_id IN ({placeholders}) {ORDER}"
+    let mut stmt = conn.prepare_cached(&format!(
+        "{SELECT} WHERE w.issue_id IN (SELECT value FROM json_each(?1)) {ORDER}"
     ))?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(issue_ids), |row| {
+    let rows = stmt.query_map([super::json_ids(issue_ids)], |row| {
         wait_from_row(row, &today)
     })?;
     for row in rows {

@@ -503,7 +503,7 @@ pub fn list_activity_for(
     );
 
     let refs: Vec<&dyn rusqlite::types::ToSql> = sp.iter().map(|p| p.as_ref()).collect();
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(refs.as_slice(), row_to_activity)?;
     let mut items: Vec<Activity> = rows.collect::<Result<Vec<_>, _>>()?;
     for activity in &mut items {

@@ -1,5 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::CachedQuery;
 use crate::db::models::*;
 use crate::error::LificError;
 
@@ -29,7 +30,7 @@ pub fn resolve_plan_identifier(conn: &Connection, identifier: &str) -> Result<i6
         .parse()
         .map_err(|_| LificError::BadRequest(format!("invalid sequence in: {identifier}")))?;
 
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT pl.id FROM plans pl
          JOIN projects p ON p.id = pl.project_id
          WHERE p.identifier = ?1 AND pl.sequence = ?2",
@@ -51,7 +52,7 @@ const CHANGED_AT: &str = "MAX(pl.updated_at, COALESCE(
 
 /// Read a plan's header row (no step tree). Computes identifier + anchor.
 pub(crate) fn read_plan_row(conn: &Connection, id: i64) -> Result<Plan, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         &format!(
             "SELECT pl.id, pl.project_id, pl.sequence, p.identifier, pl.issue_id, pl.title,
                 pl.status, pl.created_at, {CHANGED_AT},
@@ -243,7 +244,7 @@ pub fn list_plans(conn: &Connection, q: &ListPlansQuery) -> Result<Vec<Plan>, Li
     );
 
     let refs: Vec<&dyn rusqlite::types::ToSql> = pv.iter().map(|p| p.as_ref()).collect();
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(refs.as_slice(), |row| {
         let proj: String = row.get(3)?;
         let seq: i64 = row.get(2)?;
@@ -359,7 +360,7 @@ pub fn delete_plan(conn: &Connection, id: i64) -> Result<(), LificError> {
 
 /// Look up which plan a step belongs to (and validate it exists).
 fn step_plan_id(conn: &Connection, step_id: i64) -> Result<i64, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT plan_id FROM plan_steps WHERE id = ?1",
         params![step_id],
         |row| row.get(0),
@@ -616,7 +617,7 @@ pub fn set_step_done(
 /// different project than the step's own plan (mirrors `link_issues`'
 /// both-sides check).
 pub fn step_issue_id(conn: &Connection, step_id: i64) -> Result<Option<i64>, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT issue_id FROM plan_steps WHERE id = ?1",
         params![step_id],
         |row| row.get(0),

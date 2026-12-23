@@ -676,6 +676,10 @@ pub struct ListIssuesQuery {
     /// LIF-525: last activity at or after this. Internal.
     #[serde(skip)]
     pub touched_since: Option<String>,
+    /// Leave `description` empty, for a listing that never shows it: a page of
+    /// issues is mostly descriptions. Internal: not a REST parameter.
+    #[serde(skip)]
+    pub without_description: bool,
 }
 
 /// Per-status issue counts for a project (LIF-161). `total` is the sum of
@@ -696,7 +700,7 @@ impl IssueStatusCounts {
     /// hand-edited row can hold one) still counts toward the total.
     pub fn add(&mut self, status: &str, n: i64) {
         if let Ok(status) = status.parse() {
-            *self.slot(status) = n;
+            *self.slot(status) += n;
         }
         self.total += n;
     }

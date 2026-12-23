@@ -4,6 +4,7 @@ use argon2::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::CachedQuery;
 use crate::db::models::*;
 use crate::error::LificError;
 
@@ -116,7 +117,7 @@ pub fn insert_user_with_hash(
 }
 
 pub fn get_user_by_id(conn: &Connection, id: i64) -> Result<User, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT id, username, email, password_hash, display_name, is_admin, is_bot, created_at, updated_at, is_active
          FROM users WHERE id = ?1",
         params![id],
@@ -129,7 +130,7 @@ pub fn get_user_by_id(conn: &Connection, id: i64) -> Result<User, LificError> {
 }
 
 pub fn get_user_by_username(conn: &Connection, username: &str) -> Result<User, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT id, username, email, password_hash, display_name, is_admin, is_bot, created_at, updated_at, is_active
          FROM users WHERE username = ?1 COLLATE NOCASE",
         params![username],
@@ -427,7 +428,7 @@ pub fn has_human_users(conn: &Connection) -> Result<bool, LificError> {
 /// instance every roster names only that person, so MCP project listings
 /// leave the roster out unless asked.
 pub fn has_several_active_humans(conn: &Connection) -> Result<bool, LificError> {
-    let several: bool = conn.query_row(
+    let several: bool = conn.query_row_cached(
         "SELECT COUNT(*) > 1 FROM users WHERE is_bot = 0 AND is_active = 1",
         [],
         |row| row.get(0),
@@ -468,7 +469,7 @@ fn row_to_user(row: &rusqlite::Row) -> Result<User, rusqlite::Error> {
 /// Return the first admin user (by creation time), if any.
 /// Used as a fallback author for MCP stdio sessions where no HTTP auth is present.
 pub fn first_admin(conn: &Connection) -> Result<Option<AuthUser>, LificError> {
-    match conn.query_row(
+    match conn.query_row_cached(
         // LIF-214: a deactivated admin is not an identity anything may fall
         // back to, so the passwordless/stdio resolver skips them.
         "SELECT id, username, display_name, is_admin FROM users WHERE is_admin = 1 AND is_active = 1 ORDER BY created_at LIMIT 1",
