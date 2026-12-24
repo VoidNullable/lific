@@ -12,7 +12,9 @@ import {
   InsightsCard,
   LinkPreview,
   MilestoneCard,
+  ToolsCard,
 } from "./brand/Release4";
+import { NightBanner } from "./brand/Meadow";
 import { Slither, SLITHER_FPS, SLITHER_FRAMES } from "./brand/Slither";
 import {
   README_HERO_H,
@@ -52,6 +54,8 @@ export const RemotionRoot: React.FC = () => {
       />
       {/* The 4.0 release images */}
       <Still id="Banner4" component={Banner} width={CARD_W} height={CARD_H} defaultProps={{ dark: false }} />
+      <Still id="Night4" component={NightBanner} width={CARD_W} height={CARD_H} />
+      <Still id="Tools4" component={ToolsCard} width={CARD_W} height={CARD_H} />
       <Composition
         id="Loop4"
         component={Slither}

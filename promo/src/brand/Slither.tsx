@@ -1,6 +1,7 @@
 import React from "react";
 import { Easing, interpolate, useCurrentFrame } from "remotion";
 import { Field, INK, Outline } from "./parts";
+import { LIZZY_GREEN, Meadow, MOONLIGHT } from "./Meadow";
 import { FOUR_CROSSING, FOUR_LINE, WORDMARK, LIZZY_FOUR } from "./shapes";
 
 /*
@@ -147,7 +148,7 @@ const blink = (frame: number) => {
   return open;
 };
 
-export const Slither: React.FC<{ width: number; height: number; span: number }> = ({ width, height, span }) => {
+export const Slither: React.FC<{ width: number; height: number; span: number; night?: boolean }> = ({ width, height, span, night }) => {
   const frame = useCurrentFrame();
   const clamp = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
 
@@ -188,10 +189,12 @@ export const Slither: React.FC<{ width: number; height: number; span: number }> 
   // What passes over the stem leaves the logo's gap on both sides of itself.
   const clear = dots.filter((q) => q.s > crossing - 175 && q.s < crossing + 460);
   const open = blink(frame);
+  const color = night ? LIZZY_GREEN : "#fff";
 
   return (
     <Field tone="green">
-      <Outline shape={WORDMARK} x={x} y={base} scale={(SIZE / 1000) * k} color={INK} />
+      {night && <Meadow />}
+      <Outline shape={WORDMARK} x={x} y={base} scale={(SIZE / 1000) * k} color={night ? MOONLIGHT : INK} />
       <svg width={width} height={height} style={{ position: "absolute", inset: 0 }}>
         <defs>
           {/* Rounds the brow the way the drawn logo does. */}
@@ -214,10 +217,10 @@ export const Slither: React.FC<{ width: number; height: number; span: number }> 
           <g mask="url(#eye)">
             {under.length > 0 ? (
               <g mask="url(#gap)">
-                <path d={tube(under, 0.6)} fill="#fff" filter="url(#soft)" />
+                <path d={tube(under, 0.6)} fill={color} filter="url(#soft)" />
               </g>
             ) : null}
-            {over.length > 0 ? <path d={tube(over, 0.6)} fill="#fff" filter="url(#soft)" /> : null}
+            {over.length > 0 ? <path d={tube(over, 0.6)} fill={color} filter="url(#soft)" /> : null}
           </g>
         </g>
       </svg>

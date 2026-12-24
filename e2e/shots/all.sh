@@ -45,10 +45,17 @@ picture LinkPreview LificHero.png --width=1920 --height=1080
 # as a video and as a GIF for places that only play those by themselves.
 picture Banner4 $brand/4.0/banner.png
 picture Banner4 $brand/4.0/banner-dark.png --props='{"dark":true}'
+picture Night4 $brand/4.0/night.png
+picture Tools4 $brand/4.0/tools.png
 picture Emblem4 $brand/4.0/emblem.png
 for card in Milestones Agents Insights Dock; do picture ${card}4 $brand/4.0/${card,,}.png; done
 # JPEG frames, Remotion's default, would darken the green.
 remotion render Loop4 "$root/$brand/4.0/loop.mp4" --image-format=png --codec=h264 --crf=14 --pixel-format=yuv420p --color-space=bt709 --muted
-ffmpeg -v error -y -i $brand/4.0/loop.mp4 -vf "fps=30,scale=960:-1:flags=lanczos:in_color_matrix=bt709:in_range=tv,format=rgb24,split[a][b];[a]palettegen=max_colors=96:stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" $brand/4.0/loop.gif
+as_gif() {
+  ffmpeg -v error -y -i "$1" -vf "fps=30,scale=960:-1:flags=lanczos:in_color_matrix=bt709:in_range=tv,format=rgb24,split[a][b];[a]palettegen=max_colors=$3:stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" "$2"
+}
+as_gif "$brand/4.0/loop.mp4" "$brand/4.0/loop.gif" 96
+remotion render Loop4 "$root/$brand/4.0/night.mp4" --props='{"night":true}' --image-format=png --codec=h264 --crf=14 --pixel-format=yuv420p --color-space=bt709 --muted
+as_gif "$brand/4.0/night.mp4" "$brand/4.0/night.gif" 192
 
 git status --short

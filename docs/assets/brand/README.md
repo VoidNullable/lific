@@ -15,6 +15,12 @@ Everything here is ready to upload or paste. Use the PNG if a site doesn't take 
 
 ## Lific 4
 
+![Lific 4 in the moonlit meadow](4.0/night.png)
+
+For the 4.0 announcement use the [night loop](4.0/night.gif) ([video](4.0/night.mp4)) followed by [milestones](4.0/milestones.png), [MCP tool definitions](4.0/tools.png), [Insights](4.0/insights.png) and [the dock](4.0/dock.png). The [still](4.0/night.png) goes at the top of the release notes.
+
+### Other sizes and colors
+
 <img src="4.0/loop.gif" width="480" alt="Lizzy slithers in beside the word Lific and ties herself into a 4">
 
 - Banner: [green](4.0/banner.png), [dark](4.0/banner-dark.png), 1600 x 900

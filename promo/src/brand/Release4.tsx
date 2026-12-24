@@ -3,6 +3,7 @@ import { useVideoConfig } from "remotion";
 import { MONO } from "../fonts";
 import { Crop, Field, GREEN, GREEN_DEEP, Headline, INK, Lific4, Lockup, Outline, Phone } from "./parts";
 import { LIZZY, LIZZY_FOUR, LIZZY_OOPS, LIZZY_READING } from "./shapes";
+import { lizzy, path } from "../../../site/lib/lizzy";
 
 /*
  * The Lific 4.0 release images and the link preview. The screens in public/v4
@@ -12,6 +13,40 @@ import { LIZZY, LIZZY_FOUR, LIZZY_OOPS, LIZZY_READING } from "./shapes";
 
 export const CARD_W = 1600;
 export const CARD_H = 900;
+
+// Names, descriptions and input schemas, tokenized with o200k_base.
+const catalogs = [
+  { version: "3.1.1", tools: 32, tokens: 6750 },
+  { version: "4.0", tools: 34, tokens: 5776 },
+];
+const track = path([[0, 84], [1360, 84]], 1);
+
+export const ToolsCard: React.FC = () => (
+  <Field tone="indigo">
+    <Headline size={110}>
+      Two more MCP tools.
+      <br />
+      974 fewer tokens.
+    </Headline>
+    {catalogs.map(({ version, tools, tokens }, i) => {
+      const length = (tokens / catalogs[0].tokens) * 1380;
+      const top = 390 + i * 218;
+      return (
+        <React.Fragment key={version}>
+          <Headline left={100} top={top} size={56}>
+            {version} · {tools} tools
+          </Headline>
+          <Headline left={1138} top={top} size={56}>
+            {tokens.toLocaleString("en-US")} tokens
+          </Headline>
+          <svg width="1408" height="140" style={{ position: "absolute", top: top + 54, left: 100 }}>
+            <path d={lizzy(track, { size: 38, length, at: length })} fill={i ? "#fffef4" : "#342a59"} />
+          </svg>
+        </React.Fragment>
+      );
+    })}
+  </Field>
+);
 
 export const Banner: React.FC<{ dark?: boolean }> = ({ dark = false }) => (
   <Field tone={dark ? "night" : "green"}>
