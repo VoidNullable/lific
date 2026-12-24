@@ -1,5 +1,6 @@
 """Weigh self-hosted issue trackers the same way. Linux, systemd, Docker. See method.md."""
 import argparse
+from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -89,6 +90,11 @@ def download(url, sha256, folder):
     return path
 
 
+def replace_once(text, old, new):
+    assert text.count(old) == 1, f"{old} appears {text.count(old)} times"
+    return text.replace(old, new)
+
+
 def cgroup_usage(groups):
     """Memory and CPU the kernel charges to these control groups."""
     total = dict(anon=0, shmem=0, file=0, swap=0, cpu_us=0, processes=0)
@@ -112,8 +118,9 @@ class Tracker:
     needs = []
     restarts = 5
     server = True
+    rest_only = False
     commands_need_server = False
-    opening = None
+    tools = opening = None
     extra = {}
 
     def __init__(self, work):
@@ -157,6 +164,8 @@ class Tracker:
 
     def use(self):
         """The same work for every tracker: 1,000 issues, then 2,000 reads."""
+        # The server may have closed a connection that was quiet until now.
+        self.local.conn = None
         started = time.perf_counter()
         ids = [self.create(i) for i in range(ISSUES)]
         created = time.perf_counter() - started
@@ -552,13 +561,138 @@ class Gitea(Local):
         return {"gitea-mcp 1.14.0": stdio_tools([self.work / "gitea-mcp", "-t", "stdio"], self.root, env)}
 
 
-class Plane(Tracker):
+# nginx starts a worker per CPU of the machine. Its image has a switch to count only those it may use.
+TWO_NGINX_WORKERS = dict(cpus=2, environment=dict(NGINX_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE="1"))
+
+
+class Compose(Tracker):
+    """A tracker in containers, installed from its own compose file."""
+    needs = ["Docker"]
+    restarts = 2
+    grace = 10
+    # Settings we add to a service, by service.
+    changes = {}
+    # An image of the tracker that has `du`.
+    du = None
+
+    def fetch(self):
+        """Put docker-compose.yml in the work folder."""
+
+    def settings(self):
+        """Values for the .env file. Those in `template` replace its own."""
+        return dict(PORT=self.port)
+
+    def ready(self, n):
+        """Answers before there is an account."""
+
+    def setup(self):
+        """Create the account, the project and the key."""
+
+    def settled(self, states):
+        """Whether everything that a start runs once has finished."""
+        return True
+
+    def compose(self, *args, **options):
+        return run("docker", "compose", "-p", self.project_name, "--env-file", self.work / "settings.env",
+                   "-f", self.work / "docker-compose.yml", "-f", self.work / "cores.json", *args, **options)
+
+    def inside(self, service, *command, user="0", **options):
+        """Run a command in a service's container. It can take longer than a server keeps a connection open."""
+        self.local.conn = None
+        return run("docker", "exec", "-i", "-u", user, self.compose("ps", "-q", service).strip(), *command, **options)
+
+    def prepare(self):
+        self.fetch()
+        self.project_name = f"lific-weight-{secrets.token_hex(4)}"
+        (self.work / "cores.json").write_text("{}")
+        self.configure()
+        services = json.loads(self.compose("config", "--format", "json"))["services"]
+        (self.work / "cores.json").write_text(json.dumps(
+            dict(services={name: dict(cpuset=options.cores, **self.changes.get(name, {})) for name in services})))
+        self.images = sorted({service["image"] for service in services.values()})
+        self.pulled = [image for image in self.images if subprocess.run(
+            ["docker", "image", "inspect", image], capture_output=True).returncode]
+        for image in self.pulled:
+            run("docker", "pull", "--quiet", image)
+        self.download_bytes, self.installed_bytes = image_sizes(self.images)
+        self.extra = dict(images={image: json.loads(run("docker", "image", "inspect", image))[0]["Id"]
+                                  for image in self.images})
+
+    def configure(self):
+        self.port = free_port()
+        values = self.settings()
+        text = getattr(self, "template", "".join(f"{key}=\n" for key in values))
+        for key, value in values.items():
+            text, changed = re.subn(rf"(?m)^{key}=.*$", f"{key}={value}", text)
+            assert changed == 1, key
+        (self.work / "settings.env").write_text(text)
+
+    def fresh(self, root):
+        self.configure()
+        self.auth = {}
+        self.page = self.ready
+        self.launch()
+        del self.page
+        self.setup()
+        self.stop()
+
+    def launch(self, own_group=False):
+        started = time.perf_counter()
+        self.compose("up", "-d")
+        seconds = self.wait(started, .02)
+        for _ in range(600):
+            ids = self.compose("ps", "-q").split()
+            states = json.loads(run("docker", "inspect", *ids))
+            if self.settled(states):
+                break
+            time.sleep(.5)
+        self.ids = ids
+        self.containers = len(ids)
+        self.groups = [CGROUPS / Path(f"/proc/{s['State']['Pid']}/cgroup").read_text().strip()
+                       .split("::/", 1)[1] for s in states]
+        return seconds
+
+    def check_alive(self):
+        pass
+
+    def stop(self):
+        self.compose("stop", "--timeout", str(self.grace))
+
+    def usage(self):
+        usage = cgroup_usage(self.groups)
+        # Reading another user's smaps takes privileges, so ask inside each container.
+        script = ('for f in /proc/[0-9]*/smaps_rollup; do p=${f#/proc/}; [ "${p%%/*}" = $$ ] || '
+                  'while read -r line; do echo "$line"; done < $f; done 2>/dev/null; true')
+        usage["pss"] = 1024 * sum(pss(run("docker", "exec", "--privileged", "-u", "0", container, "sh", "-c", script))
+                                  for container in self.ids)
+        return usage
+
+    def data_bytes(self):
+        """What the named volumes hold, read from a container that can see them."""
+        containers = json.loads(run("docker", "inspect", *self.compose("ps", "-aq").split()))
+        volumes = {mount["Name"] for container in containers for mount in container["Mounts"]
+                   if mount.get("Name", "").startswith(self.project_name)}
+        return sum(int(run("docker", "run", "--rm", "--network", "none", "-u", "0", "--entrypoint", "du",
+                           "-v", f"{volume}:/data:ro", self.du, "-sk", "/data").split()[0]) * 1024
+                   for volume in volumes)
+
+    def remove(self):
+        self.compose("down", "--volumes", "--remove-orphans")
+
+    def close(self):
+        if hasattr(self, "images"):
+            self.remove()
+            if self.pulled:
+                run("docker", "image", "rm", "--force", *self.pulled)
+
+
+class Plane(Compose):
     """The Community release's own compose file, unchanged apart from ports, secrets and rate limit."""
     name = "Plane"
     version = "1.5.3"
     needs = ["PostgreSQL", "Valkey", "RabbitMQ", "S3 storage", "Docker"]
     title_key = "name"
-    restarts = 2
+    du = "postgres:15.7-alpine"
     base = f"https://github.com/makeplane/plane/releases/download/v{version}"
     compose_sha256 = "866ac92af108b258d18566b544078ea1bf4a2a4a1e1444e5e9e51f5401b6d024"
     env_sha256 = "03936d14d0955629b1e6d45f44f5b7e67a06e489d212d567ba48998ba726c91f"
@@ -573,48 +707,25 @@ WorkspaceMember.objects.create(workspace=space, member=user, role=20)
 print("KEY=" + APIToken.objects.create(user=user, workspace=space, label="weight").token)
 """
 
-    def compose(self, *args, **options):
-        return run("docker", "compose", "-p", self.project_name, "--env-file", self.work / "plane.env",
-                   "-f", self.work / "docker-compose.yml", "-f", self.work / "cores.json", *args, **options)
-
-    def prepare(self):
+    def fetch(self):
         download(f"{self.base}/docker-compose.yml", self.compose_sha256, self.work)
         self.template = download(f"{self.base}/variables.env", self.env_sha256, self.work).read_text()
-        self.project_name = f"lific-weight-{secrets.token_hex(4)}"
-        (self.work / "cores.json").write_text("{}")
-        self.configure()
-        services = json.loads(self.compose("config", "--format", "json"))["services"]
-        (self.work / "cores.json").write_text(json.dumps(
-            dict(services={name: dict(cpuset=options.cores) for name in services})))
-        self.images = sorted({service["image"] for service in services.values()})
-        self.pulled = [image for image in self.images if subprocess.run(
-            ["docker", "image", "inspect", image], capture_output=True).returncode]
-        for image in self.pulled:
-            run("docker", "pull", "--quiet", image)
-        self.download_bytes, self.installed_bytes = image_sizes(self.images)
-        self.extra = dict(images={image: json.loads(run("docker", "image", "inspect", image))[0]["Id"]
-                                  for image in self.images})
+
+    def prepare(self):
+        super().prepare()
         self.python = virtualenv(self.work, "plane-mcp-server==0.3.7")
 
-    def configure(self):
-        self.port = free_port()
+    def settings(self):
         origin = f"http://localhost:{self.port}"
-        values = dict(APP_RELEASE=f"v{self.version}", LISTEN_HTTP_PORT=self.port, LISTEN_HTTPS_PORT=free_port(),
-                      WEB_URL=origin, CORS_ALLOWED_ORIGINS=origin, SECRET_KEY=secrets.token_hex(32),
-                      LIVE_SERVER_SECRET_KEY=secrets.token_hex(32), AWS_ACCESS_KEY_ID=secrets.token_hex(10),
-                      AWS_SECRET_ACCESS_KEY=secrets.token_hex(20), API_KEY_RATE_LIMIT="1000000/minute")
-        text = self.template
-        for key, value in values.items():
-            text, changed = re.subn(rf"(?m)^{key}=.*$", f"{key}={value}", text)
-            assert changed == 1, key
-        (self.work / "plane.env").write_text(text)
+        return dict(APP_RELEASE=f"v{self.version}", LISTEN_HTTP_PORT=self.port, LISTEN_HTTPS_PORT=free_port(),
+                    WEB_URL=origin, CORS_ALLOWED_ORIGINS=origin, SECRET_KEY=secrets.token_hex(32),
+                    LIVE_SERVER_SECRET_KEY=secrets.token_hex(32), AWS_ACCESS_KEY_ID=secrets.token_hex(10),
+                    AWS_SECRET_ACCESS_KEY=secrets.token_hex(20), API_KEY_RATE_LIMIT="1000000/minute")
 
-    def fresh(self, root):
-        self.configure()
-        self.auth = {}
-        self.page = lambda n: self.request("GET", "/api/instances/")
-        self.launch()
-        del self.page
+    def ready(self, n):
+        return self.request("GET", "/api/instances/")
+
+    def setup(self):
         made = run("docker", "exec", "-i", self.compose("ps", "-q", "api").strip(),
                    "python", "manage.py", "shell", input=self.account)
         self.key = re.search(r"KEY=(\S+)", made)[1]
@@ -622,50 +733,10 @@ print("KEY=" + APIToken.objects.create(user=user, workspace=space, label="weight
         self.space = "/api/v1/workspaces/lab"
         made = self.request("POST", f"{self.space}/projects/", dict(name="Lab", identifier="LAB"))
         self.items = f"{self.space}/projects/{made['id']}/work-items/"
-        self.stop()
 
-    def launch(self, own_group=False):
-        started = time.perf_counter()
-        self.compose("up", "-d")
-        seconds = self.wait(started, .02)
+    def settled(self, states):
         # The migrator is meant to finish. The other containers stay up.
-        for _ in range(600):
-            ids = self.compose("ps", "-q").split()
-            states = json.loads(run("docker", "inspect", *ids))
-            if not any(s["Config"]["Labels"]["com.docker.compose.service"] == "migrator" for s in states):
-                break
-            time.sleep(.5)
-        self.ids = ids
-        self.containers = len(ids)
-        self.groups = [CGROUPS / Path(f"/proc/{s['State']['Pid']}/cgroup").read_text().strip()
-                       .split("::/", 1)[1] for s in states]
-        return seconds
-
-    def check_alive(self):
-        pass
-
-    def stop(self):
-        self.compose("stop")
-
-    def usage(self):
-        usage = cgroup_usage(self.groups)
-        # Reading another user's smaps takes privileges, so ask inside each container.
-        script = ('for f in /proc/[0-9]*/smaps_rollup; do p=${f#/proc/}; [ "${p%%/*}" = $$ ] || '
-                  'while read -r line; do echo "$line"; done < $f; done 2>/dev/null; true')
-        usage["pss"] = 1024 * sum(pss(run("docker", "exec", "--privileged", "-u", "0", container, "sh", "-c", script))
-                                  for container in self.ids)
-        return usage
-
-    def data_bytes(self):
-        """What the named volumes hold, read from a container that can see them."""
-        total = 0
-        for container in json.loads(run("docker", "inspect", *self.compose("ps", "-aq").split())):
-            for mount in container["Mounts"]:
-                if mount.get("Name", "").startswith(self.project_name):
-                    used = run("docker", "run", "--rm", "--network", "none", "-u", "0", "--entrypoint", "du",
-                               "-v", f"{mount['Name']}:/data:ro", "postgres:15.7-alpine", "-sk", "/data")
-                    total += int(used.split()[0]) * 1024
-        return total
+        return not any(s["Config"]["Labels"]["com.docker.compose.service"] == "migrator" for s in states)
 
     def create(self, i):
         return self.request("POST", self.items, dict(name=title(i), description_html=f"<p>{body(i)}</p>"))["id"]
@@ -685,14 +756,335 @@ print("KEY=" + APIToken.objects.create(user=user, workspace=space, label="weight
         return {"plane-mcp-server 0.3.7": stdio_tools([self.python.parent / "plane-mcp-server", "stdio"],
                                                       self.work, env)}
 
-    def remove(self):
-        self.compose("down", "--volumes", "--remove-orphans")
 
-    def close(self):
-        if hasattr(self, "images"):
-            self.remove()
-            if self.pulled:
-                run("docker", "image", "rm", "--force", *self.pulled)
+class GitLab(Compose):
+    """The compose file in GitLab's Docker guide."""
+    name = "GitLab"
+    version = "19.7.0"
+    title_key = "title"
+    grace = 120
+    base = "https://docs.gitlab.com/install/docker/installation/"
+    du = image = f"gitlab/gitlab-ce:{version}-ce.0"
+    # GitLab sizes itself by the machine. These are the values it picks on 2 CPUs with 8 GB of memory.
+    yaml = f"""
+services:
+  gitlab:
+    image: {image}
+    hostname: gitlab.example.invalid
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://127.0.0.1:${{PORT}}'
+        nginx['listen_port'] = 80
+        gitlab_rails['initial_root_password'] = '${{ROOT_PASSWORD}}'
+        gitlab_rails['usage_ping_enabled'] = false
+        gitlab_rails['initial_gitlab_product_usage_data'] = false
+        puma['worker_processes'] = 2
+        nginx['worker_processes'] = 2
+        postgresql['shared_buffers'] = '2048MB'
+        postgresql['effective_cache_size'] = '4096MB'
+    ports:
+      - "127.0.0.1:${{PORT}}:80"
+    volumes:
+      - config:/etc/gitlab
+      - logs:/var/log/gitlab
+      - data:/var/opt/gitlab
+    shm_size: 256m
+volumes:
+  config:
+  logs:
+  data:
+"""
+
+    def fetch(self):
+        (self.work / "docker-compose.yml").write_text(self.yaml)
+
+    def settings(self):
+        return dict(PORT=self.port, ROOT_PASSWORD=secrets.token_hex(16))
+
+    def ready(self, n):
+        # Without a key this lists public projects, of which there are none.
+        return self.request("GET", "/api/v4/projects")
+
+    def setup(self):
+        self.key = f"glpat-{secrets.token_hex(10)}"
+        self.inside("gitlab", "gitlab-rails", "runner", (
+            "token = User.find_by_username('root').personal_access_tokens"
+            ".create!(scopes: ['api'], name: 'weight', expires_at: 30.days.from_now); "
+            f"token.set_token('{self.key}'); token.save!"))
+        self.auth = {"PRIVATE-TOKEN": self.key}
+        self.request("PUT", "/api/v4/application/settings", dict(issues_create_limit=0, search_rate_limit=0))
+        made = self.request("POST", "/api/v4/projects", dict(name="Lab", path="lab"))
+        self.items = f"/api/v4/projects/{made['id']}/issues"
+
+    def settled(self, states):
+        # Every start applies the configuration again, after the services are up.
+        return "gitlab-ctl reconfigure" not in run("docker", "top", states[0]["Id"], "-eo", "pid,args")
+
+    def create(self, i):
+        return self.request("POST", self.items, dict(title=title(i), description=body(i)))["iid"]
+
+    def get(self, issue):
+        return self.request("GET", f"{self.items}/{issue}")
+
+    def page(self, n):
+        return self.request("GET", f"{self.items}?per_page={PAGE}&page={n + 1}")
+
+    def search(self, text):
+        return self.request("GET", f"{self.items}?per_page={PAGE}&search={quote(text)}")
+
+
+class OpenProject(Compose):
+    """The all-in-one container, started the way its quick start does."""
+    name = "OpenProject"
+    version = "18.0.3"
+    title_key = "subject"
+    grace = 60
+    base = "https://www.openproject.org/docs/installation-and-operations/installation/docker/"
+    du = image = f"openproject/openproject:{version}"
+    yaml = f"""
+services:
+  openproject:
+    image: {image}
+    environment:
+      SECRET_KEY_BASE: ${{SECRET}}
+      OPENPROJECT_HOST__NAME: 127.0.0.1:${{PORT}}
+      OPENPROJECT_HTTPS: "false"
+      OPENPROJECT_DEFAULT__LANGUAGE: en
+    ports:
+      - "127.0.0.1:${{PORT}}:80"
+    volumes:
+      - pgdata:/var/openproject/pgdata
+      - assets:/var/openproject/assets
+volumes:
+  pgdata:
+  assets:
+"""
+
+    def fetch(self):
+        (self.work / "docker-compose.yml").write_text(self.yaml)
+
+    def settings(self):
+        return dict(PORT=self.port, SECRET=secrets.token_hex(64))
+
+    def ready(self, n):
+        # Projects need an account, but a refusal in the API's own words means that it's up.
+        try:
+            return self.request("GET", "/api/v3")
+        except RuntimeError as error:
+            if "urn:openproject-org:api:v3:errors:Unauthenticated" not in str(error):
+                raise
+
+    def setup(self):
+        made = self.inside("openproject", "bundle", "exec", "rails", "runner", (
+            "User.current = user = User.find_by!(login: 'admin'); "
+            "puts 'KEY=' + Token::API.create!(user:, token_name: 'weight').plain_value"), user="app")
+        self.key = re.search(r"KEY=(\S+)", made)[1]
+        self.auth = {"Authorization": "Basic " + b64encode(f"apikey:{self.key}".encode()).decode()}
+        made = self.request("POST", "/api/v3/projects", dict(name="Lab", identifier="lab"))
+        self.items = f"/api/v3/projects/{made['id']}/work_packages"
+
+    def create(self, i):
+        return self.request("POST", self.items, dict(subject=title(i), description=dict(raw=body(i))))["id"]
+
+    def get(self, issue):
+        return self.request("GET", f"/api/v3/work_packages/{issue}")
+
+    def page(self, n):
+        return self.request("GET", f"{self.items}?pageSize={PAGE}&offset={n + 1}")["_embedded"]["elements"]
+
+    def search(self, text):
+        wanted = json.dumps([dict(search=dict(operator="**", values=[text]))])
+        return self.request("GET", f"{self.items}?pageSize={PAGE}&filters={quote(wanted)}")["_embedded"]["elements"]
+
+
+class Redmine(Compose):
+    """Docker's official image without a database server."""
+    name = "Redmine"
+    version = "7.0.4"
+    title_key = "subject"
+    base = "https://hub.docker.com/_/redmine"
+    du = image = f"redmine:{version}-alpine"
+    yaml = f"""
+services:
+  redmine:
+    image: {image}
+    environment:
+      SECRET_KEY_BASE: ${{SECRET}}
+    ports:
+      - "127.0.0.1:${{PORT}}:3000"
+    volumes:
+      - files:/usr/src/redmine/files
+      - sqlite:/usr/src/redmine/sqlite
+volumes:
+  files:
+  sqlite:
+"""
+
+    def fetch(self):
+        (self.work / "docker-compose.yml").write_text(self.yaml)
+
+    def settings(self):
+        return dict(PORT=self.port, SECRET=secrets.token_hex(64))
+
+    def ready(self, n):
+        return self.request("GET", "/issues.json")
+
+    def setup(self):
+        self.inside("redmine", "bundle", "exec", "rake", "redmine:load_default_data", "REDMINE_LANG=en", user="redmine")
+        made = self.inside("redmine", "bundle", "exec", "rails", "runner", (
+            "Setting.rest_api_enabled = 1; "
+            f"user = User.new(login: '{OWNER}', firstname: 'Lab', lastname: 'Owner', mail: '{EMAIL}', admin: true, "
+            f"language: 'en', password: '{PASSWORD}', password_confirmation: '{PASSWORD}'); "
+            "user.save!; puts 'KEY=' + user.api_key"), user="redmine")
+        self.auth = {"X-Redmine-API-Key": re.search(r"KEY=(\S+)", made)[1]}
+        made = self.request("POST", "/projects.json", dict(project=dict(name="Lab", identifier="lab")))
+        self.project = made["project"]["id"]
+
+    def create(self, i):
+        return self.request("POST", "/issues.json", dict(issue=dict(
+            project_id=self.project, subject=title(i), description=body(i))))["issue"]["id"]
+
+    def get(self, issue):
+        return self.request("GET", f"/issues/{issue}.json")["issue"]
+
+    def page(self, n):
+        return self.request("GET", f"/projects/lab/issues.json?limit={PAGE}&offset={n * PAGE}")["issues"]
+
+    def search(self, text):
+        return self.request("GET", f"/projects/lab/search.json?issues=1&limit={PAGE}&q={quote(text)}")["results"]
+
+
+class Taiga(Compose):
+    """taiga-docker's stable branch. Its compose file asks for `latest`, so the script names the versions."""
+    name = "Taiga"
+    version = "6.10.2"
+    needs = ["PostgreSQL", "RabbitMQ", "Docker"]
+    title_key = "subject"
+    du = "postgres:12.3"
+    revision = "e12c106b265ab8c51ee7e62b744ffddd0f0d9771"
+    base = f"https://github.com/taigaio/taiga-docker/tree/{revision}"
+    raw = f"https://raw.githubusercontent.com/taigaio/taiga-docker/{revision}"
+    compose_sha256 = "8fe55e1d862bc8d0fb7212f7a3847d630dbb202c61985e3400f096e22cdc22c4"
+    env_sha256 = "1e55c639b4c4f0b8d10006e0a4a07f1cc76d2a2c5a33858aa5bb9aafd6c6e386"
+    gateway_sha256 = "241debd816446ef330b486bb3691ebebbdaac9c75f1078c460251bf1978ac825"
+    versions = {"back": version, "front": "6.10.3", "events": "6.10.0", "protected": "6.10.1"}
+    changes = {name: TWO_NGINX_WORKERS for name in ("taiga-front", "taiga-gateway")}
+
+    def fetch(self):
+        path = download(f"{self.raw}/docker-compose.yml", self.compose_sha256, self.work)
+        text = replace_once(path.read_text(), '"9000:80"', '"127.0.0.1:${PORT}:80"')
+        for part, version in self.versions.items():
+            assert f"taigaio/taiga-{part}:latest" in text
+            text = text.replace(f"taigaio/taiga-{part}:latest", f"taigaio/taiga-{part}:{version}")
+        path.write_text(text)
+        (self.work / "taiga-gateway").mkdir()
+        download(f"{self.raw}/taiga-gateway/taiga.conf", self.gateway_sha256, self.work / "taiga-gateway")
+        self.template = download(f"{self.raw}/.env", self.env_sha256, self.work).read_text() + "PORT=\n"
+
+    def settings(self):
+        return dict(PORT=self.port, TAIGA_DOMAIN=f"127.0.0.1:{self.port}", SECRET_KEY=secrets.token_hex(32),
+                    POSTGRES_PASSWORD=secrets.token_hex(16), RABBITMQ_PASS=secrets.token_hex(16),
+                    RABBITMQ_ERLANG_COOKIE=secrets.token_hex(16), ENABLE_TELEMETRY="False")
+
+    def ready(self, n):
+        return self.request("GET", "/api/v1/projects")
+
+    def setup(self):
+        self.inside("taiga-back", "python", "manage.py", "shell", input=(
+            "from taiga.users.models import User\n"
+            f"User.objects.create_superuser('{OWNER}', '{EMAIL}', '{PASSWORD}')\n"))
+        made = self.request("POST", "/api/v1/auth", dict(type="normal", username=OWNER, password=PASSWORD))
+        self.auth = {"Authorization": f"Bearer {made['auth_token']}"}
+        self.project = self.request("POST", "/api/v1/projects", dict(
+            name="Lab", description="Lab", creation_template=1, is_issues_activated=True))["id"]
+
+    def create(self, i):
+        return self.request("POST", "/api/v1/issues", dict(project=self.project, subject=title(i),
+                                                            description=body(i)))["id"]
+
+    def get(self, issue):
+        return self.request("GET", f"/api/v1/issues/{issue}")
+
+    def page(self, n):
+        return self.request("GET", f"/api/v1/issues?project={self.project}&page_size={PAGE}&page={n + 1}")
+
+    def search(self, text):
+        return self.request("GET", f"/api/v1/issues?project={self.project}&page_size={PAGE}&q={quote(text)}")
+
+
+class Huly(Compose):
+    """The self-hosting repository's compose file. Huly has no REST API for issues, so we read it at rest only."""
+    name = "Huly"
+    version = "0.7.426"
+    needs = ["CockroachDB", "Redpanda", "Elasticsearch", "S3 storage", "Docker"]
+    rest_only = True
+    grace = 60
+    revision = "ca3808a57c83518b971343df7d073753f38796ed"
+    base = f"https://github.com/hcengineering/huly-selfhost/tree/{revision}"
+    raw = f"https://raw.githubusercontent.com/hcengineering/huly-selfhost/{revision}"
+    compose_sha256 = "ebbe82d4d675452d1e6460e302c14b7e2f3093fbe9af9563590c53be1ad23f36"
+    env_sha256 = "6f26011b7c49e2969d18367b9c74fca2f6dea460a67406d7c5ff715d29cb85be"
+    nginx_sha256 = "f09dd8abc940a00fcbb83f51bb3e0064f450686a5afa0158a0107f969967ee97"
+    # These two follow a moving tag.
+    pins = {"cockroachdb/cockroach:latest-v24.2": "cockroachdb/cockroach:v24.2.10",
+            'image: "pgsty/silo"': "image: pgsty/silo:RELEASE.2026-12-16T00-00-00Z"}
+    # Redpanda, CockroachDB and Node.js size themselves by the memory they see. These are the limits in Huly's own
+    # Kubernetes files. A service without one gets 8 GB, the smallest server Huly asks for.
+    limits = dict(redpanda="512m", account="512m", collaborator="512m", workspace="512m", fulltext="512m", stats="500m",
+                  cockroach="8g", minio="8g", elastic="8g", transactor="8g", front="8g", kvs="8g")
+    changes = {name: dict(mem_limit=limit) for name, limit in limits.items()}
+    changes["nginx"] = TWO_NGINX_WORKERS
+    changes["cockroach"]["environment"] = dict(COCKROACH_SKIP_ENABLING_DIAGNOSTIC_REPORTING="true")
+    changes["redpanda"]["volumes"] = ["./redpanda.yaml:/etc/redpanda/.bootstrap.yaml:ro"]
+
+    def fetch(self):
+        text = download(f"{self.raw}/compose.yml", self.compose_sha256, self.work).read_text()
+        text = replace_once(text, "- 8094:8094", '- "127.0.0.1::8094"')
+        for image, pinned in self.pins.items():
+            text = replace_once(text, image, pinned)
+        (self.work / "docker-compose.yml").write_text(text)
+        (self.work / "redpanda.yaml").write_text("enable_metrics_reporter: false\n")
+        download(f"{self.raw}/.huly.nginx", self.nginx_sha256, self.work)
+        self.template = download(f"{self.raw}/.template.huly.conf", self.env_sha256, self.work).read_text()
+
+    def configure(self):
+        """What setup.sh --quick writes, with our port."""
+        self.port = free_port()
+        values = dict(HOST_ADDRESS=f"127.0.0.1:{self.port}", HTTP_PORT=self.port, HTTP_BIND="127.0.0.1",
+                      TITLE="Huly", DEFAULT_LANGUAGE="en", LAST_NAME_FIRST="true", CR_DATABASE="defaultdb",
+                      CR_USERNAME="selfhost", REDPANDA_ADMIN_USER="superadmin",
+                      **{key: secrets.token_hex(32) for key in ("COCKROACH_SECRET", "REDPANDA_SECRET", "HULY_SECRET")})
+        (self.work / "settings.env").write_text(
+            re.sub(r"\$\{(\w+)\}", lambda name: str(values.get(name[1], "")), self.template))
+
+    def ask(self, method, **params):
+        """One call to the account service."""
+        reply = self.request("POST", "/_accounts", dict(method=method, params=params))
+        if reply.get("error"):
+            raise RuntimeError(f"{self.name}: {method} answered {reply['error']}")
+        return reply["result"]
+
+    def ready(self, n):
+        try:
+            self.ask("login", email=EMAIL, password=PASSWORD)
+        except RuntimeError as error:
+            if "AccountNotFound" not in str(error):
+                raise
+
+    def setup(self):
+        made = self.ask("signUp", email=EMAIL, password=PASSWORD, firstName="Lab", lastName="Owner")
+        self.auth = {"Authorization": f"Bearer {made['token']}"}
+        self.ask("createWorkspace", workspaceName="Lab")
+        for _ in range(600):
+            if all(space["status"]["mode"] == "active" for space in self.page(0)):
+                return
+            time.sleep(1)
+        raise TimeoutError("Huly's workspace isn't ready")
+
+    def page(self, n):
+        """Its web front end and its account service, asked for the account's workspaces."""
+        self.request("GET", "/config.json")
+        return self.ask("getUserWorkspaces")
 
 
 def image_sizes(images):
@@ -817,11 +1209,16 @@ def trial(tracker, root, with_tools):
         time.sleep(IDLE)
         cpu = cgroup_usage(tracker.groups)["cpu_us"] - idle
         result["idle_cpu_ms_per_minute"] = cpu / 1000 * 60 / (time.perf_counter() - started)
+        if tracker.rest_only:
+            tracker.stop()
+            result["containers"] = tracker.containers
+            tracker.remove()
+            return result
         result["create_seconds"], result["read_seconds"] = tracker.use()
         result["busy"] = tracker.usage()
         time.sleep(QUIET)
         result["after"] = tracker.usage()
-        if with_tools:
+        if with_tools and tracker.tools:
             read_tools(tracker)
         if tracker.commands_need_server:
             result["cli"] = measure_commands(tracker)
@@ -887,36 +1284,45 @@ def summarize(tracker, runs):
         download_bytes=tracker.download_bytes, installed_bytes=tracker.installed_bytes,
         containers=max(run["containers"] for run in runs), processes=spread([run["rest"]["processes"] for run in runs]),
         needs=tracker.needs,
-        rest_bytes=memory("rest", "pss"), rest_private_bytes=memory("rest", *private),
+        rest_bytes=memory("rest", "pss"), rest_private_bytes=memory("rest", *private))
+    if not options.untimed:
+        summary["idle_cpu_ms_per_minute"] = spread([run["idle_cpu_ms_per_minute"] for run in runs])
+    if tracker.rest_only:
+        return summary
+    summary.update(
         busy_bytes=memory("busy", "pss"), busy_private_bytes=memory("busy", *private),
         after_bytes=memory("after", "pss"), after_private_bytes=memory("after", *private),
-        idle_cpu_ms_per_minute=spread([run["idle_cpu_ms_per_minute"] for run in runs]),
         data_bytes=spread([run["data_bytes"] for run in runs]))
-    if tracker.server:
+    if tracker.server and not options.untimed:
         summary["start_seconds"] = spread([s for run in runs for s in run["start_seconds"]])
         summary["create_seconds"] = spread([run["create_seconds"] for run in runs])
         summary["read_seconds"] = spread([run["read_seconds"] for run in runs])
     if "cli" in runs[0]:
         summary["cli"] = {name: {key: spread([run["cli"][name][key] for run in runs]) for key in ("ms", "peak_bytes")}
                           for name in runs[0]["cli"]}
-    summary["mcp"] = count_tools(tracker)
+    if tracker.tools:
+        summary["mcp"] = count_tools(tracker)
     return summary
 
 
 def show(name, s):
     cell = lambda v, unit: f"{v['median'] / unit:,.1f} ({v['min'] / unit:,.1f} to {v['max'] / unit:,.1f})"
-    print(f"\n{name}\n  download {s['download_bytes'] / 1e6:,.1f} MB, installed {s['installed_bytes'] / 1e6:,.1f} MB, "
-          f"data {cell(s['data_bytes'], 1e6)} MB\n"
+    print(f"\n{name}\n  download {s['download_bytes'] / 1e6:,.1f} MB, installed {s['installed_bytes'] / 1e6:,.1f} MB\n"
           f"  {s['containers']} containers, {s['processes']['median']} processes\n"
-          f"  memory at rest {cell(s['rest_bytes'], MIB)} MiB, private {cell(s['rest_private_bytes'], MIB)}\n"
-          f"  right after work {cell(s['busy_bytes'], MIB)} MiB, private {cell(s['busy_private_bytes'], MIB)}\n"
-          f"  a minute later {cell(s['after_bytes'], MIB)} MiB, private {cell(s['after_private_bytes'], MIB)}\n"
-          f"  idle CPU {cell(s['idle_cpu_ms_per_minute'], 1)} ms per minute")
+          f"  memory at rest {cell(s['rest_bytes'], MIB)} MiB, private {cell(s['rest_private_bytes'], MIB)}", flush=True)
+    if "idle_cpu_ms_per_minute" in s:
+        print(f"  idle CPU {cell(s['idle_cpu_ms_per_minute'], 1)} ms per minute")
+    if "busy_bytes" in s:
+        print(f"  right after work {cell(s['busy_bytes'], MIB)} MiB, private {cell(s['busy_private_bytes'], MIB)}\n"
+              f"  a minute later {cell(s['after_bytes'], MIB)} MiB, private {cell(s['after_private_bytes'], MIB)}\n"
+              f"  data {cell(s['data_bytes'], 1e6)} MB")
     if "start_seconds" in s:
         print(f"  start {cell(s['start_seconds'], .001)} ms, 1,000 creates {cell(s['create_seconds'], 1)} s, "
               f"2,000 reads {cell(s['read_seconds'], 1)} s")
     for command, v in s.get("cli", {}).items():
         print(f"  {command} {cell(v['ms'], 1)} ms, peak {cell(v['peak_bytes'], MIB)} MiB")
+    if "mcp" not in s:
+        return
     for m in s["mcp"]["servers"]:
         print(f"  {m['server']}: {m['tools']} MCP tools, {m['list_tokens']:,} tokens, "
               f"{m['model_tokens']:,} for the model", flush=True)
@@ -933,7 +1339,8 @@ def keep(path, name, value):
                                ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
-TRACKERS = dict(lific=Lific, pad=Pad, beads=Beads, vikunja=Vikunja, gitea=Gitea, plane=Plane)
+TRACKERS = dict(lific=Lific, pad=Pad, beads=Beads, vikunja=Vikunja, gitea=Gitea, plane=Plane,
+                gitlab=GitLab, openproject=OpenProject, redmine=Redmine, taiga=Taiga, huly=Huly)
 
 
 def main():
@@ -947,6 +1354,8 @@ def main():
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--tools-only", action="store_true", help="only fetch and count the MCP tool lists again")
     parser.add_argument("--cores", help="CPUs for trackers and client alike, such as 12-15,28-31")
+    parser.add_argument("--untimed", action="store_true",
+                        help="leave speed and idle CPU out of the summary, for a computer that is busy with other work")
     parser.add_argument("--lock", type=Path, help="hold this lock file during each trial")
     parser.add_argument("--output", type=Path, default=Path(__file__).with_name("weight.json"),
                         help="results file; trackers you didn't measure stay as they are")
@@ -956,6 +1365,8 @@ def main():
     names = options.only.split(",") if options.only else list(TRACKERS)
     if unknown := set(names) - set(TRACKERS):
         parser.error(f"unknown tracker: {', '.join(unknown)}")
+    if options.tools_only:
+        names = [name for name in names if TRACKERS[name].tools]
     if "lific" in names and not (options.binary and options.binary.is_file()):
         parser.error("supply the Lific executable with --binary")
     if options.cores:
@@ -992,8 +1403,9 @@ def main():
                 if getattr(tracker, "proc", None) and tracker.proc.poll() is None:
                     tracker.stop()
                 tracker.close()
-        keep(options.output.with_name(options.output.stem + "-tools.json"), name, tracker.catalog)
-        if tracker.opened:
+        if tracker.tools:
+            keep(options.output.with_name(options.output.stem + "-tools.json"), name, tracker.catalog)
+        if tracker.tools and tracker.opened:
             keep(options.output.with_name(options.output.stem + "-openings.json"), name, tracker.opened)
         results = json.loads(options.output.read_text()) if options.output.exists() else dict(trackers={})
         if options.tools_only:
