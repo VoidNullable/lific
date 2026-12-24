@@ -155,10 +155,20 @@ fn beyond_repair(damage: Damage) -> Check {
     .with_entries(damage.other.into_iter().chain(damage.search).collect())
 }
 
+/// What one integrity check says.
+enum Finding {
+    Sound,
+    Damaged,
+    /// It stopped on an error that a damaged search index can cause, and that
+    /// can have another cause too.
+    Stopped(String),
+}
+
 /// Every damaged table, or why that can't be told.
 pub(crate) fn find_damage(connection: &Connection) -> Result<Damage, String> {
     let mut damage = Damage::default();
-    if is_sound(connection, None)? {
+    let whole = look_at(connection, None)?;
+    if matches!(whole, Finding::Sound) {
         return Ok(damage);
     }
     let tables = connection
@@ -177,32 +187,57 @@ pub(crate) fn find_damage(connection: &Connection) -> Result<Damage, String> {
         Err(error) => return Err(error.to_string()),
     };
     for table in tables {
-        if is_sound(connection, Some(&table))? {
-            continue;
-        }
-        if SEARCH_INDEXES.contains(&table.as_str()) {
-            damage.search.push(table);
-        } else {
-            damage.other.push(table);
+        let is_search_index = SEARCH_INDEXES.contains(&table.as_str());
+        match look_at(connection, Some(&table))? {
+            Finding::Sound => {}
+            // The same check gets through every other table, so it's the index
+            // that stops it.
+            Finding::Damaged | Finding::Stopped(_) if is_search_index => damage.search.push(table),
+            Finding::Damaged => damage.other.push(table),
+            Finding::Stopped(reason) => return Err(reason),
         }
     }
     if damage == Damage::default() {
+        if let Finding::Stopped(reason) = whole {
+            return Err(reason);
+        }
         damage.other.push("pages outside any table".into());
     }
     Ok(damage)
 }
 
-fn is_sound(connection: &Connection, table: Option<&str>) -> Result<bool, String> {
+/// Check one table, or the whole database. An error that says nothing about
+/// damage, such as a lock, ends the search for it.
+fn look_at(connection: &Connection, table: Option<&str>) -> Result<Finding, String> {
+    use rusqlite::ErrorCode::{OutOfMemory, TooBig, Unknown};
+
     let sql = match table {
         Some(table) => format!("PRAGMA integrity_check(\"{}\")", table.replace('"', "\"\"")),
         None => "PRAGMA integrity_check(1)".to_string(),
     };
     match connection.query_row(&sql, [], |row| row.get::<_, String>(0)) {
-        Ok(finding) if finding == "ok" => Ok(true),
-        // FTS5's words for a check that failed for another reason than damage.
-        Ok(finding) if finding.starts_with("unable to validate") => Err(finding),
-        Ok(_) => Ok(false),
-        Err(error) if is_damage(&error) => Ok(false),
+        Ok(finding) if finding == "ok" => Ok(Finding::Sound),
+        // FTS5's words for a check that an error stopped, which it names last.
+        Ok(finding) if finding.starts_with("unable to validate") => {
+            let by_damage = ["out of memory", "SQL logic error", "string or blob too big"]
+                .iter()
+                .any(|error| finding.ends_with(error));
+            if by_damage {
+                Ok(Finding::Stopped(finding))
+            } else {
+                Err(finding)
+            }
+        }
+        Ok(_) => Ok(Finding::Damaged),
+        Err(error) if is_damage(&error) => Ok(Finding::Damaged),
+        Err(error)
+            if matches!(
+                error.sqlite_error_code(),
+                Some(OutOfMemory | TooBig | Unknown)
+            ) =>
+        {
+            Ok(Finding::Stopped(error.to_string()))
+        }
         Err(error) => Err(error.to_string()),
     }
 }
@@ -242,17 +277,21 @@ mod tests {
     use super::*;
     use crate::db::{models::CreateProject, queries};
 
-    /// How each kind of damage is made, and the index it is made in.
-    const SEARCH_DAMAGE: [(&str, &str, &str); 6] = [
+    /// How each kind of damage is made, and the index it is made in. The bytes
+    /// are fixed, because FTS5 answers random ones with different errors.
+    const SEARCH_DAMAGE: [(&str, &str, &str); 7] = [
         (
             "every word page overwritten",
             "search_index",
-            "UPDATE search_index_data SET block = randomblob(length(block)) WHERE id > 10",
+            "UPDATE search_index_data
+                SET block = CAST(printf('%.*c', length(block), '!') AS BLOB)
+              WHERE id > 10",
         ),
         (
             "one word page overwritten",
             "search_index",
-            "UPDATE search_index_data SET block = randomblob(length(block))
+            "UPDATE search_index_data
+                SET block = CAST(printf('%.*c', length(block), '!') AS BLOB)
               WHERE id = (SELECT min(id) FROM search_index_data WHERE id > 10)",
         ),
         (
@@ -261,10 +300,16 @@ mod tests {
             "DELETE FROM search_index_data
               WHERE id = (SELECT min(id) FROM search_index_data WHERE id > 10)",
         ),
+        // 2,147,483,647 levels, more than FTS5 accepts.
         (
-            "structure record overwritten",
+            "structure record with too many levels",
             "search_index",
-            "UPDATE search_index_data SET block = randomblob(length(block)) WHERE id = 10",
+            "UPDATE search_index_data SET block = x'0000000087ffffff7f01000000' WHERE id = 10",
+        ),
+        (
+            "structure record that asks for too much memory",
+            "search_index",
+            OUT_OF_MEMORY,
         ),
         (
             "document sizes lost",
@@ -277,6 +322,11 @@ mod tests {
             "UPDATE attachments_fts_data SET block = zeroblob(length(block)) WHERE id >= 10",
         ),
     ];
+
+    /// One level of 2,147,483,647 segments. FTS5 asks for 80 GB to hold them, and
+    /// SQLite refuses any allocation over 2 GB, on every machine.
+    const OUT_OF_MEMORY: &str =
+        "UPDATE search_index_data SET block = x'000000000101000087ffffff7f' WHERE id = 10";
 
     /// A database with enough text for a few index pages, closed again.
     fn database() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -405,6 +455,24 @@ mod tests {
             assert_eq!(issues(&path), before, "{kind}");
             assert!(saves(&path), "{kind}");
         }
+    }
+
+    #[test]
+    fn a_save_that_runs_out_of_memory_on_the_index_points_to_doctor() {
+        let (_dir, path) = database();
+        damage_with(&path, OUT_OF_MEMORY);
+        let error = Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE issues SET title = 'refund' WHERE id = 1", [])
+            .expect_err("the index is damaged");
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::OutOfMemory)
+        );
+        assert_eq!(
+            crate::error::report_database_error(&error),
+            crate::error::MAYBE_DAMAGED_DATABASE
+        );
     }
 
     #[test]

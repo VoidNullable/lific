@@ -434,9 +434,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = run_command_line();
     if let Err(error) = &result
         && let Some(error::LificError::Database(cause)) = error.downcast_ref()
-        && error::is_damage(cause)
+        && let Some(advice) = error::damage_advice(cause)
     {
-        eprintln!("{}", error::DAMAGED_DATABASE);
+        eprintln!("{advice}");
     }
     result
 }

@@ -60,18 +60,33 @@ pub enum LificError {
 pub const DAMAGED_DATABASE: &str =
     "the database is damaged; run `lific doctor` on the machine that holds it";
 
+/// The same for a failure that damage is one explanation of. A damaged search
+/// index can ask FTS5 for more memory than SQLite ever allocates.
+pub const MAYBE_DAMAGED_DATABASE: &str =
+    "the database may be damaged; run `lific doctor` on the machine that holds it";
+
 /// Whether SQLite failed because the database file, or a search index in it, is
 /// damaged.
 pub fn is_damage(error: &rusqlite::Error) -> bool {
     error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseCorrupt)
 }
 
+/// What to tell the caller of a request that failed on `error`, when damage in
+/// the database caused it or may have.
+pub fn damage_advice(error: &rusqlite::Error) -> Option<&'static str> {
+    match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseCorrupt) => Some(DAMAGED_DATABASE),
+        Some(rusqlite::ErrorCode::OutOfMemory) => Some(MAYBE_DAMAGED_DATABASE),
+        _ => None,
+    }
+}
+
 /// Log a database error in full and return what its caller may see of it.
 pub(crate) fn report_database_error(error: &rusqlite::Error) -> &'static str {
-    if !is_damage(error) {
+    let Some(advice) = damage_advice(error) else {
         error!(error = %error, "database error");
         return "internal server error";
-    }
+    };
     // SQLite names the table in most messages about a search index. Where it
     // doesn't, the code still tells one from an ordinary table.
     let text = error.to_string();
@@ -84,8 +99,8 @@ pub(crate) fn report_database_error(error: &rusqlite::Error) -> &'static str {
     } else {
         "unknown, `lific doctor` names it"
     };
-    error!(error = %text, table, "the database is damaged; run `lific doctor`");
-    DAMAGED_DATABASE
+    error!(error = %text, table, "{advice}");
+    advice
 }
 
 impl LificError {
