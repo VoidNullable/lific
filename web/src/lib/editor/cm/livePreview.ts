@@ -10,6 +10,7 @@
 // typed (agents edit them with exact-match find and replace).
 
 import {
+  Compartment,
   EditorState,
   Facet,
   StateEffect,
@@ -17,7 +18,7 @@ import {
   type Extension,
   type Range,
 } from "@codemirror/state";
-import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from "@codemirror/view";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
 import { copyToClipboard } from "../../clipboard";
@@ -53,6 +54,48 @@ const focused = StateField.define<boolean>({
 
 const ATTACHMENT_RE = /^(?:https?:\/\/[^/]+)?\/api\/attachments\/(\d+)\/?$/;
 
+// ── heights that arrive late ───────────────────────────────
+//
+// A picture or a diagram gets its height after it is drawn. CodeMirror measures
+// its lines again only when its own height changes. A page's editor fills the
+// window however short its text is, so there it never notices, and it ignores a
+// change within 75 ms of an edit anywhere. The caret and the selection then stay
+// where the text used to be.
+
+// A new theme makes CodeMirror measure its lines without touching their text,
+// so an empty one comes and goes. (A decoration would do it too, but a change
+// beside a picture draws the picture again.)
+const remeasure = new Compartment();
+const emptyTheme = EditorView.theme({});
+
+const lateHeights = ViewPlugin.define((view) => {
+  const heights = new WeakMap<Element, number>();
+  const observer = new ResizeObserver((entries) => {
+    let changed = false;
+    for (const { target } of entries) {
+      if (!target.isConnected) {
+        observer.unobserve(target);
+        continue;
+      }
+      const height = target.getBoundingClientRect().height;
+      // The first report is the height CodeMirror measured when it drew this.
+      changed ||= heights.has(target) && heights.get(target) !== height;
+      heights.set(target, height);
+    }
+    // Typing with an input method keeps its line untouched; the edit that
+    // ends it measures anyway.
+    if (!changed || view.composing) return;
+    view.dispatch({ effects: remeasure.reconfigure(remeasure.get(view.state) === emptyTheme ? [] : emptyTheme) });
+    // Reading a position measures now, so the caret moves in this same frame.
+    view.coordsAtPos(view.state.selection.main.head);
+  });
+  return {
+    // From the next frame, together with CodeMirror's own first measurement.
+    watch: (dom: HTMLElement) => requestAnimationFrame(() => observer.observe(dom)),
+    destroy: () => observer.disconnect(),
+  };
+});
+
 // ── widgets ────────────────────────────────────────────────
 
 class ImageWidget extends WidgetType {
@@ -76,6 +119,20 @@ class ImageWidget extends WidgetType {
       other.block === this.block &&
       other.revealed === this.revealed
     );
+  }
+
+  /** Keeps the picture that is already there when only its source is shown or
+   *  hidden, or text joins its line. Drawing it again would load it again, and
+   *  the text below would jump up and back. */
+  updateDOM(dom: HTMLElement, _view: EditorView, from: ImageWidget) {
+    if (from.url !== this.url || from.alt !== this.alt || from.width !== this.width || from.title !== this.title) {
+      return false;
+    }
+    // Only a picture alone on its line has a caption.
+    if (this.title && from.block !== this.block) return false;
+    dom.classList.toggle("cm-md-image--block", this.block);
+    dom.classList.toggle("cm-md-image--revealed", this.revealed);
+    return true;
   }
 
   toDOM(view: EditorView) {
@@ -123,6 +180,7 @@ class ImageWidget extends WidgetType {
       services?.openImage(view, pos);
     });
     wrap.appendChild(expand);
+    view.plugin(lateHeights)?.watch(wrap);
     return wrap;
   }
 
@@ -290,6 +348,7 @@ class RenderedBlockWidget extends WidgetType {
       view.focus();
       view.dispatch({ selection: { anchor: pos }, scrollIntoView: false });
     });
+    view.plugin(lateHeights)?.watch(wrap);
     return wrap;
   }
   destroy() {
@@ -726,5 +785,5 @@ const decorations = StateField.define<DecorationSet>({
 const focusTracker = EditorView.focusChangeEffect.of((_state, isFocused) => setFocused.of(isFocused));
 
 export function livePreview(services: PreviewServices): Extension {
-  return [previewServices.of(services), focused, focusTracker, decorations];
+  return [previewServices.of(services), focused, focusTracker, decorations, remeasure.of([]), lateHeights];
 }

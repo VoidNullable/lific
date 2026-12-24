@@ -31,6 +31,9 @@ export const editorTheme = EditorView.theme({
     backgroundColor: "color-mix(in srgb, var(--accent) 22%, transparent) !important",
   },
   ".cm-placeholder": { color: "var(--text-faint)", fontStyle: "italic" },
+  // An empty document is one blank line, but its prompt is text and may wrap.
+  // It takes the editor's own line height, so typing starts where it stood.
+  ".cm-content .cm-line.cm-md-blank:has(.cm-placeholder)": { lineHeight: "inherit" },
 
   // Syntax revealed around the caret: present but quiet.
   ".cm-md-syntax": { color: "var(--text-faint)", fontWeight: "400", fontStyle: "normal" },
@@ -59,7 +62,8 @@ export const editorTheme = EditorView.theme({
   ".cm-md-code": {
     fontFamily: "var(--font-mono)",
     fontSize: "0.8125em",
-    background: "var(--bg-subtle)",
+    // CodeMirror draws the selection behind the text, so keep the tint translucent.
+    background: "color-mix(in srgb, var(--text) 5%, transparent)",
     border: "1px solid var(--border)",
     borderRadius: "4px",
     padding: "0.1em 0.3em",
@@ -72,7 +76,8 @@ export const editorTheme = EditorView.theme({
   },
   ".cm-md-attachment": {
     textDecoration: "none",
-    background: "var(--bg-subtle)",
+    // CodeMirror draws the selection behind the text, so keep the tint translucent.
+    background: "color-mix(in srgb, var(--text) 5%, transparent)",
     border: "1px solid var(--border)",
     borderRadius: "0.5rem",
     padding: "0.1em 0.45em",
@@ -84,9 +89,19 @@ export const editorTheme = EditorView.theme({
     fontSize: "0.8125em",
     fontWeight: "500",
     color: "var(--accent)",
+    padding: "0.1em 0.35em",
+    position: "relative",
+    whiteSpace: "nowrap",
+  },
+  // The chip's fill sits under CodeMirror's selection layer. A translucent tint
+  // would show the selection too, but drops the text below 4.5:1 in some accents.
+  ".cm-md-ref::before": {
+    content: '""',
+    position: "absolute",
+    inset: "0",
+    zIndex: "-10",
     background: "var(--accent-subtle)",
     borderRadius: "4px",
-    padding: "0.1em 0.35em",
   },
   "&.cm-mod-held .cm-md-link, &.cm-mod-held .cm-md-ref": { cursor: "pointer" },
 

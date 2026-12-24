@@ -1,0 +1,87 @@
+---
+title: Set up a coding agent
+description: Choose local stdio or a shared MCP server, check which account the agent uses and verify a change in a test project.
+---
+
+Before changing anything, agree on the Lific instance, human owner, MCP client and project. Ask before installing software, editing a client file or rotating a key. Get separate permission for the test issue below. Never paste a key or a client configuration into chat.
+
+## Choose a connection
+
+- The database is on another machine, or the agent must have limited access: [use a shared server](#shared-server). Keep the database file out of the agent's reach.
+- The agent can be trusted with the local database: [configure a local client](#local-client). Only Claude Code, OpenCode and Codex can use `lific connect --stdio` in v4.
+
+### Shared server
+
+Have the owner sign in to the intended server and check their [project role](/docs/concepts/projects#members-and-roles). A viewer can read private issues. Creating one takes maintainer or higher. An administrator's bot has access across projects.
+
+For a client with MCP OAuth, add `https://tracker.example.com/mcp` as a remote server named `lific` in the client's user settings, substituting your server. Restart the client and approve the connection as the intended owner. Approval gives the tool a bot under that account.
+
+For a client that launches commands, the owner can instead choose **Settings > Agents > New agent account** and select the tool. Give just the proxy process the resulting key as `LIFIC_API_KEY` through your secret store. In the [client's global file](/docs/connect#supported-clients), set `lific` to launch:
+
+```bash
+lific mcp --remote --url https://tracker.example.com
+```
+
+This proxy adds `/mcp` and supports [repository bindings](/docs/repository-bindings#use-a-remote-server). Restart the client. Neither route needs a local database. Skip `init` and `connect` when joining someone else's instance: `connect --url` still uses a local database.
+
+### Local client
+
+Use an existing instance or follow the [Quickstart](/docs/quickstart) to create one. For Claude Code and owner `ada-lovelace`, preview the change:
+
+```bash
+lific connect --stdio --client claude-code --user ada-lovelace --skip-agents --dry-run
+```
+
+Check the absolute database path and destination. A v4 preview doesn't look up the owner. Confirm the active human username with `lific user list`. After approval, run:
+
+```bash
+lific connect --stdio --client claude-code --user ada-lovelace --skip-agents --yes
+```
+
+This creates or reuses `claude-code-ada-lovelace` in the database and writes a key to `~/.claude.json` under `lific` in `env.LIFIC_TOKEN`. Reconnecting rotates the key, so other copies stop working. `--skip-agents` leaves `AGENTS.md` alone.
+
+For `opencode`, the entry in `~/.config/opencode/opencode.json` uses `environment.LIFIC_TOKEN`. For `codex`, `~/.codex/config.toml` uses `env.LIFIC_TOKEN`. Keep these files private. Restart the client so it launches `lific --db <path> mcp` with the key. No HTTP server is needed.
+
+For other clients, start the server. Run `lific connect --client cursor --user ada-lovelace --skip-agents --dry-run` at a terminal and choose **Remote (API key)**. Substitute the [client id](/docs/connect#supported-clients). Check the URL, then repeat without `--dry-run` and choose the same transport. Cursor stores the bearer key in `~/.cursor/mcp.json`. Restart the client.
+
+## Check the account and project
+
+For a key, have the owner use a trusted HTTP client with that same bearer key, no browser cookies, against the instance if running:
+
+1. `GET /api/auth/me` should return the bot username, such as `claude-code-ada-lovelace`.
+2. Find the project's numeric `id` in `GET /api/projects`. Check `GET /api/projects/{id}/my-role` for the expected `role` and `is_admin`.
+
+In the restarted client, refresh MCP tools and ask for `get_briefing(project="EX")`, substituting an approved private project. Check the returned project. If the web UI is running, look for the tool's read in **Agent activity**. A public read alone doesn't prove membership. Stop on an unexpected identity or access level.
+
+With permission to write, call `create_issue(project="EX", title="Check agent access")` once. Use the returned id in `get_issue(identifier="EX-2")` and `get_activity(identifier="EX-2")`. Check the title and look for the owner's tool marked `(agent) via mcp` on the creation entry. If the entry says `system via mcp` instead, the agent has no key and runs as the operator. Stop and check the launch configuration.
+
+## Upgrading from 3.1.1
+
+Check clients set up with earlier versions too. Older stdio entries can also lack a key.
+
+`lific connect --stdio` in 3.1.1 could write a client entry without a key, with at most a warning. It did this for every client except Claude Code, Codex and OpenCode, and for those three when it could not tell who should own the agent. An agent started from such an entry runs as the operator, with access to every project. V4 refuses to create these entries. It **doesn't repair existing files**, and `lific doctor` doesn't report them.
+
+1. Stop the affected clients.
+2. Open each client's global and [project configuration](/docs/connect#supported-clients) and find the `lific` entry. This one, from Cursor, has no key:
+
+   ```json
+   "lific": {
+     "command": "lific",
+     "args": ["--db", "/home/ada/.local/share/lific/lific.db", "mcp"]
+   }
+   ```
+
+   An entry that launches `lific mcp` needs `LIFIC_TOKEN` in its `env` (`environment` in OpenCode). Entries with a URL, and `lific mcp --remote`, use a different credential and aren't affected by this.
+3. Reconnect each client that has no key. Use [the local steps](#local-client) for Claude Code, Codex or OpenCode, and remote HTTP for the others. This replaces the entry and gives the agent its own key.
+4. Look for keys with no owner, which also act as the operator. `lific key list` doesn't show owners. If you have `sqlite3`, use the database path from `lific instance info`:
+
+   ```bash
+   sqlite3 -readonly /path/to/lific.db "SELECT name FROM api_keys WHERE user_id IS NULL AND revoked = 0"
+   ```
+
+   Keep the ones you created on purpose for administration. Move any agent that uses one to its own key, then revoke the old one with `lific key revoke --name <NAME>`.
+5. Restart the clients and [check the account](#check-the-account-and-project). In `get_activity`, a change by a correctly connected agent reads like `ada's Claude Code (agent) via mcp`. A change by an agent running as the operator reads `system via mcp`.
+
+## Give the agent a workflow
+
+After checking the connection, [bind a checkout](/docs/repository-bindings) or [test two workers](/docs/parallel-agents#try-two-claims). The optional [Lific skill](/skills/lific/SKILL.md) teaches an agent how to pick an unblocked issue and claim it before editing. It also covers recording decisions and handing unfinished work to the next session. Review the instructions before adding them to a client. The skill doesn't install Lific or grant access.

@@ -1,5 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 import type { Metadata } from "next";
+import { guidePath } from "@/lib/guides";
+import { lastMeasured, longDate, mcp, measuredOn, mebibytes, number, otherServers, share, trackers } from "@/lib/weight";
 import { SiteHeader } from "../components/SiteHeader";
 
 const GITHUB = "https://github.com/VoidNullable/lific";
@@ -7,31 +9,31 @@ const CRATE = "https://crates.io/crates/lific";
 const DISCORD = "https://discord.gg/uWvaFC4f7D";
 const ISSUES = "https://github.com/VoidNullable/lific/issues";
 
-// The snapshot date. Bump this whenever a cell is re-verified or
-// corrected; the page is a dated snapshot, not an evergreen claim.
+// The comparison snapshot. Tool counts and tokens have their own date in weight.json.
 const STAMP = "July 14, 2026";
 const STAMP_ISO = "2026-07-14";
+const UPDATED_ISO = lastMeasured;
 
 export const metadata: Metadata = {
   title: "Issue trackers with MCP support, compared · Lific",
   description:
-    "Lific, beads, Vikunja, Gitea, Plane and Linear side by side: MCP tools, token cost, hosting and license.",
-  alternates: { canonical: "/compare" },
+    "Lific, Pad, Beads, Vikunja, Gitea, Plane and Linear side by side: MCP tools, token cost, hosting and license.",
+  alternates: { canonical: "/compare", types: { "text/markdown": "/compare.md" } },
   openGraph: {
     title: "Issue trackers with MCP support, compared",
     description:
-      "Lific, beads, Vikunja, Gitea, Plane and Linear side by side: MCP tools, token cost, hosting and license.",
+      "Lific, Pad, Beads, Vikunja, Gitea, Plane and Linear side by side: MCP tools, token cost, hosting and license.",
     url: "https://lific.dev/compare",
     siteName: "Lific",
     type: "article",
     publishedTime: STAMP_ISO,
-    modifiedTime: STAMP_ISO,
+    modifiedTime: UPDATED_ISO,
     images: [
       {
         url: "/og.png",
-        width: 1920,
-        height: 1080,
-        alt: "The Lific logo over the kanban board of the Lific web UI",
+        width: 2400,
+        height: 1260,
+        alt: "Lific, an issue tracker for you and your prolific agents, beside a project's overview",
       },
     ],
   },
@@ -39,7 +41,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "Issue trackers with MCP support, compared",
     description:
-      "Lific, beads, Vikunja, Gitea, Plane and Linear side by side: MCP tools, token cost, hosting and license.",
+      "Lific, Pad, Beads, Vikunja, Gitea, Plane and Linear side by side: MCP tools, token cost, hosting and license.",
     images: ["/og.png"],
   },
 };
@@ -49,16 +51,20 @@ export const metadata: Metadata = {
 // visible FAQ section verbatim.
 const FAQS: { q: string; a: string }[] = [
   {
-    q: "How is Lific different from beads?",
-    a: "beads stores a dependency-aware issue graph inside your repository and needs no server: the tracker branches, merges, and travels with the checkout. Lific is one server outside any single repository, tracking every project you have, with a web UI for humans and MCP, REST, and CLI for agents. If the tracker should live in the repo, use beads. If humans and agents should share one tracker across all projects, use Lific.",
+    q: "How is Lific different from Pad?",
+    a: "Both are one program with a web UI, a CLI and an MCP server on SQLite, made for coding agents. Lific has fixed record types, step-by-step plans, importers for GitHub, Linear, Jira and Beads, and a separate account for each connected tool. Pad has collections with your own fields, rules and procedures that agents load when they need them, apps for iOS and Android, live co-editing and a hosted version.",
+  },
+  {
+    q: "How is Lific different from Beads?",
+    a: "Beads versions task history with Dolt and can select and claim a ready task in one command. Lific stores issues in SQLite and claims a specific issue after a separate search. Beads has community web UIs. Lific includes a board per project and one Inbox across projects, accessible from a phone while connected to your server.",
   },
   {
     q: "Which issue trackers have first-party MCP servers?",
-    a: "As of July 14, 2026: Lific (built into the tracker binary), beads (beads-mcp), Gitea (gitea-mcp), Plane (plane-mcp-server, also hosted at mcp.plane.so), and Linear (hosted at mcp.linear.app). Vikunja has no first-party server; several community MCP servers exist.",
+    a: "Lific, Pad, Beads, Gitea, Plane and Linear have first-party MCP servers. Vikunja includes MCP from version 2.7.0.",
   },
   {
     q: "How many context tokens does an issue tracker's MCP server cost?",
-    a: "Measured against each server's tools/list output with tiktoken o200k_base on July 14, 2026: beads 2,871 tokens (15 tools), Gitea 6,676 (53 tools), a Vikunja community server 7,213 (53 tools), and Plane 30,105 (139 tools). Lific was measured the same way on November 27, 2026, for v3.0.0: 7,862 tokens (32 tools). MCP client guidance recommends budgeting tool definitions to roughly 1 to 5 percent of the context window, which is 2k to 10k tokens on a 200k model.",
+    a: `Lific's ${mcp.lific.tools} tools take ${number(mcp.lific.model_tokens)} tokens of names, descriptions and input schemas, the part a model reads. Beads takes ${number(mcp.beads.model_tokens)} (${mcp.beads.tools} tools), Pad ${number(mcp.pad.model_tokens)} (${mcp.pad.tools}), Gitea ${number(mcp.gitea.model_tokens)} (${mcp.gitea.tools}), Vikunja's built-in server ${number(mcp.vikunja.model_tokens)} (${mcp.vikunja.tools}) and Plane ${number(mcp.plane.model_tokens)} (${mcp.plane.tools}). Whole lists can add output schemas and annotations: ${number(mcp.lific.list_tokens)} for Lific and ${number(mcp.beads.list_tokens)} for Beads. We counted them with tiktoken o200k_base on ${measuredOn}. Clients can load definitions on demand.`,
   },
 ];
 
@@ -68,9 +74,9 @@ const JSONLD = JSON.stringify([
     "@type": "TechArticle",
     headline: "Issue trackers with MCP support, compared",
     description:
-      "A comparison of issue trackers usable by coding agents over the Model Context Protocol: Lific, beads, Vikunja, Gitea, Plane, and Linear.",
+      "A comparison of issue trackers usable by coding agents over the Model Context Protocol: Lific, Pad, Beads, Vikunja, Gitea, Plane, and Linear.",
     datePublished: STAMP_ISO,
-    dateModified: STAMP_ISO,
+    dateModified: UPDATED_ISO,
     url: "https://lific.dev/compare",
     author: {
       "@type": "Organization",
@@ -139,7 +145,7 @@ const th =
 const td =
   "border-b border-border/60 px-4 py-3.5 align-top text-body-sm leading-relaxed text-text-muted";
 const tdName =
-  "border-b border-border/60 px-4 py-3.5 align-top font-display text-body font-semibold text-text whitespace-nowrap";
+  "border-b border-border/60 px-4 py-3.5 align-top text-left font-display text-body font-semibold text-text whitespace-nowrap";
 
 function ComparisonTable({
   caption,
@@ -218,35 +224,37 @@ function Mark({ yes, note }: { yes: boolean; note?: number }) {
   );
 }
 
-const TRACKERS = ["Lific", "beads", "Vikunja", "Gitea", "Plane", "Linear"];
+const TRACKERS = ["Lific", "Pad", "Beads", "Vikunja", "Gitea", "Plane", "Linear"];
 
 // Each row: [feature label, then one cell per tracker in TRACKERS order].
 // A cell is boolean, or [boolean, footnoteNumber].
 type GlanceCell = boolean | [boolean, number];
 const GLANCE_ROWS: [string, ...GlanceCell[]][] = [
-  ["First-party MCP server", true, true, [false, 1], true, true, true],
-  ["Tracker and MCP server are one process", true, false, false, false, false, false],
-  ["Built for coding agents first", true, true, false, false, false, false],
-  ["Ready-work query (unblocked issues, one call)", true, true, false, false, false, false],
-  ["Web UI for humans included", true, false, true, true, true, true],
-  ["Self-host with a single binary", true, [true, 2], true, true, false, false],
-  ["Free and open source", true, true, true, true, true, false],
-  ["Repo-local mode (tracker lives in your repo)", false, true, false, false, false, false],
-  ["Hosted cloud option", false, false, true, true, true, true],
+  ["First-party MCP server", true, true, true, [true, 1], true, true, true],
+  ["Server answers MCP itself", true, [true, 2], false, [true, 1], false, false, false],
+  ["Built for coding agents first", true, true, true, false, false, false, false],
+  ["Ready-work query (unblocked issues, one call)", true, true, true, false, false, false, false],
+  ["Web UI included", true, true, [false, 4], true, true, true, true],
+  ["Self-host with a single binary", true, true, [true, 3], true, true, false, false],
+  ["Free and open source", true, true, true, true, true, true, false],
+  ["Repo-local mode (tracker lives in your repo)", false, false, true, false, false, false, false],
+  ["Hosted cloud option", false, true, false, true, true, true, true],
 ];
 
 const GLANCE_NOTES = [
-  "Community-maintained MCP servers for Vikunja exist; none are first-party.",
-  "beads goes further: it has no server at all, just a CLI with an embedded database.",
+  "Vikunja includes MCP from version 2.7.0.",
+  "On Pad's own server this is off until an admin turns it on. Local agents run pad mcp serve or the CLI.",
+  "Beads supports embedded Dolt for a single writer and server mode for concurrent writers.",
+  "Beads lists community web UIs that you can install separately.",
 ];
 
 function GlanceTable() {
   return (
     <>
       <div className="mt-8 w-full min-w-0 max-w-full overflow-x-auto rounded-xl border border-border bg-bg-subtle/40">
-        <table className="w-full min-w-[720px] border-collapse">
+        <table className="w-full min-w-[800px] border-collapse">
           <caption className="sr-only">
-            Feature support across issue trackers with MCP: Lific, beads,
+            Feature support across issue trackers with MCP: Lific, Pad, Beads,
             Vikunja, Gitea, Plane, and Linear
           </caption>
           <thead>
@@ -304,6 +312,116 @@ function GlanceTable() {
         ))}
       </ol>
     </>
+  );
+}
+
+/*
+ * Two columns, because these two are easy to mistake for each other. On a
+ * phone each topic sits above its pair of cells.
+ */
+function PadTable() {
+  const memory = (tracker: "lific" | "pad") => mebibytes(trackers[tracker].summary.busy_bytes.median);
+  const rows: [string, React.ReactNode, React.ReactNode][] = [
+    [
+      "What you track",
+      <>Issues with fixed fields. Pages, plans, features and milestones each have their own type.</>,
+      <>Collections with fields you define. Tasks, Ideas, Plans and Docs come ready-made, and there are templates for hiring and job hunting.</>,
+    ],
+    [
+      "Plans",
+      <>A tree of steps, as deep as you like. A step can mirror an issue and is checked off when the issue closes.</>,
+      <>A plan is an item with other items under it. Pad computes its progress from them.</>,
+    ],
+    [
+      "Rules for agents",
+      <>One Conventions page per project. Every briefing starts with it.</>,
+      <>Conventions with triggers, such as before a commit, so an agent loads a rule when it applies. Playbooks are procedures an agent runs by name, with arguments. Pad ships a library of both.</>,
+    ],
+    [
+      "Parallel agents",
+      <>An atomic claim that expires, after 15 minutes unless you set another time. The queue leaves out what others hold.</>,
+      <>The same. You can also give agents roles, and send messages to the ones that are running.</>,
+    ],
+    [
+      "Which agent did it",
+      <><Cmd>lific connect</Cmd> gives each tool its own account and key, and history shows that account. A local session without a key acts as you.</>,
+      <>Agents declare their own name, and history shows it beside the person whose credentials they used. To verify an agent, give it a user account of its own.</>,
+    ],
+    [
+      "Agents on other machines",
+      <>MCP over HTTP, with OAuth or an API key, is part of the running server.</>,
+      <>Also built in. An admin turns it on. OAuth needs an https address; without one, agents use a token.</>,
+    ],
+    [
+      "On a phone",
+      <>The web app, which you can add to your home screen.</>,
+      <>Apps for iOS and Android that open the web UI of your own server or Pad Cloud, and switch between them.</>,
+    ],
+    [
+      "Editing together",
+      <>Edits to different parts of a text are merged when they save. Lific asks when they overlap.</>,
+      <>Live co-editing in one document.</>,
+    ],
+    [
+      "History",
+      <>Every change, with who made it and through which interface. The newest 50 versions of a page are kept.</>,
+      <>Every item keeps its versions and who made them.</>,
+    ],
+    [
+      "Moving in",
+      <>Importers for GitHub, Linear, Jira and Beads, with a preview.</>,
+      <>No importer for other trackers. During setup your agent can copy open GitHub issues and TODO lines, once you confirm the list.</>,
+    ],
+    [
+      "Dates and calendar",
+      <>Start and due dates, and issues that wait until a date.</>,
+      <>Due dates, reminders, recurring schedules and a calendar feed.</>,
+    ],
+    [
+      "Beyond one machine",
+      <>SQLite on one server. No hosted version.</>,
+      <>SQLite, or PostgreSQL and Redis for several servers. Pad Cloud is the hosted version, free while in beta, and you can move a workspace there.</>,
+    ],
+    [
+      "Memory with 1,000 issues",
+      <>{memory("lific")} MiB. <Ext href="/benchmarks">See the benchmark</Ext>.</>,
+      <>{memory("pad")} MiB</>,
+    ],
+    [
+      "Age and people",
+      <>First release April 2026. Most of the code is by one person.</>,
+      <>First release April 2026. Most of the code is by one person.</>,
+    ],
+  ];
+  return (
+    <div className="mt-8 overflow-hidden rounded-xl border border-border bg-bg-subtle/40">
+      <table role="table" className="w-full table-fixed border-collapse">
+        <caption className="sr-only">Lific and Pad compared</caption>
+        <thead>
+          <tr role="row" className="grid grid-cols-2 md:table-row">
+            <th role="columnheader" scope="col" className={`${th} hidden w-[20%] md:table-cell`}>
+              <span className="sr-only">Topic</span>
+            </th>
+            {["Lific", "Pad"].map((name) => (
+              <th role="columnheader" scope="col" key={name} className={`${th} ${name === "Lific" ? "bg-accent-subtle/40" : ""}`}>
+                {name}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([topic, lific, pad]) => (
+            <tr role="row" key={topic} className="grid grid-cols-2 border-b border-border/60 last:border-0 md:table-row">
+              <th role="rowheader" scope="row" className="col-span-2 px-4 pb-1 pt-3.5 text-left align-top font-display text-body font-semibold text-text md:py-3.5">
+                {topic}
+              </th>
+              <td role="cell" className="px-4 pb-3.5 pt-1 align-top text-body-sm leading-relaxed text-text-muted md:bg-accent-subtle/40 md:py-3.5">{lific}</td>
+              <td role="cell" className="px-4 pb-3.5 pt-1 align-top text-body-sm leading-relaxed text-text-muted md:py-3.5">{pad}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -420,23 +538,25 @@ export default function Compare() {
             <span aria-hidden className="hidden text-text-faint sm:inline">
               ·
             </span>
-            <span>Updated {STAMP}</span>
+            <span>Updated {longDate(UPDATED_ISO)}</span>
           </p>
           <Body>
             If you want your coding agent to work against an issue tracker
             over the Model Context Protocol, these are the options worth
             knowing about: <Ext href={GITHUB}>Lific</Ext>,{" "}
-            <Ext href="https://github.com/steveyegge/beads">beads</Ext>,{" "}
+            <Ext href="https://getpad.dev">Pad</Ext>,{" "}
+            <Ext href="https://github.com/gastownhall/beads">Beads</Ext>,{" "}
             <Ext href="https://vikunja.io">Vikunja</Ext>,{" "}
             <Ext href="https://about.gitea.com">Gitea</Ext>,{" "}
             <Ext href="https://plane.so">Plane</Ext>, and{" "}
             <Ext href="https://linear.app">Linear</Ext>.
           </Body>
           <Body>
-            Every cell below is checkable against the linked primary sources,
-            the products we compare against are good at what they do, and
-            Lific&apos;s flaws get a section of their own. No cell pretends
-            they don&apos;t exist.
+            The token table covers tool definitions. To measure a reply,{" "}
+            <Ext href="/benchmarks#cli">compare CLI and MCP output</Ext> or see{" "}
+            <Ext href={guidePath("mcp-issue-tracker")}>
+              how many tokens it takes to read a 100-comment issue
+            </Ext>.
           </Body>
         </section>
 
@@ -453,6 +573,18 @@ export default function Compare() {
             sections below.
           </Body>
           <GlanceTable />
+        </section>
+
+        <section className="mt-[clamp(4.5rem,10vh,7rem)]">
+          <H2 id="pad">Lific and Pad</H2>
+          <Body>
+            <Ext href="https://github.com/PerpetualSoftware/pad">Pad</Ext> is
+            the closest to Lific on this page. Each is one program with a web UI,
+            a CLI and an MCP server that keeps your work in SQLite.
+            We ran Pad {trackers.pad.version} and read its documentation and
+            source on {longDate(trackers.pad.date)}.
+          </Body>
+          <PadTable />
         </section>
 
         {/* Table 1: the MCP story */}
@@ -476,14 +608,36 @@ export default function Compare() {
                     <Cmd>lific mcp</Cmd>
                   </>,
                   <>
-                    32 tools: issues, nestable plans, pages, comments,
-                    attachments, search, audit history. The whole surface costs
-                    about 7.9k tokens of context (measured below).
+                    {mcp.lific.tools} tools: issues, nestable plans, features and
+                    milestones, pages, comments, attachments, search, audit
+                    history. A model reads them in{" "}
+                    {number(mcp.lific.model_tokens)} tokens.
                   </>,
                 ],
               },
               {
-                name: "beads",
+                name: "Pad",
+                cells: [
+                  <>
+                    Part of the same binary. Local clients start{" "}
+                    <Cmd>pad mcp serve</Cmd>; the server can also answer
+                    at <Cmd>/mcp</Cmd> once an admin turns that on.
+                  </>,
+                  <>
+                    stdio, or Streamable HTTP (OAuth 2.1 on an https address,
+                    or an API token)
+                  </>,
+                  <>
+                    {mcp.pad.tools}{" "}
+                    tools: items, collections, project reports, playbooks,
+                    roles, chat with agents. One tool covers every action on
+                    a type of record. Agents with a shell can use the CLI
+                    through Pad&apos;s own skill.
+                  </>,
+                ],
+              },
+              {
+                name: "Beads",
                 cells: [
                   <>
                     First-party:{" "}
@@ -494,8 +648,9 @@ export default function Compare() {
                   </>,
                   <>stdio</>,
                   <>
-                    15 tools: dependency-aware issue graph, ready-work
-                    detection, persistent agent memory. beads&apos; own docs
+                    {mcp.beads.tools}{" "}
+                    tools: dependency-aware issue graph, ready-work
+                    detection, persistent agent memory. Beads&apos; own docs
                     recommend the CLI over MCP when the agent has a shell,
                     since it costs fewer tokens.
                   </>,
@@ -505,14 +660,12 @@ export default function Compare() {
                 name: "Vikunja",
                 cells: [
                   <>
-                    None first-party. Several community servers of varying
-                    scope and upkeep.
+                    Built in from <Ext href="https://vikunja.io/help/mcp/">Vikunja 2.7.0</Ext>.
                   </>,
-                  <>Varies by server (stdio or HTTP)</>,
+                  <>HTTP at <Cmd>/api/v2/mcp</Cmd> with an API token</>,
                   <>
-                    Tasks, projects, labels, and kanban, through whichever
-                    community server you pick and vet yourself. The one we
-                    measured exposes 53 tools; another documents 180.
+                    Read or edit tasks and projects with the permissions granted to the token.
+                    A read-only preset is available.
                   </>,
                 ],
               },
@@ -528,7 +681,7 @@ export default function Compare() {
                   </>,
                   <>stdio, HTTP, SSE</>,
                   <>
-                    53 forge-level tools. Issues get CRUD, comments, and
+                    {mcp.gitea.tools} forge-level tools. Issues get CRUD, comments, and
                     edits; most of the surface is repositories, files, and
                     pull requests.
                   </>,
@@ -546,8 +699,8 @@ export default function Compare() {
                   </>,
                   <>Streamable HTTP (OAuth 2.1 or PAT), stdio, SSE (legacy)</>,
                   <>
-                    Plane&apos;s full API surface as 139 tools: work items,
-                    sprints, modules, docs, time tracking.
+                    {mcp.plane.tools} tools: work items, cycles, modules, pages, time
+                    tracking. One tool covers every action on a type of record.
                   </>,
                 ],
               },
@@ -580,9 +733,8 @@ export default function Compare() {
         <section className="mt-[clamp(4.5rem,10vh,7rem)]">
           <H2 id="context-bill">The context bill: tool counts and token costs</H2>
           <Body>
-            Tool definitions are not free. Every MCP server an agent connects
-            to injects its full tool schemas into the context window before
-            any work happens. The MCP project&apos;s own{" "}
+            Some clients load every tool definition before the first request.
+            Others fetch definitions as the agent needs them. The MCP project&apos;s{" "}
             <Ext href="https://modelcontextprotocol.io/docs/develop/clients/client-best-practices">
               client guidance
             </Ext>{" "}
@@ -598,18 +750,19 @@ export default function Compare() {
             lead to better outcomes.&quot;
           </Body>
           <Body>
-            So we measured, on {STAMP}: each server launched over stdio,
-            asked for its tool list, schemas tokenized. Numbers below are what
-            an agent pays before it reads a single line of your code. Lific&apos;s
-            own row was measured again the same way on November 27, 2026, against
-            v3.0.0; the other rows are the {STAMP} figures.
+            Once a client loads a tool, the model reads its name, description
+            and input schema. The whole list can also have output schemas and
+            annotations, which the client keeps. The last column shows how
+            much of a 200k window the model&apos;s part fills when every tool
+            is loaded at once.
           </Body>
           <ComparisonTable
             caption="Measured tool counts and tool-schema token costs of each tracker's MCP server"
             head={[
               "Server measured",
               "Tools",
-              "Schema size",
+              "Read by the model",
+              "Whole list",
               "Share of a 200k context",
             ]}
             rows={[
@@ -618,67 +771,84 @@ export default function Compare() {
                 lific: true,
                 cells: [
                   <>
-                    Built in: <Cmd>lific mcp</Cmd> (v3.0.0)
+                    Built in: <Cmd>{mcp.lific.server}</Cmd>
                   </>,
-                  <>32</>,
-                  <>7,862 tokens</>,
-                  <>3.9%</>,
+                  <>{mcp.lific.tools}</>,
+                  <>{number(mcp.lific.model_tokens)} tokens</>,
+                  <>{number(mcp.lific.list_tokens)} tokens</>,
+                  <>{share(mcp.lific.model_tokens)}</>,
                 ],
               },
               {
-                name: "beads",
+                name: "Pad",
                 cells: [
                   <>
-                    <Ext href="https://pypi.org/project/beads-mcp/">
-                      beads-mcp
-                    </Ext>{" "}
-                    (PyPI)
+                    Built in: <Cmd>{mcp.pad.server}</Cmd>
                   </>,
-                  <>15</>,
-                  <>2,871 tokens</>,
-                  <>1.4%</>,
+                  <>{mcp.pad.tools}</>,
+                  <>{number(mcp.pad.model_tokens)} tokens</>,
+                  <>{number(mcp.pad.list_tokens)} tokens</>,
+                  <>{share(mcp.pad.model_tokens)}</>,
+                ],
+              },
+              {
+                name: "Beads",
+                cells: [
+                  <>
+                    <Ext href="https://pypi.org/project/beads-mcp/">{mcp.beads.server}</Ext>
+                  </>,
+                  <>{mcp.beads.tools}</>,
+                  <>{number(mcp.beads.model_tokens)} tokens</>,
+                  <>{number(mcp.beads.list_tokens)} tokens</>,
+                  <>{share(mcp.beads.model_tokens)}</>,
                 ],
               },
               {
                 name: "Vikunja",
                 cells: [
                   <>
-                    <Ext href="https://github.com/aimbitgmbh/vikunja-mcp">
-                      @aimbitgmbh/vikunja-mcp
-                    </Ext>{" "}
-                    (community)
+                    <Ext href="https://vikunja.io/help/mcp/">Built in</Ext>, Vikunja {mcp.vikunja.version}
                   </>,
-                  <>53</>,
-                  <>7,213 tokens</>,
-                  <>3.6%</>,
+                  <>{mcp.vikunja.tools}</>,
+                  <>{number(mcp.vikunja.model_tokens)} tokens</>,
+                  <>{number(mcp.vikunja.list_tokens)} tokens</>,
+                  <>{share(mcp.vikunja.model_tokens)}</>,
+                ],
+              },
+              {
+                name: "Vikunja, community",
+                cells: [
+                  <>
+                    <Ext href="https://github.com/aimbitgmbh/vikunja-mcp">{mcp.vikunjaCommunity.server}</Ext>
+                  </>,
+                  <>{mcp.vikunjaCommunity.tools}</>,
+                  <>{number(mcp.vikunjaCommunity.model_tokens)} tokens</>,
+                  <>{number(mcp.vikunjaCommunity.list_tokens)} tokens</>,
+                  <>{share(mcp.vikunjaCommunity.model_tokens)}</>,
                 ],
               },
               {
                 name: "Gitea",
                 cells: [
                   <>
-                    <Ext href="https://gitea.com/gitea/gitea-mcp">
-                      gitea-mcp
-                    </Ext>{" "}
-                    v1.3.0
+                    <Ext href="https://gitea.com/gitea/gitea-mcp">{mcp.gitea.server}</Ext>
                   </>,
-                  <>53</>,
-                  <>6,676 tokens</>,
-                  <>3.3%</>,
+                  <>{mcp.gitea.tools}</>,
+                  <>{number(mcp.gitea.model_tokens)} tokens</>,
+                  <>{number(mcp.gitea.list_tokens)} tokens</>,
+                  <>{share(mcp.gitea.model_tokens)}</>,
                 ],
               },
               {
                 name: "Plane",
                 cells: [
                   <>
-                    <Ext href="https://pypi.org/project/plane-mcp-server/">
-                      plane-mcp-server
-                    </Ext>{" "}
-                    (PyPI)
+                    <Ext href="https://pypi.org/project/plane-mcp-server/">{mcp.plane.server}</Ext>
                   </>,
-                  <>139</>,
-                  <>30,105 tokens</>,
-                  <>15.1%</>,
+                  <>{mcp.plane.tools}</>,
+                  <>{number(mcp.plane.model_tokens)} tokens</>,
+                  <>{number(mcp.plane.list_tokens)} tokens</>,
+                  <>{share(mcp.plane.model_tokens)}</>,
                 ],
               },
               {
@@ -691,49 +861,39 @@ export default function Compare() {
                       (published)
                     </Ext>
                   </>,
-                  <>Not measurable without a workspace login</>,
+                  <>Needs a workspace login</>,
+                  <>unknown</>,
                   <>unknown</>,
                 ],
               },
             ]}
           />
           <Body>
-            Four of the five measurable servers fit the budget. beads deserves
-            specific credit for the smallest bill: its server hides most
-            commands behind a <Cmd>discover_tools</Cmd> call instead of
-            declaring everything up front. (That same design means its
-            measured number understates the eventual cost, since full schemas
-            load on demand.) Plane is the outlier. 139 tools and thirty
-            thousand tokens is 15 percent of a 200k context spent before any
-            work starts, and it exceeds{" "}
-            <Ext href="https://code.visualstudio.com/docs/chat/chat-tools">
-              VS Code&apos;s 128-tools-per-request cap
-            </Ext>{" "}
-            on its own. The count is not padding, it is philosophy: in our
-            dump, five of every six Plane tools are create, read, update, or
-            delete variants spread across about two dozen entity types, from
-            work items down to estimate points and property options. That is
-            an API mirror, and agents pay for the whole mirror up front.
+            Beads asks a model to read the least. Output schemas make up
+            most of its whole list. An agent that looks up a command with{" "}
+            <Cmd>get_tool_info</Cmd> reads more later.
+          </Body>
+          <Body>
+            Lific, Beads, Gitea and the community server for Vikunja stay
+            within 10k tokens. Pad, Vikunja&apos;s built-in server and Plane
+            go over it. Pad and Plane have few tools for what they do, because
+            each one covers every action on a type of record, so a single
+            definition is long.
             Linear&apos;s hosted server sits behind a workspace login, so we
             cite the published count instead of measuring it ourselves;
             Linear also revises its tool set regularly.
           </Body>
-          <Body>
-            Lific&apos;s own 7.9k fits the budget too, but of the measured
-            servers only Plane&apos;s bill is larger, and per tool Lific&apos;s schemas are the wordiest
-            on this page. Part of the 3.0 figure is the annotations and output
-            schemas its tools now declare; without them it is 6,750 tokens.
-          </Body>
           <p className="mt-4 max-w-[75ch] text-caption leading-relaxed text-text-faint">
-            Methodology: each server was launched over stdio (the others on{" "}
-            {STAMP}, Lific again on November 27, 2026),
-            sent <Cmd>initialize</Cmd> and <Cmd>tools/list</Cmd> via the
-            official MCP Python SDK, and the returned tool definitions (name,
-            description, input schema, and for Lific 3.0 also annotations and
-            output schemas) were serialized as compact JSON and
-            tokenized with tiktoken&apos;s o200k_base. Clients serialize
-            schemas differently, so treat small deltas as noise; the order of
-            magnitude is the point.
+            Methodology: on {measuredOn} we connected each server to a fresh
+            local install, sent <Cmd>initialize</Cmd> and{" "}
+            <Cmd>tools/list</Cmd>, and counted the reply as compact JSON with
+            tiktoken&apos;s o200k_base. The servers answered over stdio, except
+            Vikunja&apos;s built-in one, which uses HTTP. Its list depends on the API
+            token, and ours had every permission. Clients serialize schemas
+            differently, and Claude Code cuts long descriptions. We counted them
+            in full.{" "}
+            <Ext href="/benchmarks/method.md">Run the script</Ext> or read{" "}
+            <Ext href="/benchmarks/weight-tools.json">every list we counted</Ext>.
           </p>
         </section>
 
@@ -761,11 +921,23 @@ export default function Compare() {
                 ],
               },
               {
-                name: "beads",
+                name: "Pad",
                 cells: [
                   <>
-                    A CLI with an embedded Dolt database inside your repo
-                    (<Cmd>.beads/</Cmd>). No server process.
+                    One Go binary: Homebrew, Docker, Nix, or prebuilt
+                    binaries for Linux, macOS, and Windows.
+                  </>,
+                  <>SQLite, or PostgreSQL with Redis</>,
+                  <>Pad Cloud</>,
+                  <>Apache-2.0</>,
+                ],
+              },
+              {
+                name: "Beads",
+                cells: [
+                  <>
+                    CLI with embedded or server-backed Dolt.{" "}
+                    <Ext href={guidePath("beads-alternative")}>Compare the workflows</Ext>.
                   </>,
                   <>Dolt (versioned SQL)</>,
                   <>None; local by design</>,
@@ -830,61 +1002,77 @@ export default function Compare() {
                     Not a wrapper, bridge, or sidecar. The same binary that
                     stores your issues speaks MCP, so the tools and the data
                     can&apos;t drift apart, and there is no second process to
-                    install, version, or babysit.
+                    install, version, or babysit. Pad and Vikunja build
+                    theirs in too.
                   </>
                 ),
               },
               {
-                head: "Verbs shaped for agent loops.",
+                head: "It takes the least memory of the servers we measured.",
                 body: (
                   <>
-                    <Cmd>workable</Cmd> returns issues with no unresolved
-                    blockers in one call. <Cmd>edit_issue</Cmd> patches by
-                    exact string replacement instead of resending whole
-                    descriptions. Plans are nestable step trees that mirror
-                    issues and survive across sessions and context compaction.
+                    {mebibytes(trackers.lific.summary.busy_bytes.median)} MiB with 1,000
+                    issues. The other servers in the same workload used {otherServers} MiB.{" "}
+                    <Ext href="/benchmarks">See how we measured</Ext>.
                   </>
                 ),
               },
               {
-                head: "A context bill inside the budget.",
+                head: "Atomic task claims for parallel agents.",
                 body: (
                   <>
-                    About 7.9k tokens for the full 32-tool surface, roughly
-                    one long file read and under 4 percent of a 200k context,
-                    so connecting the tracker doesn&apos;t crowd out the actual
-                    work.
+                    <Cmd>workable=true</Cmd> skips work claimed by another worker.
+                    If both agents read the queue at once, each must wait for a
+                    successful claim before editing. If a worker stops renewing,
+                    its <Ext href="/guides/expired-task-claims">task lease expires</Ext>{" "}
+                    without a cleanup job. Pad&apos;s claims work the same way.{" "}
+                    <Ext href="/benchmarks#claims">See all 33 rounds of the four-worker test</Ext>.
                   </>
                 ),
               },
               {
-                head: "Humans get a real UI in the same binary.",
+                head: `${mcp.lific.tools} tools in ${share(mcp.lific.model_tokens)} of a 200k window.`,
                 body: (
                   <>
-                    Issue list, kanban board, documents, and comment threads
-                    where you and your agents talk to each other, at{" "}
-                    <Cmd>localhost:3456</Cmd>, no extra deployment.
+                    A model reads the definitions in {number(mcp.lific.model_tokens)}{" "}
+                    tokens. Of the trackers we measured, only Beads asks for less. Clients
+                    that fetch individual tools can start with less.
                   </>
                 ),
               },
               {
-                head: "An audit trail that names the door.",
+                head: "A shared Inbox on desktop and phone.",
                 body: (
                   <>
-                    Every change records who made it and whether it came
-                    through the web UI, MCP, the REST API, or the CLI. When an
-                    agent goes off script, you can see exactly what it did.
+                    Each project has its own Kanban board. Open Inbox to see
+                    questions from all your projects. You can{" "}
+                    <Ext href="/guides/mobile-issue-tracker">answer from your phone</Ext>{" "}
+                    in the browser or install the web app on your home screen.
+                    Both need a connection to your server. Pad has a similar
+                    list and its own phone apps.
                   </>
                 ),
               },
               {
-                head: "Setup is one minute, not one afternoon.",
+                head: "Issue history identifies the caller.",
                 body: (
                   <>
-                    <Cmd>lific init</Cmd> writes config, creates the database,
-                    registers a background service. <Cmd>lific connect</Cmd>{" "}
-                    detects your AI clients and writes their MCP config.{" "}
-                    <Cmd>lific doctor</Cmd> tells you what&apos;s broken.
+                    A status change shows who made it and whether it came
+                    through the web UI, MCP, the REST API or the CLI. A tool
+                    you connect gets its own account and key, so its name
+                    doesn&apos;t depend on what the agent says.{" "}
+                    <Ext href={guidePath("audit-ai-coding-agents")}>Check a closed issue against its commit</Ext>.
+                  </>
+                ),
+              },
+              {
+                head: "Client setup includes a preview.",
+                body: (
+                  <>
+                    For an initialized local instance, preview the configuration
+                    with <Cmd>lific connect --dry-run</Cmd>.{" "}
+                    <Ext href="/docs/agent-setup">Check the account</Ext> before giving
+                    the agent permission to write.
                   </>
                 ),
               },
@@ -893,7 +1081,8 @@ export default function Compare() {
                 body: (
                   <>
                     Permissive license, nothing phones home, and keys minted
-                    from your own shell never require a signup.
+                    from your own shell never require a signup. Pad has the
+                    same license, and a self-hosted Pad sends no telemetry.
                   </>
                 ),
               },
@@ -904,33 +1093,57 @@ export default function Compare() {
         {/* The flaws, stated plainly, after the case is made. These facts
             get surfaced whether or not we state them; stating them ourselves
             means the framing is ours. */}
-        <section className="mt-[clamp(4.5rem,10vh,7rem)]">
+        <section id="where-lific-loses" className="mt-[clamp(4.5rem,10vh,7rem)] scroll-mt-24">
           <H2 id="losses">Where Lific loses</H2>
-          <Body>
-            Everything above is true, and so is this. If one of these is a
-            dealbreaker for you, the next section points you somewhere good.
-          </Body>
           <FactList
             items={[
               {
-                head: "No repo-local mode.",
+                head: "You can't add your own fields or record types.",
                 body: (
                   <>
-                    Issues live in a server database, not in your repository.
-                    If you want the tracker versioned with the code (branching
-                    with it, merging with it, readable offline in the
-                    checkout), <a href="#beads" className="text-text underline decoration-border underline-offset-4 hover:text-accent hover:decoration-accent">beads does exactly that</a>{" "}
-                    and Lific does not.
+                    An issue has the fields Lific gives it, plus labels. In{" "}
+                    <Ext href="#pad">Pad</Ext> you define a collection with
+                    the fields your work needs.
                   </>
                 ),
               },
               {
-                head: "A server is required.",
+                head: "Agents get one page of rules.",
                 body: (
                   <>
-                    Lific is an always-on service. If the process is down, so
-                    is the tracker. beads needs no server at all; Linear runs
-                    someone else&apos;s.
+                    The Conventions page goes into every briefing whole. Pad
+                    loads a rule when its trigger comes up, and has playbooks
+                    that agents run by name.
+                  </>
+                ),
+              },
+              {
+                head: "No phone apps and no live co-editing.",
+                body: (
+                  <>
+                    The web app works on a phone, but it isn&apos;t in an app
+                    store. Two people editing one text see each other&apos;s
+                    changes after they save. Pad has phone apps and co-editing.
+                  </>
+                ),
+              },
+              {
+                head: "No repo-local mode.",
+                body: (
+                  <>
+                    Lific stores issues in its SQLite database. Switching Git
+                    branches leaves those issues alone. For versioned task data,
+                    see <Ext href="#beads">Beads</Ext>.
+                  </>
+                ),
+              },
+              {
+                head: "Remote access needs a running server.",
+                body: (
+                  <>
+                    The web UI and remote clients need the HTTP process to stay
+                    up. The local CLI and stdio MCP clients can still open
+                    SQLite directly while it’s stopped.
                   </>
                 ),
               },
@@ -976,22 +1189,38 @@ export default function Compare() {
           </Body>
 
           <AltSection
-            id="beads"
+            id="use-pad"
             title={
               <>
-                Use <Ext href="https://github.com/steveyegge/beads">beads</Ext>{" "}
-                if issues should live in the repo
+                Use <Ext href="https://getpad.dev">Pad</Ext> for your own
+                fields and agent playbooks
               </>
             }
           >
-            beads keeps a dependency-aware issue graph in a Dolt database
-            inside your repository: it branches when you branch, merges
-            without collisions, works offline, and needs no server process at
-            all. If &quot;the tracker travels with the checkout&quot; is your
-            requirement, beads is the purpose-built answer and Lific
-            isn&apos;t. Lific&apos;s bet is the opposite one: a single tracker
-            on your own server, spanning every project you have, shared by
-            humans and agents through one URL.
+            Pad fits work that doesn&apos;t look like issues, because you design
+            the collections. It also suits a team that wants to write its
+            procedures down once and have agents run them by name, or that
+            wants phone apps, live co-editing or a{" "}
+            <Ext href="https://app.getpad.dev">hosted version</Ext> with the
+            option to run the server later. The table{" "}
+            <Ext href="#pad">above</Ext> has the rest.
+          </AltSection>
+
+          <AltSection
+            id="beads"
+            title={
+              <>
+                Use <Ext href="https://github.com/gastownhall/beads">Beads</Ext>{" "}
+                for versioned task data
+              </>
+            }
+          >
+            Keep Beads if you rely on Dolt history or use <Cmd>bd ready --claim</Cmd>{" "}
+            to reserve the next task in one step. If you want an integrated web
+            UI for several repositories, <Ext href={guidePath("beads-alternative")}>compare
+            Beads and Lific</Ext>. The guide covers{" "}
+            <Ext href="/guides/beads-alternative#lease-expiry">expired claims</Ext> and{" "}
+            <Ext href="/guides/beads-alternative#mobile-review">reviewing work on a phone</Ext>.
           </AltSection>
 
           <AltSection
@@ -1020,12 +1249,10 @@ export default function Compare() {
               </>
             }
           >
-            Vikunja is a mature, polished to-do and project app (lists,
-            kanban, Gantt, calendars) that happens to self-host beautifully.
-            If you&apos;re organizing life and work rather than pointing
-            coding agents at a backlog, it&apos;s the better tool. MCP access
-            is community-maintained rather than first-party, so vet the server
-            you pick.
+            Vikunja displays tasks in lists, Kanban boards, calendars and Gantt
+            charts. Starting with 2.7.0, its{" "}
+            <Ext href="https://vikunja.io/help/mcp/">built-in MCP endpoint</Ext>{" "}
+            lets you choose which actions an assistant can perform.
           </AltSection>
 
           <AltSection
@@ -1039,9 +1266,9 @@ export default function Compare() {
           >
             Plane is an open-source Jira alternative: cycles, modules, docs,
             time tracking, triage, and a first-party MCP server you can use
-            hosted or self-hosted. If you have a real team and need real PM
-            machinery, Plane does far more than Lific, at the cost of a
-            multi-service deployment instead of one binary.
+            hosted or self-hosted. If cycles and time tracking are part of
+            your weekly planning, keep them in Plane. For a smaller install,{" "}
+            <Ext href={guidePath("plane-alternative")}>compare the two server setups</Ext>.
           </AltSection>
 
           <AltSection
@@ -1053,11 +1280,10 @@ export default function Compare() {
               </>
             }
           >
-            Linear is the best-run commercial tracker in the business, and its
-            hosted MCP server is zero-setup: add a URL, OAuth in
-            your browser, done. If you don&apos;t need self-hosting or your
-            data on your own disk, it&apos;s the lowest-friction option on
-            this page.
+            Add Linear’s MCP URL to your client and sign in through the browser.
+            Linear runs the server for you. If you want a local copy of your
+            backlog, you can{" "}
+            <Ext href={guidePath("linear-alternative")}>preview a Linear import into Lific</Ext>.
           </AltSection>
         </section>
 
@@ -1085,9 +1311,8 @@ export default function Compare() {
         {/* Corrections */}
         <section className="mt-[clamp(3.5rem,8vh,5rem)] min-w-0">
           <p className="min-w-0 max-w-[68ch] break-words text-body leading-relaxed text-text-faint md:break-normal">
-            This page is a snapshot: every claim above was checked against the
-            linked sources on {STAMP}, and products ship faster than pages
-            update. If a cell is wrong or has gone stale,{" "}
+            We checked Pad on {longDate(trackers.pad.date)} and the other trackers
+            on {STAMP}. The tools were counted on {measuredOn}. If a cell is wrong or has gone stale,{" "}
             <Ext href={ISSUES}>file an issue</Ext>
             {" and we'll fix the cell and the date."}
           </p>

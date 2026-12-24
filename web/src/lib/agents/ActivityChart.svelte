@@ -72,12 +72,57 @@
     return out;
   }
 
-  // The widest label at 13px: a weekday ("Wed") or a time ("00:00").
-  let labelW = $derived(win === "7d" ? 28 : 38);
+  // Axis text is sized in rem so it follows the app's font scale; 13px at
+  // the default 16px root.
+  const fontPx =
+    (typeof document === "undefined"
+      ? 16
+      : parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) * 0.8125;
+
+  // The widest label: a weekday ("Wed") or a time ("00:00"), 28 and 38px at 13px.
+  let labelW = $derived(((win === "7d" ? 28 : 38) * fontPx) / 13);
   let labels = $derived(
     new Map(labelLayout(n, padL, slot, width, labelW, LABEL_GAP, win === "24h" ? 8 : 12).map((l) => [l.index, l.x])),
   );
   let hover = $state<number | null>(null);
+  let tipW = $state(160);
+
+  /** Beside the bar when the card fits there, else centred and clamped. */
+  let tipLeft = $derived.by(() => {
+    if (hover === null) return 0;
+    const x = slotCenter(hover);
+    const right = x + barW / 2 + 8;
+    const left = x - barW / 2 - 8 - tipW;
+    if (x <= width * 0.7 && right + tipW <= width) return right;
+    if (left >= 0) return left;
+    if (right + tipW <= width) return right;
+    return Math.max(0, Math.min(width - tipW, x - tipW / 2));
+  });
+
+  function pick(e: PointerEvent) {
+    if (n === 0) return;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    hover = Math.min(n - 1, Math.max(0, Math.floor((e.clientX - r.left) / (slot || 1))));
+  }
+
+  function leave(e: PointerEvent) {
+    // A touch lifts straight after the tap; keep its card until the next one.
+    if (e.pointerType === "mouse") hover = null;
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (n === 0) return;
+    const last = n - 1;
+    let next: number | null = null;
+    if (e.key === "ArrowRight") next = hover === null ? last : Math.min(last, hover + 1);
+    else if (e.key === "ArrowLeft") next = hover === null ? last : Math.max(0, hover - 1);
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = last;
+    else if (e.key === "Escape" && hover !== null) hover = null;
+    else return;
+    e.preventDefault();
+    if (next !== null) hover = next;
+  }
 
   let summary = $derived(
     `Agent actions per ${win === "7d" ? "day" : win === "24h" ? "hour" : "5 minutes"}, ` +
@@ -96,7 +141,9 @@
 
 <div class="relative select-none" bind:clientWidth={width} style="height: {H}px">
   <svg width={width} height={H} class="block" role="img" aria-label={summary}>
-    {#each ticks as t (t)}
+    <!-- A quiet window has no scale to read: only the baseline is drawn, so
+         the message never sits on top of gridlines. -->
+    {#each quiet ? [0] : ticks as t (t)}
       <line
         x1={padL}
         x2={width - PAD_R}
@@ -106,9 +153,9 @@
         stroke-width="1"
       />
     {/each}
-    <g bind:contentRect={tickBounds} transform="translate({padL - TICK_GAP}, 0)" text-anchor="end" fill="var(--aa-text-2)" font-size="13">
-      {#each ticks as t (t)}
-        <text y={yAt(t) + 4}>{t}</text>
+    <g bind:contentRect={tickBounds} transform="translate({padL - TICK_GAP}, 0)" text-anchor="end" fill="var(--aa-text-2)" style="font-size: {fontPx}px">
+      {#each quiet ? [0] : ticks as t (t)}
+        <text y={yAt(t) + fontPx * 0.3}>{t}</text>
       {/each}
     </g>
 
@@ -116,7 +163,7 @@
 
     {#each buckets as b, i (b.start)}
       {#if labels.has(i)}
-        <text x={labels.get(i)} y={H - 6} text-anchor="middle" fill="var(--aa-text-2)" font-size="13">
+        <text x={labels.get(i)} y={H - 6} text-anchor="middle" fill="var(--aa-text-2)" style="font-size: {fontPx}px">
           {bucketLabel(b.start, win)}
         </text>
       {/if}
@@ -155,29 +202,39 @@
       class="absolute flex items-center justify-center pointer-events-none"
       style="left: {padL}px; right: {PAD_R}px; top: {PAD_T}px; height: {plotH}px;"
     >
-      <p class="text-[0.9rem] text-[var(--aa-text-2)]">No agent activity in {WINDOW_PHRASE[win]}.</p>
+      <p class="px-4 text-center text-[0.9rem] text-[var(--aa-text-2)]">No agent activity in {WINDOW_PHRASE[win]}.</p>
     </div>
   {:else}
-    <div class="absolute flex" style="left: {padL}px; right: {PAD_R}px; top: 0; bottom: 0;">
-      {#each buckets as b, i (b.start)}
-        <div
-          class="flex-1 h-full cursor-default"
-          role="presentation"
-          onmouseenter={() => (hover = i)}
-          onmouseleave={() => (hover = null)}
-        ></div>
-      {/each}
-    </div>
+    <!-- One strip over the plot: pointer and touch pick a bucket, arrow
+         keys step through buckets when it has focus. -->
+    <div
+      class="chart-strip absolute rounded-md"
+      style="left: {padL}px; width: {plotW}px; top: 0; height: {PAD_T + plotH}px;"
+      role="slider"
+      tabindex="0"
+      aria-label="Time bucket"
+      aria-valuemin={1}
+      aria-valuemax={n}
+      aria-valuenow={hover === null ? n : hover + 1}
+      aria-valuetext={hover === null || !buckets[hover]
+        ? "Use the arrow keys to read each bucket"
+        : `${bucketRange(buckets[hover].start, win, bucketSeconds, hover === n - 1)}: ` +
+          SERIES.map((s) => `${buckets[hover!][s.key]} ${s.label.toLowerCase()}`).join(", ")}
+      onpointermove={pick}
+      onpointerdown={pick}
+      onpointerleave={leave}
+      onkeydown={onKey}
+      onblur={() => (hover = null)}
+    ></div>
 
     {#if hover !== null && buckets[hover]}
       {@const b = buckets[hover]}
-      {@const x = slotCenter(hover)}
       <div
+        bind:clientWidth={tipW}
         class="absolute z-10 pointer-events-none px-3 py-2 rounded-lg whitespace-nowrap
                bg-[var(--aa-pop)] border border-[var(--aa-line)] shadow-[0_8px_24px_rgba(0,0,0,0.28)]"
-        style="top: 0; {x > width * 0.7
-          ? `right: ${width - x + barW / 2 + 8}px`
-          : `left: ${x + barW / 2 + 8}px`}"
+        style="top: 0; left: {tipLeft}px"
+        aria-hidden="true"
       >
         <p class="text-[0.8rem] font-medium text-[var(--aa-text)] mb-1">
           {bucketRange(b.start, win, bucketSeconds, hover === n - 1)}
@@ -197,3 +254,14 @@
     {/if}
   {/if}
 </div>
+
+<style>
+  .chart-strip {
+    cursor: default;
+    touch-action: pan-y;
+  }
+  .chart-strip:focus-visible {
+    outline: 2px solid var(--aa-primary);
+    outline-offset: 2px;
+  }
+</style>

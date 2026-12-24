@@ -55,6 +55,54 @@ pub enum LificError {
     Internal(String),
 }
 
+/// What a caller is told when a request fails on damage in the database file:
+/// what to do, and nothing about its tables or where it is.
+pub const DAMAGED_DATABASE: &str =
+    "the database is damaged; run `lific doctor` on the machine that holds it";
+
+/// The same for a failure that damage is one explanation of. A damaged search
+/// index can ask FTS5 for more memory than SQLite ever allocates.
+pub const MAYBE_DAMAGED_DATABASE: &str =
+    "the database may be damaged; run `lific doctor` on the machine that holds it";
+
+/// Whether SQLite failed because the database file, or a search index in it, is
+/// damaged.
+pub fn is_damage(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseCorrupt)
+}
+
+/// What to tell the caller of a request that failed on `error`, when damage in
+/// the database caused it or may have.
+pub fn damage_advice(error: &rusqlite::Error) -> Option<&'static str> {
+    match error.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DatabaseCorrupt) => Some(DAMAGED_DATABASE),
+        Some(rusqlite::ErrorCode::OutOfMemory) => Some(MAYBE_DAMAGED_DATABASE),
+        _ => None,
+    }
+}
+
+/// Log a database error in full and return what its caller may see of it.
+pub(crate) fn report_database_error(error: &rusqlite::Error) -> &'static str {
+    let Some(advice) = damage_advice(error) else {
+        error!(error = %error, "database error");
+        return "internal server error";
+    };
+    // SQLite names the table in most messages about a search index. Where it
+    // doesn't, the code still tells one from an ordinary table.
+    let text = error.to_string();
+    let table = if text.contains("search_index") {
+        "search_index"
+    } else if text.contains("attachments_fts") {
+        "attachments_fts"
+    } else if error.sqlite_extended_error_code() == Some(rusqlite::ffi::SQLITE_CORRUPT_VTAB) {
+        "search_index or attachments_fts"
+    } else {
+        "unknown, `lific doctor` names it"
+    };
+    error!(error = %text, table, "{advice}");
+    advice
+}
+
 impl LificError {
     /// Build the LIF-441 precondition failure for `entity` (an identifier the
     /// caller recognizes, e.g. `LIF-441` or `LIF-DOC-2`).
@@ -120,14 +168,11 @@ impl From<crate::import::github::GithubImportError> for LificError {
 impl IntoResponse for LificError {
     fn into_response(self) -> Response {
         let (status, message) = match &self {
-            LificError::Database(e) => {
-                // Log the real error server-side, return generic message to client
-                error!(error = %e, "database error");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal server error".to_string(),
-                )
-            }
+            // Log the real error server-side, return generic message to client
+            LificError::Database(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                report_database_error(e).to_string(),
+            ),
             LificError::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
             LificError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
             LificError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg.clone()),
@@ -180,8 +225,73 @@ impl IntoResponse for LificError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// What SQLite says when a search reads an index damaged by `sql`, which
+    /// decides whether the message names the table.
+    pub(crate) fn search_damage(sql: &str) -> rusqlite::Error {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE search_index USING fts5(title);
+             INSERT INTO search_index VALUES ('refund');",
+        )
+        .unwrap();
+        conn.execute_batch(sql).unwrap();
+        conn.query_row(
+            "SELECT bm25(search_index) FROM search_index WHERE search_index MATCH 'refund'",
+            [],
+            |row| row.get::<_, f64>(0),
+        )
+        .expect_err("the index is damaged")
+    }
+
+    #[tokio::test]
+    async fn damage_points_the_caller_to_doctor_and_names_the_table_only_in_the_log() {
+        for (sql, logged) in [
+            (
+                "DELETE FROM search_index_data WHERE id > 10",
+                "search_index",
+            ),
+            (
+                "DELETE FROM search_index_docsize",
+                "search_index or attachments_fts",
+            ),
+        ] {
+            let error = search_damage(sql);
+            let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let writer = log.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || Log(writer.clone()))
+                .finish();
+            let response = tracing::subscriber::with_default(subscriber, || {
+                LificError::Database(error).into_response()
+            });
+
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body, json!({ "error": DAMAGED_DATABASE }));
+            assert!(!DAMAGED_DATABASE.contains("search_index"));
+            let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+            assert!(log.contains(&format!("table=\"{logged}\"")), "{log}");
+        }
+    }
+
+    struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn a_busy_resource_answers_503_with_a_retry_after() {

@@ -79,7 +79,7 @@ export async function checkIdentifierWidth(context: BrowserContext, base: string
     // The module column disappears in a narrow list, but M still handles
     // keyboard input. Its choices must stay visible, even across a resize.
     const first = page.locator("[data-issue-index='0']");
-    const choice = first.getByRole("button", { name: "No module", exact: true });
+    const choice = first.getByRole("menuitemradio", { name: "No module", exact: true });
     await page.setViewportSize({ width: 768, height: 900 });
     assert.ok(await first.locator("[data-column=module]").isHidden());
     await page.keyboard.press("Home");

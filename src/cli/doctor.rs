@@ -57,9 +57,16 @@
 //!    bookkeeping, notably creating or updating the `-shm` file needed to read a
 //!    WAL database, which is what lets doctor see data that has not been
 //!    checkpointed yet.
+//!
+//!    **integrity** follows the database check: SQLite's full
+//!    `integrity_check`. A damaged search index = fail, naming it and saying
+//!    that the records are sound; `--repair` rebuilds it, before migrations
+//!    run. Any other damage = fail with the way back, and then `--repair`
+//!    changes nothing and runs no migrations. Not checked (locked) = warn.
 //! 3. **backups** — only when enabled. Dir missing = warn (server creates it);
 //!    dir present but unwritable = fail; no backups yet = warn; otherwise pass
-//!    with the most-recent backup age vs the configured interval.
+//!    with the most-recent backup age vs the configured interval. Fail while
+//!    the database is too damaged to back up.
 //! 4. **service** — the background service installed by `lific init`. No
 //!    service manager on this platform = skipped (the operator's only mode is
 //!    foreground `lific start`; there is nothing to diagnose). Unreadable
@@ -94,6 +101,9 @@ use crate::cli::service::{self, Manager, StatusReport};
 use crate::config::Config;
 
 mod client_configs;
+mod integrity;
+
+pub(crate) use integrity::{Damage, find_damage};
 
 /// How long read-only inspection waits for a competing lock before reporting
 /// the database as busy. Bounded so `doctor` stays a fast command even when the
@@ -243,7 +253,8 @@ fn connect_base(cfg: &Config) -> String {
 /// configuration is reported and every configuration-dependent check is
 /// skipped, so doctor never diagnoses defaults the operator did not choose.
 /// `database_override` names a target independently of config, and `repair`
-/// explicitly opts into applying migrations.
+/// explicitly opts into applying migrations and rebuilding a damaged search
+/// index.
 pub async fn run(
     resolution: Result<crate::config::ResolvedConfig, crate::config::ConfigError>,
     explicit_config: bool,
@@ -440,7 +451,19 @@ async fn build_report(
     if let Some(path) = database_override {
         cfg.database.path = path.to_owned();
     }
-    let mut checks = vec![config_check, check_database(&cfg, database_mode)];
+    let mut checks = vec![config_check];
+    checks.extend(check_database_and_integrity(
+        &cfg.database.path,
+        database_mode,
+    ));
+    // Repaired just now, or never damaged: the next backup needn't wait.
+    if matches!(database_mode, DatabaseCheckMode::Repair)
+        && checks
+            .iter()
+            .any(|check| check.name == "integrity" && check.status == Status::Pass)
+    {
+        crate::backup::forget_refusal(&cfg);
+    }
     checks.extend(check_project_access(&cfg.database.path));
     checks.extend(
         cfg.server
@@ -466,19 +489,20 @@ fn unconfigured_checks(
     database_mode: DatabaseCheckMode,
 ) -> Vec<Check> {
     let database = match database_override {
-        Some(path) => check_database_at(path, database_mode),
-        None => Check::new(
+        Some(path) => check_database_and_integrity(path, database_mode),
+        None => vec![Check::new(
             "database",
             Status::Skipped,
             format!("{CONFIG_UNRESOLVED} (pass --db PATH to inspect one anyway)"),
-        ),
+        )],
     };
     // Reads only the named database, so it runs whenever that was inspected.
     let project_access = match database_override {
-        Some(path) if database.status != Status::Fail => check_project_access(path),
+        Some(path) if database[0].status != Status::Fail => check_project_access(path),
         _ => None,
     };
-    let mut checks = vec![config_check, database];
+    let mut checks = vec![config_check];
+    checks.extend(database);
     checks.extend(project_access);
     checks.extend([
         Check::new("backups", Status::Skipped, CONFIG_UNRESOLVED),
@@ -718,8 +742,23 @@ enum DatabaseCheckMode {
     Repair,
 }
 
+#[cfg(test)]
 fn check_database(cfg: &Config, mode: DatabaseCheckMode) -> Check {
     check_database_at(&cfg.database.path, mode)
+}
+
+/// The `database` check, then `integrity` when there is a database to check.
+fn check_database_and_integrity(path: &Path, mode: DatabaseCheckMode) -> Vec<Check> {
+    // A search index is repaired before migrations run, because one that writes
+    // issues or pages would fail on it. A damaged database isn't migrated.
+    let integrity = integrity::check(path, mode);
+    let mode = match &integrity {
+        Some(check) if check.status == Status::Fail => DatabaseCheckMode::ReadOnly,
+        _ => mode,
+    };
+    let mut checks = vec![check_database_at(path, mode)];
+    checks.extend(integrity);
+    checks
 }
 
 fn check_database_at(path: &Path, mode: DatabaseCheckMode) -> Check {
@@ -1001,7 +1040,23 @@ fn check_backups(cfg: &Config) -> Option<Check> {
         ));
     }
 
-    match newest_backup_age_minutes(&dir) {
+    let newest = newest_backup_age_minutes(&dir);
+    if let Some((age, reason)) = crate::backup::last_refusal(cfg) {
+        let kept = match newest {
+            Some(age_min) => format!("The newest backup is {age_min}m old and is kept."),
+            None => "There is no older backup.".to_string(),
+        };
+        return Some(Check::new(
+            "backups",
+            Status::Fail,
+            format!(
+                "backups have stopped: {}m ago, {reason}. {kept}",
+                age.as_secs() / 60
+            ),
+        ));
+    }
+
+    match newest {
         Some(age_min) => {
             let interval = cfg.backup.interval_minutes;
             // A backup older than ~2 intervals suggests the backup task isn't
@@ -1956,25 +2011,27 @@ mod tests {
         // established the snapshot but before the version query is prepared.
         let mut reader = open_inspection_connection(&database, DATABASE_BUSY_TIMEOUT).unwrap();
         let mut updated = false;
-        reader.authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {
-            if !updated
-                && matches!(
-                    context.action,
-                    rusqlite::hooks::AuthAction::Read {
-                        table_name: "_migrations",
-                        ..
-                    }
-                )
-            {
-                writer
-                    .execute_batch(
-                        "UPDATE _migrations SET version = 4; PRAGMA wal_checkpoint(PASSIVE);",
+        reader
+            .authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {
+                if !updated
+                    && matches!(
+                        context.action,
+                        rusqlite::hooks::AuthAction::Read {
+                            table_name: "_migrations",
+                            ..
+                        }
                     )
-                    .unwrap();
-                updated = true;
-            }
-            rusqlite::hooks::Authorization::Allow
-        }));
+                {
+                    writer
+                        .execute_batch(
+                            "UPDATE _migrations SET version = 4; PRAGMA wal_checkpoint(PASSIVE);",
+                        )
+                        .unwrap();
+                    updated = true;
+                }
+                rusqlite::hooks::Authorization::Allow
+            }))
+            .unwrap();
         assert_version(inspect_connection(&mut reader).unwrap(), 3);
         drop(reader);
 

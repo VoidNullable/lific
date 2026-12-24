@@ -67,6 +67,32 @@ Returns `database_id`, `cursor`, `issues` and `pages`. Each row has the same fie
 
 The cursor is read before the rows, so a write that lands during the request can appear both in the snapshot and in the next `/changes`. Apply changes as updates keyed by `id` and a duplicate does no harm.
 
+Pass `view` to get the links between issues in the same response, all read at one moment. The web UI's Graph and Overview use it. Any other value is `400`.
+
+| Query | Adds |
+| --- | --- |
+| `view=graph` | `relations` |
+| `view=overview` | `relations`, `work` and `counts` |
+
+- **`relations`** has every relation between two live issues of this project: `source_id`, `source_identifier`, `target_id`, `target_identifier` and `relation_type` (`blocks`, `relates_to` or `duplicate`). A relation to another project's issue is left out.
+- **`work`** is an object keyed by issue id, with an entry for each open issue. `blocked` is true when a blocker is unresolved or a wait still holds; `waiting` is true for the wait alone. `claimed` means someone holds a live claim, you included. `ready` means the issue is `todo`, unassigned, unblocked and unclaimed. `score` ranks it by priority, age and idle time. A blocker in a project you cannot read still sets `blocked`.
+- **`counts`** has the number of issues in each status (`backlog`, `todo`, `active`, `done`, `cancelled`) and their `total`.
+
+```json
+{
+  "relations": [
+    { "source_id": 7, "source_identifier": "APP-3", "target_id": 9, "target_identifier": "APP-5", "relation_type": "blocks" }
+  ],
+  "work": {
+    "7": { "blocked": false, "waiting": false, "claimed": false, "ready": true, "score": 72.5 },
+    "9": { "blocked": true, "waiting": false, "claimed": false, "ready": false, "score": 31.25 }
+  },
+  "counts": { "backlog": 0, "todo": 2, "active": 0, "done": 4, "cancelled": 0, "total": 6 }
+}
+```
+
+`/changes` does not carry these fields, and they can change without moving the cursor: a claim expires or a wait's first day arrives with no write. Request the view again to refresh them.
+
 ### GET `/api/projects/{id}/changes`
 
 What changed in the project above a cursor, oldest first. **Viewer.**

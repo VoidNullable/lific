@@ -1,6 +1,9 @@
 import type { ChangesPage, IndexSnapshot } from "./sync/types";
 import { clearReadModelAccount, invalidateReadModelAccount, readModelAccount, readModelAccountRevision, readModelScope, reconcileReadModelProjects, setReadModelAccount } from "./sync/account";
 import { clearPrivateSnapshots, pruneProjectSnapshots, removeScopeSnapshots } from "./sync/persistence";
+import { normalizeParentAttachments } from "./attachments/fileIndex";
+import { iconsIn, loadIcons } from "./projectIcons";
+import { whileBusy } from "./parts/quiet";
 
 const BASE = "/api";
 
@@ -33,10 +36,11 @@ export type HeadedResult<T> =
   | { ok: true; data: T; headers: Headers }
   | { ok: false; error: string; status: number | null };
 
-async function requestWithHeaders<T>(
-  path: string,
-  options: RequestInit = {}
-): Promise<HeadedResult<T>> {
+function requestWithHeaders<T>(path: string, options: RequestInit = {}): Promise<HeadedResult<T>> {
+  return whileBusy(send<T>(path, options));
+}
+
+async function send<T>(path: string, options: RequestInit): Promise<HeadedResult<T>> {
   // The session cookie the browser attaches on its own authenticates the
   // request; page script holds no credential.
   const headers: Record<string, string> = {
@@ -58,6 +62,14 @@ async function requestWithHeaders<T>(
 
     if (!res.ok) {
       return { ok: false, error: body.error || `HTTP ${res.status}`, status: res.status };
+    }
+
+    // Modules and features draw with their icon, not a moment before it. A
+    // whole project list is left to whoever shows it: most of its icons are
+    // behind a menu.
+    if (path !== "/projects") {
+      const icons = iconsIn(body);
+      if (icons.length > 0) await loadIcons(icons);
     }
 
     return { ok: true, data: body as T, headers: res.headers };
@@ -878,7 +890,11 @@ export interface SidebarLayout {
   root: SidebarItem[];
   groups: ProjectGroup[];
   max_depth: number;
+  /** null follows sidebar order, [] keeps the dock empty. Older servers omit this. */
+  dock_pins?: number[] | null;
 }
+
+export type DockPinChange = { project_id: number; pinned: boolean } | { import_ids: number[] };
 
 /** Put `item` inside `parent_id` (null: the top level), directly before
  *  `before`, or last when `before` is null. */
@@ -890,6 +906,16 @@ export interface SidebarMove {
 
 export async function getSidebarLayout() {
   return request<SidebarLayout>("/project-groups/layout");
+}
+
+export async function updateDockPins(account: number, change: DockPinChange) {
+  // Two ports on one host share a login cookie but have separate storage
+  // and session broadcasts. An old tab must not import into a new login.
+  return request<{ dock_pins: number[] }>("/project-groups/dock-pins", {
+    method: "PUT",
+    headers: { "X-Lific-Expected-User": String(account) },
+    body: JSON.stringify(change),
+  });
 }
 
 export async function moveSidebarItem(move: SidebarMove) {
@@ -999,6 +1025,9 @@ export interface Issue {
   labels: string[];
   blocks?: string[];
   blocked_by?: string[];
+  /** An unfinished blocker is missing from `blocked_by` because the reader
+   *  can't open its project. Absent when there is none. */
+  hidden_blocker?: boolean;
   relates_to?: string[];
   duplicates?: string[];
   duplicated_by?: string[];
@@ -1047,8 +1076,8 @@ export interface IssueAssignee {
 }
 
 /** `GET /api/issues/attention` (LIF-506): open issues waiting on the caller
- *  across every project they can see, newest activity first, at most 50 per
- *  group. An issue can be in `waiting` and in one of the other two. */
+ *  across every project they can see, by priority and then newest activity,
+ *  at most 50 per group. An issue can be in `waiting` and in one of the other two. */
 export interface Attention {
   /** Issues that name the caller. */
   assigned: Issue[];
@@ -1056,10 +1085,17 @@ export interface Attention {
   human: Issue[];
   /** Issues with a user wait on the caller. */
   waiting: Issue[];
+  /** With `hideBlocked`: every issue left out of `assigned` and `human`
+   *  because another issue blocks it. Not capped. */
+  hidden?: { assigned: HiddenIssue[]; human: HiddenIssue[] };
 }
 
-export async function getAttention() {
-  return request<Attention>("/issues/attention");
+export type HiddenIssue = Pick<Issue, "id" | "updated_at">;
+
+/** `hideBlocked` leaves out issues held by another issue, before the cap.
+ *  Issues with a wait on the caller always stay. */
+export async function getAttention(hideBlocked = false) {
+  return request<Attention>(`/issues/attention${hideBlocked ? "?hide_blocked=true" : ""}`);
 }
 
 // ── Waits: user and date blockers (LIF-484) ────────────────
@@ -1159,6 +1195,18 @@ export interface IssueStatusCounts {
 
 export async function getIssueCounts(projectId: number) {
   return request<IssueStatusCounts>(`/projects/${projectId}/issue-counts`);
+}
+
+/** All statuses, including completed or archived planning records. */
+export interface PlanningCounts {
+  plans: number;
+  modules: number;
+  features: number;
+  milestones: number;
+}
+
+export async function getPlanningCounts(projectId: number) {
+  return request<PlanningCounts>(`/projects/${projectId}/planning-counts`);
 }
 
 export interface CreateIssueInput {
@@ -1448,13 +1496,21 @@ export interface Activity {
   project_id: number | null;
   issue_id: number | null;
   page_id: number | null;
-  /** create | update | delete | attach | detach | link | unlink | wait |
-   *  unwait | assign | unassign. Assignment entries have `field`
+  /** create | update | delete | restore | attach | detach | link | unlink |
+   *  wait | unwait | assign | unassign | mention | auto-complete |
+   *  auto-reopen | auto-archive. Assignment entries have `field`
    *  "assignee" and a value of "@username" or "human". */
   action: string;
   field: string | null;
   old_value: string | null;
   new_value: string | null;
+  /** Current title of the issue, page, plan, feature or milestone named by
+   *  the row; a step has its plan's, a comment its issue's or page's. */
+  entity_title?: string | null;
+  /** Current title of the plan step or milestone check that changed. */
+  part_title?: string | null;
+  /** The plan a step row belongs to, or a feature or milestone row links. */
+  plan_id?: number | null;
 }
 
 export interface ActivityFeed {
@@ -1474,9 +1530,12 @@ export async function listPlanActivity(planId: number, limit = 100) {
   return request<ActivityFeed>(`/plans/${planId}/activity?limit=${limit}`);
 }
 
-export async function listProjectActivity(projectId: number, limit = 50, offset = 0) {
+/** `actor` keeps one actor's entries, before paging: a user id, or null for
+ *  changes made without a user. Leave it out for everyone's. */
+export async function listProjectActivity(projectId: number, limit = 50, offset = 0, actor?: number | null) {
+  const only = actor === undefined ? "" : `&actor=${actor ?? "system"}`;
   return request<ActivityFeed>(
-    `/projects/${projectId}/activity?limit=${limit}&offset=${offset}`,
+    `/projects/${projectId}/activity?limit=${limit}&offset=${offset}${only}`,
   );
 }
 
@@ -1533,12 +1592,12 @@ export interface CommentPage {
  *  (LIF-421). Absent from a server too old to send it. */
 const COMMENT_HAS_MORE_HEADER = "x-comment-has-more";
 
-/** Fetch one page of a comment thread, newest first, oldest-first on screen.
+/** Fetch newest first and keep the thread in chronological order internally.
  *
  *  The REST default is `order=asc` for compatibility, which means the default
  *  page of a long thread is the *oldest* 50 comments: exactly the ones nobody
  *  opening an issue wants to see. So the UI always asks for `desc`, takes the
- *  newest window, and reverses it back into reading order. One extra row is
+ *  newest window, and reverses it for reconciliation. One extra row is
  *  requested so `hasMore` is an answer rather than a guess, and the request
  *  stays inside the server's 500-row cap either way.
  *
@@ -1818,6 +1877,34 @@ export async function listEntityAttachments(
   );
 }
 
+/** A live comment of the parent issue or page that links a file. */
+export interface AttachmentCommentRef {
+  id: number;
+  /** "comment", "decision" or "verification"; unknown kinds read as comments. */
+  kind: string;
+  created_at: string;
+}
+
+/** One file an issue or page uses, in its own text or in its comments. */
+export interface ParentAttachment extends Attachment {
+  /** Linked by the issue or page itself (its text, or uploaded to it). */
+  on_document: boolean;
+  /** The parent's comments that link it, newest first. */
+  comments: AttachmentCommentRef[];
+}
+
+/** Every file an issue or page uses, including the ones only its comments
+ *  link (the detail view's Files index). */
+export async function listParentAttachments(
+  entityType: "issue" | "page",
+  entityId: number,
+): Promise<RequestResult<ParentAttachment[]>> {
+  const res = await request<unknown>(
+    `/attachments?entity_type=${entityType}&entity_id=${entityId}&include_comments=true`,
+  );
+  return res.ok ? { ok: true, data: normalizeParentAttachments(res.data) } : res;
+}
+
 /** Download an attachment via the shared `download` helper (auth header +
  *  Content-Disposition filename handling). */
 export async function downloadAttachment(id: number, filename?: string) {
@@ -1848,6 +1935,8 @@ export interface LinkedEntity {
   entity_id: number;
   identifier: string | null;
   title: string;
+  /** In a where-used answer, the issue or page a comment is on. */
+  parent_identifier?: string | null;
   /** Set when the link lands on a page (a page, or a comment on one). Pages
    *  are routed by numeric id, so the identifier alone can't build the link. */
   page_id: number | null;
@@ -1870,6 +1959,9 @@ export interface ProjectAttachment {
   mime: string;
   mime_class: MimeClass;
   size_bytes: number;
+  width: number | null;
+  height: number | null;
+  has_thumbnail: boolean;
   uploader_id: number | null;
   uploader: string | null;
   uploader_display_name: string | null;
@@ -1884,9 +1976,13 @@ export interface ProjectAttachmentPage {
   /** Count and bytes for the whole filtered set, not just this page. */
   total_count: number;
   total_bytes: number;
+  /** Everyone who uploaded a file in the project, whatever the filters. */
+  uploaders: string[];
 }
 
 export interface ProjectAttachmentParams {
+  /** Text the filename must contain, ignoring case. */
+  search?: string | null;
   mime_class?: MimeClass | null;
   uploader?: string | null;
   entity_type?: AttachmentEntity | null;
@@ -1946,9 +2042,8 @@ export async function listProjectOrphans(projectId: number) {
 export interface AttachmentLinks {
   entities: LinkedEntity[];
   duplicates: {
-    id: number;
+    attachment_id: number;
     filename: string;
-    uploader: string | null;
     entities: LinkedEntity[];
   }[];
 }
@@ -2233,6 +2328,8 @@ export interface SearchResult {
   title: string;
   snippet: string;
   project_id: number | null;
+  /** The page a comment or file belongs to, when it belongs to a page. */
+  parent_page_id?: number;
   /** Present when no result contained every word and this hit came from the
    *  ranked any-word fallback. */
   partial_match?: boolean;
@@ -2652,6 +2749,530 @@ export async function deletePlanStep(planId: number, stepId: number) {
   return request<Plan>(`/plans/${planId}/steps/${stepId}`, { method: "DELETE" });
 }
 
+// ── Features and Milestones (4.0) ───────────────────────────
+//
+// Both are optional. Nothing here is required to file, work or close an
+// Issue, and a project that never creates one never sees these calls except
+// the two `limit=1` presence probes in lib/planning/shared/presence.
+//
+// Every read is gated like Plans: members, and anyone for a published
+// project. Every write needs Maintainer and answers with the whole record,
+// so callers replace their copy with the response instead of patching it.
+// Writes that the server makes idempotent (create, the status moves and
+// recording a check result) take an optional key: pass one per user
+// action so a retried click can never record twice.
+
+export type FeatureStatus = "active" | "archived";
+
+/** An Issue linked to a Feature. The Issue keeps its own Module. */
+export interface FeatureIssue {
+  id: number;
+  identifier: string;
+  title: string;
+  status: string;
+  priority: string;
+  module_id: number | null;
+  module_name?: string;
+  linked_at: string;
+}
+
+export interface FeaturePlan {
+  id: number;
+  identifier: string;
+  title: string;
+  status: string;
+  step_count: number;
+  done_count: number;
+  linked_at: string;
+}
+
+export interface Feature {
+  id: number;
+  emoji?: string | null;
+  project_id: number;
+  sequence: number;
+  /** `{PROJECT}-FEAT-{n}`, never reused. */
+  identifier: string;
+  /** Home Module, when one was chosen. */
+  module_id: number | null;
+  module_name?: string;
+  title: string;
+  /** The capability statement (Markdown). */
+  description: string;
+  status: FeatureStatus;
+  created_at: string;
+  updated_at: string;
+  /** Linked Issues not in the trash. */
+  issue_count: number;
+  /** Linked Issues neither done nor cancelled. */
+  open_issue_count: number;
+  plan_count: number;
+  /** Single read only; `[]` in lists. Project issue order. */
+  issues: FeatureIssue[];
+  /** Single read only; `[]` in lists. Newest Plan first. */
+  plans: FeaturePlan[];
+}
+
+export interface FeatureListQuery {
+  project_id?: number;
+  module_id?: number;
+  issue_id?: number;
+  plan_id?: number;
+  status?: FeatureStatus;
+  limit?: number;
+  offset?: number;
+}
+
+export interface CreateFeatureInput {
+  project_id: number;
+  emoji?: string | null;
+  title: string;
+  description?: string;
+  module_id?: number | null;
+  issue_ids?: number[];
+  plan_ids?: number[];
+}
+
+export interface UpdateFeatureInput {
+  title?: string;
+  emoji?: string | null;
+  description?: string;
+  status?: FeatureStatus;
+  /** null clears the home Module; absent leaves it. */
+  module_id?: number | null;
+}
+
+export interface WriteOptions {
+  /** Sent as `Idempotency-Key`. Reuse it only to retry the same action. */
+  idempotencyKey?: string;
+}
+
+/** A fresh key for one user action. */
+export function newIdempotencyKey(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+function writeInit(method: string, body: unknown, opts?: WriteOptions): RequestInit {
+  const init: RequestInit = { method };
+  if (body !== undefined) init.body = JSON.stringify(body);
+  if (opts?.idempotencyKey) init.headers = { "Idempotency-Key": opts.idempotencyKey };
+  return init;
+}
+
+/** `?a=1&b=2` from the defined fields only, or "" when there are none. */
+export function queryString(query: object): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== null) params.set(key, String(value));
+  }
+  const text = params.toString();
+  return text ? `?${text}` : "";
+}
+
+export async function listFeatures(query: FeatureListQuery = {}) {
+  return request<Feature[]>(`/features${queryString(query)}`);
+}
+
+export async function getFeature(id: number) {
+  return request<Feature>(`/features/${id}`);
+}
+
+/** `identifier` is the full `{PROJECT}-FEAT-{n}`. */
+export async function resolveFeature(identifier: string) {
+  return request<Feature>(`/features/resolve/${encodeURIComponent(identifier)}`);
+}
+
+export async function createFeature(input: CreateFeatureInput, opts?: WriteOptions) {
+  return request<Feature>("/features", writeInit("POST", input, opts));
+}
+
+export async function updateFeature(id: number, input: UpdateFeatureInput) {
+  return request<Feature>(`/features/${id}`, writeInit("PUT", input));
+}
+
+export async function deleteFeature(id: number) {
+  return request<{ deleted: boolean }>(`/features/${id}`, { method: "DELETE" });
+}
+
+export async function listFeatureActivity(id: number, limit = 100) {
+  return request<ActivityFeed>(`/features/${id}/activity?limit=${limit}`);
+}
+
+/** Linking twice is a no-op that still answers 200. */
+export async function linkFeatureIssue(id: number, issueId: number) {
+  return request<Feature>(`/features/${id}/issues`, writeInit("POST", { issue_id: issueId }));
+}
+
+/** 404 when the link does not exist. */
+export async function unlinkFeatureIssue(id: number, issueId: number) {
+  return request<Feature>(`/features/${id}/issues/${issueId}`, { method: "DELETE" });
+}
+
+export async function linkFeaturePlan(id: number, planId: number) {
+  return request<Feature>(`/features/${id}/plans`, writeInit("POST", { plan_id: planId }));
+}
+
+export async function unlinkFeaturePlan(id: number, planId: number) {
+  return request<Feature>(`/features/${id}/plans/${planId}`, { method: "DELETE" });
+}
+
+export type MilestoneStatus = "planned" | "active" | "completed" | "cancelled";
+export type CheckResult = "pending" | "passed" | "failed";
+
+/** Issue counts, each Issue once however many paths reach it. Live while
+ *  planned or active; frozen at completion or cancellation
+ *  (`figures_final`). */
+export interface MilestoneFigures {
+  /** Issues in the starting scope; null until activated. */
+  baseline: number | null;
+  scope: number;
+  /** In scope now, not in the baseline. */
+  added: number;
+  /** In the baseline, no longer in scope. Never counted as delivered. */
+  removed: number;
+  delivered: number;
+  baseline_delivered: number;
+  cancelled: number;
+  open: number;
+  /** Open Issues with at least one open Issue blocker. */
+  blocked: number;
+}
+
+export interface MilestoneCheckSummary {
+  total: number;
+  required: number;
+  passed: number;
+  failed: number;
+  pending: number;
+  /** Required checks failed or pending. Any keeps completion locked. */
+  blocking: number;
+}
+
+export interface MilestoneEvidenceFile {
+  id: number;
+  filename: string;
+  mime: string;
+}
+
+/** One recorded outcome. Never edited or removed. */
+export interface MilestoneCheckResult {
+  id: number;
+  result: CheckResult;
+  note: string;
+  url: string | null;
+  /** Null when there was none or the file was deleted since. */
+  attachment: MilestoneEvidenceFile | null;
+  verified_by: string | null;
+  transport: string;
+  recorded_at: string;
+}
+
+export interface MilestoneCheck {
+  id: number;
+  milestone_id: number;
+  /** Never reused inside the Milestone. */
+  number: number;
+  /** `{PROJECT}-MS-{n}-C{number}` */
+  identifier: string;
+  title: string;
+  description: string;
+  required: boolean;
+  /** Latest result, `pending` before any. */
+  result: CheckResult;
+  created_at: string;
+  updated_at: string;
+  /** Newest first; the first is the current result. */
+  history: MilestoneCheckResult[];
+}
+
+export interface MilestoneSource {
+  kind: "direct" | "plan" | "feature";
+  /** The Issue itself for `direct`; otherwise the Plan or Feature. */
+  id: number;
+  /** Kept after the Plan or Feature is deleted. */
+  identifier: string;
+  added_at: string;
+}
+
+export interface MilestoneBlocker {
+  id: number;
+  project_id: number;
+  identifier: string;
+  title: string;
+  status: string;
+}
+
+export interface MilestoneIssue {
+  id: number;
+  identifier: string;
+  title: string;
+  status: string;
+  priority: string;
+  module_id: number | null;
+  module_name?: string;
+  in_baseline: boolean;
+  baseline_status?: string;
+  sources: MilestoneSource[];
+  /** Open Issue blockers the caller may read. */
+  blocked_by: MilestoneBlocker[];
+  added_at: string;
+}
+
+export interface MilestonePlan {
+  id: number;
+  identifier: string;
+  title: string;
+  status: string;
+  step_count: number;
+  done_count: number;
+  /** Issues chosen from this Plan that are still in scope. */
+  chosen_count: number;
+  linked_at: string;
+}
+
+export interface MilestoneFeature {
+  id: number;
+  emoji?: string | null;
+  identifier: string;
+  title: string;
+  status: string;
+  chosen_count: number;
+  linked_at: string;
+}
+
+export interface MilestoneRemovedIssue {
+  id: number;
+  /** As they were at activation. */
+  identifier: string;
+  title: string;
+  baseline_status: string;
+  /** Current status, or null when the Issue no longer exists. */
+  status: string | null;
+}
+
+export interface Milestone {
+  id: number;
+  project_id: number;
+  sequence: number;
+  /** `{PROJECT}-MS-{n}`, never reused. */
+  identifier: string;
+  title: string;
+  goal: string;
+  status: MilestoneStatus;
+  /** `YYYY-MM-DD`, informational only. */
+  start_date: string | null;
+  target_date: string | null;
+  activated_at: string | null;
+  activated_by: string | null;
+  closed_at: string | null;
+  closed_by: string | null;
+  created_at: string;
+  updated_at: string;
+  figures: MilestoneFigures;
+  figures_final: boolean;
+  plan_count: number;
+  feature_count: number;
+  check_summary: MilestoneCheckSummary;
+  /** Active with nothing blocking. Completing is still explicit. */
+  can_complete: boolean;
+  /** The arrays below are filled on a single read and `[]` in lists. */
+  issues: MilestoneIssue[];
+  plans: MilestonePlan[];
+  features: MilestoneFeature[];
+  removed: MilestoneRemovedIssue[];
+  checks: MilestoneCheck[];
+}
+
+export interface MilestoneListQuery {
+  project_id?: number;
+  status?: MilestoneStatus;
+  /** Milestones whose scope holds this Issue now. */
+  issue_id?: number;
+  plan_id?: number;
+  feature_id?: number;
+  limit?: number;
+  offset?: number;
+}
+
+export interface CreateMilestoneCheckInput {
+  title: string;
+  description?: string;
+  /** Defaults to true on the server. */
+  required?: boolean;
+}
+
+export interface CreateMilestoneInput {
+  project_id: number;
+  title: string;
+  goal?: string;
+  start_date?: string | null;
+  target_date?: string | null;
+  issue_ids?: number[];
+  plan_ids?: number[];
+  feature_ids?: number[];
+  checks?: CreateMilestoneCheckInput[];
+}
+
+export interface UpdateMilestoneInput {
+  title?: string;
+  goal?: string;
+  /** null clears; absent leaves. */
+  start_date?: string | null;
+  target_date?: string | null;
+}
+
+export interface MilestonePlanCandidate {
+  id: number;
+  identifier: string;
+  title: string;
+  status: string;
+  /** The first step, in plan order, that points at this Issue. */
+  step_id: number;
+  step_title: string;
+  /** False for a trashed Issue. Other projects' Issues are omitted. */
+  eligible: boolean;
+  reason?: string;
+  /** Already in scope by any path. */
+  in_scope: boolean;
+  /** Already chosen from this Plan. */
+  chosen: boolean;
+}
+
+export interface MilestonePlanPreview {
+  plan_id: number;
+  identifier: string;
+  title: string;
+  status: string;
+  linked: boolean;
+  issues: MilestonePlanCandidate[];
+}
+
+export interface RecordCheckResultInput {
+  result: CheckResult;
+  note?: string;
+  /** http or https, at most 2048 characters. */
+  url?: string | null;
+  /** A file of this project, or the verifier's own unlinked upload. */
+  attachment_id?: number | null;
+}
+
+export async function listMilestones(query: MilestoneListQuery = {}) {
+  return request<Milestone[]>(`/milestones${queryString(query)}`);
+}
+
+export async function getMilestone(id: number) {
+  return request<Milestone>(`/milestones/${id}`);
+}
+
+/** `identifier` is the full `{PROJECT}-MS-{n}`. */
+export async function resolveMilestone(identifier: string) {
+  return request<Milestone>(`/milestones/resolve/${encodeURIComponent(identifier)}`);
+}
+
+export async function createMilestone(input: CreateMilestoneInput, opts?: WriteOptions) {
+  return request<Milestone>("/milestones", writeInit("POST", input, opts));
+}
+
+export async function updateMilestone(id: number, input: UpdateMilestoneInput) {
+  return request<Milestone>(`/milestones/${id}`, writeInit("PUT", input));
+}
+
+export async function deleteMilestone(id: number) {
+  return request<{ deleted: boolean }>(`/milestones/${id}`, { method: "DELETE" });
+}
+
+export async function listMilestoneActivity(id: number, limit = 100, offset = 0) {
+  return request<ActivityFeed>(`/milestones/${id}/activity?limit=${limit}&offset=${offset}`);
+}
+
+export async function addMilestoneIssue(id: number, issueId: number) {
+  return request<Milestone>(`/milestones/${id}/issues`, writeInit("POST", { issue_id: issueId }));
+}
+
+/** Takes the Issue out of scope by every path. */
+export async function removeMilestoneIssue(id: number, issueId: number) {
+  return request<Milestone>(`/milestones/${id}/issues/${issueId}`, { method: "DELETE" });
+}
+
+/** What adding a Plan would offer. Members only, never anonymous. */
+export async function previewMilestonePlan(id: number, planId: number) {
+  return request<MilestonePlanPreview>(`/milestones/${id}/plans/${planId}/preview`);
+}
+
+/** `issueIds` omitted takes every eligible step Issue, and only when the Plan
+ *  is first linked. Pass the Issues the person chose from the preview. */
+export async function addMilestonePlan(id: number, planId: number, issueIds?: number[]) {
+  const body = issueIds === undefined ? { plan_id: planId } : { plan_id: planId, issue_ids: issueIds };
+  return request<Milestone>(`/milestones/${id}/plans`, writeInit("POST", body));
+}
+
+export async function removeMilestonePlan(id: number, planId: number) {
+  return request<Milestone>(`/milestones/${id}/plans/${planId}`, { method: "DELETE" });
+}
+
+/** Links the Feature and only the named Issues. Never its backlog. */
+export async function addMilestoneFeature(id: number, featureId: number, issueIds: number[] = []) {
+  return request<Milestone>(
+    `/milestones/${id}/features`,
+    writeInit("POST", { feature_id: featureId, issue_ids: issueIds }),
+  );
+}
+
+export async function removeMilestoneFeature(id: number, featureId: number) {
+  return request<Milestone>(`/milestones/${id}/features/${featureId}`, { method: "DELETE" });
+}
+
+/** Planned to active: records the starting scope once. 409 when not legal. */
+export async function activateMilestone(id: number, opts?: WriteOptions) {
+  return request<Milestone>(`/milestones/${id}/activate`, writeInit("POST", undefined, opts));
+}
+
+/** Active to completed. 409 naming the blocking checks while any required
+ *  check is failed or pending. */
+export async function completeMilestone(id: number, opts?: WriteOptions) {
+  return request<Milestone>(`/milestones/${id}/complete`, writeInit("POST", undefined, opts));
+}
+
+export async function cancelMilestone(id: number, opts?: WriteOptions) {
+  return request<Milestone>(`/milestones/${id}/cancel`, writeInit("POST", undefined, opts));
+}
+
+export async function getMilestoneCheck(id: number, checkId: number) {
+  return request<MilestoneCheck>(`/milestones/${id}/checks/${checkId}`);
+}
+
+export async function createMilestoneCheck(id: number, input: CreateMilestoneCheckInput) {
+  return request<Milestone>(`/milestones/${id}/checks`, writeInit("POST", input));
+}
+
+export async function updateMilestoneCheck(
+  id: number,
+  checkId: number,
+  input: Partial<CreateMilestoneCheckInput>,
+) {
+  return request<Milestone>(`/milestones/${id}/checks/${checkId}`, writeInit("PUT", input));
+}
+
+/** Refused once the check has results. */
+export async function deleteMilestoneCheck(id: number, checkId: number) {
+  return request<Milestone>(`/milestones/${id}/checks/${checkId}`, { method: "DELETE" });
+}
+
+/** The caller is the verifier. Results are history: never edited. */
+export async function recordMilestoneCheckResult(
+  id: number,
+  checkId: number,
+  input: RecordCheckResultInput,
+  opts?: WriteOptions,
+) {
+  return request<Milestone>(
+    `/milestones/${id}/checks/${checkId}/results`,
+    writeInit("POST", input, opts),
+  );
+}
+
 // ── Home (LIF-237) ───────────────────────────────────────────
 //
 // The "My Work" landing dashboard reuses existing endpoints for almost
@@ -2682,7 +3303,7 @@ export interface AgeBucket {
   medium: number;
   low: number;
   none: number;
-  /** Unassigned, unblocked, and not already active. */
+  /** Todo, unassigned, unblocked and unclaimed. Backlog never counts. */
   agent_ready: number;
   /** Assigned to named people or marked for any person. */
   needs_human: number;
@@ -2711,6 +3332,8 @@ export interface SinceSummary {
 export interface HomeOverview {
   open_total: number;
   age_buckets: AgeBucket[];
+  /** Ranked preview. Sum age_buckets.agent_ready for the full count. */
+  agent_queue: (Pick<Issue, "id" | "project_id" | "identifier" | "title" | "priority" | "created_at" | "updated_at"> & { score: number })[];
   /** Open count at the end of each of the last 91 days, oldest first. */
   open_trend: DayCount[];
   projects: ProjectPulse[];
@@ -2788,6 +3411,37 @@ export async function getInsights(projectId: number, weeks: number) {
   return request<InsightsPayload>(`/projects/${projectId}/insights?weeks=${weeks}`);
 }
 
+/** Only the interactive report needs the rows behind the aggregates. */
+export interface InsightWeek {
+  week_start: string;
+  done: number;
+  cancelled: number;
+  issue_changes: number;
+  page_changes: number;
+  comment_changes: number;
+  planning_changes: number;
+  other_changes: number;
+}
+
+export interface IssueOutcome {
+  issue_id: number;
+  closed_at: string;
+  /** First recorded Active to final Done. Cancellations have no duration. */
+  elapsed_seconds: number | null;
+}
+
+export interface InsightsReport extends InsightsPayload {
+  details: Pick<OverviewIndex, "issues" | "pages" | "work" | "relations"> & {
+    through: string;
+    weeks: InsightWeek[];
+    outcomes: IssueOutcome[];
+  };
+}
+
+export async function getInsightsReport(projectId: number, weeks: number) {
+  return request<InsightsReport>(`/projects/${projectId}/insights?weeks=${weeks}&details=true`);
+}
+
 // ── Saved views (LIF-242) ─────────────────────────────────────
 //
 // Named filter/group/sort/display presets per project, personal to each
@@ -2858,6 +3512,22 @@ export async function deleteSavedView(projectId: number, viewId: number) {
  *  plus the cursor to resume `/changes` from. */
 export async function getProjectIndex(projectId: number) {
   return request<IndexSnapshot>(`/projects/${projectId}/index`);
+}
+
+/** Point-in-time additions to the index. Never persist these in sync
+ *  storage: a lease may expire without a change to the issue row. */
+export type GraphIndex = IndexSnapshot & { relations: ProjectRelation[] };
+export type OverviewIndex = GraphIndex & {
+  counts: IssueStatusCounts;
+  work: Record<number, { blocked: boolean; waiting: boolean; claimed: boolean; ready: boolean; score: number }>;
+};
+
+export async function getOverviewIndex(projectId: number) {
+  return request<OverviewIndex>(`/projects/${projectId}/index?view=overview`);
+}
+
+export async function getGraphIndex(projectId: number) {
+  return request<GraphIndex>(`/projects/${projectId}/index?view=graph`);
 }
 
 /** Everything that changed above `since`, ascending by seq, tombstones

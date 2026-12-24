@@ -47,6 +47,7 @@
   } = $props();
 
   let menuOpen = $state(false);
+  let trigger: HTMLButtonElement;
   let confirming = $state(false);
   let deleting = $state(false);
 
@@ -74,6 +75,7 @@
     class="touch-target size-7 flex items-center justify-center rounded-md
            text-[var(--text-faint)] hover:text-[var(--text)]
            hover:bg-[var(--bg-subtle)] transition-colors"
+    bind:this={trigger}
     title="More actions"
     aria-label="More actions"
     aria-haspopup="menu"
@@ -105,6 +107,7 @@
                  hover:bg-[var(--bg-subtle)] transition-colors"
           onclick={() => {
             menuOpen = false;
+            trigger.focus({ preventScroll: true });
             item.run();
           }}
         >

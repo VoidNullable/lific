@@ -35,7 +35,7 @@ lific --backend http --url https://lific.example.com --api-key "$LIFIC_API_KEY" 
 lific --backend http --url https://lific.example.com --api-key "$LIFIC_API_KEY" issue update APP-42 --status done
 ```
 
-The HTTP backend supports `issue`, `project`, `page`, `export`, `search`, `comment`, `module`, `label`, `folder`, `bind` and `git-hook`. Any other command with `--backend http` is refused.
+The HTTP backend supports `issue`, `project`, `page`, `export`, `search`, `comment`, `module`, `label`, `folder`, `bind`, `git-hook` and `tool`. Any other command with `--backend http` is refused.
 
 The server URL is `--url` or `LIFIC_URL`, then `server.public_url` from the configuration, then the local bind address. The credential is chosen in this order:
 
@@ -137,7 +137,7 @@ lific completion bash > ~/.local/share/bash-completion/completions/lific
 
 ### connect
 
-Adds Lific to your AI tools' MCP configuration. At a terminal it asks how the tools should reach Lific (local stdio is preselected), then which tools to configure; tools found on your machine are already selected. Each selected tool gets its own bot account and API key, named after the tool, so the activity log shows which tool made a change and you can revoke one without touching the others. [Connect agents](/docs/connect) walks through the choices.
+Adds Lific to your AI tools' MCP configuration. At a terminal it asks how to connect, then lists the clients that work that way, with the ones it detected already selected. See the [supported combinations](/docs/connect#supported-clients). For new keys, specify an active human owner with `--user` to give each client its own bot. [Set up a coding agent](/docs/agent-setup) shows how to verify its access.
 
 ```shell
 lific connect [--client <CLIENT>]... [--scope global|project] [--stdio] [--oauth] [--url <URL>] [--key <API_KEY>] [--user <USERNAME>] [--yes] [--dry-run] [--skip-agents]
@@ -145,20 +145,20 @@ lific connect [--client <CLIENT>]... [--scope global|project] [--stdio] [--oauth
 
 Known clients are `opencode`, `claude-code`, `claude-desktop`, `cursor`, `vscode`, `codex`, `zed`, `gemini`, `windsurf`, `goose` and `crush`.
 
-Without a terminal, `connect` defaults to the remote transport, and you must name at least one `--client` and pass `--yes`. It also needs an existing Lific database.
+Without a terminal, `connect` defaults to remote HTTP and requires at least one `--client`. It needs an existing local Lific database, even with `--url`.
 
 | Flag | What it does |
 | --- | --- |
 | `--client <CLIENT>` | Configures this tool. Repeat it for several. |
 | `--scope <SCOPE>` | `global` (the default) writes the tool's user-level configuration. `project` writes the configuration in the current repository. |
-| `--stdio` | Has the tool start `lific --db <PATH> mcp` itself. The tool's key is written into its environment as `LIFIC_TOKEN`. |
+| `--stdio` | Has the tool start `lific --db <PATH> mcp` itself. Requires a client that can pass `LIFIC_TOKEN`: OpenCode, Claude Code or Codex. |
 | `--oauth` | Writes a remote entry with no key and lets the tool sign in with OAuth. Creates no bot or key. Tools that cannot do OAuth are skipped with a note. Cannot be combined with `--stdio` or `--key`. |
 | `--url <URL>` | The remote MCP address. Defaults to `server.public_url` plus `/mcp`, or `http://127.0.0.1:<port>/mcp`. |
 | `--key <API_KEY>` | Writes this key for every selected tool instead of creating new ones. |
-| `--user <USERNAME>` | The person who owns the new bots. The bots get that person's project access. |
-| `--yes` | Skips confirmation prompts. |
-| `--dry-run` | Shows what would be written and creates nothing. |
-| `--skip-agents` | Leaves `./AGENTS.md` alone. Otherwise `connect` adds or updates a Lific section in it. |
+| `--user <USERNAME>` | The active human account whose project access the new bots inherit. Required when Lific cannot pick a single owner. Omit when using `--key` or `--oauth`. |
+| `--yes` | Consents to the `AGENTS.md` edit when offered. Does not select a transport or clients. |
+| `--dry-run` | Shows the proposed Lific entry, destination, scope and intended identity. Hides credentials and other client settings. Does not open the database or write files. |
+| `--skip-agents` | Leaves `./AGENTS.md` alone. In project scope or a directory containing `.git`, `connect` otherwise offers to update it. |
 
 ### mcp
 
@@ -182,9 +182,59 @@ When the working directory is a checkout [bound to a project](/docs/repository-b
 
 With `--remote`, a create the server lists with an `op_key` parameter gets a key when the agent sent none, and is forwarded once more with that key when the connection drops or times out. See [Retrying a create](/docs/mcp/tools#retrying-a-create-with-op_key).
 
+### tool
+
+Calls any [MCP tool](/docs/mcp/tools) from the command line, so a script or an agent working in a shell can do everything an MCP client can, including what the other commands don't cover, such as plans, attachments, activity and boards.
+
+It works on any database `lific init` has created, with no MCP client to configure, no running server and no sign-in:
+
+```shell
+lific tool call list_resources resource_type=project
+```
+
+That lists your projects. The full syntax is:
+
+```shell
+lific tool list
+lific tool describe <NAME>
+lific tool call <NAME> [KEY=VALUE]... [--args <JSON> | --args-file <PATH>]
+```
+
+For example:
+
+```shell
+lific tool call update_issue identifier=APP-42 status=done evidence="Tests pass"
+lific tool call get_activity identifier=APP since=2027-01-31
+lific tool call create_plan --args '{"project":"APP","title":"Release","steps":[{"title":"Freeze"}]}'
+```
+
+`list` prints every tool with its summary. `describe` prints one tool's description and its parameters, required ones first. `call` runs a tool and prints the tool's own text answer, the same text an MCP client gets. Unlike other commands, it prints that text even when standard output is not a terminal; pass `--json` for the full MCP result. A tool error is printed to standard error and exits with status 1; with `--json` the result still goes to standard output, and the exit status is still 1. Files from `get_attachment` are part of the result: `--json` shows their contents, as text or base64. A file that cannot be read is a tool error.
+
+Arguments are `key=value` pairs, typed by the tool's parameters: numbers and `true`/`false` become numbers and booleans, a list takes `a,b,c` or a JSON array, and `[]` (or nothing after `=`) is an empty list. `--args` takes the arguments as a JSON object, `--args-file` reads one from a file or, with `-`, from standard input, and `key=value` pairs override its keys.
+
+However they are given, the arguments are checked against the tool's parameters before the call: a value of the wrong type is refused, at any depth of a JSON value. `null` for an optional parameter is the parameter left out. A name the tool does not have is left to the server, which answers with the names it does have. A call that cannot be sent is refused as well: a message larger than 16 MiB, or arguments nested more than 125 levels deep.
+
+Each call runs through the MCP server, not a second implementation of it, so permissions, the [repository binding](/docs/repository-bindings) and argument checks are the same as over MCP. Locally, that server runs inside the `lific tool` process. With `--backend http`, the call goes to a running server's `/mcp` endpoint, as `lific mcp --remote` does.
+
+Who a call runs as depends on the backend and the key:
+
+| Call | Runs as |
+| --- | --- |
+| Local, no `LIFIC_TOKEN` | The trusted operator, with access to every project. Anyone who can open the database file has this access. |
+| Local, `LIFIC_TOKEN` bound to a user | That account, limited to its project permissions. |
+| Local, valid `LIFIC_TOKEN` with no user | The operator, as if no key were set. |
+| Local, invalid, expired or revoked `LIFIC_TOKEN` | Nobody. The command exits with an error and does not fall back to the operator. |
+| `--backend http` | The account behind the [HTTP backend's credentials](#local-and-http-backends), or the operator for a key with no user. |
+
+Changes made as the operator are recorded under the first administrator's name. Local calls ignore `--api-key` and `LIFIC_API_KEY`; only `LIFIC_TOKEN` changes who they run as.
+
+`LIFIC_TOKEN` does not lock down a process that can open the database file, because it can unset the variable. To enforce an agent's permissions, keep the database out of its reach and give it a [key bound to its account](#key) for `--backend http`.
+
+Every `lific tool` run is a separate process, so a claim it takes belongs to the account rather than to one session, like a claim taken over HTTP without an `X-Lific-Worker` header: the account's next run holds it too. To renew or release a claim an agent's `lific mcp` session holds, pass that session's `worker`, as a restarted session would.
+
 ### agents-md
 
-Writes a Lific section into an `AGENTS.md` file so agents working in the repository know to use Lific for tracking. It creates the file if needed, and running it again replaces only its own marked section. `lific connect` does this for you unless you pass `--skip-agents`.
+Writes a Lific section into an `AGENTS.md` file so agents working in the repository know to use Lific for tracking. It creates the file if needed, and running it again replaces only its own marked section. [`lific connect`](/docs/connect#agentsmd) can also do this with your consent.
 
 ```shell
 lific agents-md [--path <PATH>] [--project <PROJECT>]
@@ -444,12 +494,13 @@ lific search <QUERY> [--project <PROJECT>] [--limit <LIMIT>]
 
 ### import
 
-Copies issues from GitHub, Linear or Jira into an existing Lific project. Each imported issue records where it came from, so running the same import again skips issues it already brought over instead of duplicating them. Imported comments are attributed to an import bot owned by a person, so the activity log shows where they came from. `--dry-run` reports what would be imported and writes nothing.
+Copies issues from GitHub, Linear, Jira or Beads into an existing Lific project. Each imported issue records where it came from, so running the same import again skips issues it already brought over instead of duplicating them. Imported comments are attributed to an import bot owned by a person, so the activity log shows where they came from. `--dry-run` reports what would be imported and writes nothing.
 
 ```shell
 lific import github --repo <OWNER/NAME> --project <PROJECT> [--state open|closed|all] [--token <TOKEN>] [--map-open <STATUS>] [--map-closed <STATUS>] [--user <USERNAME>] [--dry-run]
 lific import linear --team <TEAM> --project <PROJECT> [--token <TOKEN>] [--user <USERNAME>] [--dry-run]
 lific import jira --site <SITE> --jira-project <KEY> --project <PROJECT> [--email <EMAIL>] [--token <TOKEN>] [--user <USERNAME>] [--dry-run]
+lific import beads --file <FILE> --project <PROJECT> [--user <USERNAME>] [--dry-run]
 ```
 
 | Flag | What it does |
@@ -466,8 +517,39 @@ lific import jira --site <SITE> --jira-project <KEY> --project <PROJECT> [--emai
 | `--site <SITE>` | Jira: the `<site>` part of `<site>.atlassian.net`. |
 | `--jira-project <KEY>` | Jira: the source project key, such as `PROJ`. |
 | `--email <EMAIL>` | Jira: the account email, or `JIRA_EMAIL`; required. |
+| `--file <FILE>` | Beads: the file written by `bd export -o issues.jsonl`. |
 
 A GitHub import stops at 10,000 issues or 1,000 comments on one issue. [Limits](/docs/limits) lists the rest.
+
+#### Import from Beads
+
+Run `bd export -o issues.jsonl` in the Beads workspace, then import that file. Lific checks every line first. A bad line is named and nothing is imported. The format was checked against Beads 1.4.2.
+
+The import is all or nothing, so other writes wait until it finishes: about 2 seconds for 2,000 issues. For more than a few thousand, stop the server first, or writes made meanwhile can fail and need another try.
+
+| Beads | Lific |
+| --- | --- |
+| `open` | Todo |
+| `in_progress`, `hooked` | Todo. Claims don't come along, so the description says the work had started and who was assigned. |
+| `blocked`, `deferred`, `pinned`, custom statuses | Backlog, with the Beads status in the description |
+| `closed` | Done, whatever the close reason. A cancelled issue would keep the issues it blocks on hold. |
+| Priority 0, 1, 2, 3, 4 | Urgent, high, medium, low, none |
+| Type | A label with the same name, except `task` |
+| Due date | Due date |
+| Design, acceptance criteria, notes, close reason | A heading each in the description |
+| ID, creator, creation date, assignee, estimate, external reference, spec | A list at the end of the description |
+| `blocks`, `conditional-blocks` | A blocking link |
+| `waits-for` | A blocking link from the issue whose children it waits for, while that still holds it. Otherwise a related link. |
+| `duplicates` | A duplicate link |
+| `parent-child`, `discovered-from`, `supersedes` and every other type | A related link. The description names the type, except for plain `related` and `relates-to`. |
+
+An open issue goes to Backlog when Beads was holding it for a reason Lific can't link to: an open gate, a dependency that isn't in the file, a blocked or deferred parent, or a defer date that hasn't arrived. Its description gives the reason.
+
+Gates, messages, molecules, events, wisps, templates, memories and deleted records don't become issues. The summary counts them, along with fields that aren't kept, such as owners, custom metadata and claim leases.
+
+Importing the same file again changes nothing. A later export adds the issues that are new and links them to the ones already here. Issues you imported before keep their Lific text, status, labels, comments and links, even if they changed in Beads. If one of them gained a blocker that was also imported before, the summary prints the `lific issue link` command instead of adding it, because someone may have removed that link in Lific. An issue you deleted in Lific comes back.
+
+Lific recognizes an issue by its Beads ID and creation time, so two repositories that share a prefix can both be imported. If you rename the prefix in Beads after an import, the next one treats every issue as new.
 
 ## Repository bindings and git hooks
 
@@ -500,10 +582,12 @@ The command installs no hook itself. [Git hooks](/docs/git-hooks) shows the hook
 Writes one backup archive of the whole instance: a consistent copy of the database, every attachment, and a `manifest.json`. It is safe to run while the server is running. The archive is named after the database file, such as `lific_YYYYMMDD_HHMMSS.tar.gz`, is readable only by its owner, and uses the same format as the automatic backups.
 
 ```shell
-lific dump [--out <PATH>]
+lific dump [--out <PATH>] [--allow-damaged]
 ```
 
 `--out` names a file, or a directory to write the archive into. By default it goes in the current directory. Point an external backup tool at the output, or run `dump` as its pre-backup step.
+
+`dump` checks the copy of the database first. If it is damaged, `dump` writes nothing and exits with an error, because `lific restore` would refuse the archive. The error names the damaged tables; [`lific doctor`](#doctor) says what to do. `--allow-damaged` writes the archive anyway, so you have a copy of everything as it is. Unpack that one with `tar -xzf`.
 
 ### restore
 
@@ -517,7 +601,7 @@ lific restore <ARCHIVE> [--force] [--allow-large]
 
 | Flag | What it does |
 | --- | --- |
-| `--force` | Allows replacing an existing database. The current one is moved aside to `lific.db.pre-restore-<timestamp>`, not deleted. Without this flag, `restore` refuses when a database exists. |
+| `--force` | Allows replacing an existing database. The current one is moved aside to a file whose name starts with `lific.db.pre-restore-`, not deleted. Without this flag, `restore` refuses when a database exists. |
 | `--allow-large` | Accepts an archive over the default restore limits: a 512 MiB database, 64 MiB for any one attachment, 1 GiB in total, or 10,000 entries. |
 
 The limits exist so an archive from someone else cannot fill your disk before validation rejects it. `lific dump` has no size ceiling, so a large enough instance produces valid backups that exceed them. Pass `--allow-large` only for an archive you made yourself; every other check still runs.
@@ -574,9 +658,16 @@ lific doctor [--key <API_KEY>] [--repair]
 | Flag | What it does |
 | --- | --- |
 | `--key <API_KEY>` | Uses this key for an authorized MCP check. Also read from `LIFIC_API_KEY`. Without a key, `doctor` still checks that authentication is enforced and discovery is advertised. |
-| `--repair` | Applies pending database migrations while checking. Needs a readable configuration or an explicit `--db`. |
+| `--repair` | Applies pending database migrations, and rebuilds the search index if it is damaged. Needs a readable configuration or an explicit `--db`. |
 
 Without `--config`, `doctor` uses the usual [file discovery](/docs/configuration#file-discovery). When that finds no file, it diagnoses the configuration the running server was started with, then the one the installed service names, and says where it came from. It warns when the running server or the service points at a different file than the one it used, and fails when either names a file that no longer exists. No service installed for your account is not a warning, because a system unit, a container or another supervisor may run the server.
+
+The `integrity` check reads the whole database for damage, beside a running server if there is one. It fails when it finds any:
+
+- A damaged search index can stop you from saving and searching, but your issues, pages, comments and files are not affected. `lific doctor --repair` rebuilds the index and changes nothing else in the database, apart from pending migrations. If it is interrupted, run it again.
+- Lific can't repair any other damage, and then `--repair` changes nothing. The check names the damaged tables. Restore the newest backup. Automatic backups stop while the database is damaged, and the ones you have are kept. `lific restore` refuses a backup that has the damage in it, which one from 3.x may.
+
+It warns when another process keeps the database locked, because it can't tell then.
 
 Two checks look for what older versions left behind:
 

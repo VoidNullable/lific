@@ -84,6 +84,7 @@
 /* ── Light mode (default) ────────────────────────────── */
 
 :root {
+  color-scheme: light;
   /* Three-tier elevation:
      --bg       : recessed content floor (deepest)
      --surface  : cards / sticky headers / dropdowns INSIDE the content
@@ -175,6 +176,7 @@
 /* ── Dark mode ───────────────────────────────────────── */
 
 .dark {
+  color-scheme: dark;
   /* Three-tier elevation, same roles as light mode. --surface is
      intentionally BRIGHTER than --chrome here: cards inside the
      content panel are the focal layer; the outer chrome recedes.
@@ -360,6 +362,35 @@ html[data-motion="reduced"] *::after {
   scroll-behavior: auto !important;
 }
 
+/* A partial fade leaves the new route legible on its first frame. Avoid a
+   transform on this ancestor: it would re-anchor fixed drawers and dialogs. */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="reduced"]) .route-surface {
+    animation: route-in 145ms var(--ease-out-expo);
+  }
+}
+@keyframes route-in {
+  from { opacity: 0.68; }
+  to { opacity: 1; }
+}
+
+/* Reserve exactly one phone dock. Normal content is flexed above it; fixed
+   controls and the toast host read the same inset. Editing gives the keyboard
+   that space without changing the desktop layout or the full-screen navigator. */
+:root { --dock-bottom: 0px; }
+@media (width < 48rem) {
+  :root:has([data-dock-shell]) {
+    --dock-bottom: calc(4.125rem + env(safe-area-inset-bottom, 0px));
+  }
+  :root:has([data-dock-shell][data-keyboard]) {
+    --dock-bottom: 0px;
+  }
+  [data-dock-shell][data-keyboard] { height: var(--visible-height); }
+  [data-dock-shell][data-keyboard] [data-mobile-dock] {
+    display: none;
+  }
+}
+
 /* Sidebar surfaces share a palette without changing in-content hover/selection.
    Accent foreground has extra text contrast on the lightly tinted fill. */
 .sidebar-theme {
@@ -376,7 +407,6 @@ html[data-motion="reduced"] *::after {
   --sidebar-section-gap: 0.375rem;
   --sidebar-project-pad: 0.25rem;
 }
-.density-compact .desktop-sidebar .sidebar-workspace-item { height: 2.25rem; }
 .density-compact .desktop-sidebar .project-subnav > .sidebar-destination { height: 1.75rem; }
 .sidebar-theme :is(a, button, input, [role="separator"]):focus-visible {
   outline: 2px solid var(--sidebar-accent);
@@ -471,64 +501,7 @@ html[data-motion="reduced"] *::after {
   background: var(--sidebar-hover);
   color: var(--text-muted);
 }
-.sidebar-account-card {
-  border: 1px solid var(--sidebar-guide);
-  background: color-mix(in oklab, var(--text) 2.5%, var(--chrome));
-}
-@media (hover: hover) {
-  .sidebar-account-card .sidebar-account:not([aria-current="page"]):hover {
-    background: color-mix(in oklab, var(--text) 5%, var(--chrome));
-  }
-}
 .desktop-sidebar { container: sidebar / inline-size; }
-@container sidebar (max-width: 13rem) {
-  .sidebar-account-card {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 1.75rem;
-    gap: 0;
-  }
-  .sidebar-account { grid-row: span 2; align-self: stretch; padding-inline: 0.25rem; }
-}
-@media (hover: hover) {
-  .desktop-sidebar .sidebar-brand:hover > .font-display { color: var(--sidebar-accent); }
-}
-.desktop-sidebar .sidebar-launcher-wrap { padding-bottom: 0.75rem; }
-.desktop-sidebar .sidebar-workspace-item + .sidebar-workspace-item { margin-top: 1px; }
-.desktop-sidebar .sidebar-subnav-rule {
-  margin: 0.25rem 0.5rem 0.25rem 0.5rem;
-  border: 0;
-  border-top: 1px solid var(--sidebar-guide);
-}
-/* LIF-537: the collapsed icon rail. Items never shrink: a long project list
-   must scroll, not squash every control down to its icon. */
-.sidebar-rail .rail-item { flex-shrink: 0; }
-.sidebar-rail .rail-item[aria-current] {
-  color: var(--text);
-  background: var(--sidebar-selected);
-}
-.sidebar-rail .rail-item[aria-current] > svg { color: var(--sidebar-accent); }
-.sidebar-rail .rail-nav { scrollbar-width: none; }
-.sidebar-rail .rail-rule {
-  width: 1.5rem;
-  margin: 0.25rem 0;
-  border: 0;
-  border-top: 1px solid var(--sidebar-guide);
-}
-.sidebar-rail .rail-dot {
-  position: absolute;
-  top: 0.375rem;
-  right: 0.375rem;
-  width: 0.4375rem;
-  height: 0.4375rem;
-  border-radius: 999px;
-  background: var(--accent);
-  box-shadow: 0 0 0 2px var(--chrome);
-}
-.rail-tip {
-  background: var(--text);
-  color: var(--chrome);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.18);
-}
 .desktop-sidebar .sidebar-section-rule {
   margin: var(--sidebar-section-gap) 0.75rem;
   border: 0;
@@ -652,6 +625,13 @@ html[data-motion="reduced"] *::after {
  * a worse outcome than a small but honest target. Dense clusters need
  * spacing or a different interaction, not this. */
 @media (pointer: coarse) {
+  /* Breadcrumbs, row actions and short text buttons need a real target
+     when the dock takes space away. Inline prose links still follow the
+     text line; controls with a larger hit area already provide their own. */
+  [data-dock-content] :where(button, a[href]):not(.touch-target, .sr-only) {
+    min-height: 24px;
+    min-width: 24px;
+  }
   .touch-target {
     position: relative;
   }
@@ -710,6 +690,8 @@ html[data-motion="reduced"] *::after {
   }
 
   html {
+    /* The canvas behind the standalone app should meet the dock seamlessly. */
+    background-color: var(--chrome);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -969,6 +951,9 @@ html[data-motion="reduced"] *::after {
   font-size: 0.875rem;
   line-height: 1.7;
   color: var(--text);
+  /* Long URLs in read-only Markdown and the inbox must break inside
+     their own column. Preformatted blocks keep their own scrollers. */
+  overflow-wrap: anywhere;
 }
 
 .prose h1,
@@ -1102,6 +1087,7 @@ html[data-motion="reduced"] *::after {
      wider than the viewport. width:max-content keeps cells at their natural
      width; max-width caps the box at the column. */
   display: block;
+  overflow-wrap: normal;
   width: max-content;
   max-width: 100%;
   overflow-x: auto;
@@ -1118,9 +1104,84 @@ html[data-motion="reduced"] *::after {
   text-align: left;
 }
 
+/* Translucent, so the edge cue below shows through the header row too. */
 .prose th {
-  background: var(--bg-subtle);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
   font-weight: 600;
+}
+
+/* Commands in a cell stay on one line; the table scrolls. The doubled class
+   outranks the wrapping that plan steps give inline code in running text. */
+.prose.prose table :is(th, td) code {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+/* tableCells.ts marks these. The columns beside it would otherwise squeeze
+   a sentence to one word per line, on any phone or only on a small one, and
+   a page-long command would push the next column out of reach. */
+.prose .cell-text {
+  min-width: 10rem;
+}
+
+@media (width < 23rem) {
+  .prose .cell-text-small {
+    min-width: 10rem;
+  }
+}
+
+.prose.prose table :is(th, td) code.code-long {
+  display: inline-block;
+  width: max-content;
+  max-width: 72ch;
+  white-space: normal;
+}
+
+.prose .code-long > span {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* A table or code block that scrolls sideways is shaded on each side that
+   has more. An inset shadow is painted under the content and doesn't move
+   with it; the scroll position itself drives the strength, so there is
+   nothing to listen to. Content that fits has no scroll timeline and no
+   shade. Browsers without scroll timelines keep the plain scrollbar. */
+@property --more-before {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+@property --more-after {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
+@keyframes more-before {
+  from { --more-before: 0; }
+  to { --more-before: 1; }
+}
+
+@keyframes more-after {
+  from { --more-after: 1; }
+  to { --more-after: 0; }
+}
+
+@supports (animation-timeline: scroll(self inline)) {
+  .prose table,
+  .prose pre {
+    box-shadow:
+      inset 0.75rem 0 0.625rem -0.625rem color-mix(in srgb, var(--text) calc(var(--more-before) * 20%), transparent),
+      inset -0.75rem 0 0.625rem -0.625rem color-mix(in srgb, var(--text) calc(var(--more-after) * 20%), transparent);
+    /* The timeline sets the pace. Without a duration the build writes 0s,
+       which counts as already finished. */
+    animation: more-before 1ms linear both, more-after 1ms linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 1.5rem, calc(100% - 1.5rem) 100%;
+  }
 }
 
 /* Smaller prose variant for comments */

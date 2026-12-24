@@ -22,9 +22,9 @@ Separate instances never synchronize or merge. If you need a project somewhere e
 
 ## Where to start
 
-**Trying it on your own machine.** Read [Installation](/docs/installation), then follow the [Quickstart](/docs/quickstart). You will have a running tracker and a connected agent in a few minutes.
+**Trying it on your own machine.** Read [Installation](/docs/installation), then follow the [Quickstart](/docs/quickstart) to create a project and issue.
 
-**Giving a coding agent a tracker.** [Connect agents](/docs/connect) writes the MCP configuration for your AI tools. [Repository bindings](/docs/repository-bindings) then let an agent working in a checkout find its project without being told.
+**Giving a coding agent a tracker.** [Set up a coding agent](/docs/agent-setup) covers local and shared instances and how to verify the account behind a change. [Repository bindings](/docs/repository-bindings) let an agent working in a checkout find its project without being told.
 
 **Running it for a team.** Read [Self-hosting](/docs/self-hosting) for deployment, accounts and backups, [Configuration](/docs/configuration) for every setting, and [Upgrading](/docs/upgrading) before you install a new version.
 
@@ -40,7 +40,7 @@ A few conventions hold across the MCP tools and are worth knowing before your fi
 
 - Refer to things by identifier: `APP-42` for an issue, `APP-DOC-3` for a project page, `DOC-3` for a workspace page, `APP-PLAN-2` for a plan. Comments use their numeric id.
 - A failed tool call comes back as a tool result flagged `isError: true`, with text that starts with `Error:` and says what to change. A misspelled or missing parameter is reported the same way. It is not a protocol error, so read the text.
-- For a small change to a long description or comment, use `edit_issue`, `edit_page` or `edit_comment` with `old_string` and `new_string`. They replace one exact string and leave the rest alone, so you do not have to resend the whole body.
+- To edit part of a body, pass `old_string` and `new_string` to `update_issue`, `update_page` or `edit_comment`. [Replacing the whole body](/docs/mcp/tools#exact-edits-and-overwrites) requires `overwrite=true` and `expected_seq`.
 - List results are paged. When more exist, the output ends with the `offset` to pass on the next call.
 - Call `list_issues` with `workable=true` to get open issues whose blockers are all done, that no wait is holding and that no other worker has claimed.
 

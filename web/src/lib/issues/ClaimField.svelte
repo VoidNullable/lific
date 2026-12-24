@@ -27,7 +27,7 @@
         <span class="text-[var(--text)] [overflow-wrap:anywhere]" data-testid="issue-claim-holder">{claimHolder(live)}</span>
       </span>
       <span class="pl-[22px] flex flex-wrap gap-x-2 text-micro text-[var(--text-faint)]">
-        <span class="font-mono truncate">{claimSession(live)}</span>
+        <span class="font-mono min-w-0 [overflow-wrap:anywhere]">{claimSession(live)}</span>
         <span class="tabular-nums shrink-0">{claimRemaining(live, at ?? now())}</span>
       </span>
     </div>

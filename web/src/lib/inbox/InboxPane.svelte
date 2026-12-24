@@ -1,3 +1,9 @@
+<script lang="ts" module>
+  /** Unsent replies by issue id, kept while the app is open so moving to
+   *  the next row (or away from the inbox) does not throw a draft away. */
+  const drafts = new Map<number, string>();
+</script>
+
 <script lang="ts">
   // The reading pane: the selected inbox issue without leaving the inbox.
   // Why it is here, its waits, the description, the latest comments and a
@@ -85,15 +91,21 @@
     }
   }
 
-  // A new issue in the pane starts with an empty reply box.
+  // A new issue in the pane starts with its own draft, empty if none.
   let replyFor = 0;
   $effect(() => {
     if (issue.id !== replyFor) {
       replyFor = issue.id;
-      reply = "";
+      reply = drafts.get(issue.id) ?? "";
       laterOpen = false;
     }
   });
+
+  function setReply(text: string) {
+    reply = text;
+    if (text.trim()) drafts.set(issue.id, text);
+    else drafts.delete(issue.id);
+  }
 
   async function send() {
     const text = reply.trim();
@@ -106,6 +118,7 @@
       toast(`Couldn't comment on ${issue.identifier}: ${res.error}`, { kind: "error" });
       return;
     }
+    drafts.delete(id);
     if (id === issue.id) {
       reply = "";
       comments = [...comments, res.data].slice(-COMMENTS_SHOWN);
@@ -132,7 +145,7 @@
 <article class="h-full flex flex-col min-h-0" aria-label="{issue.identifier} preview" data-testid="inbox-pane">
   <header class="shrink-0 px-5 pt-4 pb-3 border-b border-[var(--border)]">
     <div class="flex items-center gap-2 text-caption text-[var(--text-faint)]">
-      <span class="font-mono">{issue.identifier}</span>
+      <span class="font-mono shrink-0 whitespace-nowrap">{issue.identifier}</span>
       <CopyIdButton value={issue.identifier} label="ID" iconSize={12} />
       <span aria-hidden="true">·</span>
       <span class="truncate">{projectName ?? projectCodeOf(issue.identifier)}</span>
@@ -147,7 +160,7 @@
         <X size={14} />
       </button>
     </div>
-    <h2 class="mt-1.5 text-heading font-display tracking-tight leading-snug text-[var(--text)]">
+    <h2 class="mt-1.5 text-heading font-display tracking-tight leading-snug text-[var(--text)] [overflow-wrap:anywhere]">
       <a href={`#${path}`} class="hover:underline" onclick={(e) => {
         if (e.metaKey || e.ctrlKey || e.button !== 0) return;
         e.preventDefault();
@@ -194,7 +207,6 @@
           {#if laterOpen}
             <LaterMenu
               {today}
-              align="left"
               onPick={(day) => {
                 laterOpen = false;
                 onLater(day);
@@ -227,7 +239,7 @@
             {@const d = describeWait(w, today)}
             <li class="flex items-start gap-2 text-caption {TONE[d.state]}">
               {#if w.kind === "user"}<Hourglass size={12} class="mt-0.5 shrink-0" />{:else}<Clock size={12} class="mt-0.5 shrink-0" />{/if}
-              <span class="flex-1 min-w-0">
+              <span class="flex-1 min-w-0 [overflow-wrap:anywhere]">
                 {isInboxLater(w) && d.state !== "holding" ? "Back from later" : d.headline}
                 {#if w.note && !isInboxLater(w)}<span class="text-[var(--text-muted)]"> · {w.note}</span>{/if}
               </span>
@@ -292,7 +304,7 @@
         }}
       >
         <textarea
-          bind:value={reply}
+          bind:value={() => reply, setReply}
           rows="2"
           placeholder="Reply to {issue.identifier}…"
           aria-label="Reply"
@@ -352,13 +364,14 @@
     opacity: 0.45;
   }
   .pane-btn-primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--accent-text);
+    background: var(--btn-success);
+    border-color: var(--btn-success);
+    color: var(--btn-success-text);
   }
   @media (hover: hover) {
     .pane-btn-primary:hover:not(:disabled) {
-      background: var(--accent-hover);
+      background: var(--btn-success-hover);
+      border-color: var(--btn-success-hover);
     }
   }
   .pane-icon {

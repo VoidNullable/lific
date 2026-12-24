@@ -1,5 +1,5 @@
 <script lang="ts">
-  // LIF-465: the publish/unpublish control on the project overview.
+  // LIF-465: the publish/unpublish control in project settings.
   //
   // Publishing is a disclosure, not a preference, so turning it on is two
   // steps (read the warning, tick the acknowledgement) and turning it off is
@@ -8,7 +8,7 @@
   import { updateProject, type Project } from "./api";
   import { copyToClipboard } from "./clipboard";
   import { toast } from "./toast/toast.svelte";
-  import { Globe, Copy, ExternalLink, AlertTriangle } from "lucide-svelte";
+  import { Copy, ExternalLink, AlertTriangle } from "lucide-svelte";
 
   let {
     project,
@@ -46,19 +46,13 @@
   }
 </script>
 
-<section class="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+<div class="@container rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] overflow-hidden">
   <div class="flex items-start gap-3 px-4 py-3.5 border-b border-[var(--border)]">
-    <Globe size={15} class="mt-0.5 shrink-0 text-[var(--text-muted)]" />
-    <div class="flex-1 min-w-0">
-      <h2 class="text-body-sm font-semibold text-[var(--text)]">
-        Public access
-      </h2>
-      <p class="text-caption text-[var(--text-muted)] mt-0.5">
-        {project.is_public
-          ? "Anyone can read this project at its normal links, with no account. Only members can change anything."
-          : "Off. Only people with access to this project can read it."}
-      </p>
-    </div>
+    <p class="flex-1 min-w-0 text-body-sm text-[var(--text)]">
+      {project.is_public
+        ? "Anyone can read this project at its normal links, with no account. Only members can change anything."
+        : "Off. Only people with access to this project can read it."}
+    </p>
     <span
       class="shrink-0 text-caption px-2 py-0.5 rounded-full border"
       class:published={project.is_public}
@@ -108,10 +102,10 @@
         </p>
       </div>
 
-      <div class="flex items-center gap-3 pt-1">
+      <div class="flex flex-col items-start @lg:flex-row @lg:items-center gap-3 pt-1">
         <button
           type="button"
-          class="text-body-sm font-medium px-3 py-1.5 rounded-md border
+          class="shrink-0 whitespace-nowrap text-body-sm font-medium px-3 py-1.5 rounded-md border
                  border-[var(--border)] hover:bg-[var(--bg-subtle)]
                  transition-colors disabled:opacity-50"
           disabled={saving}
@@ -186,7 +180,7 @@
     {/if}
 
     {#if error}
-      <p class="text-body-sm text-[var(--error)]">{error}</p>
+      <p class="text-body-sm text-[var(--error)]" role="alert">{error}</p>
     {/if}
   </div>
-</section>
+</div>

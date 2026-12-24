@@ -14,6 +14,7 @@
     renameProjectGroup,
     deleteProjectGroup,
     getAttention,
+    updateDockPins,
     type Project,
     type ProjectGroup,
     type SidebarItem,
@@ -31,6 +32,9 @@
     sameItem, stepMove, wrapFits, zoneAt, type DropResult, type DropZone, type FolderNode, type TreeNode,
   } from "./sidebarTree";
   import ProjectIcon from "./ProjectIcon.svelte";
+  import { loadIcons } from "./projectIcons";
+  import { whenQuiet } from "./parts/quiet";
+  import { peekPart } from "./parts/peek";
   import GitHubLink from "./GitHubLink.svelte";
   import MobileNav from "./MobileNav.svelte";
   import CommandPalette from "./CommandPalette.svelte";
@@ -39,26 +43,33 @@
   import { currentUser, getUserRevision, publishUser } from "./userState";
   import { mobileNavState } from "./mobileNavState.svelte";
   import { navLink } from "./navLink";
-  import { List, LayoutGrid, FileText, Plus, Layers, History, ListChecks, LayoutDashboard, Search, ChevronRight, Sun, Moon, Monitor, Menu, Home, TrendingUp, HelpCircle, Folder, FolderOpen, FolderPlus, FolderMinus, FolderInput, Pencil, Trash2, PanelLeftClose, PanelLeftOpen, Waypoints, Paperclip } from "lucide-svelte";
+  import { List, Plus, Search, ChevronRight, Sun, Moon, Monitor, Home, HelpCircle, Folder, FolderOpen, FolderPlus, FolderMinus, FolderInput, Pencil, Trash2, Pin, PinOff, X } from "lucide-svelte";
   import { onDestroy, setContext, untrack, tick } from "svelte";
-  import { Ellipsis, ArrowUp, ArrowDown, Inbox, UserCheck, Bot, Settings2, LogIn } from "lucide-svelte";
-  import { ScrollText } from "lucide-svelte"; // LIF-524: the Conventions tab
-  import { peekState } from "./issues/peek.svelte";
-  import PeekPanel from "./issues/PeekPanel.svelte"; // LIF-248: hoisted here so it's available on every route
-  import PagePeekPanel from "./pages/PagePeekPanel.svelte"; // pages sibling of PeekPanel, same reasoning
+  import { Ellipsis, ArrowUp, ArrowDown, Settings2 } from "lucide-svelte";
+  import { ensurePresence } from "./planning/shared/presence.svelte";
+  import { currentLeaf, projectViewGroups, type DockSection } from "./dock/views";
+  import { onPhoneMenuBack } from "./dock/phoneBack";
+  import { loadPins, pinnedProjects, replayPins, returnPath } from "./dock/projects";
+  import { DockPins, type PinView } from "./dock/pins";
+  import "./dock/menu-icons.css";
+  import DesktopDock from "./dock/DesktopDock.svelte";
+  import DockFlyout from "./dock/DockFlyout.svelte";
+  import MobileHeader from "./dock/MobileHeader.svelte";
+  import MobileDock from "./dock/MobileDock.svelte";
+  import { closePeek, peekState } from "./issues/peek.svelte";
   import { contextMenuState, openContextMenu, closeContextMenu } from "./contextMenuState.svelte";
   import { toast } from "./toast/toast.svelte";
   import ContextMenu from "./ContextMenu.svelte"; // LIF-248
   import { commandPaletteState } from "./commandPaletteState.svelte";
-  import { toggleShortcutHelp } from "./shortcutHelpState.svelte";
+  import { shortcutHelpState, toggleShortcutHelp } from "./shortcutHelpState.svelte";
   import { isTypingContext } from "./shortcuts";
   import { loadProjectRole } from "./projectRole.svelte"; // LIF-234
   import { startAutoRefresh } from "./autoRefresh.svelte";
   import { loadActiveAgentCount } from "./agents/activeCount"; // LIF-544
   import { loginRouteFor } from "./loginRedirect";
   import { isSignedOut } from "./signedOut"; // LIF-583
-  import SignInButton from "./SignInButton.svelte";
-  import { buildEntries } from "./inbox/inbox";
+  import { badgeCounts } from "./inbox/inbox";
+  import { loadHideBlocked, onHideBlocked } from "./inbox/store";
   import { ensureServerClock, serverDay } from "./serverClock.svelte";
   import {
     clampSidebarWidth,
@@ -68,9 +79,7 @@
     saveSidebarWidth,
     loadSidebarCollapsed,
     saveSidebarCollapsed,
-    SIDEBAR_DEFAULT_WIDTH,
   } from "./sidebarWidth";
-  import { observeNavFit } from "./sidebarNav";
 
   // LIF-583: a signed-out reader gets this same shell around a published
   // project, minus everything that belongs to an account: the workspace
@@ -82,12 +91,21 @@
   // summon it (LIF-192).
   let palette = $state<{ openPalette: () => void } | null>(null);
 
-  // LIF-349: below md, navigation is a separate full-screen surface
-  // (MobileNav) rather than this sidebar squeezed into a 230px drawer.
-  // Layout still owns the open flag so route changes can dismiss it, and
-  // holds the instance so the header can open it already drilled into the
-  // current project.
+  // Projects owns the full-screen phone switcher. The three compact
+  // section menus are shared between the phone dock and the desktop rail.
   let navOpen = $state(false);
+
+  // LIF-248: the issue preview, hoisted here so it's available on every route.
+  // It brings the Markdown renderer with it, so it comes after the page.
+  let Peek = $state.raw(peekPart.ready()?.default ?? null);
+  $effect(() => {
+    if (Peek) return;
+    if (peekState.open) {
+      peekPart.need().then((module) => (Peek = module.default), closePeek);
+    } else {
+      whenQuiet(() => void peekPart.load().then((module) => (Peek = module.default), () => {}));
+    }
+  });
   let mobileNav = $state<{ openAt: (p: Project | null) => void; navigateTo: (path: string) => void } | null>(null);
 
   // Saved widths remain physical CSS pixels. Only the default and minimum
@@ -99,7 +117,7 @@
   let sidebarResizing = $state(false);
   let sidebarPointerId: number | null = null;
   let sidebarDragStartX = 0;
-  let sidebarDragStartWidth = SIDEBAR_DEFAULT_WIDTH;
+  let sidebarDragStartWidth = 0;
   let sidebarDragChanged = false;
   let previousBodyCursor = "";
   let previousBodyUserSelect = "";
@@ -190,50 +208,13 @@
 
   onDestroy(restoreSidebarResizeStyles);
 
-  // LIF-360: the docked sidebar can be folded away on desktop. It stays
-  // mounted (display:none) rather than being torn down, so the project tree,
-  // its scroll position, and the collapsed-group state all survive a toggle.
-  // Below md this flag is inert: navigation there is MobileNav, which the
-  // sidebar's `hidden` base class already defers to.
-  // LIF-537: collapsed no longer means hidden. The sidebar folds into an icon
-  // rail inside the same chrome, so every destination stays one click away.
+  // The rail remains present when the contextual column folds away.
   let sidebarCollapsed = $state(loadSidebarCollapsed());
   function toggleSidebar() {
+    clearMenu();
     sidebarCollapsed = !sidebarCollapsed;
     saveSidebarCollapsed(sidebarCollapsed);
-    if (railTip !== null) railTip = null;
   }
-
-  // The rail's nav scrolls, which would clip a tooltip positioned inside it,
-  // so a single fixed tooltip follows whichever rail control is hovered.
-  let railTip = $state<{ text: string; top: number; left: number } | null>(null);
-  function tip(node: HTMLElement, text: string) {
-    let label = text;
-    const show = () => {
-      const r = node.getBoundingClientRect();
-      railTip = { text: label, top: r.top + r.height / 2, left: r.right + 8 };
-    };
-    // A focused control blurs while the rail unmounts, inside Svelte's
-    // teardown, where writing state is forbidden even when it is a no-op.
-    const hide = () => { if (railTip !== null) railTip = null; };
-    node.addEventListener("pointerenter", show);
-    node.addEventListener("pointerleave", hide);
-    node.addEventListener("focus", show);
-    node.addEventListener("blur", hide);
-    node.addEventListener("click", hide);
-    return {
-      update(next: string) { label = next; },
-      destroy() {
-        node.removeEventListener("pointerenter", show);
-        node.removeEventListener("pointerleave", hide);
-        node.removeEventListener("focus", show);
-        node.removeEventListener("blur", hide);
-        node.removeEventListener("click", hide);
-      },
-    };
-  }
-
-  const modKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
 
   // ── Workspace counts (LIF-538) ──────────────────────────────
   // One attention read feeds both badges: Inbox counts every issue waiting on
@@ -245,12 +226,20 @@
   let activeAgents = $state<number | null>(null);
   let countsAt = 0;
   let countsRequest = 0;
+  // The Inbox badge follows the Inbox's own "Hide blocked" setting.
+  let inboxHidesBlocked = loadHideBlocked();
+  $effect(() =>
+    onHideBlocked((on) => {
+      inboxHidesBlocked = on;
+      void refreshCounts(true);
+    }),
+  );
   async function refreshCounts(force = false) {
     if (signedOut) return;
     if (!force && Date.now() - countsAt < 15_000) return;
     countsAt = Date.now();
     const request = ++countsRequest;
-    const [res, agents] = await Promise.all([getAttention(), loadActiveAgentCount()]);
+    const [res, agents] = await Promise.all([getAttention(inboxHidesBlocked), loadActiveAgentCount()]);
     if (request !== countsRequest) return;
     activeAgents = agents;
     if (!res.ok) return;
@@ -260,11 +249,9 @@
       ensureServerClock();
     }
     // Issues put off until a later day are not counted until they come back.
-    inboxCount = buildEntries(res.data, serverDay(Date.now())).filter((e) => !e.later).length;
-    assignedCount = assigned.length;
-  }
-  function countLabel(n: number): string {
-    return n >= 50 ? "50+" : String(n);
+    const counts = badgeCounts(res.data, serverDay(Date.now()));
+    inboxCount = counts.inbox;
+    assignedCount = counts.assigned;
   }
 
   // "?" summons the Shortcut Help overlay from anywhere in the app
@@ -280,7 +267,7 @@
   // that), and this toggle works both ways.
   $effect(() => {
     function onKey(e: KeyboardEvent) {
-      if (mobileNavState.open || e.defaultPrevented) return;
+      if (mobileNavState.open || switchOpen || dockMenu || e.defaultPrevented) return;
       if (
         e.key === "?" &&
         !isTypingContext() &&
@@ -321,11 +308,15 @@
   let {
     navigate,
     route,
+    ready = true,
     children,
     onProjectChange = $bindable(),
   }: {
     navigate: (path: string) => void;
     route: string;
+    /** False while the first page is still arriving: the shell loads what it
+     *  needs meanwhile, but never shows without something in it. */
+    ready?: boolean;
     children: import("svelte").Snippet;
     onProjectChange?: () => void;
   } = $props();
@@ -335,9 +326,11 @@
   // avoids the sidebar/user/projects re-fetch flicker we'd get if each
   // route owned its own Layout instance.
   let topbarSnippet = $state<import("svelte").Snippet | undefined>(undefined);
+  let pageHeader = $state(false);
   setContext("lific:topbar", {
-    set: (s: import("svelte").Snippet | undefined) => {
+    set: (s: import("svelte").Snippet | undefined, page = false) => {
       topbarSnippet = s;
+      pageHeader = page;
     },
   });
 
@@ -371,6 +364,117 @@
   let groups = $derived<ProjectGroup[]>(layout?.groups ?? []);
   let maxDepth = $derived(layout?.max_depth ?? DEFAULT_MAX_DEPTH);
   let railProjects = $derived(flatProjects(tree));
+  // Dock pins are saved per account and arrive with the layout. An edit
+  // shows at once and is put back, with a message, if it isn't saved.
+  let pinView = $state.raw<PinView>({ base: null, changes: [] });
+  // During a session switch the shared profile can still describe the
+  // previous account. Wait for this Layout's own me() before reading pins.
+  let dockPins: DockPins | undefined;
+  let destroyed = false;
+  onDestroy(() => {
+    destroyed = true;
+    dockPins?.stop();
+  });
+  const shortcuts = $derived(pinnedProjects(
+    railProjects, replayPins(pinView.base, pinView.changes, railProjects.map((p) => p.id)),
+  ));
+  const pinned = $derived(new Set(shortcuts.map((p) => p.id)));
+
+  async function togglePin(project: Project) {
+    if (!dockPins) return;
+    const pin = !pinned.has(project.id);
+    const outcome = await dockPins.edit({ project_id: project.id, pinned: pin });
+    if (outcome?.ok) liveMessage = `${pin ? "Pinned" : "Unpinned"} ${project.name}.`;
+    else if (outcome) {
+      toast(`${project.name} wasn't ${pin ? "pinned to" : "unpinned from"} the dock: ${outcome.error}`, { kind: "error" });
+    }
+  }
+
+  // Layout is remounted for each signed-in account. Keep navigation in
+  // memory only, scoped to this tab, so links never contain another account's work.
+  let places = $state<Record<number, string>>({});
+  $effect(() => {
+    const project = activeProjectRecord;
+    if (project && !signedOut) places[project.id] = returnPath(project, route);
+  });
+  function projectHref(project: Project) {
+    return returnPath(project, places[project.id] ?? "");
+  }
+
+  let switchOpen = $state(false);
+  let switchQuery = $state("");
+  let switchInput = $state<HTMLInputElement | null>(null);
+  let switchTrigger: HTMLElement | null = null;
+  let browserEl = $state<HTMLElement | null>(null);
+  const filterText = $derived(switchQuery.trim().toLowerCase());
+  const matches = $derived(railProjects.filter((p) =>
+    `${p.name} ${p.identifier}`.toLowerCase().includes(filterText),
+  ));
+
+  function openProjects(trigger: HTMLElement) {
+    dismissMenu(false);
+    switchTrigger = trigger;
+    switchQuery = "";
+    switchOpen = true;
+    void tick().then(() => {
+      if (editingGroupId !== null) return;
+      switchInput?.focus({ preventScroll: true });
+      browserEl?.querySelector('[data-sidebar-project][aria-current]')?.scrollIntoView({ block: "nearest" });
+    });
+  }
+  function closeProjects(restore = true) {
+    if (!switchOpen || groupSaving) return;
+    if (drag) cancelDrag();
+    if (editingGroupId !== null) cancelGroupEdit();
+    switchOpen = false;
+    if (restore && switchTrigger?.isConnected) switchTrigger.focus({ preventScroll: true });
+    switchTrigger = null;
+  }
+  function switchTo(path: string) {
+    closeProjects(false);
+    navigate(path);
+  }
+  function browserKey(e: KeyboardEvent) {
+    if (contextMenuState.open || dragActive) return;
+    // Shortcuts like J/K and C belong to the page behind the browser.
+    e.stopPropagation();
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !signedOut) {
+      e.preventDefault();
+      closeProjects();
+      palette?.openPalette();
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (editingGroupId !== null) cancelGroupEdit();
+      else if (switchQuery) {
+        switchQuery = "";
+        switchInput?.focus();
+      } else closeProjects();
+    } else if (e.key === "Tab" && browserEl) {
+      const nodes = [...browserEl.querySelectorAll<HTMLElement>("button:enabled, input:enabled, a[href]")]
+        .filter((node) => node.getClientRects().length);
+      const first = nodes[0], last = nodes.at(-1);
+      if (e.shiftKey && e.target === first) { e.preventDefault(); last?.focus(); }
+      if (!e.shiftKey && e.target === last) { e.preventDefault(); first?.focus(); }
+    } else if (e.target === switchInput && !e.isComposing) {
+      if (e.key === "Enter" && filterText && matches.length) {
+        e.preventDefault();
+        switchTo(projectHref(matches[0]));
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        Array.from(browserEl?.querySelectorAll<HTMLElement>("[data-sidebar-project], .sidebar-folder") ?? [])
+          .find((item) => item.getClientRects().length)?.focus();
+      }
+    }
+  }
+  $effect(() => {
+    if (!switchOpen) return;
+    const mobile = matchMedia("(max-width: 767px)");
+    const dismiss = () => { if (mobile.matches) closeProjects(false); };
+    mobile.addEventListener("change", dismiss);
+    return () => mobile.removeEventListener("change", dismiss);
+  });
 
   function folderName(id: number | null): string {
     return groups.find((g) => g.id === id)?.name ?? "";
@@ -414,7 +518,7 @@
 
   function menuNavigate(path: string) {
     if (navOpen) mobileNav?.navigateTo(path);
-    else navigate(path);
+    else switchTo(path);
   }
 
   /** The one way the sidebar changes its arrangement: check, paint, save,
@@ -512,6 +616,11 @@
     e.stopPropagation();
     const { x, y, trigger } = anchorFrom(e);
     openContextMenu(x, y, [
+      {
+        label: pinned.has(project.id) ? "Unpin from dock" : "Pin to dock",
+        icon: pinned.has(project.id) ? PinOff : Pin,
+        action: () => togglePin(project),
+      },
       ...moveItems({ kind: "project", id: project.id }),
       {
         label: "Project settings",
@@ -520,30 +629,6 @@
         action: () => menuNavigate(`/${project.identifier}/settings`),
       },
     ], trigger);
-  }
-
-  const projectViews = [
-    ["overview", "Overview", LayoutDashboard],
-    ["issues", "Issues", List],
-    ["board", "Board", LayoutGrid],
-    ["modules", "Modules", Layers],
-    ["pages", "Pages", FileText],
-    ["conventions", "Conventions", ScrollText],
-    ["plans", "Plans", ListChecks],
-    ["graph", "Graph", Waypoints],
-    ["files", "Files", Paperclip],
-    ["activity", "Activity", History],
-    ["insights", "Insights", TrendingUp],
-  ] as const;
-
-  function openRailProjectMenu(e: MouseEvent, project: Project) {
-    e.stopPropagation();
-    const trigger = e.currentTarget as HTMLElement;
-    const rect = trigger.getBoundingClientRect();
-    openContextMenu(rect.right + 6, rect.top, projectViews.map(([slug, label, icon]) => {
-      const path = `/${project.identifier}/${slug}`;
-      return { label, icon, href: `#${path}`, action: () => navigate(path) };
-    }), trigger);
   }
 
   function openGroupMenu(e: MouseEvent, group: ProjectGroup) {
@@ -594,8 +679,10 @@
     draftGroupName = "";
     // The name field shows where the folder will be, so open the way there.
     if (parent !== null) expandFolders([...ancestors(treeIndex, { kind: "folder", id: parent }), parent]);
-    // The rail has no room for the field.
-    if (sidebarCollapsed && !navOpen) toggleSidebar();
+    if (!navOpen) {
+      switchQuery = "";
+      if (!switchOpen) openProjects(groupEditTrigger ?? document.body);
+    }
   }
 
   function cancelGroupEdit() {
@@ -668,8 +755,13 @@
       routeEffectMounted = true;
       return;
     }
-    refreshProjects();
-    void refreshCounts();
+    // Drag, rename and pin changes inside the switcher aren't navigation.
+    untrack(() => {
+      dismissMenu(false);
+      closeProjects(false);
+      void refreshProjects();
+      void refreshCounts();
+    });
   });
 
   $effect(() =>
@@ -687,7 +779,9 @@
   $effect(() =>
     startAutoRefresh({
       refresh: refreshProjects,
-      isBusy: () => dragActive || orderSaving,
+      // Defer a live update until local writes settle. Another device can
+      // change the dock while our own, older response is still in transit.
+      isBusy: () => dragActive || orderSaving || pinView.changes.length > 0,
       // `project_groups.changed` uses an underscore, so the `project.` prefix
       // test below does not cover it — it needs its own clause.
       shouldRefresh: (event) =>
@@ -701,15 +795,23 @@
   async function loadUser() {
     if (signedOut) {
       await refreshProjects();
-      loading = false;
+      await showShell();
       return;
     }
     const revision = getUserRevision();
     const session = sessionKey();
     const res = await me();
-    if (session !== sessionKey()) return;
+    if (destroyed || session !== sessionKey()) return;
     if (res.ok) {
       publishUser(res.data, revision);
+      dockPins = new DockPins({
+        account: res.data.id,
+        save: updateDockPins,
+        session: sessionKey,
+        legacy: loadPins,
+        importFailed: (error) => toast(`Couldn't sync this browser's dock pins. ${error}`, { kind: "error" }),
+        publish: (view) => (pinView = view),
+      });
     } else {
       clearSession();
       currentUser.set(null);
@@ -718,14 +820,23 @@
     }
     void refreshCounts(true);
     await refreshProjects();
+    await showShell();
+  }
+
+  /** The dock's own icons first; the rest are behind the project menu. */
+  async function showShell() {
+    await loadIcons([activeProjectRecord, ...shortcuts].map((p) => p?.emoji));
+    if (destroyed) return;
     loading = false;
+    whenQuiet(() => void loadIcons(projects.map((p) => p.emoji)));
   }
 
   async function refreshProjects() {
     // Never swap the tree out from under a drag or a save in flight: the
     // drop and the save each settle from the server's own answer.
-    if (dragActive || orderSaving) return;
+    if (dragActive || orderSaving || (!signedOut && !dockPins)) return;
     const request = ++refreshRequest;
+    const pinEpoch = dockPins?.epoch;
     groupsLoaded = false;
     // Folders are an account's own filing; a signed-out reader has none.
     const [projectsRes, layoutRes] = await Promise.all([
@@ -737,9 +848,13 @@
     if (request !== refreshRequest || dragActive || orderSaving) return;
     if (projectsRes.ok) {
       projects = projectsRes.data;
+      for (const key of Object.keys(places)) {
+        if (!projects.some((p) => p.id === Number(key))) delete places[Number(key)];
+      }
     }
     if (layoutRes.ok) {
       layout = layoutRes.data;
+      if (pinEpoch !== undefined) dockPins?.read(layoutRes.data.dock_pins, pinEpoch);
       groupsLoaded = true;
     }
   }
@@ -770,8 +885,6 @@
   let springTimer: ReturnType<typeof setTimeout> | null = null;
   let springTarget: number | null = null;
   let scrollEl = $state<HTMLElement | null>(null);
-  let navEl = $state<HTMLElement | null>(null);
-  let navScrollsAll = $state(false);
   let scrollFrame = 0;
   const SPRING_MS = 600;
   const DRAG_SLOP = 5;
@@ -784,7 +897,7 @@
   function dragSource(node: HTMLElement, item: SidebarItem) {
     let current = item;
     const down = (e: PointerEvent) => {
-      if (e.button !== 0 || e.pointerType === "touch" || signedOut || !groupsLoaded || orderSaving || drag) return;
+      if (e.button !== 0 || e.pointerType === "touch" || signedOut || filterText || !groupsLoaded || orderSaving || drag) return;
       if ((e.target as HTMLElement).closest("input, form")) return;
       drag = { item: current, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, result: null, leftOrigin: false, indicator: null };
       window.addEventListener("pointermove", onDragMove);
@@ -832,7 +945,7 @@
   // moved under a still pointer.
   function autoScroll() {
     if (!dragActive || !drag || !scrollEl) return;
-    const scroller = navScrollsAll && navEl ? navEl : scrollEl;
+    const scroller = scrollEl;
     const rect = scroller.getBoundingClientRect();
     const edge = 32;
     const inside = drag.x >= rect.left && drag.x <= rect.right;
@@ -990,19 +1103,12 @@
 
   onDestroy(stopDragListeners);
 
-  function initials(name: string): string {
-    return name
-      .split(/[\s_-]+/)
-      .slice(0, 2)
-      .map((w) => w[0]?.toUpperCase() ?? "")
-      .join("");
-  }
-
   function isActive(path: string): boolean {
-    return route === path || route.startsWith(path + "/");
+    return route === path || route.startsWith(path + "/") || route.startsWith(path + "?");
   }
 
   function projectFromRoute(): string | null {
+    if (/^\/(?:settings\/instance|projects\/(?:new|import))(?:\?|$)/.test(route)) return null;
     // Routes like /LIF/issues or /LIF/board
     const match = route.match(/^\/([A-Z][A-Z0-9_-]*)\//i);
     return match ? match[1].toUpperCase() : null;
@@ -1125,8 +1231,7 @@
     if (proj) loadProjectRole(proj.id);
   });
 
-  // Expansion is independent of navigation. Reveal only on project entry,
-  // never on refresh or a route change within the same project.
+  // Expansion in the full project browser is independent of switching.
   let expandedProjects = $state(new Set<number>());
   let revealedProjectId: number | null = null;
   $effect(() => {
@@ -1138,10 +1243,7 @@
     const path = ancestors(treeIndex, { kind: "project", id: project.id });
     if (revealedProjectId === project.id) return;
     revealedProjectId = project.id;
-    untrack(() => {
-      expandedProjects = new Set([...expandedProjects, project.id]);
-      expandFolders(path);
-    });
+    untrack(() => expandFolders(path));
     void tick().then(() => {
       if (revealedProjectId !== project.id || !matchMedia("(min-width: 768px)").matches) return;
       document.querySelector<HTMLElement>(`[data-sidebar-project="${project.id}"]`)?.scrollIntoView({ block: "nearest" });
@@ -1158,16 +1260,107 @@
     if (!next.delete(project.id)) next.add(project.id);
     expandedProjects = next;
   }
+  // An open sub-nav learns whether its project uses Features or Milestones
+  // (once per session; the store refreshes on realtime changes).
+  $effect(() => {
+    for (const id of expandedProjects) void ensurePresence(id);
+  });
 
   // ── Mobile header context (LIF-349) ─────────────────────────
-  // The phone header states where you are rather than repeating the
-  // wordmark, and doubles as a second way into the nav — tapping it opens
-  // MobileNav already showing this project's destinations.
+  // Focus alone doesn't mean a software keyboard opened. Moving controls
+  // on blur can turn the user's tap on a form button into a dock tap.
+  function visibleViewport(shell: HTMLElement) {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const resize = () => {
+      const height = viewport.height;
+      const keyboard = viewport.scale === 1 && window.innerHeight - height > 100;
+      shell.toggleAttribute("data-keyboard", keyboard);
+      if (keyboard) shell.style.setProperty("--visible-height", `${height}px`);
+      else shell.style.removeProperty("--visible-height");
+    };
+    resize();
+    viewport.addEventListener("resize", resize);
+    window.addEventListener("resize", resize);
+    return { destroy() {
+      viewport.removeEventListener("resize", resize);
+      window.removeEventListener("resize", resize);
+    } };
+  }
+
+  // The project title and thumb dock share a single source of route state.
   let activeProjectRecord = $derived(
     projects.find(
       (p) => p.identifier.toLowerCase() === (activeProject ?? "").toLowerCase(),
     ) ?? null,
   );
+
+  // A document has one phone header. Keep the usual project destinations
+  // and palette accessible from its menu.
+  setContext("lific:page-navigation", {
+    get project() { return activeProjectRecord; },
+    search: () => palette?.openPalette(),
+  });
+
+  type DockMenu = {
+    section: DockSection;
+    trigger: HTMLButtonElement;
+    previous?: HTMLButtonElement;
+    projectId: number;
+  };
+  let dockMenu = $state.raw<DockMenu | null>(null);
+  // A menu can finish sliding away without holding focus, Back or shortcuts.
+  // A new selection replaces it immediately, even during that slide.
+  let departingMenu = $state.raw<DockMenu | null>(null);
+  const flyout = $derived(dockMenu ?? departingMenu);
+  const openMenu = $derived(dockMenu?.section ?? null);
+
+  function clearMenu() {
+    dockMenu = null;
+    departingMenu = null;
+  }
+
+  function dismissMenu(restoreFocus: boolean) {
+    if (!dockMenu) return;
+    const { trigger } = dockMenu;
+    if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
+    departingMenu = dockMenu;
+    dockMenu = null;
+  }
+
+  function onMenu(section: DockSection, trigger: HTMLButtonElement) {
+    if (!activeProjectRecord) return;
+    if (dockMenu?.trigger === trigger) return dismissMenu(true);
+    departingMenu = null;
+    dockMenu = { section, trigger, previous: dockMenu?.trigger, projectId: activeProjectRecord.id };
+  }
+
+  function menuDestination(path: string) {
+    if (!dockMenu || dockMenu.projectId !== activeProjectRecord?.id) return;
+    dismissMenu(path === route);
+    if (path !== route) navigate(path);
+  }
+
+  $effect(() => {
+    if (!flyout) return;
+    if (activeProjectRecord?.id !== flyout.projectId || navOpen || switchOpen ||
+        commandPaletteState.open || shortcutHelpState.open || contextMenuState.open || peekState.open) {
+      // A replacement surface owns the screen immediately.
+      clearMenu();
+    }
+  });
+
+  $effect(() => {
+    if (!flyout) return;
+    const desktop = matchMedia("(min-width: 48rem)");
+    desktop.addEventListener("change", clearMenu);
+    const stop = openMenu && !desktop.matches ? onPhoneMenuBack(() => dismissMenu(true)) : null;
+    return () => {
+      stop?.();
+      desktop.removeEventListener("change", clearMenu);
+    };
+  });
+
   // The collapsed folder, outermost first, that hides the current project.
   let hiddenActiveFolder = $derived(
     activeProjectRecord ? hidingFolder(treeIndex, { kind: "project", id: activeProjectRecord.id }, collapsedGroups) : null,
@@ -1182,25 +1375,65 @@
     if (route === "/projects/import") return "Import archive";
     if (!activeProject) return null;
     const rest = route.slice(activeProject.length + 1);
-    const slug = rest.split("/")[1] ?? "";
+    const slug = rest.split(/[/?]/)[1]?.toLowerCase() ?? "";
     const labels: Record<string, string> = {
       overview: "Overview",
       settings: "Settings",
       issues: "Issues",
       board: "Board",
+      graph: "Graph",
       modules: "Modules",
       pages: "Pages",
       conventions: "Conventions",
       files: "Files",
       plans: "Plans",
+      features: "Features",
+      milestones: "Milestones",
       activity: "Activity",
       insights: "Insights",
     };
     return labels[slug] ?? null;
   });
+  const phone = $derived({
+    route, navigate, project: activeProjectRecord, section: mobileSection,
+    signedOut, open: navOpen, openMenu, onMenu, inboxCount, assignedCount, activeAgents,
+    onProjects: () => mobileNav?.openAt(null),
+    onSearch: () => palette?.openPalette(),
+  });
+  const recentLinks = $derived.by(() => {
+    const project = activeProjectRecord;
+    if (!project) return [];
+    const base = `/${project.identifier}`;
+    switch (activeRecentSection) {
+      case "issues": return recentIssues.map((i) => ({ href: `${base}/issues/${i.identifier}`, title: i.title, ref: i.identifier }));
+      case "modules": return recentModules.map((m) => ({ href: `${base}/modules/${m.id}`, title: m.name, ref: null }));
+      case "plans": return recentPlans.map((p) => ({ href: `${base}/plans/${p.id}`, title: p.title, ref: null }));
+      case "pages": return recentPages.map((p) => ({ href: `${base}/pages/${p.id}`, title: p.title, ref: null }));
+      default: return [];
+    }
+  });
 </script>
 
-{#if loading}
+{#snippet recents()}
+  {#if activeRecentSection && recentLinks.length}
+    <button class="sidebar-recents-heading flex items-center gap-1 px-2 py-2 w-full text-left text-caption text-[var(--text-muted)] rounded-md hover:bg-[var(--sidebar-hover)]"
+      aria-expanded={recentOpen} aria-controls="dock-recents" onclick={() => recentOpen = !recentOpen}>
+      <ChevronRight size={14} class={recentOpen ? "rotate-90" : ""} /> Recent {activeRecentSection}
+    </button>
+    <div id="dock-recents" hidden={!recentOpen} aria-busy={recentLoading !== null}>
+      {#each recentLinks as link (link.href)}
+        <a href={`#${link.href}`} use:navLink={navigate} aria-current={isActive(link.href) ? "page" : undefined}
+          title={link.ref ? `${link.ref}: ${link.title}` : link.title}
+          class="sidebar-destination recent-link flex items-baseline gap-1 px-2 py-1.5 rounded-md text-caption transition-colors">
+          {#if link.ref}<span class="font-mono text-[var(--text-faint)] shrink-0">#{link.ref.split("-").at(-1)}</span>{/if}
+          <span class="flex-1 min-w-0 truncate">{link.title}</span>
+        </a>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
+{#if loading || !ready}
   <div class="min-h-dvh flex items-center justify-center">
     <div
       class="size-6 rounded-full border-2 border-[var(--border)]
@@ -1213,11 +1446,9 @@
        own token, distinct from --surface (which is reserved for cards
        INSIDE the content), so in-content elements never merge with the
        chrome surrounding them. -->
-  <div class="h-dvh flex overflow-hidden bg-[var(--chrome)]">
-    <!-- ── SIDEBAR (LIF-192 redesign) ──────────────────────────
-         Desktop only. Below md, navigation is MobileNav — a full-screen
-         drilldown surface with its own structure, not this tree at a
-         narrower width (LIF-349). -->
+  <div class="h-dvh flex overflow-hidden bg-[var(--chrome)]" data-dock-shell data-route={route} use:visibleViewport>
+    <!-- Desktop project navigation. The folder tree lives in the switcher,
+         so a change of project never shifts the rail or the set of folders. -->
     <aside
       class="sidebar-theme desktop-sidebar hidden md:flex
              {sidebarCollapsed ? 'sidebar-rail w-[3.5rem]' : 'w-[var(--sidebar-w)]'}
@@ -1226,97 +1457,28 @@
     >
       <span aria-hidden="true" class="absolute invisible h-0 pointer-events-none" style="width: 1rem"
         use:observeSidebarFontSize={(size) => sidebarFontSize = size}></span>
-      {#if sidebarCollapsed}
-        {@render rail()}
-      {:else}
-      <!-- Brand header -->
-      <div class="px-3 pt-3 pb-2 flex items-center gap-1.5">
-        <a
-          href="#/"
-          use:navLink={navigate}
-          title="Home"
-          aria-label="Lific home"
-          class="sidebar-brand flex flex-1 min-w-0 items-center gap-2.5 px-1 py-1 transition-colors"
-        >
-          <img src="/logo.webp" alt="" width="26" height="26" class="rounded-md shrink-0" />
-          <span class="font-display text-heading tracking-tight text-[var(--text)] leading-none flex-1">
-            Lific
-          </span>
-        </a>
-        <GitHubLink size={15} class="size-7 rounded-md hover:bg-[var(--sidebar-hover)]" />
-        <!-- LIF-360: collapse control. Sits beside the brand rather than in
-             the footer so its position mirrors the expand control that takes
-             its place in the topbar. -->
-        <button
-          class="size-7 shrink-0 grid place-items-center rounded-md
-                 text-[var(--text-faint)] hover:text-[var(--text)]
-                 hover:bg-[var(--sidebar-hover)] transition-colors"
-          onclick={toggleSidebar}
-          title="Collapse sidebar  ·  ⌘\\"
-          aria-label="Collapse sidebar"
-        >
-          <PanelLeftClose size={15} />
-        </button>
-      </div>
-
-      <!-- Jump-to / command palette trigger -->
-      {#if !signedOut}
-      <div class="sidebar-launcher-wrap px-2">
-        <button
-          class="sidebar-launcher w-full h-10 flex items-center gap-3 pl-[0.6875rem] pr-2 rounded-lg transition-colors"
-          onclick={() => palette?.openPalette()}
-        >
-          <Search size={17} class="shrink-0" />
-          <span class="flex-1 min-w-0 truncate text-left text-body">Search…</span>
-          <span class="flex items-center gap-0.5 shrink-0" aria-hidden="true">
-            <kbd class="sidebar-key">{modKey}</kbd><kbd class="sidebar-key">K</kbd>
-          </span>
-        </button>
-      </div>
-      {/if}
-
-      <!-- Navigation. The workspace views stay put and only the project tree
-           below the rule scrolls, unless the window is too short to leave
-           the tree most of the height; then it all scrolls together. -->
-      <nav class="sidebar-nav flex-1 min-h-0 flex flex-col" bind:this={navEl}
-        data-scroll-all={navScrollsAll || undefined}
-        use:observeNavFit={{ tree: ".sidebar-scroll", key: signedOut, update: (asOne) => navScrollsAll = asOne }}>
-        <!-- LIF-538: cross-project views for the signed-in person. Home keeps
-             its LIF-237 role as the landing dashboard. -->
-        {#snippet workspaceItem(href: string, label: string, Icon: typeof Home, count: number | null, tone: "accent" | "plain", key: string)}
-          <a href={`#${href}`} use:navLink={navigate} aria-current={route === href ? "page" : undefined}
-            data-workspace={key}
-            class="sidebar-destination sidebar-workspace-item w-full h-10 flex items-center gap-3 pl-[0.6875rem] pr-2 rounded-md
-                   text-left text-body transition-colors"
-          >
-            <Icon size={18} class="shrink-0" />
-            <span class="flex-1 min-w-0 truncate">{label}</span>
-            {#if count}
-              <span class="sidebar-count" data-tone={tone}>{countLabel(count)}</span>
-            {/if}
-          </a>
-        {/snippet}
-        {#if signedOut}
-          <span class="sidebar-section-label block px-4 pt-2 pb-1 text-micro font-semibold uppercase text-[var(--text-faint)]">
-            Projects
-          </span>
-        {:else}
-        <div class="sidebar-workspace shrink-0 px-2 pt-1">
-          <span class="sidebar-section-label block px-2 pb-1 text-micro font-semibold uppercase text-[var(--text-faint)]">
-            Workspace
-          </span>
-          {@render workspaceItem("/", "Home", Home, null, "plain", "home")}
-          {@render workspaceItem("/inbox", "Inbox", Inbox, inboxCount, "accent", "inbox")}
-          {@render workspaceItem("/assigned", "Assigned to me", UserCheck, assignedCount, "plain", "assigned")}
-          {@render workspaceItem("/agents", "Agent activity", Bot, activeAgents, "plain", "agents")}
+      <DesktopDock
+        {route} {navigate} {user} {signedOut} {shortcuts} {projectHref} {openMenu} {onMenu}
+        project={activeProjectRecord} hasProjects={projects.length > 0}
+        collapsed={sidebarCollapsed} onToggle={toggleSidebar}
+        onProjects={openProjects} onSearch={() => palette?.openPalette()}
+        onTheme={themeMenu} onCreate={openCreateMenu} onProjectMenu={openProjectMenu}
+        {inboxCount} {assignedCount} {activeAgents} {recents}
+      />
+      {#if switchOpen}
+        <button class="project-scrim" aria-label="Dismiss project browser" tabindex="-1" onclick={() => closeProjects()}></button>
+        <div class="project-switcher" data-project-switcher role="dialog" aria-label="Projects"
+          tabindex="-1" bind:this={browserEl} onkeydown={browserKey}>
+        <div class="flex items-center gap-2 mx-3 py-2 border-b border-[var(--border)] text-[var(--text-muted)]">
+          <Search size={16} />
+          <input bind:this={switchInput} bind:value={switchQuery} disabled={editingGroupId !== null}
+            class="min-w-0 flex-1 text-body bg-transparent text-[var(--text)] rounded-md py-1.5 px-1"
+            aria-label="Find a project" placeholder="Find a project…" autocomplete="off" />
+          <button type="button" class="switch-action" aria-label="Close projects" onclick={() => closeProjects()}><X size={17} /></button>
         </div>
-        <hr class="sidebar-section-rule shrink-0" />
-
-        <!-- The header renders unconditionally: on a brand-new instance it is
-             the way in. Folders are also made from a folder's or a project's
-             menu. -->
+        {#if !signedOut}
         <div class="sidebar-new-project shrink-0 px-2 flex items-center gap-0.5">
-          <a href="#/projects/new" use:navLink={navigate}
+          <a href="#/projects/new" use:navLink={switchTo}
             aria-current={route === "/projects/new" ? "page" : undefined}
             class="sidebar-destination min-w-0 flex-1 h-9 flex items-center gap-2.5 pl-2 pr-2 rounded-md text-left text-body transition-colors"
           >
@@ -1348,10 +1510,10 @@
             >
               <!-- The icon leads the row so it sits where the collapsed rail
                    draws the same project; the disclosure moves to the end. -->
-              <a href={`#/${project.identifier}/overview`} use:navLink={navigate}
+              <a href={`#${projectHref(project)}`} use:navLink={switchTo}
                 draggable="false"
                 data-sidebar-project={project.id}
-                aria-current={route === `/${project.identifier}/overview` ? "page" : undefined}
+                aria-current={isProjectActive ? "true" : undefined}
                 title={project.name} class="sidebar-project-link min-w-0 flex-1 flex items-center gap-2.5 pl-2"
                 oncontextmenu={signedOut ? undefined : (e) => openProjectMenu(e, project)}>
               {#if project.emoji}
@@ -1365,9 +1527,16 @@
                   {project.identifier.slice(0, 2)}
                 </span>
               {/if}
-              <span class="truncate flex-1">{project.name}</span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate leading-tight">{project.name}</span>
+                <span class="project-identifier block font-mono font-normal text-micro">{project.identifier}</span>
+              </span>
               </a>
               {#if !signedOut}
+              <button class="switch-action" class:pinned={pinned.has(project.id)}
+                aria-label={pinned.has(project.id) ? `Unpin ${project.name} from dock` : `Pin ${project.name} to dock`}
+                title={pinned.has(project.id) ? "Unpin from dock" : "Pin to dock"}
+                onclick={() => togglePin(project)}><Pin size={14} /></button>
               <button class="sidebar-overflow size-7 shrink-0 grid place-items-center rounded-md text-[var(--text-faint)] hover:bg-[var(--sidebar-hover)]"
                 aria-label={`Actions for ${project.name}`} aria-haspopup="menu"
                 onclick={(e) => openProjectMenu(e, project)}><Ellipsis size={16} /></button>
@@ -1388,9 +1557,10 @@
               <!-- Sub-nav: indented under the project with a vertical guide
                    line, matching the tree language used in Pages. -->
               <div id={`project-nav-${project.id}`} hidden={!open} class="project-subnav flex flex-col">
-                {#snippet subItem(href: string, label: string, Icon: typeof List, alsoActiveOn?: string)}
-                  {@const active = isActive(href) || (alsoActiveOn !== undefined && isActive(alsoActiveOn))}
-                  <a href={`#${href}`} use:navLink={navigate} aria-current={active ? "page" : undefined}
+                {#snippet subItem(slug: string, label: string, Icon: typeof List)}
+                  {@const href = `/${project.identifier}/${slug}`}
+                  {@const active = isProjectActive && currentLeaf(route) === slug}
+                  <a href={`#${href}`} use:navLink={switchTo} aria-current={active ? "page" : undefined}
                     class="sidebar-destination w-full h-8 flex items-center gap-2.5 px-2 rounded-md
                            text-left text-body-sm transition-colors"
                   >
@@ -1398,59 +1568,20 @@
                     {label}
                   </a>
                 {/snippet}
-                {#snippet recentItem(href: string, label: string, identifier: string | null)}
-                  <a href={`#${href}`} use:navLink={navigate} aria-current={isActive(href) ? "page" : undefined}
-                    title={identifier ? `${identifier}: ${label}` : label}
-                    class="sidebar-destination recent-link relative w-full flex items-center gap-1 px-2 py-1 rounded-md
-                           text-left text-caption transition-colors"
-                  >
-                    {#if identifier}
-                      <span class="font-mono text-[var(--text-faint)] shrink-0">#{identifier.split('-').at(-1)}</span>
+                {#if open}
+                  {#each projectViewGroups(project) as group (group.slug)}
+                    {#if group.slug !== "overview"}
+                      <span class="sidebar-section-label px-2 pt-2 pb-1 text-micro font-semibold uppercase text-[var(--text-faint)]">
+                        {group.label}
+                      </span>
                     {/if}
-                    <span class="flex-1 min-w-0 truncate">{label}</span>
-                    <span class="focus-title">{label}</span>
-                  </a>
-                {/snippet}
-                {#snippet recentItems(section: RecentSection, project: Project)}
-                    {#if section === "issues"}
-                      {#each recentIssues as issue (issue.id)}
-                        {@render recentItem(`/${project.identifier}/issues/${issue.identifier}`, issue.title, issue.identifier)}
-                      {/each}
-                    {:else if section === "modules"}
-                      {#each recentModules as module (module.id)}
-                        {@render recentItem(`/${project.identifier}/modules/${module.id}`, module.name, null)}
-                      {/each}
-                    {:else if section === "pages"}
-                      {#each recentPages as page (page.id)}
-                        {@render recentItem(`/${project.identifier}/pages/${page.id}`, page.title, null)}
-                      {/each}
-                    {:else}
-                      {#each recentPlans as plan (plan.id)}
-                        {@render recentItem(`/${project.identifier}/plans/${plan.id}`, plan.title, null)}
-                      {/each}
-                    {/if}
-                {/snippet}
-                {@render subItem(`/${project.identifier}/overview`, "Overview", LayoutDashboard, `/${project.identifier}/settings`)}
-                {@render subItem(`/${project.identifier}/issues`, "Issues", List)}
-                {@render subItem(`/${project.identifier}/board`, "Board", LayoutGrid)}
-                {@render subItem(`/${project.identifier}/modules`, "Modules", Layers)}
-                {@render subItem(`/${project.identifier}/pages`, "Pages", FileText)}
-                {@render subItem(`/${project.identifier}/conventions`, "Conventions", ScrollText)}
-                {@render subItem(`/${project.identifier}/plans`, "Plans", ListChecks)}
-                <!-- Daily views above the rule, reference views below it. -->
-                <hr class="sidebar-subnav-rule" />
-                {@render subItem(`/${project.identifier}/graph`, "Graph", Waypoints)}
-                {@render subItem(`/${project.identifier}/files`, "Files", Paperclip)}
-                {@render subItem(`/${project.identifier}/activity`, "Activity", History)}
-                {@render subItem(`/${project.identifier}/insights`, "Insights", TrendingUp)}
-                {#if isProjectActive && activeRecentSection}
-                  <button class="sidebar-recents-heading flex items-center gap-1 px-2 py-1 text-caption text-[var(--text-faint)] rounded-md hover:bg-[var(--sidebar-hover)]"
-                    aria-expanded={recentOpen} aria-controls={`recent-${project.id}`} onclick={() => recentOpen = !recentOpen}>
-                    <ChevronRight size={12} class={recentOpen ? "rotate-90" : ""} /> Recent {activeRecentSection}
-                  </button>
-                  <div id={`recent-${project.id}`} hidden={!recentOpen} aria-busy={recentLoading !== null}>
-                    {@render recentItems(activeRecentSection, project)}
-                  </div>
+                    {#each group.views as view (view.slug)}
+                      {@render subItem(view.slug, view.label, view.icon)}
+                    {/each}
+                  {/each}
+                  {#if !signedOut}
+                    {@render subItem("settings", "Settings", Settings2)}
+                  {/if}
                 {/if}
               </div>
             </div>
@@ -1549,7 +1680,13 @@
 
         <!-- The guard covers folders as well as projects so an empty folder
              stays around to be filled, renamed or deleted. -->
-        {#if projects.length > 0 || groups.length > 0 || editingGroupId === NEW_GROUP}
+        {#if filterText}
+          {#each matches as project (project.id)}
+            {@render projectEntry(project)}
+          {:else}
+            <p class="px-3 py-6 text-body-sm text-[var(--text-muted)]">No matching projects.</p>
+          {/each}
+        {:else if projects.length > 0 || groups.length > 0 || editingGroupId === NEW_GROUP}
           <div data-tree-root data-dragging={dragActive || undefined}>
             {@render treeNodes(tree, null)}
           </div>
@@ -1580,60 +1717,21 @@
           </div>
         {/if}
         </div>
-      </nav>
-
-      <!-- Footer: the user identity IS the Settings entry (logout now lives
-           inside Settings → Security). A compact theme toggle sits beside it. -->
-      <div class="sidebar-footer p-1.5">
-        {#if signedOut || !user}
-        <!-- LIF-583: no account to show, so the way in takes its place. -->
-        <div class="sidebar-account-card flex items-center gap-0.5 p-1 rounded-lg">
-          <SignInButton class="flex-1 min-w-0 justify-center" />
-          {@render themeButton()}
-        </div>
-        {:else}
-        <div class="sidebar-account-card flex items-center gap-0.5 p-1 rounded-lg">
-        <a href="#/settings" use:navLink={navigate} aria-current={isActive('/settings') ? 'page' : undefined}
-          class="sidebar-destination sidebar-account flex-1 min-w-0 flex items-center gap-3 pl-px pr-1.5 py-1 rounded-md text-left transition-colors"
-          title="Account settings"
-        >
-          <div
-            class="sidebar-avatar size-8 rounded-full
-                   flex items-center justify-center text-caption font-semibold
-                   tracking-wide select-none shrink-0"
-          >
-            {initials(user.display_name || user.username)}
+        <div class="flex items-center justify-between px-3 py-1 text-caption text-[var(--text-muted)] border-t border-[var(--border)]">
+          <span>{filterText ? `${matches.length} of ${projects.length}` : projects.length} {projects.length === 1 ? "project" : "projects"}</span>
+          <div class="flex items-center gap-1">
+            <GitHubLink size={15} class="switch-action" />
+            <button class="switch-action" aria-label="Keyboard shortcuts" title="Keyboard shortcuts"
+              onclick={() => { closeProjects(); toggleShortcutHelp(); }}><HelpCircle size={16} /></button>
           </div>
-          <div class="flex-1 min-w-0">
-            <div class="text-body-sm font-medium text-[var(--text)] truncate leading-tight">
-              {user.display_name || user.username}
-            </div>
-            <div class="text-micro text-[var(--text-faint)] truncate leading-tight mt-1">
-              @{user.username}{user.is_admin ? " · Admin" : ""}
-            </div>
-          </div>
-        </a>
-        {@render themeButton()}
-        <!-- LIF-245: small, unobtrusive entry point to the Shortcut Help
-             overlay — mirrors the theme toggle beside it. The "?" key does
-             the same thing from anywhere; this is for anyone who doesn't
-             know the key exists yet. -->
-        <button
-          class="size-7 shrink-0 grid place-items-center rounded-md
-                 text-[var(--text-faint)] hover:text-[var(--text)] hover:bg-[var(--sidebar-hover)] transition-colors"
-          onclick={() => toggleShortcutHelp()}
-          title="Keyboard shortcuts  ·  ?"
-          aria-label="Keyboard shortcuts"
-        >
-          <HelpCircle size={15} />
-        </button>
         </div>
-        {/if}
-      </div>
+        </div>
+      {/if}
+      {#if !sidebarCollapsed}
       <!-- LIF-309: an 8px hit area keeps the 3px resize indicator easy to grab. -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div
-        class="group absolute inset-y-0 -right-1 z-20 hidden w-2 cursor-col-resize touch-none md:block focus:outline-none"
+        class="group absolute inset-y-0 -right-1 z-20 hidden w-2 pointer-coarse:w-[24px] pointer-coarse:-right-[12px] cursor-col-resize touch-none md:block focus:outline-none"
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize sidebar"
@@ -1653,138 +1751,6 @@
       </div>
       {/if}
 
-      <!-- LIF-537: the collapsed sidebar. Same chrome, same destinations, as
-           icons: workspace views are links, and a project opens a menu of its
-           views so any page is still one choice away. -->
-      {#snippet railLink(href: string, label: string, Icon: typeof Home, active: boolean, count: number | null = null)}
-        <a href={`#${href}`} use:navLink={navigate} use:tip={count ? `${label} · ${countLabel(count)}` : label}
-          aria-label={count ? `${label}, ${countLabel(count)}` : label}
-          aria-current={active ? "page" : undefined}
-          class="sidebar-destination rail-item relative size-10 grid place-items-center rounded-md transition-colors"
-        >
-          <Icon size={18} />
-          {#if count}<span class="rail-dot" aria-hidden="true"></span>{/if}
-        </a>
-      {/snippet}
-      {#snippet themeButton()}
-        <button
-          class="size-7 shrink-0 grid place-items-center rounded-md
-                 text-[var(--text-faint)] hover:text-[var(--text)] hover:bg-[var(--sidebar-hover)] transition-colors"
-          onclick={themeMenu}
-          title="Theme: {themePref}"
-          aria-label="Choose theme, current: {themePref}" aria-haspopup="menu"
-        >
-          {#if themePref === "system"}
-            <Monitor size={15} />
-          {:else if themeResolved === "dark"}
-            <Moon size={15} />
-          {:else}
-            <Sun size={15} />
-          {/if}
-        </button>
-      {/snippet}
-      {#snippet rail()}
-        <div class="flex flex-col items-center gap-1 pt-3 pb-2 px-1.5">
-          <a href="#/" use:navLink={navigate} use:tip={"Home"} aria-label="Lific home" class="mb-1 rounded-md">
-            <img src="/logo.webp" alt="" width="26" height="26" class="rounded-md" />
-          </a>
-          <button
-            class="rail-item size-10 grid place-items-center rounded-md text-[var(--text-faint)]
-                   hover:text-[var(--text)] hover:bg-[var(--sidebar-hover)] transition-colors"
-            onclick={toggleSidebar}
-            use:tip={"Expand sidebar  ·  " + modKey + " \\"}
-            aria-label="Expand sidebar"
-          >
-            <PanelLeftOpen size={18} />
-          </button>
-          {#if !signedOut}
-          <button
-            class="sidebar-launcher rail-item size-10 grid place-items-center rounded-lg transition-colors"
-            onclick={() => palette?.openPalette()}
-            use:tip={`Search  ·  ${modKey} K`}
-            aria-label="Search or jump to"
-          >
-            <Search size={17} />
-          </button>
-          {/if}
-        </div>
-        <nav class="rail-nav flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col items-center gap-1 px-1.5 pb-2" aria-label="Navigation">
-          {#if !signedOut}
-          {@render railLink("/", "Home", Home, route === "/")}
-          {@render railLink("/inbox", "Inbox", Inbox, route === "/inbox", inboxCount)}
-          {@render railLink("/assigned", "Assigned to me", UserCheck, route === "/assigned")}
-          {@render railLink("/agents", "Agent activity", Bot, route === "/agents", activeAgents)}
-          <hr class="rail-rule" />
-          {/if}
-          {#each railProjects as project (project.id)}
-            {@const current = activeProject?.toLowerCase() === project.identifier.toLowerCase()}
-            <button
-              class="sidebar-destination rail-item size-10 grid place-items-center rounded-md transition-colors"
-              data-rail-project={project.id}
-              aria-current={current ? "true" : undefined}
-              aria-haspopup="menu"
-              aria-label={`${project.name} views`}
-              use:tip={project.name}
-              onclick={(e) => openRailProjectMenu(e, project)}
-              oncontextmenu={signedOut ? undefined : (e) => openProjectMenu(e, project)}
-            >
-              {#if project.emoji}
-                <ProjectIcon value={project.emoji} size={18} />
-              {:else}
-                <span class="sidebar-initials size-6 grid place-items-center rounded-md text-caption font-medium tracking-tight">
-                  {project.identifier.slice(0, 2)}
-                </span>
-              {/if}
-            </button>
-          {/each}
-          {#if !signedOut}
-          <button
-            class="rail-item size-10 grid place-items-center rounded-md text-[var(--text-faint)]
-                   hover:text-[var(--text)] hover:bg-[var(--sidebar-hover)] transition-colors"
-            aria-label="New project or folder" aria-haspopup="menu"
-            use:tip={"New project or folder"}
-            onclick={openCreateMenu}
-          >
-            <Plus size={17} />
-          </button>
-          {/if}
-        </nav>
-        <div class="flex flex-col items-center gap-1 px-1.5 pt-2 pb-2.5 border-t border-[var(--sidebar-guide)]">
-          <button
-            class="rail-item size-10 grid place-items-center rounded-md text-[var(--text-faint)]
-                   hover:text-[var(--text)] hover:bg-[var(--sidebar-hover)] transition-colors"
-            onclick={themeMenu}
-            use:tip={`Theme: ${themePref}`}
-            aria-label="Choose theme, current: {themePref}" aria-haspopup="menu"
-          >
-            {#if themePref === "system"}
-              <Monitor size={17} />
-            {:else if themeResolved === "dark"}
-              <Moon size={17} />
-            {:else}
-              <Sun size={17} />
-            {/if}
-          </button>
-          {#if signedOut}
-          <a href={`#${loginRouteFor(route)}`} use:navLink={navigate} use:tip={"Sign in"}
-            aria-label="Sign in" data-sign-in
-            class="sidebar-destination rail-item size-10 grid place-items-center rounded-md transition-colors"
-          >
-            <LogIn size={17} />
-          </a>
-          {:else}
-          <a href="#/settings" use:navLink={navigate} aria-current={isActive('/settings') ? 'page' : undefined}
-            use:tip={user ? `${user.display_name || user.username} · Settings` : "Settings"}
-            aria-label="Account settings"
-            class="sidebar-destination rail-item size-10 grid place-items-center rounded-full transition-colors"
-          >
-            <span class="sidebar-avatar size-8 rounded-full grid place-items-center text-caption font-semibold tracking-wide">
-              {initials(user?.display_name || user?.username || "")}
-            </span>
-          </a>
-          {/if}
-        </div>
-      {/snippet}
     </aside>
     {#if dragActive && drag}
       {@const item = drag.item}
@@ -1810,75 +1776,9 @@
       </div>
     {/if}
     <p class="sr-only" role="status" aria-live="polite">{liveMessage}</p>
-    {#if railTip && sidebarCollapsed}
-      <div role="tooltip" class="rail-tip fixed z-50 -translate-y-1/2 pointer-events-none whitespace-nowrap
-                                  px-2 py-1 rounded-md text-caption"
-        style={`top: ${railTip.top}px; left: ${railTip.left}px`}>
-        {railTip.text}
-      </div>
-    {/if}
-
     <!-- Right column: chrome topbar (continuous with sidebar) + inset panel -->
-    <div class="flex-1 min-w-0 flex flex-col">
-      <!-- Mobile header (below md only). The hamburger opens the nav at the
-           project list; the title beside it states where you currently are
-           and opens the nav already showing THAT project's destinations, so
-           moving between a project's sections is one tap plus one, not a
-           trip back through the root (LIF-349). -->
-      <header
-        class="sidebar-theme md:hidden shrink-0 flex items-center gap-1 h-12 px-1
-               pt-[env(safe-area-inset-top)] box-content bg-[var(--chrome)]"
-      >
-        <button
-          class="size-11 shrink-0 grid place-items-center rounded-lg
-                 text-[var(--text-muted)] active:bg-[var(--bg-subtle)] transition-colors"
-          aria-label="Open navigation"
-          aria-expanded={navOpen}
-          onclick={() => mobileNav?.openAt(null)}
-        >
-          <Menu size={20} />
-        </button>
-        {#if activeProjectRecord}
-          <button
-            class="min-w-0 flex-1 h-11 flex items-center gap-2 px-1.5 rounded-lg text-left
-                   active:bg-[var(--bg-subtle)] transition-colors"
-            onclick={() => mobileNav?.openAt(activeProjectRecord)}
-          >
-            {#if activeProjectRecord.emoji}
-              <span class="size-6 grid place-items-center shrink-0">
-                <ProjectIcon value={activeProjectRecord.emoji} size={18} />
-              </span>
-            {:else}
-              <span
-                class="sidebar-initials size-6 rounded
-                       grid place-items-center text-micro font-medium tracking-tight shrink-0"
-              >
-                {activeProjectRecord.identifier.slice(0, 2)}
-              </span>
-            {/if}
-            <span class="min-w-0 flex items-baseline gap-1.5">
-              <span class="truncate font-display text-body-lg tracking-tight text-[var(--text)]">
-                {activeProjectRecord.name}
-              </span>
-              {#if mobileSection}
-                <span class="shrink-0 text-body-sm text-[var(--text-faint)]">
-                  {mobileSection}
-                </span>
-              {/if}
-            </span>
-            <ChevronRight size={14} class="shrink-0 text-[var(--text-faint)]" />
-          </button>
-        {:else}
-          <span class="flex-1 min-w-0 px-1.5 flex items-center gap-2">
-            <img src="/logo.webp" alt="" width="22" height="22" class="rounded-md shrink-0" />
-            <span
-              class="truncate font-display text-heading tracking-tight text-[var(--text)] leading-tight"
-            >
-              {mobileSection ?? "Lific"}
-            </span>
-          </span>
-        {/if}
-      </header>
+    <div class="flex-1 min-w-0 flex flex-col" data-dock-content class:document-view={pageHeader}>
+      {#if !pageHeader}<MobileHeader {...phone} />{/if}
 
       <!-- Chrome topbar slot. Routes pass a `topbar` snippet for breadcrumb,
            filters, search, etc. Background matches the sidebar so the L is
@@ -1912,28 +1812,39 @@
            hidden, then layer two pointer-events-none gradient overlays
            ABOVE main via z-index. The chrome's cast shadow now renders
            on top of every child, indelibly. -->
-      <div class="relative flex-1 min-w-0 overflow-hidden md:rounded-tl-xl">
+      <div class="relative flex-1 min-h-0 min-w-0 overflow-hidden {pageHeader ? '' : 'md:rounded-tl-xl'}">
         <!-- The scroller carries the radius too: Chromium sometimes leaves a
              composited scroller (and its sticky rows) out of an ancestor's
              rounded overflow clip, painting a square corner. -->
-        <main class="absolute inset-0 bg-[var(--bg)] overflow-y-auto md:rounded-tl-xl">
+        <main class="absolute inset-0 bg-[var(--bg)] overflow-y-auto {pageHeader ? '' : 'md:rounded-tl-xl'}">
           {@render children()}
         </main>
-        <!-- Top edge: TL → TR. -->
-        <div
-          class="pointer-events-none absolute top-0 left-0 right-0 h-6 z-10
-                 bg-gradient-to-b from-[var(--shadow-recess)] to-transparent"
-        ></div>
-        <!-- Left edge: TL → BL. Only meaningful at md+ where the sidebar (or
-             its LIF-537 rail) is docked to cast the shadow; on mobile there's
-             nothing to its left. -->
-        <div
-          class="hidden md:block pointer-events-none absolute top-0 left-0 bottom-0 w-6 z-10
-                 bg-gradient-to-r from-[var(--shadow-recess)] to-transparent"
-        ></div>
+        {#if !pageHeader}
+          <div
+            class="pointer-events-none absolute top-0 left-0 right-0 h-6 z-10
+                   bg-gradient-to-b from-[var(--shadow-recess)] to-transparent"
+          ></div>
+          <div
+            class="hidden md:block pointer-events-none absolute top-0 left-0 bottom-0 w-6 z-10
+                   bg-gradient-to-r from-[var(--shadow-recess)] to-transparent"
+          ></div>
+        {/if}
       </div>
+      <MobileDock {...phone} />
     </div>
   </div>
+
+  <!-- Keep a closing instance's trigger stable through focus restoration,
+       even if the user has already switched to a different button. -->
+  {#each flyout ? [flyout] : [] as menu (menu)}
+    {#if activeProjectRecord && activeProjectRecord.id === menu.projectId}
+      <DockFlyout section={menu.section} trigger={menu.trigger}
+        previous={menu.previous} closing={menu === departingMenu}
+        onClosed={() => { if (departingMenu === menu) departingMenu = null; }}
+        project={activeProjectRecord} {route} {signedOut}
+        navigate={menuDestination} dismiss={dismissMenu} />
+    {/if}
+  {/each}
 
   <!-- LIF-349: the phone's navigation surface. Mounted as a sibling of the
        app shell (not inside it) because it covers the whole viewport rather
@@ -1949,6 +1860,9 @@
     {user}
     {signedOut}
     {projects}
+    {projectHref}
+    shortcuts={shortcuts.slice(0, 4)}
+    activeProject={activeProjectRecord}
     {tree}
     {newFolderParent}
     {collapsedGroups}
@@ -1989,34 +1903,73 @@
        singletons driven by module stores, so mounting them here vs. deep
        inside a route makes no visual difference; it just makes them
        reachable from everywhere. -->
-  <PeekPanel {navigate} />
-  <PagePeekPanel {navigate} />
+  {#if Peek}<Peek {navigate} />{/if}
   <ContextMenu />
 {/if}
 
 <style>
+  .document-view {
+    --page-paper: var(--chrome);
+    --page-title: #15221c;
+  }
+  :global(.dark) .document-view {
+    --page-paper: #101513;
+    --page-title: #f0f4f2;
+  }
+  .document-view main { background: var(--page-paper); }
   @media (hover: hover) {
     aside a:hover { text-decoration: none; }
   }
   [data-sidebar-project] { color: inherit; }
-  .project-subnav[hidden] { display: none; }
-  .sidebar-nav[data-scroll-all] { overflow-y: auto; }
-  .sidebar-nav[data-scroll-all] > .sidebar-scroll { flex: none; min-height: auto; overflow: visible; }
-  .focus-title { display: none; }
-  .recent-link:focus-visible .focus-title {
-    display: block;
-    pointer-events: none;
-    position: absolute;
-    inset-inline: 0;
-    top: 100%;
-    z-index: 30;
-    padding: 0.4rem;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 0.25rem;
+  .project-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    cursor: default;
+    background: color-mix(in oklab, var(--bg) 25%, transparent);
   }
+  .project-switcher {
+    position: fixed;
+    z-index: 71;
+    inset: 0.6rem auto auto 3.9rem;
+    display: flex;
+    flex-direction: column;
+    width: min(23rem, 100vw - 5rem);
+    max-height: calc(100dvh - 1.2rem);
+    border-radius: 0.85rem;
+    background: var(--chrome);
+    border: 1px solid var(--border);
+    box-shadow: 0 12px 44px rgb(0 0 0 / 0.24);
+    animation: dock-appear 165ms var(--ease-out-expo);
+  }
+  @keyframes dock-appear {
+    from { opacity: 0; transform: translateX(-0.45rem); }
+    to { opacity: 1; transform: none; }
+  }
+  .project-switcher .sidebar-new-project { padding-block: 0.35rem; }
+  .project-switcher .sidebar-scroll { overscroll-behavior: contain; }
+  /* The space after the last expanded folder accepts a drop back at
+     the root. Keep that space even when the whole tree fits. */
+  .project-switcher [data-tree-root][data-dragging] { margin-bottom: 2.75rem; }
+  .project-switcher .sidebar-project:has([aria-current]) { background: var(--sidebar-selected); }
+  .project-switcher :global(.switch-action) {
+    color: var(--text-faint);
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 1.875rem;
+    height: 1.875rem;
+    border-radius: 0.4rem;
+  }
+  .project-switcher .switch-action.pinned { color: var(--sidebar-accent); }
+  .project-switcher :global(.switch-action:hover) { background: var(--sidebar-hover); color: var(--text); }
+  .project-switcher .sidebar-project-link { padding-block: 0.25rem; }
+  .project-identifier { line-height: 1.2; overflow-wrap: anywhere; color: var(--text-faint); }
+  /* Faint is too faint on the current project's fill. */
+  [aria-current] .project-identifier { color: var(--text-muted); }
+  .project-switcher .sidebar-project-link:focus-visible .truncate,
+  .recent-link:focus-visible .truncate { white-space: normal; overflow-wrap: anywhere; }
+  .project-subnav[hidden] { display: none; }
   @media (hover: hover) and (pointer: fine) {
     .sidebar-overflow { opacity: 0; }
     .sidebar-row:hover .sidebar-overflow,
@@ -2029,7 +1982,7 @@
     }
   }
   @media (pointer: coarse) {
-    .sidebar-overflow { min-width: 44px; min-height: 44px; }
+    .project-switcher :is(button,a) { min-width: 44px; min-height: 44px; }
   }
   /* The dragged item stays in place, faded, so its origin is never lost. */
   [data-drop-entry][data-dragging] > .sidebar-row,

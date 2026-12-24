@@ -1,7 +1,7 @@
 <script lang="ts">
   // LIF-524: choose a conventions template by reading it. The selected
   // template's text is laid out like the page it becomes, at full length,
-  // beside a short list of the four (a row of choices on a narrow screen).
+  // beside a short list of the four (above it on a narrow screen).
   // Shared by the Conventions tab, its "Change template" dialog and the
   // create-project form. It only picks; the caller owns what applies the
   // choice, and may put that action in the text's header.
@@ -63,12 +63,12 @@
 
 <div class="picker @container" data-testid="template-picker">
   <div class="grid grid-cols-1 gap-4 @[44rem]:grid-cols-[12rem_minmax(0,1fr)] @[44rem]:gap-10">
-    <!-- The choices: a list beside the text when there is room, a row of
-         choices above it when there is not. -->
+    <!-- The choices: a list beside the text when there is room, a grid
+         above it when there is not. -->
     <div
       bind:this={groupEl}
-      class="choices min-w-0 flex gap-1.5 overflow-x-auto overscroll-x-contain -mx-1 px-1 pb-1
-             @[44rem]:flex-col @[44rem]:gap-0.5 @[44rem]:overflow-visible @[44rem]:mx-0 @[44rem]:px-0 @[44rem]:pb-0
+      class="choices min-w-0 grid grid-cols-1 @[21rem]:grid-cols-2 gap-1.5
+             @[44rem]:grid-cols-1 @[44rem]:gap-0.5
              @[44rem]:sticky @[44rem]:top-3 @[44rem]:self-start"
       role="radiogroup"
       aria-label={label}
@@ -77,9 +77,9 @@
     >
       {#if templates === null}
         {#each [0, 1, 2, 3] as i (i)}
-          <div class="shrink-0 w-32 @[44rem]:w-auto px-3 py-2 flex flex-col gap-1.5">
+          <div class="px-3 py-2 flex flex-col gap-1.5">
             <Skeleton variant="bar" class="h-3.5 w-24" />
-            <Skeleton variant="bar" class="hidden @[44rem]:block h-3 w-32" />
+            <Skeleton variant="bar" class="h-3 w-32 max-w-full" />
           </div>
         {/each}
       {:else}
@@ -92,7 +92,7 @@
             tabindex={isSelected ? 0 : -1}
             data-template={t.key}
             {disabled}
-            class="choice shrink-0 text-left rounded-md transition-colors
+            class="choice text-left rounded-md transition-colors
                    px-3 py-1.5 border @[44rem]:border-0 @[44rem]:py-2
                    focus-visible:outline-none focus-visible:shadow-[0_0_0_3px_var(--accent-subtle)]
                    disabled:cursor-not-allowed
@@ -107,7 +107,7 @@
             >
               {templateName(t)}
             </span>
-            <span class="hidden @[44rem]:block text-caption text-[var(--text-muted)] leading-snug mt-0.5">
+            <span class="block text-caption text-[var(--text-muted)] leading-snug mt-0.5">
               {templateTagline(t)}
             </span>
           </button>
@@ -123,12 +123,12 @@
       data-template={current?.key}
     >
       <header
-        class="doc-head z-[1] flex items-center gap-3 border-b border-[var(--border)] pb-3 mb-5
+        class="doc-head z-[1] flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--border)] pb-3 mb-5
                {action ? 'sticky top-0 pt-3 -mt-3' : ''}"
       >
-        <div class="min-w-0 flex-1">
+        <div class="min-w-[min(100%,13rem)] flex-1">
           {#if current}
-            <h2 class="text-heading font-medium text-[var(--text)] leading-tight truncate">{templateName(current)}</h2>
+            <h2 class="text-heading font-medium text-[var(--text)] leading-tight break-words">{templateName(current)}</h2>
             <p class="text-caption text-[var(--text-muted)] mt-0.5">
               {current.key === "empty"
                 ? "An empty page"
@@ -199,8 +199,5 @@
   .excerpt {
     -webkit-mask-image: linear-gradient(to bottom, #000 60%, transparent);
     mask-image: linear-gradient(to bottom, #000 60%, transparent);
-  }
-  .choices {
-    scrollbar-width: none;
   }
 </style>

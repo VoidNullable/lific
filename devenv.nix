@@ -256,10 +256,41 @@ in
           cwd = "${repoRoot}/e2e";
           exec = ''
             bun run smoke
+            bun run document-reading
+            bun run insights
+            bun run issue-scope
+            bun run inbox-blocked
+            bun run dock-menus
+            bun run dock-pins
+            bun run dock-toggle
+            bun run modules
+            bun run load-failures
+            bun run live-updates
+            bun run image-caret
+            bun run detail-bar
+            bun run settings
+            bun run instance-settings
+            bun run inbox-phone
+            bun run issue-writing
+            bun run files
+            bun run first-run
+            bun run plan-editing
+            bun run home-assigned
+            bun run project-activity
+            bun run agent-activity
+            bun run dependency-graph
+            bun run palette-design
+            bun run pages-list
+            bun run page-measure
+            bun run conventions
             bun run cookie-session
             bun run archives
             bun run status-move
             bun run public
+            bun run planning-features
+            bun run planning-milestones
+            bun run planning-checks
+            bun run planning-overview
           '';
           after = [
             "lific:debug-build"
@@ -275,6 +306,7 @@ in
             bun run peek-permissions
             bun run issue-topbar
             bun run body-editor
+            bun run attachment-panel
           '';
           after = [
             "lific:web:build"
@@ -302,11 +334,6 @@ in
           cwd = "${repoRoot}/promo";
           exec = "bun run lint";
           after = [ "lific:install:promo" ];
-        };
-        "lific:promo:render" = {
-          cwd = "${repoRoot}/promo";
-          exec = "bunx remotion render BoardLoop ${repoRoot}/site/public/board-loop.mp4";
-          after = [ "lific:promo:check" ];
         };
       };
     };

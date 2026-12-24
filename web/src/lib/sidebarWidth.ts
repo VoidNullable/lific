@@ -5,7 +5,8 @@
 const storageKey = "lific:sidebar:width";
 const collapsedKey = "lific:sidebar:collapsed";
 
-export const SIDEBAR_DEFAULT_WIDTH = 230;
+// 56px project rail plus 200px for the view names at normal type size.
+export const SIDEBAR_DEFAULT_WIDTH = 256;
 export const SIDEBAR_MIN_WIDTH = 180;
 export const SIDEBAR_MAX_WIDTH = 400;
 

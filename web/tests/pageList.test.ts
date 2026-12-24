@@ -140,6 +140,16 @@ describe("sort and group", () => {
     expect(sortPages([a, b], "status").map((p) => p.id)).toEqual([b.id, a.id]);
   });
 
+  test("Most linked counts issue, page and comment links, then breaks ties by last edit", () => {
+    const many = page(), few = page(), recent = page({ updated_at: "2026-12-04T00:00:00" }), pending = page();
+    const stats = new Map([
+      [many.id, meta(many.id, { links: { issues: 1, pages: 1, comments: 1 } })],
+      [few.id, meta(few.id, { links: { issues: 2, pages: 0, comments: 0 } })],
+      [recent.id, meta(recent.id, { links: { issues: 0, pages: 0, comments: 2 } })],
+    ]);
+    expect(sortPages([few, pending, recent, many], "links", stats)).toEqual([many, recent, few, pending]);
+  });
+
   test("folder groups follow the tree, unfiled first, empty folders left out", () => {
     const rows = [page({ folder_id: 2 }), page({ folder_id: null }), page({ folder_id: 3 })];
     const groups = groupPages(rows, "folder", { folders });
@@ -246,8 +256,17 @@ describe("stored view", () => {
       sort: "title",
       group: "folder",
       excerpts: false,
-      pane: true,
     });
+  });
+
+  test("new views start with titles only; saved excerpts survive the removal of the reading pane", () => {
+    expect(parseView(null).excerpts).toBe(false);
+    expect(parseView("{}").excerpts).toBe(false);
+    for (const scope of ["drafts", "quiet", "all"]) {
+      const state = parseView(JSON.stringify({ scope, pane: true, excerpts: true, sort: "links" }));
+      expect(state).toMatchObject({ scope, excerpts: true, sort: "links" });
+      expect(state).not.toHaveProperty("pane");
+    }
   });
 
   test("the archived scope survives; the old unfiled and conventions scopes do not", () => {

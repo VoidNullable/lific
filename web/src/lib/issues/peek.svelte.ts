@@ -15,9 +15,22 @@
 // of a single issue), so `identifier` is a single nullable field, not a
 // stack.
 
+/** Where the reader was in a preview they followed a link out of. */
+interface PeekPlace {
+  identifier: string;
+  scrollTop: number;
+  descExpanded: boolean;
+}
+
 class PeekState {
   open = $state(false);
   identifier = $state<string | null>(null);
+  /** Previews to go back to, the most recent last. */
+  trail = $state<PeekPlace[]>([]);
+  /** The panel's own view state, kept here so a link anywhere inside it
+   *  (a relation, or shift-click in the description) can save its place. */
+  scrollTop = 0;
+  descExpanded = $state(false);
 }
 
 export const peekState = new PeekState();
@@ -64,14 +77,54 @@ export function notifyPeekSync(id: number, patch: Record<string, unknown>): void
   syncFn?.(id, patch);
 }
 
+// ── Select from the preview ──────────────────────────────────────────
+//
+// The issue list registers how to start a bulk selection with one issue,
+// so the preview can offer Select (the phone's way into selection mode).
+// Other routes register nothing and the preview hides the action. Same
+// single-slot, unregister-on-cleanup contract as the sync callback above.
+// A preview may link to another project, or a status edit may move the issue
+// out of the current filter. Only offer selection for a row still in the list.
+type PeekSelectFn = (id: number) => (() => void) | undefined;
+let peekSelect = $state<PeekSelectFn | null>(null);
+
+export function registerPeekSelect(fn: PeekSelectFn): () => void {
+  peekSelect = fn;
+  return () => {
+    if (peekSelect === fn) peekSelect = null;
+  };
+}
+
+export function peekSelection(id: number) {
+  return peekSelect?.(id);
+}
+
 /** Open the peek panel on `identifier`. If the panel is already open on a
- *  different issue, this just swaps the identifier — PeekPanel's own
- *  effect re-fetches and re-renders in place without a close/reopen
- *  animation (the `open` flag, which drives the mount transition, doesn't
- *  change). */
+ *  different issue, this swaps the identifier and remembers the place for
+ *  `peekBack`. PeekPanel's own effect re-fetches and re-renders without a
+ *  close/reopen animation (the `open` flag, which drives the mount
+ *  transition, doesn't change). */
 export function openPeek(identifier: string): void {
+  const from = peekState.identifier;
+  if (!peekState.open) {
+    peekState.trail = [];
+  } else if (from && from !== identifier) {
+    const { scrollTop, descExpanded } = peekState;
+    peekState.trail = [...peekState.trail, { identifier: from, scrollTop, descExpanded }];
+  }
+  if (!peekState.open || from !== identifier) peekState.descExpanded = false;
   peekState.identifier = identifier;
   peekState.open = true;
+}
+
+/** Return to the preview the current one was opened from. */
+export function peekBack(): PeekPlace | undefined {
+  const place = peekState.trail.at(-1);
+  if (!place) return;
+  peekState.trail = peekState.trail.slice(0, -1);
+  peekState.descExpanded = place.descExpanded;
+  peekState.identifier = place.identifier;
+  return place;
 }
 
 /** Close the panel. `identifier` is deliberately left set so the close

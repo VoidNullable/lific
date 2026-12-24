@@ -155,6 +155,8 @@ fn is_json_rpc_error(body: &str) -> bool {
     })
 }
 
+pub(super) const HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// Sends one raw JSON-RPC request body to the remote and returns its raw
 /// response body. Abstracted so the pump can be tested without a server.
 ///
@@ -176,7 +178,10 @@ struct HttpForwarder {
     /// every request so the server tells this session's claims apart from
     /// another session's on the same key, as it does for local stdio. A
     /// claim that resumes another worker replaces it, as `lific mcp` does.
-    worker: std::sync::Mutex<String>,
+    /// `None` for a one-shot `lific tool` call, which sends the header only
+    /// when the call names a `worker`, so its claims are tied to the account
+    /// alone.
+    worker: std::sync::Mutex<Option<String>>,
 }
 
 impl HttpForwarder {
@@ -185,11 +190,25 @@ impl HttpForwarder {
             client,
             endpoint,
             credential,
-            worker: std::sync::Mutex::new(crate::db::queries::claims::mint_worker("r")),
+            worker: std::sync::Mutex::new(Some(crate::db::queries::claims::mint_worker("r"))),
         }
     }
 
-    fn worker(&self) -> String {
+    /// A forwarder for `lific tool`: no worker of its own.
+    fn without_worker(
+        client: reqwest::Client,
+        endpoint: String,
+        credential: Option<String>,
+    ) -> Self {
+        Self {
+            client,
+            endpoint,
+            credential,
+            worker: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn worker(&self) -> Option<String> {
         self.worker
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -226,14 +245,16 @@ impl Forwarder for HttpForwarder {
         let inline_attachment = is_get_attachment_call(&body);
         let routing = routing_headers(&body);
         let resumed = resumed_worker(&body);
-        let worker = resumed.clone().unwrap_or_else(|| self.worker());
+        let worker = resumed.clone().or_else(|| self.worker());
         let mut request = self
             .client
             .post(&self.endpoint)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json, text/event-stream")
-            .header("x-lific-worker", worker)
             .body(body);
+        if let Some(worker) = worker {
+            request = request.header("x-lific-worker", worker);
+        }
         for (name, value) in routing {
             request = request.header(name, value);
         }
@@ -286,7 +307,7 @@ impl Forwarder for HttpForwarder {
         if let Some(worker) = resumed
             && is_tool_success(&text)
         {
-            *self.worker.lock().unwrap_or_else(|e| e.into_inner()) = worker;
+            *self.worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
         }
         Ok(text)
     }
@@ -476,7 +497,8 @@ pub(crate) fn inject_bound_project(message: &Value, bound: Option<&str>) -> Opti
     let name = params.get("name")?.as_str()?;
     let arguments = params.get("arguments")?.as_object()?;
     let resource_type = arguments.get("resource_type").and_then(Value::as_str);
-    if !crate::mcp::tools::project_fallback_applies(name, resource_type) {
+    let action = arguments.get("action").and_then(Value::as_str);
+    if !crate::mcp::tools::project_fallback_applies(name, resource_type, action) {
         return None;
     }
     // An explicit project always wins. `null` is treated as absent: it is what
@@ -529,8 +551,10 @@ pub(crate) fn keyed_for_retry(
     match arguments.get("op_key") {
         // The client chose its own key, so it already knows the server takes
         // one; a retry with it is as safe as with ours.
-        Some(Value::String(_)) => Some(message.clone()),
-        None | Some(Value::Null) if keyable.contains(name) => {
+        Some(Value::String(key)) if !crate::mcp::arguments::is_blank(key) => Some(message.clone()),
+        // A blank key is no key: the server may read it as not sent, and a
+        // retry would then write twice.
+        None | Some(Value::Null | Value::String(_)) if keyable.contains(name) => {
             let mut patched = message.clone();
             patched["params"]["arguments"]["op_key"] = Value::String(new_op_key());
             Some(patched)
@@ -659,6 +683,12 @@ where
             // remote, and the client deserves an error carrying its own id
             // rather than a garbage frame.
             Ok(body) => match serde_json::from_str::<Value>(&body) {
+                // A stateless POST has only one response. Forwarding a
+                // notification as that response would strand the caller.
+                Ok(value) if value.get("method").is_some() => encode(&internal_error_response(
+                    &id,
+                    "remote MCP endpoint returned a method instead of a response",
+                )),
                 Ok(value) if is_initialize => augment_initialize(&value, bound).unwrap_or(body),
                 Ok(value) if is_tools_list => {
                     keyable.extend(op_key_tools(&value));
@@ -683,6 +713,56 @@ where
 /// `credential` is optional: an auth-optional instance takes requests with no
 /// `Authorization` header at all, so `None` sends none rather than failing.
 pub async fn run(url: String, credential: Option<String>) -> Result<(), Box<dyn Error>> {
+    let (forwarder, bound) = connect(url, credential, HttpForwarder::new).await?;
+
+    tracing::info!(
+        endpoint = %forwarder.endpoint,
+        authenticated = forwarder.credential.is_some(),
+        bound_project = bound.as_deref().unwrap_or("(none)"),
+        "lific MCP proxy started (stdio)"
+    );
+
+    pump(
+        BufReader::new(tokio::io::stdin()),
+        tokio::io::stdout(),
+        &forwarder,
+        bound.as_deref(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// `lific tool --backend http`: the proxy for one CLI call, pumping `input`
+/// and `output` instead of this process's stdio. It sends no worker id, so
+/// claims are tied to the account, as they are for the local `lific tool`.
+///
+/// The error is a String, not a boxed error, because the caller runs this
+/// next to the session in one `join!`, which must stay `Send`.
+pub(crate) async fn serve_cli<R, W>(
+    url: String,
+    credential: Option<String>,
+    input: R,
+    output: W,
+) -> Result<(), String>
+where
+    R: AsyncBufRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send,
+{
+    let (forwarder, bound) = connect(url, credential, HttpForwarder::without_worker)
+        .await
+        .map_err(|error| error.to_string())?;
+    pump(input, output, &forwarder, bound.as_deref())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Check `url`, build the HTTP client and resolve the working directory's
+/// binding: everything the proxy needs before its first request.
+async fn connect(
+    url: String,
+    credential: Option<String>,
+    forwarder: fn(reqwest::Client, String, Option<String>) -> HttpForwarder,
+) -> Result<(HttpForwarder, Option<String>), Box<dyn Error>> {
     // The same plaintext rule the HTTP CLI backend enforces (http.rs:92-101):
     // a bearer credential never crosses unencrypted http to a non-loopback
     // host. The proxy would otherwise be the one door that leaks it.
@@ -717,30 +797,14 @@ pub async fn run(url: String, credential: Option<String>) -> Result<(), Box<dyn 
     // the agent like a tracker that stopped answering, with no error to show.
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(120))
+        .timeout(HTTP_TIMEOUT)
         .build()?;
     // Resolved before the pump, so the very first `initialize` already knows
     // the answer and no request is ever forwarded against a stale binding.
     let bound = resolve_binding(&client, &url, credential.as_deref()).await;
 
     let endpoint = format!("{}/mcp", url.trim_end_matches('/'));
-    let forwarder = HttpForwarder::new(client, endpoint, credential);
-
-    tracing::info!(
-        endpoint = %forwarder.endpoint,
-        authenticated = forwarder.credential.is_some(),
-        bound_project = bound.as_deref().unwrap_or("(none)"),
-        "lific MCP proxy started (stdio)"
-    );
-
-    pump(
-        BufReader::new(tokio::io::stdin()),
-        tokio::io::stdout(),
-        &forwarder,
-        bound.as_deref(),
-    )
-    .await?;
-    Ok(())
+    Ok((forwarder(client, endpoint, credential), bound))
 }
 
 #[cfg(test)]
@@ -821,6 +885,17 @@ mod tests {
     }
 
     const REQUEST: &str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}"#;
+
+    #[tokio::test]
+    async fn notification_only_http_reply_fails_the_original_request() {
+        let remote = MockForwarder::replying(
+            r#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info"}}"#,
+        );
+        let replies = run_pump(REQUEST, &remote).await;
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["id"], 7);
+        assert_eq!(replies[0]["error"]["code"], -32603);
+    }
 
     #[tokio::test]
     async fn a_request_is_forwarded_verbatim_and_its_reply_lands_on_stdout() {
@@ -1167,7 +1242,7 @@ mod tests {
 
         // A restarted proxy resumes by passing the id back, and from then on
         // its reads see the claim as its own.
-        let worker = first.worker();
+        let worker = first.worker().expect("a proxy process has a worker");
         assert!(held.contains(&format!("as worker {worker}")), "{held}");
         let restarted = process();
         let workable = serde_json::json!({"project": "PRX", "workable": true});
@@ -1182,7 +1257,7 @@ mod tests {
         )
         .await;
         assert!(resumed.contains("Claim renewed"), "{resumed}");
-        assert_eq!(restarted.worker(), worker);
+        assert_eq!(restarted.worker(), Some(worker));
         let listed = run(&restarted, "list_issues", workable.clone()).await;
         assert!(listed.contains("Contested"), "{listed}");
         assert_eq!(
@@ -1725,6 +1800,31 @@ mod tests {
         assert_eq!(calls[1]["params"]["arguments"]["op_key"], "mine");
     }
 
+    /// The server reads a blank key as not sent, so a retry carrying one
+    /// would write a second record.
+    #[tokio::test]
+    async fn a_blank_op_key_is_replaced_before_a_create_may_be_retried() {
+        for blank in ["", "  ", "\"\""] {
+            let forwarder = losing_first_call();
+            let create = call(
+                "create_issue",
+                serde_json::json!({"title": "Once", "op_key": blank}),
+            );
+
+            run_pump(&format!("{}\n{create}\n", list_tools()), &forwarder).await;
+            let calls = forwarded_calls(&forwarder);
+            assert_eq!(calls.len(), 2);
+            let key = calls[0]["params"]["arguments"]["op_key"].as_str().unwrap();
+            assert!(key.starts_with("lific-proxy-"), "{blank:?}: {key}");
+            assert_eq!(calls[0], calls[1]);
+
+            // Without a tool list the proxy cannot add a key, so no retry.
+            let forwarder = losing_first_call();
+            run_pump(&format!("{create}\n"), &forwarder).await;
+            assert_eq!(forwarded_calls(&forwarder).len(), 1, "{blank:?}");
+        }
+    }
+
     #[tokio::test]
     async fn a_server_that_does_not_list_op_key_gets_creates_untouched_and_unretried() {
         let forwarder = losing_first_call();
@@ -1828,6 +1928,140 @@ mod tests {
             )
             .unwrap();
         assert_eq!(issues, 1);
+    }
+
+    #[tokio::test]
+    async fn a_bound_session_fills_in_the_project_only_when_a_feature_or_milestone_is_created() {
+        for (tool, action) in [
+            ("manage_feature", "create"),
+            ("manage_milestone", "create"),
+            ("manage_milestone", " Create "),
+        ] {
+            let forwarder = MockForwarder::replying(OK);
+            run_pump_bound(
+                &format!(
+                    "{}\n",
+                    call(tool, serde_json::json!({ "action": action, "title": "T" }))
+                ),
+                &forwarder,
+                Some("BND"),
+            )
+            .await;
+            assert_eq!(
+                forwarded_arguments(&forwarder)["project"],
+                "BND",
+                "{tool} {action:?}"
+            );
+        }
+
+        for request in [
+            call(
+                "manage_feature",
+                serde_json::json!({ "action": "update", "identifier": "A-FEAT-1", "title": "T" }),
+            ),
+            call(
+                "manage_milestone",
+                serde_json::json!({ "action": "add_check", "identifier": "A-MS-1", "title": "T" }),
+            ),
+            call("manage_milestone", serde_json::json!({ "title": "T" })),
+            call(
+                "manage_milestone",
+                serde_json::json!({ "action": "create", "project": "OTH", "title": "T" }),
+            ),
+        ] {
+            let forwarder = MockForwarder::replying(OK);
+            run_pump_bound(&format!("{request}\n"), &forwarder, Some("BND")).await;
+            assert_eq!(forwarder.received(), vec![request.clone()], "{request}");
+        }
+    }
+
+    /// The text of the tool result on stdout line `index`.
+    fn result_text(output: &[Value], index: usize) -> String {
+        output[index]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no tool text in {}", output[index]))
+            .to_owned()
+    }
+
+    /// Through the real server from a session bound to PRX: a milestone and
+    /// a feature created without `project` land in PRX, and an add_check
+    /// whose reply is lost is retried with the proxy's key and written once.
+    #[tokio::test]
+    async fn remote_stdio_bound_milestone_create_and_lost_add_check_write_once() {
+        struct LosesFirstCheckReply {
+            inner: HttpForwarder,
+            lost: std::sync::atomic::AtomicBool,
+        }
+        impl Forwarder for LosesFirstCheckReply {
+            async fn forward(&self, body: String) -> Result<String, ForwardError> {
+                let reply = self.inner.forward(body.clone()).await;
+                if body.contains("add_check")
+                    && !self.lost.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Err(ForwardError::lost("connection reset after the write"));
+                }
+                reply
+            }
+        }
+
+        let served = server::test_server::serve("Proxy project", "PRX").await;
+        let forwarder = LosesFirstCheckReply {
+            inner: HttpForwarder::new(
+                reqwest::Client::new(),
+                served.endpoint.clone(),
+                Some(served.key.clone()),
+            ),
+            lost: std::sync::atomic::AtomicBool::new(false),
+        };
+        let input = [
+            list_tools(),
+            call(
+                "manage_milestone",
+                serde_json::json!({"action": "create", "title": "Pilot"}),
+            ),
+            call(
+                "manage_feature",
+                serde_json::json!({"action": "create", "title": "Refunds"}),
+            ),
+            call(
+                "manage_milestone",
+                serde_json::json!({"action": "add_check", "identifier": "PRX-MS-1", "title": "Exactly once"}),
+            ),
+        ]
+        .join("\n");
+        let mut stdout = Vec::new();
+        pump(
+            BufReader::new(format!("{input}\n").as_bytes()),
+            &mut stdout,
+            &forwarder,
+            Some("PRX"),
+        )
+        .await
+        .unwrap();
+
+        let output: Vec<Value> = String::from_utf8(stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let created = result_text(&output, 1);
+        assert!(created.contains("PRX-MS-1"), "{created}");
+        let feature = result_text(&output, 2);
+        assert!(feature.contains("PRX-FEAT-1"), "{feature}");
+        let check = result_text(&output, 3);
+        assert!(check.contains("Replayed op_key"), "{check}");
+        assert!(check.contains("Added check PRX-MS-1-C1"), "{check}");
+        let checks: i64 = served
+            .pool
+            .read()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM milestone_checks WHERE title = 'Exactly once'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(checks, 1);
     }
 
     #[test]

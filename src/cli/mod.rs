@@ -18,6 +18,7 @@ pub mod service;
 pub mod term;
 #[cfg(test)]
 pub(crate) mod test_env;
+pub mod tool;
 pub mod ui;
 pub mod user;
 pub mod weblinks;
@@ -194,6 +195,36 @@ pub enum Command {
         instances: Option<PathBuf>,
     },
 
+    /// Call any MCP tool from the command line (the same tools an agent gets
+    /// over MCP)
+    ///
+    /// Works on any initialized database, with no MCP client to configure, no
+    /// running server and no sign-in. For example:
+    ///
+    /// `lific tool call list_resources resource_type=project`
+    ///
+    /// By default a call opens the local database and runs the MCP server
+    /// inside this process, as the trusted operator with access to every
+    /// project. Anyone who can open the database file has that access.
+    ///
+    /// To run local calls as an account, set LIFIC_TOKEN to an API key bound
+    /// to it. That account's project permissions then apply. A valid key with
+    /// no user still runs as the operator. An invalid, expired or revoked key
+    /// is refused and never falls back to the operator.
+    ///
+    /// `--backend http` calls a running server's /mcp endpoint instead, with
+    /// the usual HTTP credentials: `--api-key`, LIFIC_API_KEY, LIFIC_TOKEN
+    /// when LIFIC_URL names that server, or `lific login`.
+    ///
+    /// Prints the tool's own text answer, or the full MCP result with
+    /// `--json`. A tool error is printed to stderr (with `--json`, the result
+    /// to stdout) and exits with status 1. Claims are tied to the account, not
+    /// to one process.
+    Tool {
+        #[command(subcommand)]
+        action: ToolAction,
+    },
+
     /// Sign in to a Lific server via the OAuth 2.0 device flow (RFC 8628).
     ///
     /// Prints a verification URL and short code; approve it on any device
@@ -259,8 +290,8 @@ pub enum Command {
         #[arg(long, env = "LIFIC_API_KEY", hide_env_values = true)]
         key: Option<String>,
 
-        /// Apply pending database migrations while checking the database.
-        /// Needs a readable config, or an explicit --db PATH.
+        /// Apply pending database migrations, and rebuild the search index if
+        /// it is damaged. Needs a readable config, or an explicit --db PATH.
         #[arg(long)]
         repair: bool,
     },
@@ -332,6 +363,11 @@ pub enum Command {
         /// used inside it). Defaults to the current working directory.
         #[arg(long)]
         out: Option<PathBuf>,
+
+        /// Write the archive even if the database is damaged. `lific restore`
+        /// refuses such an archive; unpack it with `tar -xzf` to get at the data.
+        #[arg(long)]
+        allow_damaged: bool,
     },
 
     /// Restore the data set from a `lific dump` archive.
@@ -342,7 +378,7 @@ pub enum Command {
     /// extraction in a temp dir and moves it into place, so a failure leaves
     /// the original data dir untouched. Refuses to overwrite an existing
     /// database unless `--force`; with `--force` the current db is moved aside
-    /// to `lific.db.pre-restore-<timestamp>` rather than deleted. After a
+    /// to a file starting `lific.db.pre-restore-` rather than deleted. After a
     /// restore, start the server — any pending migrations apply on startup.
     Restore {
         /// Path to the `.tar.gz` archive produced by `lific dump`.
@@ -388,7 +424,7 @@ pub enum Command {
 
         /// Write the local stdio form (`lific --db <db> mcp`) instead of a
         /// remote HTTP server. The server does not need to be running; the
-        /// tool's key is passed as `LIFIC_TOKEN`.
+        /// tool must support `LIFIC_TOKEN` (opencode, claude-code or codex).
         #[arg(long)]
         stdio: bool,
 
@@ -407,8 +443,8 @@ pub enum Command {
         #[arg(long)]
         key: Option<String>,
 
-        /// User who should own the minted connection key (it inherits their
-        /// project access).
+        /// Active human owner of the new bot. Required when no single
+        /// owner can be chosen. Omit with --key or --oauth.
         #[arg(long)]
         user: Option<String>,
 
@@ -416,7 +452,8 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
 
-        /// Print what would be written without touching any files.
+        /// Preview only the Lific entry, with credentials hidden. Does not
+        /// open the database or write files.
         #[arg(long = "dry-run")]
         dry_run: bool,
 
@@ -588,7 +625,7 @@ pub enum Command {
         action: FolderAction,
     },
 
-    /// Import issues from an external tracker (GitHub, Linear, Jira).
+    /// Import issues from another tracker (GitHub, Linear, Jira, Beads).
     ///
     /// Each importer records a stable `source` marker per issue so re-running
     /// is idempotent: already-imported issues are skipped, never duplicated.
@@ -679,6 +716,30 @@ pub enum ImportAction {
         /// Lific status for closed issues.
         #[arg(long = "map-closed", default_value = "done")]
         map_closed: String,
+
+        /// Username who should own the import bot (defaults to the sole human
+        /// / sole admin; required when several users exist).
+        #[arg(long)]
+        user: Option<String>,
+
+        /// Report what would be imported without writing anything.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+    },
+
+    /// Import issues from a Beads export, with their dependencies.
+    ///
+    /// Write the file with `bd export -o issues.jsonl` in the Beads
+    /// workspace. The whole file is checked before anything is written.
+    /// Importing a later export adds only the new issues and their links.
+    Beads {
+        /// The JSONL file written by `bd export`.
+        #[arg(long)]
+        file: PathBuf,
+
+        /// Destination Lific project identifier.
+        #[arg(long)]
+        project: String,
 
         /// Username who should own the import bot (defaults to the sole human
         /// / sole admin; required when several users exist).
@@ -1066,6 +1127,44 @@ pub enum ExportAction {
         /// Output directory for exported files
         #[arg(short, long)]
         output: PathBuf,
+    },
+}
+
+// ── Tool ─────────────────────────────────────────────────────
+
+#[derive(Subcommand)]
+pub enum ToolAction {
+    /// List the tools, one per line with its summary
+    List,
+
+    /// Show a tool's description and parameters
+    Describe {
+        /// Tool name (e.g. update_issue)
+        name: String,
+    },
+
+    /// Call a tool
+    ///
+    /// Arguments are key=value pairs, typed by the tool's parameters:
+    /// numbers and true/false become JSON numbers and booleans, a list takes
+    /// a,b,c or a JSON array, and [] is an empty list. A value of the wrong
+    /// type is refused before the call, also inside --args. For example:
+    /// `lific tool call update_issue identifier=APP-42 status=done`
+    Call {
+        /// Tool name (e.g. update_issue)
+        name: String,
+
+        /// Arguments as key=value pairs
+        #[arg(value_name = "KEY=VALUE")]
+        arguments: Vec<String>,
+
+        /// Arguments as a JSON object; key=value pairs override its keys
+        #[arg(long, value_name = "JSON", conflicts_with = "args_file")]
+        args: Option<String>,
+
+        /// Read the arguments JSON object from a file, or from stdin with -
+        #[arg(long = "args-file", value_name = "PATH")]
+        args_file: Option<PathBuf>,
     },
 }
 
@@ -1819,7 +1918,10 @@ mod tests {
     fn parse_dump_defaults() {
         let cli = Cli::try_parse_from(["lific", "dump"]).unwrap();
         match cli.command {
-            Command::Dump { out } => assert!(out.is_none()),
+            Command::Dump { out, allow_damaged } => {
+                assert!(out.is_none());
+                assert!(!allow_damaged);
+            }
             _ => panic!("expected Dump"),
         }
     }
@@ -1828,7 +1930,7 @@ mod tests {
     fn parse_dump_with_out() {
         let cli = Cli::try_parse_from(["lific", "dump", "--out", "/tmp/backups"]).unwrap();
         match cli.command {
-            Command::Dump { out } => assert_eq!(out, Some(PathBuf::from("/tmp/backups"))),
+            Command::Dump { out, .. } => assert_eq!(out, Some(PathBuf::from("/tmp/backups"))),
             _ => panic!("expected Dump"),
         }
     }

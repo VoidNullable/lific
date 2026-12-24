@@ -1,365 +1,269 @@
 <script lang="ts">
-  // The Pages folder pane: All pages, a link to the Conventions tab, the
-  // folder tree with counts, then Archived. Picking an entry scopes the list; dropping a page
-  // on a folder moves it there. Folders are created, renamed and deleted in
-  // place.
+  import { tick } from "svelte";
   import {
-    Archive,
-    ChevronRight,
-    FilePlus2,
-    Files,
-    FolderClosed,
-    FolderOpen,
-    FolderPlus,
-    MoreHorizontal,
-    PenLine,
-    ScrollText,
-    Trash2,
+    Archive, Check, ChevronRight, Clock, Ellipsis, FilePenLine, FilePlus2, Files,
+    FolderClosed, FolderOpen, FolderPlus, PenLine, Trash2,
   } from "lucide-svelte";
   import type { Folder } from "../api";
-  import Tooltip from "../Tooltip.svelte";
-  import { orderedFolders, type FolderScope, type FolderStats } from "./list";
+  import { orderedFolders, PAGE_SCOPES, QUIET_DAYS, type FolderScope, type FolderStats } from "./list";
 
   let {
-    folders,
-    stats,
-    allCount,
-    archivedCount,
-    projectIdentifier,
-    conventions,
-    scope,
-    canEdit,
-    dropTarget,
-    dragging,
-    onScope,
-    onCreate,
-    onRename,
-    onDelete,
-    onNewPage,
-    onDragOver,
-    onDrop,
+    folders, stats, allCount, draftCount, archivedCount, quietCount, scope, canEdit,
+    dropTarget, dragging, onScope, onCreate, onRename, onDelete, onNewPage, onDragOver, onDrop,
   }: {
     folders: Folder[];
     stats: Map<number, FolderStats>;
     allCount: number;
+    draftCount: number;
     archivedCount: number;
-    projectIdentifier: string;
-    /** The conventions page: in briefings, written but off, or not
-     *  written yet. The entry links to the project's Conventions tab. */
-    conventions: "on" | "off" | "missing";
+    quietCount: number;
     scope: FolderScope;
     canEdit: boolean;
-    /** The folder a dragged page is over; null is Unfiled in the list. */
     dropTarget: number | null | undefined;
     dragging: boolean;
     onScope: (scope: FolderScope) => void;
-    onCreate: (parentId: number | null, name: string) => Promise<boolean>;
+    onCreate: (parent: number | null, name: string) => Promise<boolean>;
     onRename: (id: number, name: string) => Promise<boolean>;
     onDelete: (id: number) => Promise<boolean>;
-    onNewPage: (folderId: number) => void;
-    onDragOver: (target: number | undefined) => void;
+    onNewPage: (id: number) => void;
+    onDragOver: (target: number | null | undefined) => void;
     onDrop: (target: number | null) => void;
   } = $props();
 
-  let collapsed = $state<Set<number>>(new Set());
-  /** Inline editor: a new folder under `parent`, or a rename of `id`. */
-  let editing = $state<{ kind: "new"; parent: number | null } | { kind: "rename"; id: number } | null>(null);
+  const scopes = $derived([
+    { key: "all", icon: Files, count: allCount },
+    { key: "drafts", icon: FilePenLine, count: draftCount },
+    { key: "quiet", icon: Clock, count: quietCount },
+    { key: "archived", icon: Archive, count: archivedCount },
+  ] as const);
+  let collapsed = $state(new Set<number>());
+  let menu = $state<number | null>(null);
+  let confirming = $state(false);
+  let editing = $state<{ kind: "new" | "rename"; id: number | null } | null>(null);
   let draft = $state("");
   let busy = $state(false);
-  let menuFor = $state<number | null>(null);
-  let confirmDelete = $state<number | null>(null);
-
-  const nodes = $derived(orderedFolders(folders));
-  const hasKids = $derived(new Set(folders.map((f) => f.parent_id).filter((p): p is number => p != null)));
-
-  /** A folder is hidden when any ancestor is collapsed. */
-  function hidden(f: Folder): boolean {
-    let parent = f.parent_id;
-    let guard = 0;
-    while (parent != null && guard++ < 32) {
-      if (collapsed.has(parent)) return true;
-      parent = folders.find((x) => x.id === parent)?.parent_id ?? null;
-    }
-    return false;
-  }
+  let tree: HTMLElement;
+  const parents = $derived(new Set(folders.map((f) => f.parent_id)));
+  const nested = $derived(folders.some((f) => f.parent_id != null));
+  const nodes = $derived.by(() => {
+    // The ordering is depth first, so skip a folded branch until the
+    // next sibling or ancestor, including when the tree is very deep.
+    let hiddenBelow = Infinity;
+    return orderedFolders(folders).filter(({ folder, depth }) => {
+      if (depth > hiddenBelow) return false;
+      hiddenBelow = collapsed.has(folder.id) ? depth : Infinity;
+      return true;
+    });
+  });
 
   function toggle(id: number) {
     const next = new Set(collapsed);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
+    if (!next.delete(id)) next.add(id);
     collapsed = next;
   }
 
-  export function startNew(parent: number | null = null) {
-    if (!canEdit) return;
-    menuFor = null;
-    if (parent != null && collapsed.has(parent)) toggle(parent);
-    editing = { kind: "new", parent };
-    draft = "";
-  }
-
-  function startRename(f: Folder) {
-    menuFor = null;
-    editing = { kind: "rename", id: f.id };
-    draft = f.name;
+  function edit(kind: "new" | "rename", folder?: Folder) {
+    if (!canEdit || busy) return;
+    if (folder && kind === "new" && collapsed.has(folder.id)) toggle(folder.id);
+    menu = null;
+    editing = { kind, id: folder?.id ?? null };
+    draft = kind === "rename" && folder ? folder.name : "";
+    void tick().then(() => {
+      const input = tree?.querySelector("input");
+      input?.focus();
+      input?.select();
+    });
   }
 
   async function commit() {
     const name = draft.trim();
-    const e = editing;
-    if (!e || busy) return;
-    if (!name) {
-      editing = null;
-      return;
-    }
+    if (!editing || busy) return;
+    if (!name) { editing = null; return; }
     busy = true;
-    const ok = e.kind === "new" ? await onCreate(e.parent, name) : await onRename(e.id, name);
+    const ok = editing.kind === "rename" && editing.id != null
+      ? await onRename(editing.id, name)
+      : await onCreate(editing.id, name);
     busy = false;
     if (ok) editing = null;
   }
 
-  function focusInput(node: HTMLInputElement) {
-    requestAnimationFrame(() => {
-      node.focus();
-      node.select();
-    });
+  function closeMenu() {
+    const id = menu;
+    menu = null;
+    confirming = false;
+    tree.querySelector<HTMLButtonElement>(`[data-folder-id="${id}"] .actions`)?.focus();
   }
 
-  const rowBase =
-    "w-full flex items-center gap-2 h-8 pr-2 rounded-md text-left text-body-sm transition-colors";
-  function rowTone(active: boolean, target: boolean): string {
-    if (target) return "bg-[var(--accent-subtle)] text-[var(--text)] outline outline-1 outline-dashed outline-[var(--accent)]";
-    if (active) return "bg-[var(--surface)] text-[var(--text)] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.08)]";
-    return "text-[var(--text-muted)] hover:bg-[color-mix(in_srgb,var(--surface)_70%,transparent)] hover:text-[var(--text)]";
+  function escape(e: KeyboardEvent) {
+    if (e.key !== "Escape" || (menu === null && !editing)) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (editing) {
+      editing = null;
+      tree.focus({ preventScroll: true });
+    } else if (confirming) confirming = false;
+    else closeMenu();
+  }
+
+  function drop(event: DragEvent, id: number | null) {
+    if (!dragging || !canEdit) return;
+    event.preventDefault();
+    onDrop(id);
   }
 </script>
 
-<svelte:window onclick={() => { menuFor = null; }} />
-
 {#snippet editor(depth: number)}
-  <div class="flex items-center gap-2 h-8 pr-2" style="padding-left: {depth * 14 + 8}px">
-    <FolderClosed size={14} class="shrink-0 text-[var(--accent)]" />
+  <div class="line" style:padding-left="{Math.min(depth, 6) * 12 + 10}px">
+    <FolderClosed size={15} class="shrink-0 text-[var(--accent)]" />
     <input
-      class="flex-1 min-w-0 h-6 px-1.5 rounded text-body-sm bg-[var(--surface)] text-[var(--text)]
-             border border-[var(--accent)] outline-none shadow-[0_0_0_3px_var(--accent-subtle)]"
-      placeholder="Folder name"
-      aria-label={editing?.kind === "rename" ? "Rename folder" : "New folder name"}
-      bind:value={draft}
-      disabled={busy}
-      use:focusInput
+      class="flex-1 min-w-0 h-8 px-2 rounded bg-[var(--bg)] border border-[var(--accent)]"
+      placeholder="Folder name" aria-label={editing?.kind === "rename" ? "Rename folder" : "New folder name"}
+      bind:value={draft} disabled={busy}
       onkeydown={(e) => {
-        if (e.key === "Enter") { e.preventDefault(); void commit(); }
-        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); editing = null; }
+        if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void commit(); }
       }}
       onblur={() => { if (!busy) void commit(); }}
     />
   </div>
 {/snippet}
 
-<nav class="flex flex-col gap-0.5 text-body-sm" aria-label="Folders" data-testid="folder-tree">
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <button
-    class="{rowBase} pl-2 {rowTone(scope === 'all', false)}"
-    aria-current={scope === "all" ? "true" : undefined}
-    onclick={() => onScope("all")}
-  >
-    <Files size={14} class="shrink-0 text-[var(--text-faint)]" />
-    <span class="flex-1 truncate">All pages</span>
-    <span class="tabular-nums text-caption text-[var(--text-faint)]">{allCount}</span>
-  </button>
-
-  <!-- LIF-524: the conventions page lives on the project's Conventions tab;
-       this is a way there, never a scope of the list. -->
-  <a
-    href="#/{projectIdentifier}/conventions"
-    class="{rowBase} pl-2 {rowTone(false, false)}"
-    data-testid="conventions-entry"
-    data-state={conventions}
-  >
-    <ScrollText size={14} class="shrink-0 {conventions === 'on' ? 'text-[var(--accent)]' : 'text-[var(--text-faint)]'}" />
-    <span class="flex-1 truncate">Conventions</span>
-    {#if conventions === "missing"}
-      <span class="text-caption text-[var(--text-faint)]">Not written</span>
-    {:else if conventions === "off"}
-      <span class="text-caption text-[var(--text-faint)]">Off</span>
-    {/if}
-  </a>
-
-  <div class="flex items-center justify-between mt-4 mb-1 pl-2 pr-1">
-    <h2 class="text-micro font-semibold uppercase tracking-widest text-[var(--text-faint)]">Folders</h2>
-    {#if canEdit}
-      <Tooltip content="New folder">
-        <button
-          class="size-6 grid place-items-center rounded-md text-[var(--text-faint)]
-                 hover:text-[var(--text)] hover:bg-[var(--surface)] transition-colors"
-          aria-label="New folder"
-          onclick={(e) => { e.stopPropagation(); startNew(null); }}
-        >
-          <FolderPlus size={14} />
-        </button>
-      </Tooltip>
-    {/if}
-  </div>
-
-  {#if editing?.kind === "new" && editing.parent === null}
-    {@render editor(0)}
-  {/if}
-
-  {#if folders.length === 0 && !editing}
-    <p class="px-2 py-1 text-caption text-[var(--text-faint)] leading-relaxed">
-      {canEdit ? "No folders yet. Group related pages with one." : "No folders."}
-    </p>
-  {/if}
-
-  {#each nodes as { folder, depth } (folder.id)}
-    {#if !hidden(folder)}
-      {@const s = stats.get(folder.id)}
-      {@const active = scope === folder.id}
-      {@const open = !collapsed.has(folder.id)}
-      {#if editing?.kind === "rename" && editing.id === folder.id}
-        {@render editor(depth)}
-      {:else}
-        <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-        <div
-          class="group relative {rowBase} {rowTone(active, dragging && dropTarget === folder.id)}"
-          style="padding-left: {depth * 14 + 2}px"
-          data-folder-id={folder.id}
-          ondragover={(e) => { if (!dragging) return; e.preventDefault(); onDragOver(folder.id); }}
-          ondragleave={() => onDragOver(undefined)}
-          ondrop={(e) => { e.preventDefault(); onDrop(folder.id); }}
-        >
-          <button
-            class="size-5 shrink-0 grid place-items-center rounded text-[var(--text-faint)]
-                   hover:text-[var(--text)] {hasKids.has(folder.id) ? '' : 'invisible'}"
-            aria-label={open ? `Collapse ${folder.name}` : `Expand ${folder.name}`}
-            aria-expanded={open}
-            tabindex={hasKids.has(folder.id) ? 0 : -1}
-            onclick={(e) => { e.stopPropagation(); toggle(folder.id); }}
-          >
-            <ChevronRight size={12} class="transition-transform {open ? 'rotate-90' : ''}" />
-          </button>
-          <button
-            class="flex-1 min-w-0 flex items-center gap-2 h-full text-left"
-            aria-current={active ? "true" : undefined}
-            onclick={() => onScope(folder.id)}
-            ondblclick={() => { if (canEdit) startRename(folder); }}
-          >
-            {#if active}
-              <FolderOpen size={14} class="shrink-0 text-[var(--accent)]" />
-            {:else}
-              <FolderClosed size={14} class="shrink-0 text-[var(--text-faint)]" />
-            {/if}
-            <span class="flex-1 truncate">{folder.name}</span>
-          </button>
-          <span
-            class="tabular-nums text-caption text-[var(--text-faint)]
-                   {canEdit ? '[@media(hover:hover)]:group-hover:hidden' : ''} {menuFor === folder.id ? 'hidden' : ''}"
-          >
-            {s?.total ?? 0}
-          </span>
-          {#if canEdit}
-            <button
-              class="size-6 -mr-1 shrink-0 place-items-center rounded-md text-[var(--text-faint)]
-                     hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]
-                     {menuFor === folder.id ? 'grid' : 'hidden [@media(hover:hover)]:group-hover:grid pointer-coarse:grid'}"
-              aria-label={`${folder.name} actions`}
-              aria-haspopup="menu"
-              aria-expanded={menuFor === folder.id}
-              onclick={(e) => {
-                e.stopPropagation();
-                confirmDelete = null;
-                menuFor = menuFor === folder.id ? null : folder.id;
-              }}
-            >
-              <MoreHorizontal size={14} />
-            </button>
-          {/if}
-
-          {#if menuFor === folder.id}
-            <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-            <div
-              role="menu"
-              tabindex="-1"
-              class="popover-in origin-top-right absolute right-0 top-full mt-1 z-40 w-[220px]
-                     bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-lg p-1 font-normal"
-              onclick={(e) => e.stopPropagation()}
-            >
-              {#if confirmDelete === folder.id}
-                <div class="px-2.5 py-2 flex flex-col gap-2">
-                  <p class="text-body-sm text-[var(--text)]">
-                    Delete {folder.name}{hasKids.has(folder.id) ? " and its subfolders" : ""}?
-                  </p>
-                  <p class="text-caption text-[var(--text-muted)]">
-                    {(s?.total ?? 0) === 0 ? "It holds no pages." : "Its pages move to Unfiled."}
-                  </p>
-                  <div class="flex gap-1.5">
-                    <button
-                      class="h-7 px-2.5 rounded-md text-caption font-medium bg-[var(--error)] text-white hover:opacity-90"
-                      disabled={busy}
-                      onclick={async () => {
-                        busy = true;
-                        const ok = await onDelete(folder.id);
-                        busy = false;
-                        if (ok) { menuFor = null; confirmDelete = null; }
-                      }}
-                    >
-                      Delete folder
-                    </button>
-                    <button
-                      class="h-7 px-2.5 rounded-md text-caption text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
-                      onclick={() => (confirmDelete = null)}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              {:else}
-                {#each [
-                  { label: "New page here", icon: FilePlus2, run: () => { menuFor = null; onNewPage(folder.id); } },
-                  { label: "New subfolder", icon: FolderPlus, run: () => startNew(folder.id) },
-                  { label: "Rename", icon: PenLine, run: () => startRename(folder) },
-                ] as item (item.label)}
-                  <button
-                    role="menuitem"
-                    class="w-full flex items-center gap-2.5 px-2.5 h-8 rounded-md text-left text-body-sm
-                           text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
-                    onclick={item.run}
-                  >
-                    <item.icon size={14} class="text-[var(--text-muted)]" />
-                    {item.label}
-                  </button>
-                {/each}
-                <div class="my-1 mx-1 h-px bg-[var(--border)]"></div>
-                <button
-                  role="menuitem"
-                  class="w-full flex items-center gap-2.5 px-2.5 h-8 rounded-md text-left text-body-sm
-                         text-[var(--error)] hover:bg-[var(--error-bg)] transition-colors"
-                  onclick={() => (confirmDelete = folder.id)}
-                >
-                  <Trash2 size={14} />
-                  Delete folder…
-                </button>
-              {/if}
-            </div>
-          {/if}
-        </div>
-      {/if}
-      {#if editing?.kind === "new" && editing.parent === folder.id}
-        {@render editor(depth + 1)}
-      {/if}
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<nav aria-label="Folders" data-testid="folder-tree" bind:this={tree} tabindex="-1" onkeydown={escape}>
+  {#each scopes as item (item.key)}
+    {#if item.key !== "quiet" || item.count || scope === item.key}
+      <button class="line" aria-current={scope === item.key ? "true" : undefined}
+        data-testid="{item.key}-entry" onclick={() => onScope(item.key)}
+        title={item.key === "quiet" ? `Active pages last edited at least ${QUIET_DAYS} days ago` : undefined}>
+        <item.icon size={16} />
+        {PAGE_SCOPES[item.key]}
+        <span class="count">{item.count}</span>
+        <Check size={15} class="text-[var(--accent)] {scope === item.key ? '' : 'invisible'}" />
+      </button>
     {/if}
   {/each}
 
-  {#if archivedCount > 0 || scope === "archived"}
-    <button
-      class="{rowBase} pl-2 mt-4 {rowTone(scope === 'archived', false)}"
-      aria-current={scope === "archived" ? "true" : undefined}
-      data-testid="archived-entry"
-      onclick={() => onScope("archived")}
-    >
-      <Archive size={14} class="shrink-0 text-[var(--text-faint)]" />
-      <span class="flex-1 truncate">Archived</span>
-      <span class="tabular-nums text-caption text-[var(--text-faint)]">{archivedCount}</span>
+  {#if dragging || folders.length || canEdit}
+    <h3>Folders</h3>
+  {/if}
+  {#if dragging}
+    <button class="line" class:target={dropTarget === null}
+      ondragover={(e) => { e.preventDefault(); onDragOver(null); }}
+      ondragleave={() => onDragOver(undefined)} ondrop={(e) => drop(e, null)}>
+      <Files size={15} /> Unfiled
     </button>
   {/if}
+  {#each nodes as { folder, depth } (folder.id)}
+    {@const active = scope === folder.id}
+    {@const expanded = !collapsed.has(folder.id)}
+    {@const total = stats.get(folder.id)?.total ?? 0}
+    {#if editing?.kind === "rename" && editing.id === folder.id}
+      {@render editor(depth)}
+    {:else}
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="line folder" class:target={dragging && dropTarget === folder.id} class:active
+        style:padding-left="{Math.min(depth, 6) * 12 + 10}px" data-folder-id={folder.id}
+        ondragover={(e) => { if (dragging) { e.preventDefault(); onDragOver(folder.id); } }}
+        ondragleave={() => onDragOver(undefined)} ondrop={(e) => drop(e, folder.id)}>
+        {#if nested}
+          {#if parents.has(folder.id)}
+            <button class="expand" aria-label="{expanded ? 'Collapse' : 'Expand'} {folder.name}" aria-expanded={expanded}
+              onclick={() => toggle(folder.id)}>
+              <ChevronRight size={13} class={expanded ? "rotate-90" : ""} />
+            </button>
+          {:else}
+            <span class="expand" aria-hidden="true"></span>
+          {/if}
+        {/if}
+        <button class="name" aria-current={active ? "true" : undefined}
+          title={folder.name} onclick={() => onScope(folder.id)}>
+          {#if active}
+            <FolderOpen size={16} class="shrink-0 text-[var(--accent)]" />
+          {:else}
+            <FolderClosed size={16} class="shrink-0" />
+          {/if}
+          <span class="truncate">{folder.name}</span>
+        </button>
+        <span class="count">{total}</span>
+        {#if canEdit}
+          <button class="actions" aria-label="{folder.name} actions" aria-expanded={menu === folder.id}
+            onclick={() => {
+              confirming = false;
+              menu = menu === folder.id ? null : folder.id;
+              void tick().then(() => tree?.querySelector(".choices")?.scrollIntoView({ block: "nearest" }));
+            }}><Ellipsis size={16} /></button>
+        {/if}
+      </div>
+    {/if}
+    {#if canEdit && menu === folder.id}
+      <div class="choices" role="group" aria-label="{folder.name} actions">
+        {#if confirming}
+          <p class="text-body-sm [overflow-wrap:anywhere]">
+            Delete {folder.name}{parents.has(folder.id) ? " and its subfolders" : ""}?
+            Its pages move to Unfiled.
+          </p>
+          <div class="flex flex-wrap gap-2 mt-2">
+            <button class="px-2 py-1 rounded-md bg-[var(--error)] text-white" disabled={busy}
+              onclick={async () => {
+                busy = true;
+                if (await onDelete(folder.id)) { menu = null; confirming = false; }
+                busy = false;
+              }}>Delete folder</button>
+            <button disabled={busy} class="px-2" onclick={() => (confirming = false)}>Cancel</button>
+          </div>
+        {:else}
+          <button class="line" onclick={() => onNewPage(folder.id)}><FilePlus2 size={15} /> New page here</button>
+          <button class="line" onclick={() => edit("new", folder)}><FolderPlus size={15} /> New subfolder</button>
+          <button class="line" onclick={() => edit("rename", folder)}><PenLine size={15} /> Rename</button>
+          <button class="line danger" onclick={() => (confirming = true)}><Trash2 size={15} /> Delete folder…</button>
+        {/if}
+      </div>
+    {/if}
+    {#if editing?.kind === "new" && editing.id === folder.id}
+      {@render editor(depth + 1)}
+    {/if}
+  {/each}
+  {#if canEdit}
+    <div class="add">
+      {#if editing?.kind === "new" && editing.id === null}
+        {@render editor(0)}
+      {:else}
+        <button class="line" onclick={() => edit("new")}><FolderPlus size={16} /> New folder</button>
+      {/if}
+    </div>
+  {/if}
 </nav>
+
+<style>
+  nav { font-size: var(--text-body-sm); outline: none; }
+  .line, .name {
+    display: flex;
+    align-items: center;
+    gap: 0.68rem;
+    min-height: 2.25rem;
+    text-align: left;
+    min-width: 0;
+  }
+  .line { width: 100%; padding: 0 0.66rem; border-radius: 0.44rem; }
+  .name { flex: 1; }
+  .folder { padding-right: 0.2rem; gap: 0.3rem; }
+  .line :global(svg) { color: var(--text-muted); }
+  .expand, .actions { display: grid; flex: none; place-items: center; width: 1.9rem; height: 2rem; border-radius: 0.4rem; }
+  .expand { margin-left: -0.5rem; }
+  .line[aria-current], .active { background: var(--bg-subtle); font-weight: 550; }
+  .line[aria-current] :global(svg:last-child), .active .name :global(svg) { color: var(--accent); }
+  .target { outline: 1px dashed var(--accent); background: var(--accent-subtle); }
+  .count { margin-left: auto; font-size: var(--text-caption); color: var(--text-faint); font-variant-numeric: tabular-nums; }
+  h3, .add { border-top: 1px solid var(--border); margin-top: 0.3rem; padding-top: 0.3rem; }
+  h3 { padding: 0.6rem 0.66rem 0.15rem; color: var(--text-faint); font-size: var(--text-caption); }
+  .choices { padding: 0.25rem 0.5rem; margin-left: 0.9rem; border-left: 1px solid var(--border); }
+  .danger, .danger :global(svg) { color: var(--error); }
+  @media (hover: hover) {
+    button:hover, .folder:hover { background: var(--bg-subtle); }
+    .actions:hover, button.expand:hover { background: var(--surface); }
+  }
+  @media (pointer: coarse) {
+    button, .line, .name, .actions, .expand { min-height: 44px; }
+    .actions, .expand { width: 40px; }
+    input { font-size: 1rem; }
+  }
+</style>

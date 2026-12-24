@@ -89,12 +89,13 @@ async fn import_from(
         &NewAttachment {
             filename: &image.filename,
             mime: &image.mime,
-            bytes: &image.bytes,
+            bytes: image.bytes.into(),
             uploader: user.id,
             alt_text: None,
             link,
         },
-    )?;
+    )
+    .await?;
     if let Some(event) = event {
         realtime.send(event);
     }

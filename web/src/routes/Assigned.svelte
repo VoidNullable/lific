@@ -61,7 +61,7 @@
     const [projectsRes, ...results] = await Promise.all([
       listProjects(),
       ...OPEN_STATUS_ORDER.map((status) =>
-        listIssues({ assignee: "me", status, order_by: "updated", order: "desc", limit: ROW_LIMIT }),
+        listIssues({ assignee: "me", status, order_by: "priority", limit: ROW_LIMIT }),
       ),
     ]);
     if (projectsRes.ok) projects = projectsRes.data;
@@ -95,18 +95,18 @@
 </script>
 
 {#snippet capNote()}
-  Showing the {ROW_LIMIT} most recently updated.
+  Showing the {ROW_LIMIT} highest priority.
 {/snippet}
 
 {#snippet topbarContent()}
-  <div class="flex items-center gap-2 px-6 py-2 w-full">
+  <div class="hidden md:flex items-center gap-2 px-6 py-2 w-full">
     <UserCheck size={14} class="shrink-0 text-[var(--text-faint)]" />
     <span class="text-body-sm font-medium text-[var(--text)]">Assigned to me</span>
   </div>
 {/snippet}
 
-<div class="h-full flex flex-col">
-  <div class="relative flex-1 overflow-y-auto">
+<div class="h-full flex flex-col min-h-0">
+  <div class="relative flex-1 min-h-0 overflow-y-auto">
     {#if loading}
       <div class="max-w-[960px] mx-auto px-6 md:px-8 py-8 md:py-10">
         <WorkspaceSkeleton groups={[2, 4, 3]} />
@@ -121,8 +121,8 @@
         </button>
       </ErrorState>
     {:else}
-      <div class="max-w-[960px] mx-auto px-6 md:px-8 py-8 md:py-10">
-        <header class="mb-6">
+      <div class="assigned-body max-w-[960px] mx-auto px-3 sm:px-6 md:px-8">
+        <header class="mb-5 px-1 sm:px-0">
           <h1 class="font-display text-title tracking-tight text-[var(--text)] leading-none flex items-baseline gap-2.5">
             Assigned to me
             {#if total > 0}
@@ -140,6 +140,9 @@
           <div class="flex flex-col items-center justify-center py-16 gap-3">
             <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.16} />
             <p class="text-body-sm text-[var(--text-muted)]">No open issues name you.</p>
+            <a href="#/inbox" class="text-body-sm text-[var(--text-muted)] hover:text-[var(--text)] underline underline-offset-2">
+              See what else needs you in the Inbox
+            </a>
           </div>
         {:else}
           <div class="flex flex-col gap-5">
@@ -165,3 +168,18 @@
     {/if}
   </div>
 </div>
+
+<style>
+  /* Short windows (a landscape tablet, a small laptop) give the list the
+     height instead of the header. */
+  .assigned-body {
+    padding-top: 1.25rem;
+    padding-bottom: 1.5rem;
+  }
+  @media (min-width: 768px) and (min-height: 760px) {
+    .assigned-body {
+      padding-top: 2.5rem;
+      padding-bottom: 2.5rem;
+    }
+  }
+</style>

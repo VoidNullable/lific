@@ -11,10 +11,31 @@ Almost everything in Lific lives inside a [project](/docs/concepts/projects). A 
 - A [module](/docs/concepts/modules-and-labels) is an area of a project, and an issue belongs to at most one. A [label](/docs/concepts/modules-and-labels) is a tag, and an issue or project page can carry any number.
 - A [comment](/docs/concepts/comments-and-activity) belongs to exactly one issue or one page. The [activity log](/docs/concepts/comments-and-activity#activity-log) records every change to all of the above.
 - An [attachment](/docs/concepts/attachments) is an uploaded file that an issue, page or comment links to from its Markdown.
+- Two optional records sit beside these. A [feature](/docs/concepts/features-and-milestones#features) describes a lasting capability and links the issues and plans that changed it. A [milestone](/docs/concepts/features-and-milestones#milestones) tracks an agreed delivery goal: an explicit set of issues, the scope it started with, and the checks that say it is ready.
+
+## A worked example
+
+Most work needs only an issue. The records above answer different questions, and each one earns its place only when its question comes up. Here is one request as it grows.
+
+> "When I retry a refund after a timeout, the customer sometimes gets paid twice."
+
+**An issue: what is the change, and how do we know it is fixed?** File *Retrying a refund after a timeout can pay twice*. Its description says how to reproduce it: drop the first response after the payment provider accepts the refund, then retry the same request. It is fixed when both attempts return the same refund ID, the ledger holds one credit, and a separate, legitimate refund still succeeds. Close the issue with that evidence. For a small request, such as fixing the spelling of *Refund* on a receipt, this is where you stop: one issue, no other record.
+
+**A module: where should I look?** If the project already has a **Billing** module, which also holds invoices and payment methods, file the issue there. A module is an area of the project, and each issue belongs to at most one. A project that only uses issues can stop here.
+
+**A plan: where did we leave off?** The fix turns out to span a service change, a client change and a test session. A plan, *Make refund retries safe*, holds the steps: save the request ID before sending, reuse it after a timeout, then simulate a lost reply and check the ledger. A step can point at an existing issue, so closing the issue checks the step off. When the steps are done, the plan is done.
+
+**A feature: what can customers do today?** Support, the API team and the web client keep coming back to the same behavior. A **Refunds** feature says it in one place: customers can return all or part of a payment to its original method. Link the retry issue and the plan to it. A later plan for refund receipts links there too, after the first plan has finished, and an issue in the **Email** module keeps its module while it is linked. A related **Receipts** feature can share the receipts plan without taking on the retry work.
+
+**A milestone: what would count as ready?** The team agrees to open refunds to ten pilot stores once retries are safe. A **Refunds pilot** milestone holds the issues that commitment covers, chosen explicitly. Activating it records that starting scope. Its required check reads: for each pilot store, replay the same accepted request 100 times after losing its response, find one credit per original request, and keep the test report. The receipt redesign stays outside the milestone, because nobody agreed to it.
+
+Then the plan finishes and every pilot issue is closed, but one store still gets two credits. The check is recorded as failed, with the report attached, so the milestone stays open. The overview, the milestone page and an agent's briefing all say why: the work is done and the acceptance check is not. Once the replay passes, someone completes the milestone. The **Refunds** feature still describes how refunds work, and a future plan can change it.
+
+None of this is a required hierarchy. An issue needs no plan, a plan needs no feature, a feature needs no milestone, and a milestone can deliver a handful of ordinary issues with no feature at all. [Features and milestones](/docs/concepts/features-and-milestones) has the rules for both.
 
 ## Identifiers
 
-Issues, pages and plans have short identifiers built from the project's identifier, so you can type them into a prompt or paste them into a commit message.
+Issues, pages, plans, features and milestones have short identifiers built from the project's identifier, so you can type them into a prompt or paste them into a commit message.
 
 | Thing | Identifier | The number counts within |
 | --- | --- | --- |
@@ -22,12 +43,15 @@ Issues, pages and plans have short identifiers built from the project's identifi
 | Project page | `APP-DOC-3` | Pages in project `APP` |
 | Workspace page | `DOC-3` | Pages outside every project |
 | Plan | `APP-PLAN-2` | Plans in project `APP` |
+| Feature | `APP-FEAT-3` | Features in project `APP` |
+| Milestone | `APP-MS-1` | Milestones in project `APP` |
+| Acceptance check | `APP-MS-1-C2` | Checks on milestone `APP-MS-1` |
 | Comment | `7` | The whole instance. Link to one with `#comment-7` on its issue or page. |
 | Attachment | `12` | The whole instance. Bodies reference it as `/api/attachments/12`. |
 
-An issue, page or plan number is never handed out again, even after the item is permanently deleted, and a moved issue's old number stays taken, so an old reference never points at something else.
+An issue, page, plan, feature, milestone or check number is never handed out again, even after the item is permanently deleted, and a moved issue's old number stays taken, so an old reference never points at something else.
 
-A project identifier is one to five characters: an uppercase letter, then uppercase letters or digits. `DOC` is reserved for workspace pages. The project half of an identifier is matched without case, so `app-42` finds `APP-42`; the `DOC` and `PLAN` parts must be written in capitals.
+A project identifier is one to five characters: an uppercase letter, then uppercase letters or digits. `DOC` is reserved for workspace pages. The project half of an identifier is matched without case, so `app-42` finds `APP-42`; the `DOC`, `PLAN`, `FEAT` and `MS` parts must be written in capitals.
 
 Modules, labels and folders have no identifier. Tools refer to them by name within a project. Label names are unique within a project; module and folder names are not, so give them distinct names if you address them by name.
 
@@ -39,4 +63,4 @@ Access is granted per project. Each member holds one role, `viewer`, `maintainer
 
 Issues, pages and comments go to the trash. They vanish from lists, search, boards and public projects at once, and a maintainer can restore an issue or page, with its comments, for 30 days. After that the retention sweep removes them for good. `trash_days` in the [`[retention]`](/docs/configuration#retention) section sets the window.
 
-Everything else is deleted immediately, with no trash: projects, plans and plan steps, modules, labels, folders and attachments. What each deletion takes with it is described on the page for that thing. None of this replaces a [backup](/docs/self-hosting#backups).
+Everything else is deleted immediately, with no trash: projects, plans and plan steps, features, milestones, modules, labels, folders and attachments. What each deletion takes with it is described on the page for that thing. None of this replaces a [backup](/docs/self-hosting#backups).

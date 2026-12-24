@@ -9,7 +9,7 @@
   // Reads + mutates the shared IssueListState (`view`) directly, same as the
   // old inline popover did; data-derived inputs (labels, modules) come in as
   // props.
-  import { X, Check, Layers, CircleDotDashed, Bot, User, UserCheck } from "lucide-svelte";
+  import { X, Check, Layers, CircleDotDashed, Bot, User, UserCheck, Search } from "lucide-svelte";
   import StatusIcon from "../StatusIcon.svelte";
   import PriorityIcon from "../PriorityIcon.svelte";
   import {
@@ -24,6 +24,7 @@
   import type { IssueAssignee, Label, Module } from "../api";
   import { safeLabelColor } from "../labelColors";
   import { currentUser } from "../userState";
+  import { sheetDrag } from "../actions/sheetdrag";
   import PersonAvatar from "./PersonAvatar.svelte";
   import {
     ASSIGNEE_FILTER_HUMAN,
@@ -72,7 +73,16 @@
     return others;
   });
 
-  let filterCount = $derived(view.activeFilterCount());
+  let filterCount = $derived(view.activeFilterCount() + (view.searchQuery.trim() ? 1 : 0));
+  let panel = $state<HTMLDivElement | null>(null);
+  $effect(() => {
+    if (!panel) return;
+    const opener = document.activeElement;
+    panel.focus({ preventScroll: true });
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  });
 
   function close() {
     view.filterOpen = false;
@@ -83,6 +93,17 @@
       e.preventDefault();
       e.stopPropagation();
       close();
+    } else if (e.key === "Tab" && panel) {
+      const controls = [...panel.querySelectorAll<HTMLElement>("button:enabled, input:enabled")]
+        .filter((el) => el.getClientRects().length);
+      const first = controls[0], last = controls.at(-1);
+      if (e.shiftKey && (e.target === first || e.target === panel)) {
+        e.preventDefault();
+        last?.focus();
+      } else if (!e.shiftKey && e.target === last) {
+        e.preventDefault();
+        first?.focus();
+      }
     }
   }
 </script>
@@ -92,26 +113,32 @@
   <div
     class="fixed inset-0 z-[100] bg-black/25 flex items-end justify-center
            sm:items-start sm:pt-[9dvh] sm:px-4"
-    onclick={close}
+    onclick={(e) => {
+      e.stopPropagation();
+      if (e.target === e.currentTarget) close();
+    }}
     onkeydown={onKeydown}
   >
-    <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-    <!-- LIF-227: a bottom sheet on phones. Unlike the search overlays this
-         one has no text input to be buried by the keyboard, and its content
-         is a stack of toggles — so anchoring it to the bottom puts every
-         control inside thumb reach instead of stranding them at the top of
-         a 6-inch screen. -->
+    <!-- On phones the search field comes first in the scrolling sheet. -->
     <div
-      class="w-full max-h-[85dvh] flex flex-col
+      bind:this={panel}
+      tabindex="-1"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Filters"
+      class="w-full max-h-[85dvh] flex flex-col outline-none
              bg-[var(--surface)] border-t border-[var(--border)]
              rounded-t-2xl shadow-[0_-8px_48px_rgba(0,0,0,0.28)] overflow-hidden
              sm:max-w-[640px] sm:max-h-[82dvh] sm:border sm:rounded-xl
              sm:shadow-[0_16px_48px_rgba(0,0,0,0.28)]"
-      onclick={(e) => e.stopPropagation()}
     >
-      <!-- Grab-handle affordance (phones only; the scrim is the close
-           gesture, this just signals "sheet"). Mirrors PeekPanel. -->
-      <div class="sm:hidden flex justify-center pt-2 pb-0.5 shrink-0">
+      <!-- The handle and title row drag the sheet down to close it, while it
+           is a bottom sheet. Mirrors PeekPanel. -->
+      <div
+        class="shrink-0"
+        use:sheetDrag={{ sheet: () => (matchMedia("(width < 40rem)").matches ? panel : null), onDismiss: close }}
+      >
+      <div class="sm:hidden flex justify-center pt-2 pb-0.5">
         <div class="h-1 w-9 rounded-full bg-[var(--border)]"></div>
       </div>
 
@@ -146,12 +173,44 @@
           <X size={15} />
         </button>
       </div>
+      </div>
 
       <!-- Body -->
       <div
         class="flex-1 min-h-0 overflow-y-auto overscroll-contain
                px-5 py-4 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-5"
       >
+        <!-- Issue search. Phones have no search field in the toolbar (the
+             header's magnifier searches the workspace), so it lives here
+             with the filters it combines with. -->
+        <section class="md:hidden sm:col-span-2">
+          <label class="relative block group/search">
+            <span class="sr-only">Search issues</span>
+            <span class="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--text-faint)]
+                         group-focus-within/search:text-[var(--accent)] transition-colors">
+              <Search size={15} />
+            </span>
+            <input
+              type="search"
+              placeholder="Search issues"
+              enterkeyhint="search"
+              aria-label="Search issues"
+              data-filter-search
+              bind:value={view.searchQuery}
+              onkeydown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  close();
+                }
+              }}
+              class="w-full h-11 pl-10 pr-3 text-body rounded-lg
+                     border border-[var(--border)] bg-[var(--bg)]
+                     text-[var(--text)] placeholder:text-[var(--text-faint)]
+                     focus:border-[var(--accent)] focus:shadow-[0_0_0_3px_var(--accent-subtle)]
+                     outline-none transition-[border-color,box-shadow]"
+            />
+          </label>
+        </section>
 
         <!-- STATUS -->
         <section>
@@ -346,7 +405,7 @@
                   onclick={() => view.toggleLabelFilter(l.name)}
                 >
                   <span class="size-2.5 rounded-full shrink-0" style="background: {safeLabelColor(l.color)}"></span>
-                  <span class="flex-1 min-w-0 truncate text-body-sm font-medium text-[var(--text)]">{l.name}</span>
+                  <span class="flex-1 min-w-0 [overflow-wrap:anywhere] text-body-sm font-medium text-[var(--text)]">{l.name}</span>
                   {#if active}<Check size={14} class="shrink-0 text-[var(--accent)]" />{/if}
                 </button>
               {/each}
@@ -379,9 +438,9 @@
                 >
                   <Layers size={15} class="mt-0.5 shrink-0 text-[var(--text-muted)]" />
                   <span class="flex-1 min-w-0">
-                    <span class="block text-body-sm font-medium text-[var(--text)] truncate">{m.name}</span>
+                    <span class="block text-body-sm font-medium text-[var(--text)] [overflow-wrap:anywhere]">{m.name}</span>
                     {#if m.description}
-                      <span class="block text-caption text-[var(--text-faint)] truncate">{m.description}</span>
+                      <span class="block text-caption text-[var(--text-faint)] line-clamp-2" title={m.description}>{m.description}</span>
                     {/if}
                   </span>
                   {#if active}<Check size={14} class="mt-0.5 shrink-0 text-[var(--accent)]" />{/if}
@@ -398,7 +457,7 @@
                text-micro text-[var(--text-faint)]
                pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:pb-2.5"
       >
-        <span class="inline-flex items-center gap-1">
+        <span class="inline-flex items-center gap-1 pointer-coarse:hidden">
           <kbd class="font-mono">esc</kbd> close
         </span>
         <span class="hidden sm:inline">Pick several to match any of them</span>

@@ -29,6 +29,8 @@ pub(crate) fn authority_is_allowlisted(
 #[derive(Debug, Clone)]
 pub(crate) struct IssueLinkContext {
     base_url: Url,
+    /// Print issue identifiers bare; see [`Self::for_issue_rows`].
+    bare_issues: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +52,15 @@ enum ResourcePath<'a> {
     Module {
         project: &'a str,
         id: i64,
+    },
+    Feature {
+        project: &'a str,
+        identifier: &'a str,
+    },
+    Milestone {
+        project: &'a str,
+        identifier: &'a str,
+        check: Option<i64>,
     },
 }
 
@@ -76,6 +87,20 @@ impl Display for ResourceUrl<'_> {
             ResourcePath::Attachment(id) => write!(formatter, "api/attachments/{id}")?,
             ResourcePath::Plan { project, id } => write!(formatter, "{project}/plans/{id}")?,
             ResourcePath::Module { project, id } => write!(formatter, "{project}/modules/{id}")?,
+            ResourcePath::Feature {
+                project,
+                identifier,
+            } => write!(formatter, "{project}/features/{identifier}")?,
+            ResourcePath::Milestone {
+                project,
+                identifier,
+                check,
+            } => {
+                write!(formatter, "{project}/milestones/{identifier}")?;
+                if let Some(number) = check {
+                    write!(formatter, "?check={number}")?;
+                }
+            }
         }
         if let Some(comment_id) = self.comment_id {
             write!(formatter, "#comment-{comment_id}")?;
@@ -146,11 +171,72 @@ impl Display for MarkdownReference<'_> {
     }
 }
 
+/// Fill the project `named` into `patterns` whose rows can't name it.
+pub(crate) fn name_project(patterns: &mut std::collections::BTreeMap<String, String>, named: &str) {
+    for pattern in patterns.values_mut() {
+        *pattern = pattern.replace("{project}", named);
+    }
+}
+
 impl IssueLinkContext {
     #[must_use]
     pub(crate) fn parse(base_url: &str) -> Option<Self> {
         let base_url = Url::parse(base_url).ok()?;
-        valid_base_url(&base_url).then_some(Self { base_url })
+        valid_base_url(&base_url).then_some(Self {
+            base_url,
+            bare_issues: false,
+        })
+    }
+
+    /// The same links for a reply that lists many issues. A link on every row
+    /// costs an agent more tokens than the row itself, and an issue's URL
+    /// follows from its identifier. So identifiers print bare and the reply
+    /// gives the pattern once, with [`Self::issue_links_note`]. Pages, plans
+    /// and comments keep their links: those need a number the row lacks.
+    #[must_use]
+    pub(crate) fn for_issue_rows(&self) -> Self {
+        Self {
+            bare_issues: true,
+            ..self.clone()
+        }
+    }
+
+    /// One line giving the URL of the first of `identifiers` as the pattern
+    /// for the rest, or nothing when no issue is listed.
+    #[must_use]
+    pub(crate) fn issue_links_note<'a>(
+        &self,
+        identifiers: impl IntoIterator<Item = &'a str>,
+    ) -> String {
+        identifiers
+            .into_iter()
+            .find_map(|identifier| self.issue_url(identifier))
+            .map_or_else(String::new, |url| format!("Issue links look like {url}\n"))
+    }
+
+    /// The URL patterns a structured result gives once for its rows, by kind
+    /// of row (LIF-682). The row fills in `{identifier}` and `{id}`, and
+    /// `{project}` is its identifier up to the first `-`. A kind whose rows
+    /// can't do that has no pattern; its rows carry their URLs.
+    #[must_use]
+    pub(crate) fn row_patterns<'a>(
+        &self,
+        kinds: impl IntoIterator<Item = &'a str>,
+    ) -> std::collections::BTreeMap<String, String> {
+        kinds
+            .into_iter()
+            .filter_map(|kind| {
+                let route = match kind {
+                    "issue" => "{project}/issues/{identifier}",
+                    "page" => "{project}/pages/{id}",
+                    "plan" => "{project}/plans/{id}",
+                    "project" => "{identifier}/overview",
+                    "module" => "{project}/modules/{id}",
+                    _ => return None,
+                };
+                Some((kind.to_owned(), self.absolute(route)))
+            })
+            .collect()
     }
 
     #[must_use]
@@ -175,7 +261,7 @@ impl IssueLinkContext {
     pub(crate) fn issue_markdown<'a>(&'a self, identifier: &'a str) -> MarkdownReference<'a> {
         MarkdownReference {
             label: LinkLabel::Text(identifier),
-            url: self.issue_url(identifier),
+            url: self.issue_url(identifier).filter(|_| !self.bare_issues),
         }
     }
 
@@ -272,6 +358,56 @@ impl IssueLinkContext {
                     id: plan_id,
                 })
             })
+    }
+
+    #[must_use]
+    pub(crate) fn feature_markdown<'a>(&'a self, identifier: &'a str) -> MarkdownReference<'a> {
+        MarkdownReference {
+            label: LinkLabel::Text(identifier),
+            url: self.feature_url(identifier),
+        }
+    }
+
+    /// `/{PROJECT}/features/{PROJECT}-FEAT-{n}`, the web route of a Feature.
+    #[must_use]
+    pub(crate) fn feature_url<'a>(&'a self, identifier: &'a str) -> Option<ResourceUrl<'a>> {
+        let project = planning_project(identifier, "-FEAT-")?;
+        Some(self.url(ResourcePath::Feature {
+            project,
+            identifier,
+        }))
+    }
+
+    #[must_use]
+    pub(crate) fn milestone_markdown<'a>(
+        &'a self,
+        identifier: &'a str,
+        check: Option<i64>,
+        label: &'a str,
+    ) -> MarkdownReference<'a> {
+        MarkdownReference {
+            label: LinkLabel::Text(label),
+            url: self.milestone_url(identifier, check),
+        }
+    }
+
+    /// `/{PROJECT}/milestones/{PROJECT}-MS-{n}`, opened at check `n` when
+    /// one is given.
+    #[must_use]
+    pub(crate) fn milestone_url<'a>(
+        &'a self,
+        identifier: &'a str,
+        check: Option<i64>,
+    ) -> Option<ResourceUrl<'a>> {
+        let project = planning_project(identifier, "-MS-")?;
+        if check.is_some_and(|number| number <= 0) {
+            return None;
+        }
+        Some(self.url(ResourcePath::Milestone {
+            project,
+            identifier,
+            check,
+        }))
     }
 
     #[must_use]
@@ -410,6 +546,16 @@ fn valid_page_identifier(identifier: &str) -> Option<&str> {
     .then_some(project)
 }
 
+/// The project of a `PROJ{infix}n` identifier such as `PAY-FEAT-3` or
+/// `PAY-MS-1`, when the whole identifier is well formed.
+fn planning_project<'a>(identifier: &'a str, infix: &str) -> Option<&'a str> {
+    let (project, sequence) = identifier.split_once(infix)?;
+    (valid_project_identifier(project)
+        && !sequence.is_empty()
+        && sequence.chars().all(|c| c.is_ascii_digit()))
+    .then_some(project)
+}
+
 fn valid_project_identifier(project: &str) -> bool {
     project != "DOC"
         && project.len() <= 5
@@ -442,6 +588,52 @@ mod tests {
     }
 
     #[test]
+    fn issue_rows_print_bare_identifiers_and_the_pattern_once() {
+        let rows = IssueLinkContext::parse("https://tracker.example/lific")
+            .unwrap()
+            .for_issue_rows();
+        assert_eq!(rows.issue_markdown("LIF-42").to_string(), "LIF-42");
+        assert_eq!(
+            rows.issue_links_note(["not an issue", "LIF-42", "LIF-43"]),
+            "Issue links look like https://tracker.example/lific/LIF/issues/LIF-42\n"
+        );
+        assert_eq!(rows.issue_links_note([]), "");
+        // What an identifier can't give keeps its link.
+        assert_eq!(
+            rows.page_markdown("LIF-DOC-3", 7).to_string(),
+            "[LIF-DOC-3](https://tracker.example/lific/LIF/pages/7)"
+        );
+        assert_eq!(
+            rows.issue_comment_markdown("LIF-42", 9).to_string(),
+            "[comment #9](https://tracker.example/lific/LIF/issues/LIF-42#comment-9)"
+        );
+        // Structured results still carry every URL.
+        assert!(rows.issue_url("LIF-43").is_some());
+    }
+
+    #[test]
+    fn a_row_pattern_filled_in_is_the_rows_own_url() {
+        let context = IssueLinkContext::parse("https://tracker.example/lific").unwrap();
+        let patterns =
+            context.row_patterns(["issue", "page", "plan", "project", "module", "label"]);
+        assert_eq!(patterns.len(), 5, "{patterns:?}");
+        for (kind, named, url) in [
+            ("issue", "LIF-42", context.issue_url("LIF-42")),
+            ("page", "LIF-DOC-3", context.page_url("LIF-DOC-3", 7)),
+            ("page", "DOC-3", context.page_url("DOC-3", 7)),
+            ("plan", "LIF-PLAN-2", context.plan_url("LIF-PLAN-2", 7)),
+            ("project", "LIF", context.project_url("LIF")),
+            ("module", "LIF", context.module_url("LIF", 7)),
+        ] {
+            let filled = patterns[kind]
+                .replace("{project}", named.split('-').next().unwrap())
+                .replace("{identifier}", named)
+                .replace("{id}", "7");
+            assert_eq!(filled, url.unwrap().to_string());
+        }
+    }
+
+    #[test]
     fn base_path_cannot_break_out_of_the_markdown_destination() {
         // Parentheses survive `Url::parse` unescaped, so without the path
         // guard this base renders as
@@ -457,6 +649,32 @@ mod tests {
                 "expected {hostile} to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn feature_and_milestone_links_use_the_web_routes() {
+        let context = IssueLinkContext::parse("https://tracker.example").unwrap();
+        assert_eq!(
+            context.feature_markdown("PAY-FEAT-3").to_string(),
+            "[PAY-FEAT-3](https://tracker.example/PAY/features/PAY-FEAT-3)"
+        );
+        assert_eq!(
+            context
+                .milestone_markdown("PAY-MS-1", None, "PAY-MS-1")
+                .to_string(),
+            "[PAY-MS-1](https://tracker.example/PAY/milestones/PAY-MS-1)"
+        );
+        assert_eq!(
+            context
+                .milestone_markdown("PAY-MS-1", Some(2), "PAY-MS-1-C2")
+                .to_string(),
+            "[PAY-MS-1-C2](https://tracker.example/PAY/milestones/PAY-MS-1?check=2)"
+        );
+        for malformed in ["PAY-FEAT-", "pay-FEAT-1", "PAY-FEAT-1x", "PAY-1"] {
+            assert_eq!(context.feature_markdown(malformed).to_string(), malformed);
+        }
+        assert!(context.milestone_url("PAY-MS-1", Some(0)).is_none());
+        assert!(context.milestone_url("PAY-PLAN-1", None).is_none());
     }
 
     #[test]

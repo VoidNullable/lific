@@ -1,5 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::CachedQuery;
 use crate::db::models::*;
 use crate::error::LificError;
 
@@ -47,7 +48,7 @@ pub fn get_resource_project_id(
 ) -> Result<i64, LificError> {
     let table = table.as_table();
     let sql = format!("SELECT project_id FROM {table} WHERE id = ?1");
-    conn.query_row(&sql, params![id], |row| row.get(0))
+    conn.query_row_cached(&sql, params![id], |row| row.get(0))
         .map_err(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => {
                 LificError::NotFound(format!("{table} {id} not found"))
@@ -255,7 +256,7 @@ pub fn get_module_name(conn: &Connection, id: i64) -> Result<String, LificError>
 /// Folder id → name. Used by MCP page output to surface the folder a
 /// page lives in without callers juggling a `list_folders` round-trip.
 pub fn get_folder_name(conn: &Connection, id: i64) -> Result<String, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT name FROM folders WHERE id = ?1",
         params![id],
         |row| row.get(0),
@@ -273,7 +274,7 @@ pub fn get_folder_name(conn: &Connection, id: i64) -> Result<String, LificError>
 /// requires the project_id up front, which makes URL→data resolution
 /// awkward when you don't have it in hand.
 pub fn get_module(conn: &Connection, id: i64) -> Result<Module, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT id, project_id, name, description, status, emoji, created_at, updated_at
          FROM modules WHERE id = ?1",
         params![id],

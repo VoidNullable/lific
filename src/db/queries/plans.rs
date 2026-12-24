@@ -1,5 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::CachedQuery;
 use crate::db::models::*;
 use crate::error::LificError;
 
@@ -29,7 +30,7 @@ pub fn resolve_plan_identifier(conn: &Connection, identifier: &str) -> Result<i6
         .parse()
         .map_err(|_| LificError::BadRequest(format!("invalid sequence in: {identifier}")))?;
 
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT pl.id FROM plans pl
          JOIN projects p ON p.id = pl.project_id
          WHERE p.identifier = ?1 AND pl.sequence = ?2",
@@ -44,11 +45,17 @@ pub fn resolve_plan_identifier(conn: &Connection, identifier: &str) -> Result<i6
     })
 }
 
+/// When a plan `pl` or one of its steps last changed. The column alone moves
+/// only with the plan's own row, and a linked issue can check a step off too.
+const CHANGED_AT: &str = "MAX(pl.updated_at, COALESCE(
+    (SELECT MAX(COALESCE(c.edited_at, c.created_at)) FROM plan_steps c WHERE c.plan_id = pl.id), ''))";
+
 /// Read a plan's header row (no step tree). Computes identifier + anchor.
-fn read_plan_row(conn: &Connection, id: i64) -> Result<Plan, LificError> {
-    conn.query_row(
-        "SELECT pl.id, pl.project_id, pl.sequence, p.identifier, pl.issue_id, pl.title,
-                pl.status, pl.created_at, pl.updated_at,
+pub(crate) fn read_plan_row(conn: &Connection, id: i64) -> Result<Plan, LificError> {
+    conn.query_row_cached(
+        &format!(
+            "SELECT pl.id, pl.project_id, pl.sequence, p.identifier, pl.issue_id, pl.title,
+                pl.status, pl.created_at, {CHANGED_AT},
                 (SELECT ap.identifier || '-' || ai.sequence
                    FROM issues ai JOIN projects ap ON ap.id = ai.project_id
                   WHERE ai.id = pl.issue_id AND ai.deleted_at IS NULL),
@@ -56,7 +63,8 @@ fn read_plan_row(conn: &Connection, id: i64) -> Result<Plan, LificError> {
                 (SELECT COUNT(*) FROM plan_steps s WHERE s.plan_id = pl.id AND s.done = 1)
          FROM plans pl
          JOIN projects p ON p.id = pl.project_id
-         WHERE pl.id = ?1",
+         WHERE pl.id = ?1"
+        ),
         params![id],
         |row| {
             let proj: String = row.get(3)?;
@@ -166,15 +174,15 @@ pub fn list_plans(conn: &Connection, q: &ListPlansQuery) -> Result<Vec<Plan>, Li
     // onto just those rows and aggregate. COUNT(s.id) (not COUNT(*)) reports 0
     // for stepless plans, and COALESCE(SUM(s.done),0) folds the done tally into
     // the same single scan. The anchor identifier stays a scalar PK lookup.
-    let mut inner = String::from(
+    let mut inner = format!(
         "SELECT pl.id, pl.project_id, pl.sequence, pl.issue_id, pl.title,
-                pl.status, pl.created_at, pl.updated_at
-         FROM plans pl",
+                pl.status, pl.created_at, {CHANGED_AT} AS changed_at
+         FROM plans pl"
     );
     let mut conditions: Vec<String> = Vec::new();
     let mut pv: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
     let order_by = match q.order_by.as_deref() {
-        None | Some("updated") => "pl.updated_at DESC, pl.id DESC",
+        None | Some("updated") => "changed_at DESC, pl.id DESC",
         Some("id") => "pl.id DESC",
         Some(order_by) => {
             return Err(LificError::BadRequest(format!(
@@ -222,7 +230,7 @@ pub fn list_plans(conn: &Connection, q: &ListPlansQuery) -> Result<Vec<Plan>, Li
 
     let sql = format!(
         "SELECT pl.id, pl.project_id, pl.sequence, p.identifier, pl.issue_id, pl.title,
-                pl.status, pl.created_at, pl.updated_at,
+                pl.status, pl.created_at, pl.changed_at,
                 (SELECT ap.identifier || '-' || ai.sequence
                    FROM issues ai JOIN projects ap ON ap.id = ai.project_id
                   WHERE ai.id = pl.issue_id AND ai.deleted_at IS NULL),
@@ -236,7 +244,7 @@ pub fn list_plans(conn: &Connection, q: &ListPlansQuery) -> Result<Vec<Plan>, Li
     );
 
     let refs: Vec<&dyn rusqlite::types::ToSql> = pv.iter().map(|p| p.as_ref()).collect();
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(refs.as_slice(), |row| {
         let proj: String = row.get(3)?;
         let seq: i64 = row.get(2)?;
@@ -352,7 +360,7 @@ pub fn delete_plan(conn: &Connection, id: i64) -> Result<(), LificError> {
 
 /// Look up which plan a step belongs to (and validate it exists).
 fn step_plan_id(conn: &Connection, step_id: i64) -> Result<i64, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT plan_id FROM plan_steps WHERE id = ?1",
         params![step_id],
         |row| row.get(0),
@@ -459,7 +467,7 @@ pub fn add_step(
     Ok(conn.last_insert_rowid())
 }
 
-/// Find/replace on a step's title or description (mirrors edit_issue/edit_page).
+/// Replace text in a step's title or description and return the match count.
 pub fn edit_step_text(
     conn: &Connection,
     step_id: i64,
@@ -467,7 +475,7 @@ pub fn edit_step_text(
     find: &str,
     replace: &str,
     replace_all: bool,
-) -> Result<(), LificError> {
+) -> Result<usize, LificError> {
     let column = match field {
         "title" => "title",
         "description" | "" => "description",
@@ -486,6 +494,18 @@ pub fn edit_step_text(
         .optional()?
         .ok_or_else(|| LificError::NotFound(format!("plan step {step_id} not found")))?;
 
+    // An empty needle matches every character boundary. Only allow it to
+    // initialize a description that is still empty when the edit runs.
+    if find.is_empty() && (column != "description" || !current.is_empty() || replace_all) {
+        return Err(LificError::BadRequest(
+            "old_string can be empty only for an empty step description without replace_all".into(),
+        ));
+    }
+    if find == replace {
+        return Err(LificError::BadRequest(
+            "old_string and new_string must differ".into(),
+        ));
+    }
     let matches = current.matches(find).count();
     if matches == 0 {
         return Err(LificError::BadRequest(format!(
@@ -506,7 +526,7 @@ pub fn edit_step_text(
         &format!("UPDATE plan_steps SET {column} = ?1, edited_at = datetime('now') WHERE id = ?2"),
         params![updated, step_id],
     )?;
-    Ok(())
+    Ok(matches)
 }
 
 /// Toggle a step's done state. When marking done and the step references an
@@ -597,7 +617,7 @@ pub fn set_step_done(
 /// different project than the step's own plan (mirrors `link_issues`'
 /// both-sides check).
 pub fn step_issue_id(conn: &Connection, step_id: i64) -> Result<Option<i64>, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT issue_id FROM plan_steps WHERE id = ?1",
         params![step_id],
         |row| row.get(0),
@@ -689,13 +709,16 @@ pub fn move_step(
 
 /// Delete a step (and, via ON DELETE CASCADE, its whole subtree).
 pub fn delete_step(conn: &Connection, step_id: i64) -> Result<(), LificError> {
-    let changed = conn.execute("DELETE FROM plan_steps WHERE id = ?1", params![step_id])?;
-    if changed == 0 {
-        return Err(LificError::NotFound(format!(
-            "plan step {step_id} not found"
-        )));
-    }
-    Ok(())
+    let plan_id = step_plan_id(conn, step_id)?;
+    savepoint(conn, "delete_step", || {
+        conn.execute("DELETE FROM plan_steps WHERE id = ?1", params![step_id])?;
+        // The steps that carried the time of this change are gone.
+        conn.execute(
+            "UPDATE plans SET updated_at = datetime('now') WHERE id = ?1",
+            params![plan_id],
+        )?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -809,6 +832,85 @@ mod tests {
         assert_eq!(p1.identifier, "AAA-PLAN-1");
         assert_eq!(p2.identifier, "BBB-PLAN-1");
         assert_eq!(resolve_plan_identifier(&conn, "AAA-PLAN-1").unwrap(), p1.id);
+    }
+
+    #[test]
+    fn step_changes_count_as_plan_changes() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let pid = seed_project(&conn, "TST");
+        let issue = seed_issue(&conn, pid, "Work", Status::Todo);
+        let plan = create_plan(
+            &conn,
+            &CreatePlan {
+                project_id: pid,
+                title: "Plan".into(),
+                issue_id: None,
+                steps: vec![simple_step("a", Some(issue.id)), simple_step("b", None)],
+            },
+        )
+        .unwrap();
+        const OLD: &str = "2020-01-01 00:00:00";
+        let age = || {
+            // The trigger stamps the current time on any other write.
+            conn.execute_batch(&format!(
+                "DROP TRIGGER IF EXISTS plans_updated;
+                 UPDATE plans SET updated_at = '{OLD}';
+                 UPDATE plan_steps SET created_at = '{OLD}', edited_at = NULL;"
+            ))
+            .unwrap();
+        };
+        let shown = || {
+            let listed = list_plans(
+                &conn,
+                &ListPlansQuery {
+                    project_id: Some(pid),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let read = get_plan(&conn, plan.id).unwrap().updated_at;
+            assert_eq!(listed[0].updated_at, read, "list and detail agree");
+            read
+        };
+
+        age();
+        assert_eq!(shown(), OLD);
+        set_step_title(&conn, plan.steps[1].id, "renamed").unwrap();
+        assert_ne!(shown(), OLD, "rename");
+        age();
+        set_issue_status(&conn, issue.id, Status::Done);
+        assert_ne!(shown(), OLD, "a linked issue checking its step off");
+        age();
+        add_step(&conn, plan.id, None, "c", "", None).unwrap();
+        assert_ne!(shown(), OLD, "add");
+        age();
+        delete_step(&conn, plan.steps[1].id).unwrap();
+        assert_ne!(shown(), OLD, "delete");
+
+        // The order and the cut follow the time shown, not the plan's row.
+        let newer = create_plan(
+            &conn,
+            &CreatePlan {
+                project_id: pid,
+                title: "Newer plan".into(),
+                issue_id: None,
+                steps: vec![],
+            },
+        )
+        .unwrap();
+        age();
+        set_step_title(&conn, plan.steps[0].id, "touched").unwrap();
+        let latest = list_plans(
+            &conn,
+            &ListPlansQuery {
+                project_id: Some(pid),
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(latest[0].id, plan.id, "not {}", newer.identifier);
     }
 
     #[test]
@@ -1263,6 +1365,58 @@ mod tests {
             got.status,
             Status::Active,
             "plan completion must not close the anchor issue"
+        );
+    }
+
+    #[test]
+    fn empty_step_search_only_initializes_a_blank_description_once() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let plan = create_plan(
+            &conn,
+            &CreatePlan {
+                project_id: seed_project(&conn, "TST"),
+                title: "Plan".into(),
+                issue_id: None,
+                steps: vec![
+                    CreatePlanStep {
+                        description: "abc".into(),
+                        ..simple_step("Title", None)
+                    },
+                    simple_step("Blank", None),
+                ],
+            },
+        )
+        .unwrap();
+        let populated = plan.steps[0].id;
+        let blank = plan.steps[1].id;
+        let before = audit_rows(&conn, "plan_step");
+        for (id, field, old, new, all) in [
+            (populated, "description", "", "X", true),
+            (populated, "description", "", "X", false),
+            (populated, "title", "", "X", true),
+            (populated, "title", "Title", "Title", false),
+            (populated, "description", "abc", "abc", true),
+            (blank, "description", "", "X", true),
+            (blank, "description", "", "", false),
+        ] {
+            let err = edit_step_text(&conn, id, field, old, new, all).unwrap_err();
+            assert!(matches!(err, LificError::BadRequest(_)));
+        }
+        let unchanged = get_plan(&conn, plan.id).unwrap();
+        for (step, original) in unchanged.steps.iter().zip(&plan.steps) {
+            assert_eq!(step.title, original.title);
+            assert_eq!(step.description, original.description);
+            assert_eq!(step.edited_at, original.edited_at);
+        }
+        assert_eq!(audit_rows(&conn, "plan_step"), before);
+
+        let initialize = || edit_step_text(&conn, blank, "description", "", "First note", false);
+        assert_eq!(initialize().unwrap(), 1);
+        assert!(initialize().is_err());
+        assert_eq!(
+            get_plan(&conn, plan.id).unwrap().steps[1].description,
+            "First note"
         );
     }
 

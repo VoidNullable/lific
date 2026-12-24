@@ -20,8 +20,12 @@
     type AuthUser,
   } from "../lib/api";
   import DocumentDetail from "../lib/DocumentDetail.svelte";
+  import { forgetAhead, settledSoon } from "../lib/detail/ahead";
+  import { askAround } from "../lib/detail/around";
+  import { cachedProject } from "../lib/sync/readModel.svelte";
   import type { BodySaveResult } from "../lib/editor/bodySync";
   import LabelEditor from "../lib/LabelEditor.svelte";
+  import CopyIdButton from "../lib/CopyIdButton.svelte";
   import Select from "../lib/Select.svelte";
   import TimeAgo from "../lib/TimeAgo.svelte";
   import { recordRecent } from "../lib/home/recents"; // LIF-237
@@ -33,9 +37,9 @@
   import { isSignedOut } from "../lib/signedOut"; // LIF-583
   import { CommentThread } from "../lib/detail/commentThread.svelte";
   import { readingMinutes, wordCount } from "../lib/detail/outline";
-  import { PenLine, CircleDot, CheckCircle2, Archive, Pin, ScrollText, Replace, EyeOff, Eye } from "lucide-svelte";
+  import { PenLine, CircleDot, CheckCircle2, Archive, Pin, ScrollText, Replace, EyeOff, Eye, FolderOpen } from "lucide-svelte";
   import ConventionsDialog, { type ConventionsDialogMode } from "../lib/pages/ConventionsDialog.svelte";
-  import { conventionsRedirect, conventionsRoute } from "../lib/pages/conventions";
+  import { conventionsRedirect, conventionsRoute, pagesRoute } from "../lib/pages/conventions";
   import type { ConventionTemplate } from "../lib/api";
   import type { MenuItem } from "../lib/DeleteMenu.svelte";
 
@@ -89,10 +93,11 @@
   let activity = $state<Activity[]>([]);
   // LIF-105: project labels; empty for workspace pages.
   let labels = $state<Label[]>([]);
-  // LIF-286: folders, only to name this page's folder in the breadcrumb.
+  // Folder names for the breadcrumb and page properties.
   let folders = $state<Folder[]>([]);
   let loading = $state(true);
   let error = $state("");
+  let missing = $state(false);
 
   if (!isSignedOut()) {
     void me().then((res) => {
@@ -165,10 +170,13 @@
     activity = [];
     labels = [];
     folders = [];
+    forgetAhead();
+    const around = askAround("page", id, cachedProject(projectIdentifier)?.id ?? null);
     const res = await getPage(id);
     if (gen !== loadGen) return;
     if (!res.ok) {
       error = res.error;
+      missing = res.status === 404 || res.status === 403;
       loading = false;
       return;
     }
@@ -199,6 +207,7 @@
       }
     }
     await Promise.all(tasks);
+    await settledSoon(around);
     if (gen !== loadGen) return;
     loading = false;
   }
@@ -351,20 +360,20 @@
     return true;
   }
 
-  // LIF-286: PROJ › Pages › (Folder ›) LIF-DOC-N.
+  // The breadcrumb gives the location. The identifier stays copyable
+  // from page details without repeating the title on the first screen.
   const breadcrumbSegments = $derived.by<import("../lib/Breadcrumbs.svelte").Crumb[]>(() => {
     const crumbs: import("../lib/Breadcrumbs.svelte").Crumb[] = [
-      { label: projectIdentifier, href: `#/${projectIdentifier}/overview`, mono: true, hideBelowSm: true, copy: projectIdentifier },
-      conventionsTab
-        ? { label: "Conventions", href: `#${conventionsRoute(projectIdentifier)}`, hideBelowSm: true }
-        : { label: "Pages", href: `#/${projectIdentifier}/pages`, hideBelowSm: true },
+      { label: projectIdentifier, href: `#/${projectIdentifier}/overview` },
+      { label: "Pages", href: `#/${projectIdentifier}/pages` },
     ];
-    if (page?.folder_id != null) {
+    if (conventionsTab) {
+      // Its place is the tab, so the current crumb closes the trail.
+      crumbs.push({ label: "Conventions" });
+    } else if (page && page.id === pageId && page.folder_id != null) {
       const name = folders.find((f) => f.id === page!.folder_id)?.name;
-      if (name) crumbs.push({ label: name, href: `#/${projectIdentifier}/pages` });
+      if (name) crumbs.push({ label: name, href: `#/${projectIdentifier}/pages?folder=${page.folder_id}` });
     }
-    // `copy` stays unset until the page loads.
-    crumbs.push({ label: page?.identifier || "Page", mono: true, copy: page?.identifier });
     return crumbs;
   });
 
@@ -421,26 +430,26 @@
   {navigate}
   {loading}
   {error}
+  {missing}
   deleteNounLabel="page"
   onRetry={() => loadPage(pageId)}
-  identifier={page?.identifier ?? ""}
+  identifier={page && page.id === pageId ? page.identifier : ""}
   attachEntity={page ? { entity_type: "page", entity_id: page.id } : null}
-  backRoute={conventionsTab ? `/${projectIdentifier}/overview` : `/${projectIdentifier}/pages`}
-  backLabel={conventionsTab ? "Overview" : "Pages"}
+  backRoute={pagesRoute(projectIdentifier)}
+  backLabel="Pages"
   {breadcrumbSegments}
   {editable}
   {canComment}
   {readOnlyNote}
   title={page?.title ?? ""}
-  titleSize="lg"
   onSaveTitle={(next) => saveField({ title: next })}
   body={page?.content ?? ""}
   bodySeq={page?.seq ?? null}
   bodyDocId={page?.id ?? null}
   bodyNoun="This page"
-  bodyPlaceholder="Start writing…  Type / for headings, lists, tables and more."
+  bodyPlaceholder="Start writing…"
   bodyEmptyReadText="Empty page"
-  bodyProseMinHeight="120px"
+  bodyProseMinHeight="var(--page-body-floor)"
   onSaveBody={saveBody}
   {saving}
   {savedAt}
@@ -465,101 +474,105 @@
   mentionProjectId={page?.project_id ?? null}
   {activity}
   {paletteActions}
-  layout="wide"
-  outline
+  layout="page"
 >
-  {#snippet belowTitle()}
-    <!-- LIF-112 + LIF-105 + LIF-183: status, pin and labels, then how long
-         the page is and when it last changed. -->
-    {#if page}
-      <div class="mb-7 flex flex-col gap-2.5">
-        {#if page.conventions}
-          <!-- LIF-524: whether agents get the page. A statement, not a
-               control: changing it is in the ⋯ menu, behind a confirmation. -->
-          <p
-            class="m-0 flex items-start gap-2 text-body-sm text-[var(--text-muted)] leading-snug"
-            data-testid="conventions-status"
-            data-enabled={conventionsOn}
-          >
-            <ScrollText
-              size={15}
-              class="shrink-0 mt-0.5 {conventionsOn ? 'text-[var(--accent)]' : 'text-[var(--text-faint)]'}"
-            />
-            {#if conventionsOn}
-              <span><span class="font-medium text-[var(--text)]">In agents' briefings.</span> Agents read this page when a session starts.</span>
-            {:else}
-              <span><span class="font-medium text-[var(--text)]">Left out of agents' briefings.</span> The page stays here for people to read.</span>
-            {/if}
-          </p>
+  {#snippet breadcrumbExtra()}
+    {#if page && (page.status === "draft" || page.status === "archived")}
+      <Select options={statusOptions} value={page.status} onchange={(o) => setStatus(String(o.value))}
+        size="sm" plain ariaLabel="Page status" class="text-caption">
+        {#snippet renderOption(opt)}
+          {@const meta = statusMeta(String(opt.value))}
+          <span class="flex items-center gap-2 text-body-sm"><meta.icon size={13} /> {meta.label}</span>
+        {/snippet}
+      </Select>
+    {/if}
+  {/snippet}
+  {#snippet pageNotice()}
+    {#if page?.conventions}
+      <p class="mt-4 flex items-start gap-2 text-body-sm text-[var(--text-muted)] leading-snug"
+        data-testid="conventions-status" data-enabled={conventionsOn}>
+        <ScrollText size={15} class="shrink-0 mt-0.5 {conventionsOn ? 'text-[var(--accent)]' : 'text-[var(--text-faint)]'}" />
+        {#if conventionsOn}
+          <span><span class="font-medium text-[var(--text)]">In agents' briefings.</span> Agents read this page when a session starts.</span>
+        {:else}
+          <span><span class="font-medium text-[var(--text)]">Left out of agents' briefings.</span> The page stays here for people to read.</span>
         {/if}
-        <div class="flex flex-wrap items-center gap-2">
+      </p>
+    {/if}
+  {/snippet}
+  {#snippet pageProperties()}
+    {#if page}
+      {@const folder = folders.find((f) => f.id === page?.folder_id)}
+      <div class="page-fields">
+        <div>
+          <span>Page</span>
+          <CopyIdButton value={page.identifier} label={page.identifier}
+            class="flex items-center gap-2 text-caption font-mono hover:text-[var(--accent)]">
+            {page.identifier}
+          </CopyIdButton>
+        </div>
+        <div>
+          <span>Status</span>
           {#if editable}
-            <Select options={statusOptions} value={page.status} onchange={(o) => setStatus(String(o.value))} size="sm" class="w-auto">
-              {#snippet renderSelected(opt)}
-                {@const meta = statusMeta(String(opt.value))}
-                <span class="flex items-center gap-1.5 text-body-sm text-[var(--text)]">
-                  <meta.icon size={13} class="shrink-0 text-[var(--text-muted)]" />
-                  {meta.label}
-                </span>
-              {/snippet}
-              {#snippet renderOption(opt, isSelected)}
-                {@const meta = statusMeta(String(opt.value))}
-                <span class="flex items-center gap-2 text-body-sm {isSelected ? 'font-medium' : ''}">
-                  <meta.icon size={13} class="shrink-0 {isSelected ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}" />
-                  <span class={isSelected ? "text-[var(--accent)]" : "text-[var(--text)]"}>{meta.label}</span>
-                </span>
-              {/snippet}
-            </Select>
-            <!-- Pinning places a page in the Pages list, which the
-                 conventions page is not part of. -->
-            {#if !page.conventions}
-            <button
-              class="size-8 grid place-items-center rounded-md border transition-colors
-                     {page.pinned
-                ? 'text-[var(--accent)] border-[var(--accent)] bg-[var(--accent-subtle)]'
-                : 'text-[var(--text-muted)] border-[var(--border)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text)]'}"
-              title={page.pinned ? "Pinned to the top of the page list. Click to unpin." : "Pin to the top of the page list"}
-              aria-label={page.pinned ? "Unpin page" : "Pin page"}
-              aria-pressed={page.pinned}
-              onclick={togglePin}
-              disabled={saving}
-            >
-              <Pin size={14} class={page.pinned ? "fill-current" : ""} />
-            </button>
-            {/if}
+            <select aria-label="Status" value={page.status} onchange={(e) => setStatus(e.currentTarget.value)}>
+              {#each statusOptions as status}
+                <option value={status.value}>{status.label}</option>
+              {/each}
+            </select>
           {:else}
-            {@const meta = statusMeta(page.status)}
-            <span class="flex items-center gap-1.5 text-body-sm text-[var(--text-muted)]">
-              <meta.icon size={13} class="shrink-0" />
-              {meta.label}
-            </span>
-            {#if page.pinned && !page.conventions}
-              <span class="flex items-center gap-1 text-caption text-[var(--accent)]"><Pin size={12} class="fill-current" /> Pinned</span>
-            {/if}
+            <span>{statusMeta(page.status).label}</span>
           {/if}
-
-          {#if page.project_id !== null}
+        </div>
+        {#if folder}
+          <div>
+            <span>Folder</span>
+            <a class="flex items-center gap-1.5 min-w-0 hover:underline" href={`#/${projectIdentifier}/pages?folder=${folder.id}`}>
+              <FolderOpen size={14} class="shrink-0" />
+              <span class="truncate" title={folder.name}>{folder.name}</span>
+            </a>
+          </div>
+        {/if}
+        {#if !page.conventions && (editable || page.pinned)}
+          <div>
+            <span>Pages list</span>
+            {#if editable}
+              <button
+                class="min-h-9 inline-flex items-center gap-1.5 rounded-md px-1 hover:bg-[var(--surface)]
+                       {page.pinned ? 'text-[var(--accent)]' : ''}"
+                title={page.pinned ? "Pinned to the top of the page list. Click to unpin." : "Pin to the top of the page list"}
+                aria-pressed={page.pinned}
+                onclick={togglePin}
+                disabled={saving}
+              >
+                <Pin size={14} class={page.pinned ? "fill-current" : ""} />
+                {page.pinned ? "Unpin page" : "Pin page"}
+              </button>
+            {:else}
+              <span>Pinned</span>
+            {/if}
+          </div>
+        {/if}
+        {#if page.project_id !== null && (editable || page.labels.length)}
+          <div class="page-labels">
+            <span>Labels</span>
             <LabelEditor
               attached={page.labels}
               all={labels}
               {editable}
               onToggle={toggleLabel}
-              emptyText="No labels"
-              emptyItalic
               hideEmptyWhenEditable
+              showAddText
               popoverWidth="w-[200px]"
               emptyPickerText="No labels defined in this project."
             />
-          {/if}
+          </div>
+        {/if}
+        <div>
+          <span>Length</span>
+          <span>{words.toLocaleString()} {words === 1 ? "word" : "words"}{words > 0 ? ` · ${readingMinutes(words)} min read` : ""}</span>
         </div>
-        <p class="page-meta m-0 flex flex-wrap items-center text-caption text-[var(--text-faint)]" data-testid="page-meta">
-          <span>Updated <TimeAgo date={page.updated_at.replace(" ", "T")} class="text-[var(--text-muted)]" /></span>
-          <span>Created <TimeAgo date={page.created_at.replace(" ", "T")} /></span>
-          {#if words > 0}
-            <span>{words.toLocaleString()} {words === 1 ? "word" : "words"}</span>
-            <span>{readingMinutes(words)} min read</span>
-          {/if}
-        </p>
+        <div><span>Created</span><TimeAgo date={page.created_at.replace(" ", "T")} /></div>
+        <div><span>Updated</span><TimeAgo date={page.updated_at.replace(" ", "T")} /></div>
       </div>
     {/if}
   {/snippet}
@@ -576,8 +589,18 @@
 {/if}
 
 <style>
-  .page-meta > span + span::before {
-    content: "·";
-    margin: 0 0.45em;
+  .page-fields { padding-inline: 0.375rem; }
+  .page-fields select { font-size: var(--text-body-sm); background: var(--chrome); cursor: pointer; }
+  .page-fields > div {
+    min-height: 2.125rem;
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    align-items: center;
+    font-size: var(--text-body-sm);
   }
+  .page-fields > div > span:first-child { color: var(--text-muted); flex-shrink: 0; }
+  .page-labels :global(> .relative) { min-width: 0; overflow-wrap: anywhere; }
+  .page-labels :global(> .relative > .flex) { justify-content: flex-end; }
+  .page-labels :global(> .relative > .absolute) { left: auto; right: 0; }
 </style>

@@ -1,5 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::CachedQuery;
 use crate::db::models::{AttachmentActor, AttachmentEntity, Comment, CommentActor, CommentKind};
 use crate::error::LificError;
 
@@ -313,7 +314,7 @@ pub(crate) fn update_comment(
     id: i64,
     content: &str,
 ) -> Result<Comment, LificError> {
-    write_comment_content(conn, id, content)
+    write_comment_content(conn, id, &unescape_text(content))
 }
 
 /// GitHub #122: the author's owner's username, for an agent author. Needs
@@ -323,7 +324,7 @@ const AUTHOR_OWNER: &str = "CASE WHEN c.imported_author IS NULL THEN o.username 
 
 /// Get a single comment by ID (with author info). Parent-agnostic.
 pub fn get_comment(conn: &Connection, id: i64) -> Result<Comment, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         &format!(
             "SELECT c.id, c.issue_id, c.page_id, COALESCE(c.user_id, -1),
                 COALESCE(c.imported_author, u.username), COALESCE(c.imported_author, u.display_name),
@@ -452,7 +453,7 @@ pub fn count_comments_by_kind(
         CommentParent::Page(id) => ("c.page_id", id),
     };
     if let Some(username) = author {
-        conn.query_row(
+        conn.query_row_cached(
             &format!(
                 "SELECT COUNT(*) FROM comments c
                  LEFT JOIN users u ON u.id = c.user_id
@@ -465,7 +466,7 @@ pub fn count_comments_by_kind(
         )
         .map_err(Into::into)
     } else {
-        conn.query_row(
+        conn.query_row_cached(
             &format!(
                 "SELECT COUNT(*) FROM comments c
                   WHERE {parent_col} = ?1 AND c.deleted_at IS NULL
@@ -736,8 +737,8 @@ pub(crate) fn list_comments_within(
 /// for the same offset forever.
 ///
 /// A budgeted read runs in two stages, and the order is the point. Stage one
-/// asks SQLite only for each candidate row's *size* — `length(CAST(content AS
-/// BLOB))`, never the content — and decides how many rows could possibly fit.
+/// asks SQLite only for each candidate row's *size* (`octet_length(content)`,
+/// never the content) and decides how many rows could possibly fit.
 /// Stage two fetches exactly those and measures them exactly. A 40 MiB legacy
 /// comment is therefore refused having never been read into memory: reading it
 /// in order to say it is too big to read would be the same denial of service
@@ -911,7 +912,7 @@ impl CommentQuery {
     fn plan(&self, conn: &Connection, budget: usize) -> Result<CommentPlan, LificError> {
         let (limit_clause, extra) = self.bind(self.over_fetched_limit());
         let sql = format!(
-            "SELECT c.id, c.created_at, length(CAST(c.content AS BLOB)) {}{limit_clause}",
+            "SELECT c.id, c.created_at, octet_length(c.content) {}{limit_clause}",
             self.tail
         );
         let mut bound: Vec<&dyn rusqlite::types::ToSql> =
@@ -922,7 +923,7 @@ impl CommentQuery {
             super::NO_LIMIT => i64::MAX,
             limit => limit,
         };
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
         let mut rows = stmt.query(bound.as_slice())?;
         let mut admitted = 0i64;
         let mut bytes = 0usize;
@@ -989,7 +990,7 @@ impl CommentQuery {
         let mut bound: Vec<&dyn rusqlite::types::ToSql> =
             self.values.iter().map(|value| value.as_ref()).collect();
         bound.extend(extra.iter().map(|value| &**value));
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(bound.as_slice(), row_to_comment)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
@@ -1030,9 +1031,8 @@ fn oversized_comment(
 ///
 /// LIF-409: private for the same reason as [`insert_comment_row`] — an edit
 /// that skips reconciliation strands the mentions and links the previous body
-/// established. Production edits go through [`update_comment_with_mentions`].
+/// established. Production edits go through [`update_comment_with_source`].
 fn write_comment_content(conn: &Connection, id: i64, content: &str) -> Result<Comment, LificError> {
-    let content = unescape_text(content);
     // SQLite's `length(TEXT)` counts characters; the cap counts UTF-8 bytes,
     // so the stored body is measured through its BLOB form. Reading the length
     // rather than the row keeps a 3 MiB legacy comment out of memory just to
@@ -1048,7 +1048,7 @@ fn write_comment_content(conn: &Connection, id: i64, content: &str) -> Result<Co
     let Some(previous_bytes) = previous_bytes else {
         return Err(LificError::NotFound(format!("comment {id} not found")));
     };
-    validate_comment_edit(&content, Some(usize::try_from(previous_bytes).unwrap_or(0)))?;
+    validate_comment_edit(content, Some(usize::try_from(previous_bytes).unwrap_or(0)))?;
 
     let changed = conn.execute(
         "UPDATE comments SET content = ?1, updated_at = datetime('now')
@@ -1416,9 +1416,27 @@ pub fn update_comment_with_mentions(
     attachments: AttachmentActor,
     content: &str,
 ) -> Result<Comment, LificError> {
+    update_comment_with_source(
+        conn,
+        comment_id,
+        project_id,
+        attachments,
+        content,
+        super::TextSource::Client,
+    )
+}
+
+pub(crate) fn update_comment_with_source(
+    conn: &Connection,
+    comment_id: i64,
+    project_id: Option<i64>,
+    attachments: AttachmentActor,
+    content: &str,
+    source: super::TextSource,
+) -> Result<Comment, LificError> {
     super::savepoint(conn, "update_comment_with_mentions", || {
         let candidates = mention_candidates(conn, project_id)?;
-        let comment = write_comment_content(conn, comment_id, content)?;
+        let comment = write_comment_content(conn, comment_id, &source.prepare(content))?;
         sync_mentions(conn, comment.id, &comment.content, &candidates)?;
         super::attachments::sync_links(
             conn,
@@ -3096,7 +3114,7 @@ mod tests {
         )
         .expect_err("8 MiB cannot fit a 1 KiB budget");
         // The refusal knows the row's id and its size, both of which came from
-        // `length(CAST(content AS BLOB))`. Reading 8 MiB into memory in order
+        // `octet_length(content)`. Reading 8 MiB into memory in order
         // to announce that 8 MiB is too much to read is the denial of service
         // the budget exists to prevent.
         let message = error.to_string();
@@ -3118,7 +3136,7 @@ mod tests {
         .unwrap();
         let (clause, _) = query.bind(1);
         let planning_sql = format!(
-            "SELECT c.id, c.created_at, length(CAST(c.content AS BLOB)) {}{clause}",
+            "SELECT c.id, c.created_at, octet_length(c.content) {}{clause}",
             query.tail
         );
         assert!(!planning_sql.contains("c.content,"), "{planning_sql}");

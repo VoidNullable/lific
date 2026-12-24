@@ -18,7 +18,8 @@
   import SignInButton from "../SignInButton.svelte";
   import { isSignedOut } from "../signedOut";
   import ConventionsTemplatePicker from "./ConventionsTemplatePicker.svelte";
-  import { CONVENTIONS_TITLE, defaultTemplateKey, templateName, type ConventionsState } from "./conventions";
+  import { ChevronLeft } from "lucide-svelte";
+  import { CONVENTIONS_TITLE, defaultTemplateKey, pagesRoute, templateName, type ConventionsState } from "./conventions";
 
   let {
     state: conv,
@@ -107,13 +108,27 @@
 </script>
 
 {#snippet topbar()}
-  <div class="flex items-center gap-2 px-3 sm:px-6 py-2 w-full min-w-0">
-    <Breadcrumbs
-      segments={[
-        { label: projectIdentifier, href: `#/${projectIdentifier}/overview`, mono: true, hideBelowSm: true, copy: projectIdentifier },
-        { label: "Conventions" },
-      ]}
-    />
+  <div class="flex items-center gap-2 px-3 sm:px-6 md:py-2 w-full min-w-0">
+    <!-- A phone gets the same single way back as an open page (PageBar).
+         A set height: app.css gives links here a 24px min-height on touch
+         screens, which wins over a min-h utility. -->
+    <nav aria-label="Breadcrumb" class="md:hidden">
+      <a
+        href="#{pagesRoute(projectIdentifier)}"
+        class="flex items-center gap-1.5 h-11 pr-3 text-body text-[var(--text-muted)] hover:text-[var(--text)]"
+      >
+        <ChevronLeft size={18} class="shrink-0" />Pages
+      </a>
+    </nav>
+    <div class="hidden md:block min-w-0">
+      <Breadcrumbs
+        segments={[
+          { label: projectIdentifier, href: `#/${projectIdentifier}/overview`, mono: true, copy: projectIdentifier },
+          { label: "Pages", href: `#${pagesRoute(projectIdentifier)}` },
+          { label: "Conventions" },
+        ]}
+      />
+    </div>
     {#if isSignedOut()}
       <div class="ml-auto"><SignInButton /></div>
     {/if}
@@ -152,9 +167,10 @@
             <button
               type="button"
               data-testid="conventions-use-template"
-              class="text-body-sm font-medium text-[var(--accent-text)] bg-[var(--accent)]
-                     px-3.5 py-1.5 rounded-md hover:opacity-90 transition-opacity
-                     focus-visible:outline-none focus-visible:shadow-[0_0_0_3px_var(--accent-subtle)]
+              class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)]
+                     px-3.5 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors
+                     focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--btn-success)] focus-visible:ring-offset-1
+                     focus-visible:ring-offset-[var(--bg)]
                      disabled:opacity-50 disabled:cursor-not-allowed"
               disabled={busy}
               onclick={() => void start()}

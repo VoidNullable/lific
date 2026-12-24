@@ -21,6 +21,9 @@ describe("read-model disk validation", () => {
   test("accepts live summaries, including rows ahead of the snapshot cursor", () => {
     expect(validSnapshot(snapshot)).toBe(true);
     expect(validSnapshot({ ...snapshot, cursor: 0, issues: [], pages: [] })).toBe(true);
+    const folder = { id: 1, project_id: 1, parent_id: null, name: "Runbooks", sort_order: 0 };
+    expect(validSnapshot({ ...snapshot, folders: [folder] })).toBe(true);
+    expect(validSnapshot({ ...snapshot, folders: [{ ...folder, name: null }] })).toBe(false);
   });
 
   test("rejects incompatible versions, corrupt rows, and duplicate identities", () => {

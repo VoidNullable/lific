@@ -29,6 +29,7 @@ use chrono::{Duration, NaiveDateTime, Timelike};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
+use super::home::{parse_ts, read_ts};
 use crate::error::LificError;
 
 /// Widest real UTC offset is +14:00, so this bounds a client's `tz`.
@@ -254,13 +255,6 @@ struct Bot {
     owner: Option<Owner>,
 }
 
-/// Stored timestamps are `YYYY-MM-DD HH:MM:SS` (UTC), sometimes with
-/// fractional seconds.
-fn parse_ts(ts: &str) -> Option<NaiveDateTime> {
-    let head = ts.get(..19).unwrap_or(ts).replace('T', " ");
-    NaiveDateTime::parse_from_str(&head, TS_FORMAT).ok()
-}
-
 fn rfc3339(at: NaiveDateTime) -> String {
     at.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
@@ -282,7 +276,6 @@ pub fn activity(conn: &Connection, input: &ActivityInput) -> Result<AgentActivit
     let horizon_text = (now - Duration::days(ROSTER_DAYS))
         .format(TS_FORMAT)
         .to_string();
-    let start_epoch = first.and_utc().timestamp();
 
     let bots = bots(conn)?;
     let visible = |project_id: Option<i64>, actor: i64| match (input.visible, project_id) {
@@ -294,80 +287,28 @@ pub fn activity(conn: &Connection, input: &ActivityInput) -> Result<AgentActivit
         }
     };
 
-    // Last visible action per bot, within the roster horizon.
-    let mut last_seen: HashMap<i64, String> = HashMap::new();
-    for sql in [
-        "SELECT a.actor_user_id, a.project_id, MAX(a.ts) FROM audit_log a
-           JOIN users u ON u.id = a.actor_user_id AND u.is_bot = 1
-          WHERE a.ts >= ?1 AND a.ts <= ?2
-          GROUP BY a.actor_user_id, a.project_id",
-        "SELECT r.user_id, r.project_id, MAX(r.ts) FROM agent_reads r
-           JOIN users u ON u.id = r.user_id AND u.is_bot = 1
-          WHERE r.ts >= ?1 AND r.ts <= ?2
-          GROUP BY r.user_id, r.project_id",
-    ] {
-        let mut stmt = conn.prepare_cached(sql)?;
-        let rows = stmt.query_map(params![horizon_text, now_text], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Option<i64>>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (actor, project_id, ts) = row?;
-            if !visible(project_id, actor) {
-                continue;
-            }
-            let entry = last_seen.entry(actor).or_default();
-            if ts > *entry {
-                *entry = ts;
-            }
-        }
-    }
+    let last_seen = last_seen(conn, &bots, &visible, &horizon_text, &now_text)?;
 
     // Per bot, per bucket, per kind, inside the window.
     let mut per_agent: HashMap<i64, Vec<Counts>> = HashMap::new();
-    let audit_sql = format!(
-        "SELECT actor_user_id, project_id, bucket, kind, COUNT(*) FROM (
-             SELECT DISTINCT a.actor_user_id, a.project_id, a.entity_type, a.entity_id, a.ts,
-                    (CAST(strftime('%s', a.ts) AS INTEGER) - ?3) / ?4 AS bucket,
-                    {KIND_SQL} AS kind
-               FROM audit_log a
-               JOIN users u ON u.id = a.actor_user_id AND u.is_bot = 1
-              WHERE a.ts >= ?1 AND a.ts <= ?2
-         )
-         GROUP BY actor_user_id, project_id, bucket, kind"
-    );
-    let reads_sql = "SELECT r.user_id, r.project_id,
-                            (CAST(strftime('%s', r.ts) AS INTEGER) - ?3) / ?4 AS bucket,
-                            'read', COUNT(*)
-                       FROM agent_reads r
-                       JOIN users u ON u.id = r.user_id AND u.is_bot = 1
-                      WHERE r.ts >= ?1 AND r.ts <= ?2
-                      GROUP BY r.user_id, r.project_id, bucket";
-    for sql in [audit_sql.as_str(), reads_sql] {
-        let mut stmt = conn.prepare_cached(sql)?;
-        let rows = stmt.query_map(params![start_text, now_text, start_epoch, size], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Option<i64>>(1)?,
-                row.get::<_, Option<i64>>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, i64>(4)?,
-            ))
-        })?;
-        for row in rows {
-            let (actor, project_id, bucket, kind, n) = row?;
-            if !visible(project_id, actor) {
-                continue;
-            }
-            let Some(bucket) = bucket else { continue };
-            let index = usize::try_from(bucket).unwrap_or(0).min(count - 1);
-            per_agent
-                .entry(actor)
-                .or_insert_with(|| vec![Counts::default(); count])[index]
-                .add(Kind::parse(&kind), n);
+    let mut count_one = |actor: i64, project_id: Option<i64>, at: NaiveDateTime, kind: Kind| {
+        if !bots.contains_key(&actor) || !visible(project_id, actor) {
+            return;
+        }
+        let index = usize::try_from((at - first).num_seconds() / size).unwrap_or(0);
+        per_agent
+            .entry(actor)
+            .or_insert_with(|| vec![Counts::default(); count])[index.min(count - 1)]
+        .add(kind, 1);
+    };
+    each_audit_action(conn, &start_text, &now_text, &mut count_one)?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT user_id, project_id, ts FROM agent_reads WHERE ts >= ?1 AND ts <= ?2",
+    )?;
+    let mut rows = stmt.query(params![start_text, now_text])?;
+    while let Some(row) = rows.next()? {
+        if let Some(at) = read_ts(row, 2)? {
+            count_one(row.get(0)?, row.get(1)?, at, Kind::Read);
         }
     }
 
@@ -445,6 +386,107 @@ pub fn activity(conn: &Connection, input: &ActivityInput) -> Result<AgentActivit
         agents,
         recent,
     })
+}
+
+/// Calls `each` with the actor, project, time and kind of every audit action
+/// from `start` to `now`. One tool call's rows share a second, so an action
+/// only has to be told apart from others in the same one.
+fn each_audit_action(
+    conn: &Connection,
+    start: &str,
+    now: &str,
+    mut each: impl FnMut(i64, Option<i64>, NaiveDateTime, Kind),
+) -> Result<(), LificError> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT a.actor_user_id, a.project_id, a.ts, {KIND_SQL}, a.entity_type, a.entity_id
+           FROM audit_log a
+          WHERE a.ts >= ?1 AND a.ts <= ?2 AND a.actor_user_id IS NOT NULL
+          ORDER BY a.ts"
+    ))?;
+    let mut rows = stmt.query(params![start, now])?;
+    let mut second = String::new();
+    let mut seen: HashSet<(i64, Option<i64>, Kind, String, i64)> = HashSet::new();
+    while let Some(row) = rows.next()? {
+        let text = |column| row.get_ref(column)?.as_str().map_err(rusqlite::Error::from);
+        let ts = text(2)?;
+        if ts != second {
+            ts.clone_into(&mut second);
+            seen.clear();
+        }
+        let (actor, project_id, entity_id) = (row.get(0)?, row.get(1)?, row.get(5)?);
+        let kind = Kind::parse(text(3)?);
+        let action = (actor, project_id, kind, text(4)?.to_string(), entity_id);
+        if seen.insert(action)
+            && let Some(at) = parse_ts(ts)
+        {
+            each(actor, project_id, at, kind);
+        }
+    }
+    Ok(())
+}
+
+/// Each bot's last visible action since `horizon`. Reads have an index per
+/// bot. Audit rows don't, so one walk back from now looks for the bots whose
+/// writes could still be newer than their last read, and ends with the last
+/// of them.
+fn last_seen(
+    conn: &Connection,
+    bots: &HashMap<i64, Bot>,
+    visible: &dyn Fn(Option<i64>, i64) -> bool,
+    horizon: &str,
+    now: &str,
+) -> Result<HashMap<i64, String>, LificError> {
+    let mut last_seen: HashMap<i64, String> = HashMap::new();
+    let mut reads = conn.prepare_cached(
+        "SELECT project_id, ts FROM agent_reads
+          WHERE user_id = ?1 AND ts >= ?2 AND ts <= ?3 ORDER BY ts DESC",
+    )?;
+    for &bot in bots.keys() {
+        let mut rows = reads.query(params![bot, horizon, now])?;
+        while let Some(row) = rows.next()? {
+            if visible(row.get(0)?, bot) {
+                last_seen.insert(bot, row.get(1)?);
+                break;
+            }
+        }
+    }
+
+    let mut writes = conn.prepare_cached(
+        "SELECT a.actor_user_id, a.project_id, a.ts FROM audit_log a
+          WHERE a.ts >= ?1 AND a.ts <= ?2
+            AND a.actor_user_id IN (SELECT value FROM json_each(?3))
+          ORDER BY a.ts DESC",
+    )?;
+    let mut upper = now.to_string();
+    let mut pending: Vec<i64> = bots.keys().copied().collect();
+    loop {
+        pending.retain(|bot| last_seen.get(bot).is_none_or(|ts| *ts < upper));
+        let Some(lower) = pending
+            .iter()
+            .map(|bot| last_seen.get(bot).map_or(horizon, String::as_str))
+            .min()
+        else {
+            break;
+        };
+        let wanted = serde_json::json!(pending).to_string();
+        let mut rows = writes.query(params![lower, upper, wanted])?;
+        let mut found = None;
+        while let Some(row) = rows.next()? {
+            let bot: i64 = row.get(0)?;
+            if visible(row.get(1)?, bot) {
+                found = Some((bot, row.get::<_, String>(2)?));
+                break;
+            }
+        }
+        let Some((bot, ts)) = found else { break };
+        let seen = last_seen.entry(bot).or_default();
+        if ts > *seen {
+            seen.clone_from(&ts);
+        }
+        pending.retain(|id| *id != bot);
+        upper = ts;
+    }
+    Ok(last_seen)
 }
 
 fn kind_count(counts: &Counts, kind: Kind) -> i64 {
@@ -629,7 +671,7 @@ fn recent(
     raw.sort_by(|a, b| b.ts.cmp(&a.ts));
     raw.truncate(RECENT_LIMIT);
     raw.into_iter()
-        .map(|item| describe(conn, bots, item))
+        .map(|item| describe(conn, bots, visible, item))
         .collect()
 }
 
@@ -642,6 +684,16 @@ struct Target {
     fallback_identifier: Option<String>,
     /// Title from the audit snapshot, used when the entity is gone.
     fallback_title: Option<String>,
+}
+
+/// One row by id. These run for every recent action, so they stay compiled.
+fn lookup<T>(
+    conn: &Connection,
+    sql: &str,
+    id: i64,
+    read: impl FnOnce(&rusqlite::Row) -> rusqlite::Result<T>,
+) -> rusqlite::Result<Option<T>> {
+    conn.prepare_cached(sql)?.query_row([id], read).optional()
 }
 
 fn target(conn: &Connection, item: &RawRecent) -> Result<Target, LificError> {
@@ -679,13 +731,12 @@ fn target(conn: &Connection, item: &RawRecent) -> Result<Target, LificError> {
         }
         // Plan steps belong to their plan; the row's label is the plan's.
         "plan_step" => {
-            let plan_id = conn
-                .query_row(
-                    "SELECT plan_id FROM plan_steps WHERE id = ?1",
-                    params![item.entity_id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?;
+            let plan_id = lookup(
+                conn,
+                "SELECT plan_id FROM plan_steps WHERE id = ?1",
+                item.entity_id,
+                |row| row.get::<_, i64>(0),
+            )?;
             let plan_id = match plan_id {
                 Some(id) => Some(id),
                 None => match item.label.as_deref() {
@@ -762,123 +813,141 @@ fn current(
     entity_id: i64,
 ) -> Result<Option<Current>, LificError> {
     let found = match entity_type {
-        "issue" => conn
-            .query_row(
-                "SELECT i.title, p.identifier || '-' || i.sequence, p.identifier,
+        "issue" => lookup(
+            conn,
+            "SELECT i.title, p.identifier || '-' || i.sequence, p.identifier,
                         i.deleted_at IS NULL
                    FROM issues i JOIN projects p ON p.id = i.project_id
                   WHERE i.id = ?1",
-                params![entity_id],
-                |row| {
-                    let identifier: String = row.get(1)?;
-                    let project: String = row.get(2)?;
-                    let live: bool = row.get(3)?;
-                    Ok(Current {
-                        route: live.then(|| format!("/{project}/issues/{identifier}")),
-                        identifier: Some(identifier),
-                        title: row.get(0)?,
-                    })
-                },
-            )
-            .optional()?,
-        "page" => conn
-            .query_row(
-                "SELECT pg.title, p.identifier, pg.sequence, pg.deleted_at IS NULL
+            entity_id,
+            |row| {
+                let identifier: String = row.get(1)?;
+                let project: String = row.get(2)?;
+                let live: bool = row.get(3)?;
+                Ok(Current {
+                    route: live.then(|| format!("/{project}/issues/{identifier}")),
+                    identifier: Some(identifier),
+                    title: row.get(0)?,
+                })
+            },
+        )?,
+        "page" => lookup(
+            conn,
+            "SELECT pg.title, p.identifier, pg.sequence, pg.deleted_at IS NULL
                    FROM pages pg LEFT JOIN projects p ON p.id = pg.project_id
                   WHERE pg.id = ?1",
-                params![entity_id],
-                |row| {
-                    let project: Option<String> = row.get(1)?;
-                    let sequence: i64 = row.get(2)?;
-                    let live: bool = row.get(3)?;
-                    Ok(Current {
-                        identifier: Some(match &project {
-                            Some(project) => format!("{project}-DOC-{sequence}"),
-                            None => format!("DOC-{sequence}"),
-                        }),
-                        // Workspace pages have no project route.
-                        route: project
-                            .filter(|_| live)
-                            .map(|project| format!("/{project}/pages/{entity_id}")),
-                        title: row.get(0)?,
-                    })
-                },
-            )
-            .optional()?,
-        "plan" => conn
-            .query_row(
-                "SELECT pl.title, p.identifier, pl.sequence
+            entity_id,
+            |row| {
+                let project: Option<String> = row.get(1)?;
+                let sequence: i64 = row.get(2)?;
+                let live: bool = row.get(3)?;
+                Ok(Current {
+                    identifier: Some(match &project {
+                        Some(project) => format!("{project}-DOC-{sequence}"),
+                        None => format!("DOC-{sequence}"),
+                    }),
+                    // Workspace pages have no project route.
+                    route: project
+                        .filter(|_| live)
+                        .map(|project| format!("/{project}/pages/{entity_id}")),
+                    title: row.get(0)?,
+                })
+            },
+        )?,
+        "plan" => lookup(
+            conn,
+            "SELECT pl.title, p.identifier, pl.sequence
                    FROM plans pl JOIN projects p ON p.id = pl.project_id
                   WHERE pl.id = ?1",
-                params![entity_id],
-                |row| {
-                    let project: String = row.get(1)?;
-                    let sequence: i64 = row.get(2)?;
-                    Ok(Current {
-                        identifier: Some(format!("{project}-PLAN-{sequence}")),
-                        route: Some(format!("/{project}/plans/{entity_id}")),
-                        title: row.get(0)?,
-                    })
-                },
-            )
-            .optional()?,
-        "module" => conn
-            .query_row(
-                "SELECT m.name, p.identifier
+            entity_id,
+            |row| {
+                let project: String = row.get(1)?;
+                let sequence: i64 = row.get(2)?;
+                Ok(Current {
+                    identifier: Some(format!("{project}-PLAN-{sequence}")),
+                    route: Some(format!("/{project}/plans/{entity_id}")),
+                    title: row.get(0)?,
+                })
+            },
+        )?,
+        "module" => lookup(
+            conn,
+            "SELECT m.name, p.identifier
                    FROM modules m JOIN projects p ON p.id = m.project_id
                   WHERE m.id = ?1",
-                params![entity_id],
-                |row| {
-                    let project: String = row.get(1)?;
-                    Ok(Current {
-                        identifier: None,
-                        route: Some(format!("/{project}/modules/{entity_id}")),
-                        title: row.get(0)?,
-                    })
-                },
-            )
-            .optional()?,
-        "project" => conn
-            .query_row(
-                "SELECT name, identifier FROM projects WHERE id = ?1",
-                params![entity_id],
-                |row| {
-                    let project: String = row.get(1)?;
-                    Ok(Current {
-                        route: Some(format!("/{project}/overview")),
-                        identifier: Some(project),
-                        title: row.get(0)?,
-                    })
-                },
-            )
-            .optional()?,
+            entity_id,
+            |row| {
+                let project: String = row.get(1)?;
+                Ok(Current {
+                    identifier: None,
+                    route: Some(format!("/{project}/modules/{entity_id}")),
+                    title: row.get(0)?,
+                })
+            },
+        )?,
+        "project" => lookup(
+            conn,
+            "SELECT name, identifier FROM projects WHERE id = ?1",
+            entity_id,
+            |row| {
+                let project: String = row.get(1)?;
+                Ok(Current {
+                    route: Some(format!("/{project}/overview")),
+                    identifier: Some(project),
+                    title: row.get(0)?,
+                })
+            },
+        )?,
         "label" | "folder" | "attachment" => {
             let sql = match entity_type {
                 "label" => "SELECT name FROM labels WHERE id = ?1",
                 "folder" => "SELECT name FROM folders WHERE id = ?1",
                 _ => "SELECT filename FROM attachments WHERE id = ?1",
             };
-            conn.query_row(sql, params![entity_id], |row| {
+            lookup(conn, sql, entity_id, |row| {
                 Ok(Current {
                     identifier: None,
                     route: None,
                     title: row.get(0)?,
                 })
-            })
-            .optional()?
+            })?
         }
         _ => None,
     };
     Ok(found)
 }
 
+/// Whether an issue has moved, since this action on it, to a project the
+/// caller can't open. Issues are the only records that change project.
+fn moved_out_of_sight(
+    conn: &Connection,
+    visible: &dyn Fn(Option<i64>, i64) -> bool,
+    item: &RawRecent,
+    issue_id: i64,
+) -> Result<bool, LificError> {
+    let project: Option<i64> = lookup(
+        conn,
+        "SELECT project_id FROM issues WHERE id = ?1",
+        issue_id,
+        |row| row.get(0),
+    )?;
+    Ok(project.is_some_and(|id| !visible(Some(id), item.actor)))
+}
+
 fn describe(
     conn: &Connection,
     bots: &HashMap<i64, Bot>,
+    visible: &dyn Fn(Option<i64>, i64) -> bool,
     item: RawRecent,
 ) -> Result<RecentAction, LificError> {
     let target = target(conn, &item)?;
     let now = match target.entity_id {
+        // The row keeps the identifier it was recorded with, and no link.
+        Some(id)
+            if target.entity_type == "issue" && moved_out_of_sight(conn, visible, &item, id)? =>
+        {
+            None
+        }
         Some(id) => current(conn, &target.entity_type, id)?,
         None => None,
     };

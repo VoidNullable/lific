@@ -55,9 +55,14 @@ fn project_archive_imports_format_1_comments_as_ordinary_comments() {
         let conn = source.read().unwrap();
         collect_manifest(&conn, "LIF").unwrap()
     };
-    // Rebuild the manifest a format 1 exporter would have written: no kind.
+    // The shared fixture also contains Features. Strip the later icon column
+    // along with the comment kind before exercising the old import path.
     manifest.format_version = 1;
-    for table in manifest.tables.iter_mut().filter(|t| t.name == "comments") {
+    for table in manifest
+        .tables
+        .iter_mut()
+        .filter(|t| matches!(t.name.as_str(), "comments" | "features"))
+    {
         for row in &mut table.rows {
             row.pop();
         }

@@ -35,7 +35,7 @@ Over MCP, `create_page` makes a workspace page when you leave out `project`.
 | `pinned` | Whether the page is pinned. See [Pinning](#pinning). |
 | `created_at`, `updated_at` | Set by Lific. |
 
-For a small change to a long page, `edit_page` replaces one exact string and leaves the rest untouched. Like issues, a page update accepts the `expected_seq` you last read and is refused if someone changed the page since. See [Concurrent edits](/docs/concepts/issues#concurrent-edits).
+For a small change to a long page, pass `old_string` and `new_string` to `update_page`. To replace the entire page body over MCP, pass `content`, `overwrite=true` and the page's `seq` as `expected_seq`. A stale revision stops the write. See [Concurrent edits](/docs/concepts/issues#concurrent-edits).
 
 ## Status
 
@@ -43,10 +43,10 @@ A page's status describes the document, not the work it is about. Lific uses it 
 
 | Status | Meaning | In the web UI |
 | --- | --- | --- |
-| `draft` | Being written. Not yet something to rely on. | Marked **Draft** in the page list, and counted among waiting drafts in the reading pane. |
+| `draft` | Being written. Not yet something to rely on. | Marked **Draft** in the page list. Choose **All pages → Drafts** to see them together. |
 | `active` | Current and in use. | Shown with no status mark. |
 | `complete` | Finished and still accurate, such as a spec for shipped work. | Marked **Complete**. |
-| `archived` | Kept for the record, no longer current. | Left out of the page list and its folders, and kept under **Archived** at the bottom of the folder pane, with **Restore**. |
+| `archived` | Kept for the record, no longer current. | Under **All pages → Archived**, with **Restore**. |
 
 An archived page is still readable by identifier, still found by search, and still readable in a published project. Archiving hides it from browsing and nothing else. Delete the page if it should go.
 

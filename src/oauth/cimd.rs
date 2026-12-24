@@ -447,6 +447,10 @@ mod tests {
                 serde_json::json!({"client_id": ID, "redirect_uris": ["javascript:alert(1)"]}),
                 "http or https",
             ),
+            (
+                serde_json::json!({"client_id": ID, "redirect_uris": ["http://localhost@a.example/cb"]}),
+                "user name",
+            ),
         ] {
             let error = load(&source(document), ID).await.unwrap_err();
             assert!(error.contains(expected), "{error}");

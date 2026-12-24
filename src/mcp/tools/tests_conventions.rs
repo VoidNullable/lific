@@ -59,6 +59,8 @@ fn set_content(m: &LificMcp, identifier: &str, content: &str) {
     let out = m.update_page(Parameters(UpdatePageInput {
         identifier: identifier.into(),
         content: Some(content.into()),
+        overwrite: Some(true),
+        expected_seq: Some(super::tests::page_seq_of(m, identifier)),
         ..Default::default()
     }));
     assert!(!out.starts_with("Error"), "got: {out}");

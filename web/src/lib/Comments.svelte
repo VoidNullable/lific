@@ -1,22 +1,15 @@
 <script lang="ts">
-  // LIF-125 — comment thread, rebuilt from scratch.
-  //
-  // The old version rendered comments as bare prose indistinguishable
-  // from the issue/page description, with faint low-contrast chrome. This
-  // is a threaded conversation: an avatar gutter with a connector line
-  // ties messages into an obvious discussion, a display-weight header +
-  // count badge marks where it begins, and the composer reads as a
-  // first-class input (bordered surface card, focus ring, real button).
-  //
-  // Drop-in contract preserved so DocumentDetail can swap it for the old
-  // CommentThread with no other changes.
+  // The composer stays mounted when switching between the conversation
+  // and its history so drafts, selections and uploads survive the switch.
 
   import Markdown from "./Markdown.svelte";
+  import ActivityTimeline from "./ActivityTimeline.svelte";
   import { createMermaidBudget } from "./mermaidLimits";
   import TimeAgo from "./TimeAgo.svelte";
   import {
     listMentionCandidates,
     type Comment,
+    type Activity,
     type MentionCandidate,
     type AttachmentEntity,
   } from "./api";
@@ -25,9 +18,10 @@
   import SignInButton from "./SignInButton.svelte";
   import { isSignedOut } from "./signedOut";
   import { MENTION_RE } from "./mentions";
-  import { MessageSquare, CornerDownLeft, MoreHorizontal } from "lucide-svelte";
+  import { ArrowDownWideNarrow, ArrowUp, ArrowUpWideNarrow, BookmarkCheck, Bot, ChevronDown, CornerDownLeft, MoreHorizontal, ShieldCheck, X } from "lucide-svelte";
   import { fly } from "svelte/transition";
-  import { tick, onDestroy, onMount } from "svelte";
+  import { tick, onDestroy, onMount, untrack } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import {
     commentTargetFromHash,
     routeWithCommentTarget,
@@ -37,6 +31,7 @@
   import AttachComposer from "./attachments/AttachComposer.svelte";
   import AttachTrigger from "./attachments/AttachTrigger.svelte";
   import {
+    anchorNeedsOlderPage,
     canManageComment,
     commentKeyboardAction,
     commentThreadRevision,
@@ -48,6 +43,8 @@
 
   let {
     comments,
+    activity = [],
+    panel,
     editable = true,
     onSubmit,
     decisionsOnly = false,
@@ -66,10 +63,8 @@
     // and its body is re-scanned server-side — we pass no id here and let that
     // re-scan record the link.
     attachTo = null,
-    // A long thread arrives one page at a time (newest first, shown oldest
-    // first). `hasOlder` says the server holds comments before the ones on
-    // screen; `onLoadOlder` fetches the next page back. Without them the
-    // count below would quietly read as a total it isn't.
+    // A long thread arrives one page at a time. `hasOlder` says the server
+    // holds earlier comments and `onLoadOlder` fetches the next page back.
     hasOlder = false,
     loadingOlder = false,
     onLoadOlder = undefined,
@@ -79,6 +74,9 @@
     parentKey = "",
   }: {
     comments: Comment[];
+    activity?: Activity[];
+    /** Page discussion opens on demand. Issue discussions are always inline. */
+    panel?: { visible: boolean; open: () => void; close: () => void };
     editable?: boolean;
     onSubmit: (content: string, kind?: "comment" | "decision") => Promise<Comment | null>;
     decisionsOnly?: boolean;
@@ -97,6 +95,59 @@
 
   // Only a partial thread may advertise itself as one.
   let showOlderControl = $derived(hasOlder && onLoadOlder !== undefined);
+  let section = $state<HTMLElement>();
+  let historyOpen = $state(false);
+  let latestFirst = $state(true);
+  // Keep the link listener available at first paint without rendering
+  // hidden Markdown, diagrams and viewers. Retain drafts after first open.
+  let visited = $state(false);
+  const showContent = $derived(!panel || visited || panel.visible);
+  $effect(() => {
+    if (panel?.visible) visited = true;
+  });
+  // "C" reaches the composer from a keyboard. Touch has no such key, so a
+  // latest-first thread starts with it, next to the newest comment.
+  const coarsePointer = new MediaQuery("(pointer: coarse)");
+  const composerFirst = $derived(!panel && editable && latestFirst && coarsePointer.current);
+  // Paging and reconciliation always use the original chronological order.
+  const displayed = $derived(latestFirst ? [...comments].reverse() : comments);
+
+  function changeView(choice: string) {
+    pendingCommentTarget = null;
+    latestFirst = choice !== "oldest";
+    const decisions = choice === "decisions";
+    if (decisionsOnly !== decisions) onFilterDecisions?.(decisions);
+  }
+
+  export async function showThread() {
+    panel?.open();
+    historyOpen = false;
+    if (panel) return;
+    await tick();
+    section?.scrollIntoView({ block: "start" });
+  }
+
+  export function showActivity() {
+    panel?.open();
+    historyOpen = true;
+  }
+
+  function reveal(target: string | null) {
+    if (target) {
+      panel?.open();
+      historyOpen = false;
+      if (decisionsOnly) onFilterDecisions?.(false);
+    }
+    pendingCommentTarget = target;
+  }
+
+  export function jumpToComment(id: number) {
+    const target = `comment-${id}`;
+    // App turns a comment fragment into the canonical hash route. The
+    // explicit reveal also handles requesting the same target twice.
+    reveal(target);
+    window.location.hash = target;
+  }
 
   let draft = $state("");
   let draftKind = $state<"comment" | "decision">("comment");
@@ -111,11 +162,13 @@
   let confirmDeleteId = $state<number | null>(null);
 
   let pendingCommentTarget = $state(commentTargetFromHash(window.location.hash));
+  let pausedTarget = $state<string | null>(null);
   let scrollingTarget: string | null = null;
 
   onMount(() => {
+    if (pendingCommentTarget) panel?.open();
     function onHashChange(event: HashChangeEvent) {
-      pendingCommentTarget = commentTargetFromHash(new URL(event.newURL).hash);
+      reveal(commentTargetFromHash(new URL(event.newURL).hash));
     }
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -141,26 +194,39 @@
       loadingOlder,
       lastAnchorAttempt,
     );
-    if (!attempt) return;
-    lastAnchorAttempt = attempt;
-    onLoadOlder?.();
+    if (attempt) {
+      lastAnchorAttempt = attempt;
+      onLoadOlder?.();
+    }
+    // Files can link much further back than the automatic paging budget.
+    // Keep the next action in view instead of stranding the reader at the top.
+    pausedTarget = !attempt && anchorNeedsOlderPage(pendingCommentTarget, comments, hasOlder, loadingOlder)
+      ? pendingCommentTarget : null;
+  });
+
+  $effect(() => {
+    if (!pausedTarget || historyOpen || panel?.visible === false) return;
+    const button = section?.querySelector<HTMLButtonElement>(".cmt__older-button");
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView({ block: "center" });
   });
 
   $effect(() => {
     const target = pendingCommentTarget;
-    if (!target || scrollingTarget === target || comments.length === 0) return;
+    if (!target || historyOpen || panel?.visible === false || scrollingTarget === target || comments.length === 0) return;
     scrollingTarget = target;
     void tick().then(() => {
       if (pendingCommentTarget !== target) {
         if (scrollingTarget === target) scrollingTarget = null;
         return;
       }
-      const comment = document.getElementById(target);
+      const comment = section?.querySelector<HTMLElement>(`.cmt__item[id="${target}"]`);
       if (!comment) {
         scrollingTarget = null;
         return;
       }
-      comment.scrollIntoView({ block: "center" });
+      comment.focus({ preventScroll: true });
+      comment.scrollIntoView({ block: "start" });
       const resourcePath = splitResourcePath(window.location.pathname);
       if (resourcePath && window.location.hash === `#${target}`) {
         const route = resourcePath.route + window.location.search;
@@ -187,6 +253,7 @@
   let candidates = $state<MentionCandidate[]>([]);
 
   $effect(() => {
+    if (!showContent) return;
     const pid = projectId;
     // LIF-583: the member list is not for signed-out readers.
     if (pid == null || isSignedOut()) {
@@ -332,17 +399,48 @@
 
   async function submit() {
     if (!canSend) return;
+    // The posted text leaves the box now, so whatever is typed or attached
+    // while it posts is already the next draft. A failure puts it back.
+    const posted = { text: draft, kind: draftKind };
+    const settled = attach.uploads.items.map((item) => ({ id: item.id, status: item.status }));
     submitting = true;
-    const created = await onSubmit(draft.trim(), draftKind);
+    draft = "";
+    draftKind = "comment";
+    mentionOpen = false;
+    attach.handleEdit();
+    // An alt-text offer points into the text that just left.
+    for (const { id, status } of settled) if (status === "alt") attach.uploads.dismiss(id);
+    requestAnimationFrame(resize);
+    const created = await onSubmit(posted.text.trim(), posted.kind);
     submitting = false;
-    if (created) {
-      draft = "";
-      draftKind = "comment";
-      // The draft the alt-text chips point into is gone, so the offer goes
-      // with it rather than lingering over an empty composer.
-      attach.destroy();
-      requestAnimationFrame(resize);
+    if (!created) {
+      await restorePosted(posted);
+      return;
     }
+    for (const { id, status } of settled) if (status === "error") attach.uploads.dismiss(id);
+    // Someone already writing the next comment keeps their place.
+    const writing = draft !== "" || attach.uploads.pending || attach.pendingPaste !== null;
+    if (decisionsOnly && created.kind !== "decision") {
+      if (writing) onFilterDecisions?.(false);
+      else reveal(`comment-${created.id}`);
+    } else if (latestFirst && !historyOpen && !writing) {
+      await tick();
+      section?.querySelector(`#comment-${created.id}`)?.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  /** Put an unposted comment back, ahead of anything written since. */
+  async function restorePosted(posted: { text: string; kind: "comment" | "decision" }) {
+    const el = textareaEl;
+    const prefix = draft === "" ? posted.text : posted.text.trimEnd() + "\n\n";
+    const start = prefix.length + (el?.selectionStart ?? 0);
+    const end = prefix.length + (el?.selectionEnd ?? 0);
+    draft = prefix + draft;
+    if (posted.kind === "decision") draftKind = "decision";
+    await tick();
+    if (!el) return;
+    el.setSelectionRange(start, end);
+    grow(el);
   }
 
   function onKeydown(e: KeyboardEvent, context: Exclude<CommentKeyboardContext, "menu">) {
@@ -368,6 +466,7 @@
     if (menuId === null || commentKeyboardAction("menu", e.key, e.metaKey || e.ctrlKey) !== "close-menu") return;
     e.preventDefault();
     e.stopPropagation();
+    section?.querySelector<HTMLElement>(`#comment-${menuId} .cmt__menu-button`)?.focus();
     menuId = null;
     confirmDeleteId = null;
   }
@@ -379,11 +478,18 @@
 
   // Grow the textarea with its content; CSS min-height floors it.
   function resize() {
-    const el = editingId === null ? textareaEl : editTextareaEl;
+    grow(editingId === null ? textareaEl : editTextareaEl);
+  }
+  function grow(el: HTMLTextAreaElement | null) {
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }
+  // Changing the order can move the composer, which remounts its textarea.
+  $effect(() => {
+    const el = textareaEl;
+    untrack(() => grow(el));
+  });
 
   // ── LIF-262 / LIF-418: attachment uploads ────────────────
   //
@@ -398,7 +504,8 @@
       read: () => draft,
       write: (next, caret) => {
         draft = next;
-        requestAnimationFrame(() => {
+        // Not a frame later: a key pressed before it would end up behind the caret.
+        void tick().then(() => {
           const el = textareaEl;
           if (!el) return;
           // No caret means a background rewrite (the alt-text prompt): resize
@@ -427,7 +534,7 @@
       read: () => editDraft,
       write: (next, caret) => {
         editDraft = next;
-        requestAnimationFrame(() => {
+        void tick().then(() => {
           const el = editTextareaEl;
           if (!el) return;
           if (caret != null) {
@@ -475,14 +582,17 @@
   async function saveEdit() {
     if (editingId === null || updatingId !== null || editAttach.uploads.pending || editDraft.trim() === "" || !onUpdate) return;
     const id = editingId;
+    const saved = editDraft;
     updatingId = id;
-    const updated = await onUpdate(id, editDraft.trim());
+    const updated = await onUpdate(id, saved.trim());
     updatingId = null;
-    if (updated && editingId === id) cancelEdit();
+    // Anything written during the save stays open to be saved next.
+    if (updated && editingId === id && editDraft === saved && !editAttach.uploads.pending && !editAttach.pendingPaste) cancelEdit();
   }
 
   async function confirmDelete(id: number) {
     if (deletingId !== null || !onDelete) return;
+    const next = displayed[displayed.findIndex((c) => c.id === id) + 1]?.id;
     deletingId = id;
     const deleted = await onDelete(id);
     deletingId = null;
@@ -491,11 +601,30 @@
       menuId = null;
       confirmDeleteId = null;
     }
+    await tick();
+    // Only focus the deletion itself dropped: the reader may have moved on.
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const target = deleted
+      ? section?.querySelector<HTMLElement>(`#comment-${next} .cmt__menu-button`) ?? textareaEl
+      : section?.querySelector<HTMLElement>(`#comment-${id} .cmt__delete`);
+    target?.focus();
+  }
+
+  /** Swap the menu between its actions and the delete question, keeping
+   *  focus inside it. */
+  async function askDelete(id: number | null) {
+    const menu = section?.querySelector<HTMLElement>(".cmt__menu");
+    confirmDeleteId = id;
+    await tick();
+    menu?.querySelector<HTMLElement>(id === null ? "button:last-child" : ".cmt__menu-confirm button")?.focus();
   }
 
   // LIF-159 — palette "Add comment" action: scroll the composer into
   // view and put the caret in it.
-  export function focusComposer() {
+  export async function focusComposer() {
+    panel?.open();
+    historyOpen = false;
+    await tick();
     const el = textareaEl;
     if (!el) return;
     el.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -507,6 +636,8 @@
   // then focuses it, resizes, drops the caret at the end, and scrolls the
   // composer into view.
   export async function insertQuote(text: string) {
+    panel?.open();
+    historyOpen = false;
     const quoted = text.split("\n").map((l) => "> " + l).join("\n") + "\n\n";
     if (editingId === null) draft = quoted + draft;
     else editDraft = quoted + editDraft;
@@ -522,26 +653,65 @@
   }
 </script>
 
-<section class="cmt">
+{#if showContent}
+<section class="cmt" class:cmt--panel={!!panel} bind:this={section} aria-label="Discussion">
   <header class="cmt__head">
-    <h2 class="cmt__title">Comments</h2>
-    {#if onFilterDecisions}
-      <label class="cmt__filter">
-        <input type="checkbox" checked={decisionsOnly} onchange={(event) => onFilterDecisions?.(event.currentTarget.checked)} />
-        Decisions only
+    <button type="button" class="cmt__tab" aria-pressed={!historyOpen} onclick={() => (historyOpen = false)}>
+      Comments
+      {#if comments.length > 0}
+        <span class="cmt__count" title={showOlderControl ? `${comments.length} newest shown, older comments not loaded yet` : undefined}>
+          {comments.length}{showOlderControl ? "+" : ""}
+        </span>
+      {/if}
+    </button>
+    {#if activity.length > 0 || historyOpen}
+      <button type="button" class="cmt__tab" aria-pressed={historyOpen} onclick={() => (historyOpen = true)}>
+        Activity <span class="cmt__count">{activity.length}</span>
+      </button>
+    {/if}
+    {#if !historyOpen && (comments.length || decisionsOnly)}
+      <label class="cmt__order" class:filtered={decisionsOnly || !latestFirst}
+        title={decisionsOnly ? "Decisions only" : latestFirst ? "Latest first" : "Oldest first"}>
+        <select
+          aria-label="Show comments"
+          value={decisionsOnly ? "decisions" : latestFirst ? "latest" : "oldest"}
+          onchange={(event) => changeView(event.currentTarget.value)}
+        >
+          <option value="latest">Latest first</option>
+          <option value="oldest">Oldest first</option>
+          {#if onFilterDecisions}<option value="decisions">Decisions only</option>{/if}
+        </select>
+        {#if !panel}
+          <span aria-hidden="true">{decisionsOnly ? "Decisions only" : latestFirst ? "Latest first" : "Oldest first"}</span>
+          <ChevronDown size={14} />
+        {:else if decisionsOnly}<BookmarkCheck size={16} />
+        {:else if latestFirst}<ArrowDownWideNarrow size={16} />
+        {:else}<ArrowUpWideNarrow size={16} />{/if}
       </label>
     {/if}
-    {#if comments.length > 0}
-      <span
-        class="cmt__count"
-        title={showOlderControl
-          ? `${comments.length} newest shown, older comments not loaded yet`
-          : undefined}
-      >{comments.length}{showOlderControl ? "+" : ""}</span>
+    {#if panel}
+      <button type="button" class="cmt__close" data-drawer-close aria-label="Close discussion" onclick={panel.close}>
+        <X size={17} />
+      </button>
     {/if}
   </header>
 
-  {#if showOlderControl}
+  {#if historyOpen}
+    <div class="cmt__history"><ActivityTimeline items={activity} embedded /></div>
+  {/if}
+  <div class="cmt__conversation" hidden={historyOpen}>
+    {@render conversation()}
+  </div>
+</section>
+{/if}
+
+{#snippet messages()}
+  {#snippet loadMore()}
+    {#if pausedTarget}
+      <p class="text-center text-body-sm text-[var(--text-muted)]" role="status">
+        Comment #{pausedTarget.slice("comment-".length)} is outside the loaded discussion.
+      </p>
+    {/if}
     <div class="cmt__older">
       <button
         type="button"
@@ -553,27 +723,30 @@
         {loadingOlder ? "Loading older comments\u2026" : "Load older comments"}
       </button>
     </div>
-  {/if}
+  {/snippet}
 
+  {#if showOlderControl && !latestFirst}{@render loadMore()}{/if}
   {#if comments.length > 0}
     <ol class="cmt__thread">
-      {#each comments as comment (comment.id)}
+      {#each displayed as comment (comment.id)}
         {@const author = comment.author_display_name || comment.author}
-        <li id={`comment-${comment.id}`} class="cmt__item" in:fly={{ y: 6, duration: 180 }}>
-          <div class="cmt__avatar" aria-hidden="true">{initials(author)}</div>
+        <li id={`comment-${comment.id}`} tabindex="-1" class="cmt__item" in:fly={{ y: 6, duration: 180 }}>
+          <div class="cmt__avatar" aria-hidden="true">
+            {#if comment.author_owner_username}<Bot size={18} />{:else}{initials(author)}{/if}
+          </div>
           <div class="cmt__body">
             <div class="cmt__meta">
-              <a href="#comment-{comment.id}" class="cmt__anchor">#{comment.id}</a>
               <span class="cmt__author">{ownedName(author, comment.author_owner_username)}</span>
               {#if comment.kind === "verification"}
-                <span class="cmt__kind" title="Evidence recorded when this issue was closed">Verification</span>
+                <span class="cmt__kind" title="Evidence recorded when this issue was closed"><ShieldCheck size={14} /> Verification</span>
               {:else if comment.kind === "decision"}
-                <span class="cmt__kind" title="Decision recorded in this comment">Decision</span>
+                <span class="cmt__kind decision" title="Decision recorded in this comment"><BookmarkCheck size={14} /> Decision</span>
               {/if}
               <span class="cmt__time"><TimeAgo date={comment.created_at} /></span>
               {#if commentWasEdited(comment)}
                 <span class="cmt__edited" title={`Edited ${comment.updated_at}`}>edited</span>
               {/if}
+              <a href="#comment-{comment.id}" class="cmt__anchor">#{comment.id}</a>
               {#if canManageComment(comment, currentUser, onUpdate !== undefined && onDelete !== undefined)}
                 <div class="cmt__menu-wrap">
                   <button
@@ -593,14 +766,14 @@
                       {#if confirmDeleteId === comment.id}
                         <p>Delete this comment?</p>
                         <div class="cmt__menu-confirm">
-                          <button type="button" onclick={() => (confirmDeleteId = null)} disabled={deletingId === comment.id}>Cancel</button>
+                          <button type="button" onclick={() => askDelete(null)} disabled={deletingId === comment.id}>Cancel</button>
                           <button type="button" class="cmt__delete" onclick={() => confirmDelete(comment.id)} disabled={deletingId === comment.id}>
                             {deletingId === comment.id ? "Deleting…" : "Delete"}
                           </button>
                         </div>
                       {:else}
                         <button type="button" role="menuitem" onclick={() => startEdit(comment)} disabled={updatingId !== null || deletingId !== null}>Edit</button>
-                        <button type="button" role="menuitem" onclick={() => (confirmDeleteId = comment.id)} disabled={updatingId !== null || deletingId !== null}>Delete</button>
+                        <button type="button" role="menuitem" onclick={() => askDelete(comment.id)} disabled={updatingId !== null || deletingId !== null}>Delete</button>
                       {/if}
                     </div>
                   {/if}
@@ -625,7 +798,7 @@
             {:else}
               <div class="cmt__md">
                 {#key mermaidBudget}
-                  <Markdown content={comment.content} mentions={candidates} class="text-sm" {mermaidBudget} />
+                  <Markdown content={comment.content} mentions={candidates} class="text-sm" {mermaidBudget} commentImages />
                 {/key}
               </div>
             {/if}
@@ -633,67 +806,21 @@
         </li>
       {/each}
     </ol>
-  {:else}
-    <div class="cmt__empty">
-      <span class="cmt__empty-icon"><MessageSquare size={16} /></span>
-      <div>
-        <p class="cmt__empty-title">{decisionsOnly ? "No decisions to show" : "No comments yet"}</p>
-        {#if editable}
-          <p class="cmt__empty-sub">{decisionsOnly ? "Record a decision below, or turn off the filter to read the discussion." : "Start the conversation below."}</p>
-        {/if}
-      </div>
-    </div>
+  {:else if decisionsOnly || !editable || panel}
+    <p class="cmt__empty">{decisionsOnly ? "No decisions to show" : "No comments yet"}</p>
   {/if}
+  {#if showOlderControl && latestFirst}{@render loadMore()}{/if}
+{/snippet}
 
+{#snippet conversation()}
+  {#if composerFirst}{@render composer()}{/if}
+  {#if panel}
+    <div class="cmt__messages">{@render messages()}</div>
+  {:else}
+    {@render messages()}
+  {/if}
   {#if editable}
-    <div class="cmt__composer">
-      <AttachComposer composer={attach} footer={newFooter}>
-        <div class="cmt__input-wrap">
-        <textarea
-          bind:this={textareaEl}
-          bind:value={draft}
-          {placeholder}
-          class="cmt__input"
-          oninput={onInput}
-          onkeydown={(e) => onKeydown(e, "new")}
-          onclick={updateMentionContext}
-          onpaste={(e) => attach.handlePaste(e)}
-          onblur={() => setTimeout(() => (mentionOpen = false), 120)}
-        ></textarea>
-
-        {#if mentionOpen && mentionMatches.length > 0}
-          <ul class="mention-pop" role="listbox" aria-label="Mention a user">
-            {#each mentionMatches as cand, i (cand.user_id)}
-              <li>
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={i === mentionIndex}
-                  class="mention-pop__row"
-                  class:is-active={i === mentionIndex}
-                  onmousedown={(e) => {
-                    e.preventDefault();
-                    selectMention(cand);
-                  }}
-                  onmouseenter={() => (mentionIndex = i)}
-                >
-                  <span class="mention-pop__avatar" aria-hidden="true">
-                    {initialsOf(cand.display_name || cand.username)}
-                  </span>
-                  <span class="mention-pop__text">
-                    <span class="mention-pop__name">{cand.display_name || cand.username}</span>
-                    <span class="mention-pop__user">@{cand.username}</span>
-                  </span>
-                </button>
-              </li>
-            {/each}
-          </ul>
-        {:else if mentionOpen && candidates.length > 0}
-          <div class="mention-pop mention-pop--empty">No people match</div>
-        {/if}
-        </div>
-      </AttachComposer>
-    </div>
+    {#if !composerFirst}{@render composer()}{/if}
   {:else if isSignedOut()}
     <!-- LIF-583: where the composer would be for a signed-out reader. -->
     <div class="cmt__signin">
@@ -701,7 +828,58 @@
       <SignInButton label="Sign in to comment" />
     </div>
   {/if}
-</section>
+{/snippet}
+
+{#snippet composer()}
+  <div class="cmt__composer" class:cmt__composer--first={composerFirst}>
+    <AttachComposer composer={attach} footer={newFooter}>
+      <div class="cmt__input-wrap">
+      <textarea
+        bind:this={textareaEl}
+        bind:value={draft}
+        {placeholder}
+        class="cmt__input"
+        oninput={onInput}
+        onkeydown={(e) => onKeydown(e, "new")}
+        onclick={updateMentionContext}
+        onpaste={(e) => attach.handlePaste(e)}
+        onblur={() => setTimeout(() => (mentionOpen = false), 120)}
+      ></textarea>
+
+      {#if mentionOpen && mentionMatches.length > 0}
+        <ul class="mention-pop" role="listbox" aria-label="Mention a user">
+          {#each mentionMatches as cand, i (cand.user_id)}
+            <li>
+              <button
+                type="button"
+                role="option"
+                aria-selected={i === mentionIndex}
+                class="mention-pop__row"
+                class:is-active={i === mentionIndex}
+                onmousedown={(e) => {
+                  e.preventDefault();
+                  selectMention(cand);
+                }}
+                onmouseenter={() => (mentionIndex = i)}
+              >
+                <span class="mention-pop__avatar" aria-hidden="true">
+                  {initialsOf(cand.display_name || cand.username)}
+                </span>
+                <span class="mention-pop__text">
+                  <span class="mention-pop__name">{cand.display_name || cand.username}</span>
+                  <span class="mention-pop__user">@{cand.username}</span>
+                </span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else if mentionOpen && candidates.length > 0}
+        <div class="mention-pop mention-pop--empty">No people match</div>
+      {/if}
+      </div>
+    </AttachComposer>
+  </div>
+{/snippet}
 
 {#snippet newFooter()}
   <div class="cmt__toolbar">
@@ -723,8 +901,8 @@
         <kbd>{isMac ? "\u2318" : "Ctrl"}</kbd>
         <kbd><CornerDownLeft size={11} /></kbd>
       </span>
-      <button class="cmt__send" disabled={!canSend} onclick={submit}>
-        {submitting ? "Posting\u2026" : "Comment"}
+      <button class="cmt__send touch-target" aria-label={submitting ? "Posting…" : "Comment"} disabled={!canSend} onclick={submit}>
+        {#if panel && !submitting}<ArrowUp size={18} />{:else}{submitting ? "Posting\u2026" : "Comment"}{/if}
       </button>
     </div>
   </div>
@@ -754,7 +932,7 @@
       </button>
       <button
         type="button"
-        class="cmt__send"
+        class="cmt__send touch-target"
         onclick={saveEdit}
         disabled={editDraft.trim() === "" || editAttach.uploads.pending || updatingId === editingId}
       >
@@ -765,20 +943,72 @@
 {/snippet}
 
 <style>
-  /* Clear break from the description above. A real rule + a display-weight
-     header is the "comments start here" signal the old design lacked. */
   .cmt {
-    margin-top: 2.5rem;
-    padding-top: 2rem;
-    border-top: 1px solid var(--border);
+    margin-top: 1.5rem;
+    scroll-margin-top: 0.5rem;
   }
 
   .cmt__head {
+    container-type: inline-size;
     display: flex;
     align-items: center;
-    gap: 0.625rem;
+    gap: 0 1.5rem;
     flex-wrap: wrap;
-    margin-bottom: 1.5rem;
+    margin-bottom: 1.25rem;
+    box-shadow: inset 0 -1px var(--border);
+  }
+  .cmt__tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.875rem;
+    border-bottom: 2px solid transparent;
+    color: var(--text-muted);
+    font-size: var(--text-body);
+    font-weight: 500;
+  }
+  .cmt__tab[aria-pressed="true"] {
+    color: var(--text);
+    border-bottom-color: var(--accent);
+    font-weight: 600;
+  }
+  /* The select lies invisibly over its label. Touch fields must be 16px or
+     iOS zooms in on them, which would dwarf the tabs beside it. */
+  .cmt__order {
+    margin-left: auto;
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 2.75rem;
+    border-radius: 0.375rem;
+    white-space: nowrap;
+    font-size: var(--text-caption);
+    color: var(--text-muted);
+  }
+  .cmt__order:has(select:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .cmt__order select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    opacity: 0;
+    cursor: pointer;
+    appearance: none;
+  }
+  @media (max-width: 767px), (pointer: coarse) {
+    .cmt__order { font-size: var(--text-body-sm); }
+  }
+  .cmt__order option { color: var(--text); background: var(--surface); }
+  .cmt__order:hover, .cmt__tab:hover { color: var(--text); }
+  @container (max-width: 20rem) {
+    .cmt__tab + .cmt__tab .cmt__count { display: none; }
+    .cmt__order { font-size: var(--text-caption); }
+  }
+  @media (pointer: coarse) {
+    .cmt__filter input { flex: none; width: 24px; height: 24px; }
   }
   .cmt__filter {
     display: inline-flex;
@@ -788,26 +1018,10 @@
     color: var(--text-muted);
     font-size: 0.75rem;
   }
-  .cmt__title {
-    font-family: var(--font-display);
-    font-size: 1.0625rem;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    color: var(--text);
-    margin: 0;
-  }
   .cmt__count {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 1.375rem;
-    height: 1.375rem;
-    padding: 0 0.4375rem;
-    border-radius: 999px;
-    background: var(--bg-subtle);
-    color: var(--text-muted);
-    font-size: 0.6875rem;
-    font-weight: 600;
+    color: var(--text-faint);
+    font-size: var(--text-caption);
+    font-weight: 500;
     font-variant-numeric: tabular-nums;
   }
 
@@ -856,23 +1070,18 @@
   .cmt__item {
     position: relative;
     display: grid;
-    grid-template-columns: 2rem 1fr;
-    gap: 0.875rem;
+    grid-template-columns: 2rem minmax(0, 1fr);
+    column-gap: 0.75rem;
+    scroll-margin-top: 1rem;
   }
-  .cmt__item:not(:last-child) {
-    padding-bottom: 1.5rem;
+  .cmt__item + .cmt__item {
+    margin-top: 1.375rem;
+    border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+    padding-top: 1.25rem;
   }
-  /* Connector line down the avatar gutter — ties the messages into an
-     obvious conversation rather than a stack of loose paragraphs. */
-  .cmt__item:not(:last-child)::before {
-    content: "";
-    position: absolute;
-    left: 15px;
-    top: 2.5rem;
-    bottom: 0;
-    width: 2px;
-    border-radius: 999px;
-    background: var(--border);
+  .cmt__item:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 0.25rem;
   }
 
   .cmt__avatar {
@@ -882,8 +1091,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: var(--accent-subtle);
-    color: var(--accent);
+    background: var(--chrome);
+    color: var(--text-muted);
     border: 1px solid var(--border);
     font-size: 0.6875rem;
     font-weight: 700;
@@ -895,13 +1104,26 @@
     min-width: 0;
     padding-top: 0.1875rem;
   }
+  /* Wraps between whole parts ("just now" never splits), with room kept on
+     the first line for the actions button, which sits in the corner. */
   .cmt__meta {
+    position: relative;
     display: flex;
-    align-items: baseline;
-    gap: 0.5rem;
-    margin-bottom: 0.125rem;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 0.75rem;
+    margin-bottom: 0.375rem;
+    min-width: 0;
+  }
+  .cmt__meta:has(.cmt__menu-wrap) {
+    padding-right: 2rem;
+  }
+  .cmt__meta > :not(.cmt__author) {
+    white-space: nowrap;
   }
   .cmt__anchor {
+    margin-left: auto;
+    font-family: var(--font-mono);
     font-size: 0.75rem;
     font-variant-numeric: tabular-nums;
     color: var(--text-faint);
@@ -917,33 +1139,38 @@
     font-size: 0.875rem;
     font-weight: 600;
     color: var(--text);
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .cmt__time {
     font-size: 0.75rem;
     color: var(--text-muted);
   }
-  /* Same pill as the project role badges (ProjectMembers). */
   .cmt__kind {
-    align-self: center;
-    padding: 0.125rem 0.375rem;
-    border-radius: 9999px;
-    background: var(--success-bg);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
     color: var(--success);
-    font-size: var(--text-micro);
-    font-weight: 600;
-    letter-spacing: 0.025em;
-    text-transform: uppercase;
+    font-size: var(--text-caption);
+    font-weight: 550;
   }
+  .cmt__kind.decision { color: var(--accent); }
   .cmt__edited {
     font-size: 0.6875rem;
     color: var(--text-faint);
     font-style: italic;
   }
-  .cmt__menu-wrap { position: relative; margin-left: auto; }
+  .cmt__menu-wrap { position: absolute; top: -0.25rem; right: 0; }
   .cmt__menu-button {
     display: grid; place-items: center; width: 1.75rem; height: 1.75rem;
     border: 0; border-radius: 0.375rem; background: transparent;
     color: var(--text-muted);
+  }
+  /* A finger-sized target that keeps the same visual footprint. */
+  @media (pointer: coarse) {
+    .cmt__menu-button { width: 2.75rem; height: 2.75rem; margin-top: -0.5rem; }
+    .cmt__meta:has(.cmt__menu-wrap) { padding-right: 2.75rem; }
+    .cmt__menu > button, .cmt__menu-confirm > button { min-height: 2.75rem; font-size: 0.875rem; }
   }
   .cmt__menu-button:focus-visible { background: var(--bg-subtle); color: var(--text); outline: none; }
   @media (hover: hover) {
@@ -971,36 +1198,39 @@
   .cmt__md :global(.prose > :first-child) {
     margin-top: 0;
   }
+  /* A pasted URL, hash or log token breaks inside the column instead of
+     running off a phone screen. Code blocks and tables keep their own
+     horizontal scroll. */
+  .cmt__md {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .cmt__md :global(:not(pre) > code) {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
 
   /* ── Empty state ────────────────────────────────────── */
 
   .cmt__empty {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    margin-bottom: 1.75rem;
-  }
-  .cmt__empty-icon {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 2rem;
-    height: 2rem;
-    border-radius: 999px;
-    background: var(--bg-subtle);
+    margin-bottom: 1rem;
     color: var(--text-muted);
-    flex-shrink: 0;
+    font-size: var(--text-body-sm);
   }
-  .cmt__empty-title {
-    font-size: 0.875rem;
-    font-weight: 500;
-    color: var(--text);
-    margin: 0;
+  @media (max-width: 767px) {
+    .cmt { margin-top: 1rem; }
+    .cmt__head { gap: 0 0.875rem; margin-bottom: 1rem; }
+    .cmt__tab { font-size: var(--text-body-sm); gap: 0.25rem; }
+    .cmt__item { grid-template-columns: 1.75rem minmax(0, 1fr); gap: 0.5rem; }
+    .cmt__avatar { width: 1.75rem; height: 1.75rem; }
+    .cmt__body { display: contents; }
+    .cmt__meta { gap: 0.125rem 0.5rem; margin-bottom: 0; }
+    .cmt__author { font-size: var(--text-body-sm); }
+    .cmt__menu-wrap { top: 0; }
+    .cmt__md, .cmt__editor { grid-column: 1 / -1; }
   }
-  .cmt__empty-sub {
-    font-size: 0.8125rem;
-    color: var(--text-muted);
-    margin: 0;
+  @media (max-width: 374px) {
+    .cmt__head { gap: 0 0.625rem; }
   }
 
   /* ── Composer ───────────────────────────────────────── */
@@ -1041,6 +1271,10 @@
   }
   .cmt__composer {
     position: relative;
+  }
+
+  .cmt__composer--first {
+    margin-bottom: 1.5rem;
   }
 
   .cmt__toolbar-left {
@@ -1113,6 +1347,9 @@
     .cmt__kbd {
       display: none;
     }
+    /* Keeps the whole toolbar on one row at 390px. */
+    .cmt__toolbar,
+    .cmt__toolbar-left { column-gap: 0.5rem; }
   }
 
   .cmt__send {
@@ -1157,8 +1394,8 @@
     left: 0.5rem;
     top: 100%;
     margin-top: 0.25rem;
-    min-width: 15rem;
-    max-width: 22rem;
+    min-width: min(15rem, calc(100% - 1rem));
+    max-width: min(22rem, calc(100% - 1rem));
     max-height: 15rem;
     overflow-y: auto;
     list-style: none;
@@ -1230,6 +1467,85 @@
     font-family: var(--font-mono);
   }
 
+  /* A page discussion keeps its composer in reach while the messages
+     scroll independently of the document. All editor state stays mounted. */
+  .cmt.cmt--panel {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    margin: 0;
+    padding: 0 1.125rem 1.125rem;
+  }
+  .cmt--panel .cmt__head {
+    flex: none;
+    gap: 0.5rem;
+    margin-bottom: 0;
+    padding-top: 0.375rem;
+  }
+  .cmt--panel .cmt__tab { font-size: var(--text-body-sm); gap: 0.25rem; }
+  .cmt--panel .cmt__tab + .cmt__tab { margin-left: 0.375rem; }
+  .cmt--panel .cmt__order,
+  .cmt__close {
+    display: grid;
+    place-items: center;
+    min-width: 2.125rem;
+    min-height: 2.5rem;
+    color: var(--text-muted);
+    border-radius: 0.375rem;
+  }
+  .cmt--panel .cmt__order.filtered { color: var(--accent); background: var(--accent-subtle); }
+  .cmt--panel .cmt__order:focus-within { outline: 2px solid var(--accent); }
+  .cmt__close { margin-left: auto; }
+  .cmt__order + .cmt__close { margin-left: 0; }
+  .cmt__close:hover, .cmt--panel .cmt__order:hover { background: var(--bg-subtle); color: var(--text); }
+  .cmt--panel .cmt__conversation:not([hidden]) {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .cmt--panel .cmt__history, .cmt__messages {
+    flex: 1;
+    min-height: 4rem;
+    margin-inline: -1rem;
+    padding: 1.25rem 1rem 0.25rem;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  .cmt--panel .cmt__thread { margin-bottom: 1.25rem; }
+  .cmt--panel .cmt__item { grid-template-columns: 1.625rem minmax(0,1fr); gap: 0.5rem; }
+  .cmt--panel .cmt__avatar { width: 1.625rem; height: 1.625rem; }
+  .cmt--panel .cmt__body { display: contents; }
+  .cmt--panel .cmt__meta { gap: 0.125rem 0.5rem; margin-bottom: 0; }
+  .cmt--panel .cmt__md, .cmt--panel .cmt__editor { grid-column: 1 / -1; }
+  .cmt--panel .cmt__md :global(.prose) { font-size: var(--text-body); line-height: 1.56; }
+  .cmt--panel .cmt__md :global(.comment-pictures) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cmt--panel .cmt__md :global(.comment-pictures figure.md-figure > img) { max-height: 7.5rem; }
+  .cmt--panel .cmt__composer {
+    background: var(--bg-subtle);
+    flex: none;
+    margin-top: 0.75rem;
+  }
+  .cmt--panel .cmt__input {
+    padding: 0.75rem 0.75rem 0.25rem;
+    min-height: 3.75rem;
+    max-height: min(13rem, 25dvh);
+  }
+  .cmt--panel .cmt__conversation > .cmt__composer .mention-pop {
+    top: auto;
+    bottom: 100%;
+    max-height: min(15rem, 32dvh);
+  }
+  .cmt--panel .cmt__toolbar { padding: 0.25rem 0.4375rem 0.4375rem; gap: 0.25rem; border: 0; }
+  .cmt--panel .cmt__toolbar-left { gap: 0.5rem; flex-wrap: wrap; }
+  .cmt--panel .cmt__toolbar-left :global(.at__button > span),
+  .cmt--panel .cmt__hint, .cmt--panel .cmt__kbd { display: none; }
+  .cmt--panel .cmt__send { padding: 0.4375rem; }
+  .cmt--panel .cmt__editor .cmt__send { padding-inline: 0.75rem; }
+  @container (max-width: 18rem) {
+    .cmt--panel .cmt__count { display: none; }
+  }
   @media (prefers-reduced-motion: reduce) {
     .cmt__composer,
     .cmt__older-button,

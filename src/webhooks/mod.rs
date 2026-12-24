@@ -12,10 +12,14 @@ use std::{collections::HashMap, time::Duration};
 use crate::{config::Config, db::DbPool, error::LificError, server::Reachability};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
-use tokio::task::spawn_blocking;
+use tokio::{sync::Notify, task::spawn_blocking};
 use tracing::warn;
 
 const POLL: Duration = Duration::from_secs(2);
+/// How often to look for a first webhook that [`wake`] didn't announce,
+/// because another process saved it.
+const POLL_UNUSED: Duration = Duration::from_secs(60);
+static SAVED: Notify = Notify::const_new();
 // Limit cursor progress, not the fields included in a single delivery.
 const BATCH: usize = 64;
 // No one receiver gets more than half the payload or sender slots. A
@@ -180,7 +184,7 @@ fn invalid_event(err: &LificError) -> bool {
                 Error::InvalidColumnType(..)
                     | Error::FromSqlConversionFailure(..)
                     | Error::IntegralValueOutOfRange(..)
-                    | Error::Utf8Error(_)
+                    | Error::Utf8Error(..)
             )
     )
 }
@@ -265,12 +269,11 @@ fn prepare_bodies(conn: &Connection, budget: &mut Budget) -> Result<usize, Lific
 fn ingest(pool: &DbPool) -> Result<bool, LificError> {
     // A read-only check keeps idle instances from taking the writer or
     // touching the WAL. Re-read the cursor under BEGIN IMMEDIATE below.
-    let ready: bool = pool.read()?.query_row(
+    let ready: bool = pool.read_for_upkeep(|conn| conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM webhook_settings WHERE url IS NOT NULL)
             AND (EXISTS (SELECT 1 FROM audit_log WHERE id > (SELECT cursor FROM webhook_state WHERE id=1))
                  OR EXISTS (SELECT 1 FROM webhook_deliveries WHERE deferred_audit_id IS NOT NULL))",
-        [], |r| r.get(0),
-    )?;
+        [], |r| r.get(0)))?;
     if !ready {
         return Ok(false);
     }
@@ -314,12 +317,14 @@ struct Delivery {
 /// A short lease lets another process recover an interrupted send. The
 /// receiver can de-duplicate by delivery id if we crash after a 2xx.
 fn claim(pool: &DbPool) -> Result<Option<Delivery>, LificError> {
-    let ready: bool = pool.read()?.query_row(
-        "SELECT EXISTS (SELECT 1 FROM webhook_deliveries
+    let ready: bool = pool.read_for_upkeep(|conn| {
+        conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM webhook_deliveries
          WHERE status='pending' AND payload IS NOT NULL AND next_attempt <= unixepoch())",
-        [],
-        |row| row.get(0),
-    )?;
+            [],
+            |r| r.get(0),
+        )
+    })?;
     if !ready {
         return Ok(None);
     }
@@ -399,10 +404,43 @@ async fn deliver(pool: DbPool, job: Delivery, config: Policy) -> Result<(), Lifi
         .map_err(|e| LificError::Internal(e.to_string()))?
 }
 
+/// Whether there is anything to poll for: a webhook to feed, or a delivery
+/// left from one that was removed. Most instances have neither.
+fn in_use(pool: &DbPool) -> Result<bool, LificError> {
+    pool.read_for_upkeep(|conn| conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM webhook_settings WHERE url IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM webhook_deliveries WHERE status='pending' AND payload IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM webhook_deliveries WHERE deferred_audit_id IS NOT NULL)",
+        [], |r| r.get(0)))
+}
+
+/// Start working right away on a webhook that was just saved.
+pub(crate) fn wake() {
+    SAVED.notify_waiters();
+}
+
+/// Return once there is something to poll for.
+async fn wait_until_used(pool: &DbPool) {
+    loop {
+        // Listening before looking, so a save in between isn't missed.
+        let saved = SAVED.notified();
+        tokio::pin!(saved);
+        saved.as_mut().enable();
+        let db = pool.clone();
+        match spawn_blocking(move || in_use(&db)).await {
+            Ok(Ok(false)) => {}
+            // On an error, let the poll that follows run into it and say so.
+            _ => return,
+        }
+        let _ = tokio::time::timeout(POLL_UNUSED, saved).await;
+    }
+}
+
 pub(crate) fn start(pool: DbPool, config: Policy) {
     let intake = pool.clone();
     tokio::spawn(async move {
         loop {
+            wait_until_used(&intake).await;
             let db = intake.clone();
             match spawn_blocking(move || ingest(&db)).await {
                 Ok(Ok(true)) => continue,
@@ -415,6 +453,9 @@ pub(crate) fn start(pool: DbPool, config: Policy) {
     tokio::spawn(async move {
         let mut sends = tokio::task::JoinSet::new();
         loop {
+            if sends.is_empty() {
+                wait_until_used(&pool).await;
+            }
             while sends.len() < PARALLEL_REQUESTS {
                 let db = pool.clone();
                 match spawn_blocking(move || claim(&db)).await {

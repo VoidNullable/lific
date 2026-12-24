@@ -1,7 +1,7 @@
 //! Issue import (LIF-264 / LIF-265).
 //!
-//! Pulls issues from external trackers — GitHub, Linear, Jira — into a Lific
-//! project. Three sources share one spine so behavior is uniform:
+//! Pulls issues from external trackers (GitHub, Linear, Jira, Beads) into a
+//! Lific project. The sources share one spine so behavior is uniform:
 //!
 //! - **Idempotency.** Every imported issue records a stable `source` marker
 //!   (`github:owner/name#12`, `linear:ENG-3`, `jira:site:KEY-7`). A partial
@@ -26,6 +26,13 @@
 //! `reqwest` client already in the dependency tree (used by `lific login` /
 //! `doctor`); no new HTTP stack is added.
 //!
+//! ## Links between issues
+//!
+//! A source that knows how its issues relate fills
+//! [`FetchedIssues::relations`] and goes through [`run_linked_import`], which
+//! writes issues and links in one transaction. An interrupted run therefore
+//! leaves nothing behind, rather than issues whose blockers are missing.
+//!
 //! ## Module layout
 //!
 //! - this module — shared core: import bot, label ensure-with-color, the
@@ -33,10 +40,14 @@
 //!   [`apply_issue`] that turns a normalized [`NormalizedIssue`] into DB rows.
 //! - [`github`] / [`linear`] / [`jira`] — per-source fetch + map to
 //!   [`NormalizedIssue`].
+//! - [`beads`]: parses a `bd export` file; no network.
 
+pub mod beads;
 pub mod github;
 pub mod jira;
 pub mod linear;
+
+use std::collections::{BTreeMap, HashMap};
 
 use crate::db::DbPool;
 use crate::db::models::{CreateIssue, CreateLabel, Priority, Status};
@@ -61,6 +72,39 @@ pub struct NormalizedIssue {
     pub labels: Vec<NormalizedLabel>,
     /// Comments to import, in chronological order.
     pub comments: Vec<NormalizedComment>,
+    /// Due date as `YYYY-MM-DD`, from sources that carry one across.
+    pub target_date: Option<String>,
+}
+
+/// A link between two imported issues, named by their `source` markers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NormalizedRelation {
+    pub source: String,
+    pub target: String,
+    pub kind: RelationKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelationKind {
+    /// `source` blocks `target`. `finished` says the source tracker had
+    /// already closed the blocker, so the link must not hold the target even
+    /// when Lific's copy of the blocker is still open.
+    Blocks {
+        finished: bool,
+    },
+    RelatesTo,
+    /// `source` duplicates `target`.
+    Duplicate,
+}
+
+impl RelationKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            RelationKind::Blocks { .. } => "blocks",
+            RelationKind::RelatesTo => "relates_to",
+            RelationKind::Duplicate => "duplicate",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +152,12 @@ pub struct FetchedIssues {
     /// Other skipped facets (milestone/sprint/epic/estimate/…), counted for
     /// the summary so the operator knows what didn't come across.
     pub skipped_other: usize,
+    /// Links between the issues. Only [`run_linked_import`] writes them.
+    pub relations: Vec<NormalizedRelation>,
+    /// Everything else that has no place in Lific, by name.
+    pub not_carried: BTreeMap<String, usize>,
+    /// What the operator should know about how the issues were mapped.
+    pub notes: Vec<String>,
 }
 
 /// Outcome of an import (or a dry-run preview).
@@ -133,6 +183,27 @@ pub struct ImportSummary {
     pub skipped_assignees: usize,
     /// Milestone/sprint/epic/estimate/etc. dropped.
     pub skipped_other: usize,
+    /// Links created, or that a dry run would create. Absent for sources
+    /// without links.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relations_created: Option<usize>,
+    /// Already imported issues that live in another project, by project.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub existing_in_other_projects: BTreeMap<String, usize>,
+    /// Blockers between two issues imported earlier that Lific doesn't have.
+    /// Reported and never added: someone may have removed them on purpose.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blockers_not_added: Vec<BlockerNotAdded>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub not_carried: BTreeMap<String, usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BlockerNotAdded {
+    pub blocker: String,
+    pub blocked: String,
 }
 
 /// Find-or-create the import bot for a source, owned by a human user, mirroring
@@ -247,23 +318,43 @@ pub fn apply_issue(
     bot_id: Option<i64>,
     issue: &NormalizedIssue,
 ) -> Result<ApplyOutcome, LificError> {
-    let conn = pool.write()?;
-    if source_exists(&conn, &issue.source)? {
-        return Ok(ApplyOutcome::Skipped);
-    }
+    pool.transaction(|conn| {
+        if source_exists(conn, &issue.source)? {
+            return Ok(ApplyOutcome::Skipped);
+        }
 
+        let written = insert_issue(conn, project_id, bot_id, issue)?;
+        Ok(ApplyOutcome::Created {
+            comments_created: written.comments_created,
+            labels_created: written.labels_created,
+        })
+    })
+}
+
+struct WrittenIssue {
+    id: i64,
+    comments_created: usize,
+    labels_created: usize,
+}
+
+fn insert_issue(
+    conn: &rusqlite::Connection,
+    project_id: i64,
+    bot_id: Option<i64>,
+    issue: &NormalizedIssue,
+) -> Result<WrittenIssue, LificError> {
     let mut labels_created = 0usize;
     let mut comments_created = 0usize;
 
-    queries::savepoint(&conn, "import_issue", || {
+    let id = queries::savepoint(conn, "import_issue", || {
         for label in &issue.labels {
-            if ensure_label(&conn, project_id, label)? {
+            if ensure_label(conn, project_id, label)? {
                 labels_created += 1;
             }
         }
 
         let created = queries::create_issue(
-            &conn,
+            conn,
             &CreateIssue {
                 project_id,
                 title: issue.title.clone(),
@@ -271,6 +362,7 @@ pub fn apply_issue(
                 status: issue.status,
                 priority: issue.priority,
                 labels: issue.labels.iter().map(|l| l.name.clone()).collect(),
+                target_date: issue.target_date.clone(),
                 source: Some(issue.source.clone()),
                 ..Default::default()
             },
@@ -279,7 +371,7 @@ pub fn apply_issue(
         if let Some(bot) = bot_id {
             for comment in &issue.comments {
                 queries::comments::create_imported_comment(
-                    &conn,
+                    conn,
                     queries::comments::CommentParent::Issue(created.id),
                     bot,
                     &comment.body_with_attribution(),
@@ -287,10 +379,11 @@ pub fn apply_issue(
                 comments_created += 1;
             }
         }
-        Ok(())
+        Ok(created.id)
     })?;
 
-    Ok(ApplyOutcome::Created {
+    Ok(WrittenIssue {
+        id,
         comments_created,
         labels_created,
     })
@@ -354,6 +447,232 @@ pub fn run_import(
     Ok(summary)
 }
 
+/// Import issues together with the links between them, in one transaction.
+///
+/// An issue whose marker already exists is left exactly as it is. A link is
+/// written when at least one of its two issues is new in this run. Between two
+/// issues that were both imported earlier, a missing link looks the same
+/// whether the source gained it or someone here removed it, so nothing is
+/// written and missing blockers are listed in the summary.
+///
+/// A dry run and a real run report the numbers from the same plan.
+pub fn run_linked_import(
+    pool: &DbPool,
+    project_id: i64,
+    bot_id: Option<i64>,
+    fetched: &FetchedIssues,
+    dry_run: bool,
+) -> Result<ImportSummary, LificError> {
+    if dry_run {
+        let conn = pool.read()?;
+        let plan = plan_linked_import(&conn, project_id, fetched)?;
+        return Ok(plan.summary(fetched, true));
+    }
+
+    // Holds the write lock before reading, so a running server can't change
+    // what the plan was based on.
+    pool.transaction(|tx| {
+        let plan = plan_linked_import(tx, project_id, fetched)?;
+        let mut ids: HashMap<&str, i64> = plan
+            .existing
+            .iter()
+            .map(|(source, issue)| (source.as_str(), issue.id))
+            .collect();
+        for issue in &plan.create {
+            let written = insert_issue(tx, project_id, bot_id, issue)?;
+            ids.insert(&issue.source, written.id);
+        }
+        for (source, target, relation_type) in &plan.links {
+            queries::link_issues(
+                tx,
+                ids[source.as_str()],
+                ids[target.as_str()],
+                relation_type,
+            )?;
+        }
+        Ok(plan.summary(fetched, false))
+    })
+}
+
+struct ExistingIssue {
+    id: i64,
+    project: String,
+    identifier: String,
+    status: Status,
+    here: bool,
+}
+
+struct LinkedPlan {
+    create: Vec<NormalizedIssue>,
+    existing: HashMap<String, ExistingIssue>,
+    links: Vec<(String, String, &'static str)>,
+    new_labels: usize,
+    blockers_not_added: Vec<BlockerNotAdded>,
+}
+
+fn find_existing(
+    conn: &rusqlite::Connection,
+    project_id: i64,
+    source: &str,
+) -> Result<Option<ExistingIssue>, LificError> {
+    use rusqlite::OptionalExtension;
+    Ok(conn
+        .prepare_cached(
+            "SELECT i.id, p.identifier, i.sequence, i.status, i.project_id
+             FROM issues i JOIN projects p ON p.id = i.project_id
+             WHERE i.source = ?1 AND i.deleted_at IS NULL",
+        )?
+        .query_row(rusqlite::params![source], |row| {
+            let project: String = row.get(1)?;
+            let sequence: i64 = row.get(2)?;
+            Ok(ExistingIssue {
+                id: row.get(0)?,
+                identifier: format!("{project}-{sequence}"),
+                project,
+                status: row.get(3)?,
+                here: row.get::<_, i64>(4)? == project_id,
+            })
+        })
+        .optional()?)
+}
+
+fn plan_linked_import(
+    conn: &rusqlite::Connection,
+    project_id: i64,
+    fetched: &FetchedIssues,
+) -> Result<LinkedPlan, LificError> {
+    let mut existing = HashMap::new();
+    let mut create = Vec::new();
+    // Attaching a label needs its exact spelling, but `Docs` and `docs` are
+    // one label. Settle on the project's spelling, else the first one seen.
+    let mut spelling: HashMap<String, String> = HashMap::new();
+    let mut new_labels = 0;
+    for issue in &fetched.issues {
+        if let Some(found) = find_existing(conn, project_id, &issue.source)? {
+            existing.insert(issue.source.clone(), found);
+            continue;
+        }
+        let mut issue = issue.clone();
+        for label in &mut issue.labels {
+            // `Web` and `web` can both exist in a project, so an exact match
+            // always wins.
+            let exact: bool = conn
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM labels WHERE project_id = ?1 AND name = ?2)",
+                )?
+                .query_row(rusqlite::params![project_id, label.name], |row| row.get(0))?;
+            if exact {
+                continue;
+            }
+            let key = label.name.to_ascii_lowercase();
+            if let Some(name) = spelling.get(&key) {
+                label.name.clone_from(name);
+                continue;
+            }
+            match queries::resolve_label_name(conn, project_id, &label.name) {
+                Ok(id) => {
+                    label.name = conn.query_row(
+                        "SELECT name FROM labels WHERE id = ?1",
+                        rusqlite::params![id],
+                        |row| row.get(0),
+                    )?;
+                }
+                Err(LificError::NotFound(_)) => new_labels += 1,
+                Err(error) => return Err(error),
+            }
+            spelling.insert(key, label.name.clone());
+        }
+        create.push(issue);
+    }
+
+    let mut links = Vec::new();
+    let mut blockers_not_added = Vec::new();
+    for relation in &fetched.relations {
+        let blocker = existing.get(&relation.source);
+        if let (Some(from), Some(to)) = (blocker, existing.get(&relation.target)) {
+            if relation.kind == (RelationKind::Blocks { finished: false })
+                && !blocks_exists(conn, from.id, to.id)?
+            {
+                blockers_not_added.push(BlockerNotAdded {
+                    blocker: from.identifier.clone(),
+                    blocked: to.identifier.clone(),
+                });
+            }
+            continue;
+        }
+        let still_open_here = blocker.is_some_and(|b| b.status != Status::Done);
+        let relation_type = match relation.kind {
+            RelationKind::Blocks { finished: true } if still_open_here => {
+                RelationKind::RelatesTo.as_str()
+            }
+            kind => kind.as_str(),
+        };
+        links.push((
+            relation.source.clone(),
+            relation.target.clone(),
+            relation_type,
+        ));
+    }
+
+    Ok(LinkedPlan {
+        create,
+        existing,
+        links,
+        new_labels,
+        blockers_not_added,
+    })
+}
+
+fn blocks_exists(
+    conn: &rusqlite::Connection,
+    source_id: i64,
+    target_id: i64,
+) -> Result<bool, LificError> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM issue_relations
+             WHERE source_id = ?1 AND target_id = ?2 AND relation_type = 'blocks')",
+        )?
+        .query_row(rusqlite::params![source_id, target_id], |row| row.get(0))?)
+}
+
+impl LinkedPlan {
+    fn summary(&self, fetched: &FetchedIssues, dry_run: bool) -> ImportSummary {
+        let comments: usize = self.create.iter().map(|issue| issue.comments.len()).sum();
+        let mut summary = ImportSummary {
+            dry_run,
+            issues_created: self.create.len(),
+            issues_skipped_existing: self.existing.len(),
+            relations_created: Some(self.links.len()),
+            blockers_not_added: self.blockers_not_added.clone(),
+            ..Default::default()
+        };
+        if dry_run {
+            summary.comments_planned = comments;
+            summary.labels_planned = self.new_labels;
+        } else {
+            summary.comments_created = comments;
+            summary.labels_created = self.new_labels;
+        }
+        for issue in self.existing.values().filter(|issue| !issue.here) {
+            *summary
+                .existing_in_other_projects
+                .entry(issue.project.clone())
+                .or_default() += 1;
+        }
+        // These describe the whole file, which says nothing useful once every
+        // issue in it is already here.
+        if !self.create.is_empty() || self.existing.is_empty() {
+            summary.skipped_non_issues = fetched.skipped_non_issues;
+            summary.skipped_assignees = fetched.skipped_assignees;
+            summary.skipped_other = fetched.skipped_other;
+            summary.not_carried = fetched.not_carried.clone();
+            summary.notes = fetched.notes.clone();
+        }
+        summary
+    }
+}
+
 /// A status-mapping table shared by importers: maps a source's state token to a
 /// Lific status, with per-flag overrides. `open`/`closed` naming echoes
 /// GitHub's flags but the mechanism is generic.
@@ -394,6 +713,47 @@ mod tests {
         .id
     }
 
+    #[test]
+    fn an_import_is_credited_to_the_importer_beside_another_process() {
+        let seeded = crate::actor::other_process::seeded();
+        let issue = |source: &str| NormalizedIssue {
+            source: source.into(),
+            title: source.into(),
+            description: String::new(),
+            status: Status::Todo,
+            priority: Priority::None,
+            labels: vec![NormalizedLabel {
+                name: "bug".into(),
+                color: None,
+            }],
+            comments: Vec::new(),
+            target_date: None,
+        };
+        let separate = FetchedIssues {
+            issues: vec![issue("github:a/b#1"), issue("github:a/b#2")],
+            ..Default::default()
+        };
+        let linked = FetchedIssues {
+            issues: vec![issue("beads:1"), issue("beads:2")],
+            relations: vec![NormalizedRelation {
+                source: "beads:1".into(),
+                target: "beads:2".into(),
+                kind: RelationKind::RelatesTo,
+            }],
+            ..Default::default()
+        };
+        for (import, fetched) in [
+            (run_import as fn(&_, _, _, &_, _) -> _, separate),
+            (run_linked_import, linked),
+        ] {
+            let other = crate::actor::other_process::OtherProcess::beside(&seeded.pool);
+            let summary: ImportSummary =
+                import(&seeded.pool, seeded.project_id, None, &fetched, false).unwrap();
+            assert_eq!(summary.issues_created, 2);
+            other.assert_all_credited_to(None, "system");
+        }
+    }
+
     fn seed_user(pool: &DbPool, username: &str, admin: bool) -> i64 {
         let conn = pool.write().unwrap();
         queries::users::create_user(
@@ -420,6 +780,7 @@ mod tests {
             priority: Priority::None,
             labels: vec![],
             comments: vec![],
+            target_date: None,
         }
     }
 
@@ -576,6 +937,7 @@ mod tests {
             skipped_non_issues: 3,
             skipped_assignees: 2,
             skipped_other: 1,
+            ..Default::default()
         };
 
         let summary = run_import(&pool, pid, None, &fetched, true).unwrap();

@@ -1,0 +1,307 @@
+---
+title: Run agents in parallel
+description: Use one coordinator, one worker per issue and a Git worktree for each worker, with Lific holding the plan, the claims and the handoffs.
+---
+
+Let one agent session coordinate. It writes the plan, gives each worker one issue, and merges the results one at a time. Each worker gets its own session and its own Git worktree, and reports back on the issue instead of through you.
+
+Lific stores the plan, the dependencies, who is working on what and the handoffs. It does not start agents, create worktrees or merge code. You start the sessions, or your client or a script does.
+
+| Who | Does | Leaves alone |
+| --- | --- | --- |
+| You | Approve the plan, start sessions, answer questions. | |
+| Coordinator | Creates issues, the plan and worktrees. Merges, tests the result and closes issues. | Claiming or writing the workers' changes. |
+| Worker | Claims one issue, changes and tests code on its branch, commits, comments, releases the claim. | `main`, other worktrees, closing the issue. |
+
+Start with two workers. Add more when you have more independent issues and the coordinator is keeping up with the merges.
+
+## Before you start
+
+[Set up the client and verify its account](/docs/agent-setup). For Claude Code, OpenCode or Codex with a trusted local database, use `lific connect --stdio`. For a shared server, use [`lific mcp --remote`](/docs/repository-bindings#use-a-remote-server) or direct HTTP. Use the client's user-wide configuration: a new worktree does not contain untracked files such as a local `.mcp.json`.
+
+Open one session in the main checkout for the coordinator. You will open the workers' sessions in step 3, once their worktrees exist. Each separate Lific stdio process gets its own worker id. Two chat tabs sharing one connection may count as one worker.
+
+### Try two claims
+
+Two agents can read the same issue before either claims it. Have each one wait for a successful claim before editing. A different worker's live claim excludes the issue from `workable=true`. Claims do not prevent someone from editing files directly.
+
+With permission, use a test project with just two unblocked Todo issues. In separate MCP sessions, run these calls in order, substituting your project and issue IDs:
+
+| Session | Call | Expected result |
+| --- | --- | --- |
+| A | `update_issue(identifier="SYNC-1", claim=true)` | A holds `SYNC-1`. |
+| B | `list_issues(project="SYNC", workable=true)` | Only `SYNC-2` appears. |
+| B | `update_issue(identifier="SYNC-1", claim=true)` | Conflict. A still holds it. |
+| B | `update_issue(identifier="SYNC-2", claim=true)` | B holds `SYNC-2`. |
+
+If B renews A's claim, [separate the workers](#check-that-workers-are-separate) before relying on claims. Release each claim from the session that took it: A calls `update_issue(identifier="SYNC-1", claim=false)` and B calls `update_issue(identifier="SYNC-2", claim=false)`. The issues stay active. See the [four-worker benchmark](/benchmarks#claims) for the results of simultaneous attempts.
+
+## Example: CSV export
+
+The example below adds CSV export to a project called `APP`. The repository is in a directory called `app`, its main branch is `main`, and `npm test` runs its tests. The tool calls are written as `tool(argument=value)`. You can paste the prompts and let the agents make the calls.
+
+## 1. Plan the work
+
+Give the coordinator this prompt:
+
+```text
+You are the coordinator for APP. Plan CSV export for orders.
+Split it into issues one worker can finish alone. In each issue, write what
+done means, which files it may change and which command checks it.
+Use blocked_by only where one issue needs another's code.
+Create a plan with a step for each issue and a last step to check the whole
+feature. Do not write code or claim issues. Show me the plan, then stop.
+```
+
+It creates the issues in one call. In a batch, `"0"` and `"1"` refer to the first and second issues in the list:
+
+```text
+create_issue(project="APP", issues=[
+  {"title": "Format orders as CSV", "status": "todo", "priority": "high",
+   "description": "Done: commas and quotes are escaped. Files: src/csv.js, test/csv.test.js. Check: npm test."},
+  {"title": "Filter orders by date", "status": "todo", "priority": "high",
+   "description": "Done: both end dates are included. Files: src/filter.js, test/filter.test.js. Check: npm test."},
+  {"title": "Add the export command", "status": "todo", "priority": "medium",
+   "description": "Done: prints filtered orders as CSV. Files: src/export.js, test/export.test.js. Check: npm test.",
+   "blocked_by": ["0", "1"]}
+])
+```
+
+In a new project these become `APP-1`, `APP-2` and `APP-3`. Point the plan's steps at them:
+
+```text
+create_plan(project="APP", title="CSV export", steps=[
+  {"title": "Format orders as CSV", "issue": "APP-1"},
+  {"title": "Filter orders by date", "issue": "APP-2"},
+  {"title": "Add the export command", "issue": "APP-3"},
+  {"title": "Check the whole export on main"}
+])
+```
+
+The `blocked_by` links decide what can start. Step order in a plan is only for reading. Two issues that edit the same file are not independent, even without a link: combine them, or link them so they run in turn.
+
+## 2. Pick the issues that can start
+
+The coordinator asks for work nobody has started:
+
+```text
+list_issues(project="APP", status="todo", assignee="none", workable=true, order_by="priority")
+```
+
+This returns `APP-1` and `APP-2`. `APP-3` is missing because its blockers are open. The coordinator makes a worktree for each issue that can start, from the main checkout:
+
+```bash
+git worktree add -b app-1 ../app-1 main
+git worktree add -b app-2 ../app-2 main
+```
+
+Commit anything the workers need to `main` first. Worktrees have separate files but do not include uncommitted changes or ignored files, so install dependencies and copy any local settings in each one. They still share your machine: give workers different ports and test databases if the tests use them.
+
+## 3. Start the workers
+
+Open one session in `../app-1` and another in `../app-2`. Give each this prompt with its own issue and branch:
+
+```text
+Work only on APP-1, in this worktree, on branch app-1.
+1. Read the issue. Claim it for 60 minutes. If the claim is refused, stop and
+   tell me who holds it.
+2. Change only the files the issue names.
+3. Renew the claim before it ends. If renewal is refused, stop and tell me.
+4. Run the issue's check. If it passes, commit on this branch.
+5. Comment "Ready to merge" with the branch, commit, commands you ran and
+   their results. Then release the claim.
+If you need other files or cannot get the check to pass, stop. Comment
+"Not ready" with the reason, what is unfinished and any uncommitted files.
+Then release the claim.
+Do not merge, push or close the issue.
+```
+
+Naming the issue in the prompt avoids two workers racing for the top of the list. The claim catches the mistake if you hand out the same issue twice:
+
+```text
+get_issue(identifier="APP-1")
+update_issue(identifier="APP-1", claim=true, claim_minutes=60)
+```
+
+Claiming moves the issue from `todo` to `active`. If another worker has it, the call fails and names the holder and the end time:
+
+```text
+Error: Conflict: APP-1 is claimed by @claude-code-ada (worker p-1a2b3c4d) until 2026-12-21 18:30 UTC. Pick another issue, or wait for the claim to end.
+```
+
+To renew, make the same `update_issue` call again. The new end time counts from now, and leaving out `claim_minutes` sets it to 15 minutes from now, even if you had longer left. A worker cannot renew while it waits for a long command, so claim for longer than your slowest test run. The limit is 1440 minutes.
+
+A claim only stops other workers from claiming. It does not lock the issue or any files, and it does not check blockers, so a worker told to claim `APP-3` early would succeed. The worktrees and the coordinator's order protect the code.
+
+## 4. Hand the work back
+
+When its tests pass, the worker commits on its branch and reads the commit hash:
+
+```bash
+git add src/csv.js test/csv.test.js &&
+git commit -m "Format orders as CSV (APP-1)" &&
+git rev-parse --short HEAD
+```
+
+Avoid `Fixes APP-1` in worker commits if you use [`lific git-hook`](/docs/git-hooks). It would close the issue before the code reaches `main`.
+
+Then the worker comments and releases the claim, in that order:
+
+```text
+add_comment(identifier="APP-1", content="Ready to merge.\n\nBranch: app-1\nCommit: 3f2a91c\nChecked: npm test, 14 passed")
+update_issue(identifier="APP-1", claim=false)
+```
+
+A worker that has to stop early does the same with a different comment:
+
+```text
+add_comment(identifier="APP-1", content="Not ready.\n\nBranch: app-1\nReason: escaping also needs a change in src/orders.js\nUnfinished: quotes inside fields\nUncommitted: src/csv.js")
+update_issue(identifier="APP-1", claim=false)
+```
+
+Either way the issue stays `active`. That keeps it out of the `todo` list, and `APP-3` stays blocked.
+
+## 5. Merge one branch at a time
+
+Tell the coordinator:
+
+```text
+Merge the finished APP work one branch at a time. Take only unclaimed issues
+whose latest handoff says "Ready to merge". Check that the branch ends at the
+commit it names and review the diff. Merge without committing, run npm test,
+and commit only if it passes. Then close the issue with the evidence.
+If anything fails, abort the merge, comment "Not ready" with the failure and
+leave the issue active.
+```
+
+It starts with a list of candidates and reads each one:
+
+```text
+list_issues(project="APP", status="active", workable=true)
+get_issue(identifier="APP-1")
+```
+
+The list hides issues claimed by other workers. It can still include issues you hold and active issues nobody has claimed, so being listed does not mean the work is finished. Merge an issue only if it shows no claim and its latest handoff says `Ready to merge`. If there is no handoff, find out who was working on it and check its worktree before you reassign it.
+
+Review the branch from the main checkout:
+
+```bash
+git log --oneline main..app-1
+git diff main...app-1
+```
+
+Then merge it. Replace `3f2a91c` with the commit from the handoff:
+
+```bash
+test "$(git branch --show-current)" = main &&
+test -z "$(git status --porcelain)" &&
+test "$(git rev-parse app-1)" = "$(git rev-parse 3f2a91c)" &&
+git merge --no-ff --no-commit app-1 &&
+npm test &&
+git commit -m "Merge app-1: format orders as CSV" &&
+git rev-parse --short HEAD
+```
+
+The block uses Bash syntax, and each `&&` stops it at the first failure. The first three lines check that you are on `main`, that the checkout is clean and that the branch still ends at the commit you were given. The tests run on the combined code before anything is committed. The last line prints the merge commit for the evidence.
+
+If one of the three checks fails, nothing has been merged. Fix the cause and run the block again. If the merge conflicts or the tests fail, run `git merge --abort`, then comment `Not ready` on the issue with what failed. The worker claims it again, runs `git merge main` in its worktree, fixes and tests the result, and posts a new handoff with the new commit.
+
+When the merge is committed, close the issue with what was checked on `main`:
+
+```text
+update_issue(identifier="APP-1", status="done", evidence="Merged app-1 (3f2a91c) into main as 8c41d07. npm test on the merged code: 14 passed.")
+```
+
+Do the same for `app-2`. Its tests now run against code that already includes `app-1`.
+
+## 6. Start the dependent work
+
+Closing `APP-1` and `APP-2` checks off their plan steps and unblocks `APP-3`. This is why workers do not close their own issues: once `APP-3` appears as workable, `main` has the code it needs.
+
+Run the `list_issues` call from step 2 again. When it returns `APP-3`, create the worktree from the updated `main`:
+
+```bash
+git worktree add -b app-3 ../app-3 main
+```
+
+Start a worker there with the same prompt for `APP-3`, then merge and close it the same way. Last, the coordinator tries the whole export on `main` and checks off the final step. `get_plan` shows step ids as `#4`; pass the number:
+
+```text
+get_plan(plan="APP-PLAN-1")
+update_plan_step(plan="APP-PLAN-1", step_id=4, done=true)
+```
+
+With every step checked, the plan moves to `done`. Remove the worktrees and merged branches:
+
+```bash
+git worktree remove ../app-1
+git branch -d app-1
+```
+
+Repeat for the other two. Git refuses to remove a worktree with uncommitted or untracked files, and refuses to delete an unmerged branch.
+
+## Check that workers are separate
+
+A claim belongs to an account and a worker id. The account is who the activity log and comments name. The worker id tells two sessions on the same account apart.
+
+| Setup | Are claims separate? |
+| --- | --- |
+| Separate client sessions using `lific mcp` or `lific mcp --remote` | Yes. Each process gets its own worker id, even with one account. |
+| Different accounts, such as the bots for Claude Code and Codex | Yes. |
+| Direct HTTP on one account, with a different `X-Lific-Worker` or `Mcp-Session-Id` header in each session | Yes. `X-Lific-Worker` is used if both are sent. |
+| Direct HTTP on one account, with neither header | No. They all count as one worker. |
+| Subagents sharing their parent session's MCP connection | No. They use the parent's worker id. |
+
+When claims are not separate, a second claim on the same issue succeeds and says `Claim renewed`. Any of those sessions can also release it. You can still use subagents: have the coordinator give each a different issue and worktree, and do not rely on claims to catch a duplicate.
+
+Several sessions of the same client normally share one account, so their comments have the same author. The branch and commit in the handoff show whose work it is.
+
+### Give HTTP sessions a worker id
+
+`lific mcp --remote` sends a worker id for you. Some HTTP clients send their own `Mcp-Session-Id`, but Lific does not issue one. To be sure, set a different `X-Lific-Worker` header for each session. For example, a Claude Code MCP configuration can read it from the environment:
+
+```json
+{
+  "mcpServers": {
+    "lific": {
+      "type": "http",
+      "url": "https://tracker.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${LIFIC_API_KEY}",
+        "X-Lific-Worker": "${LIFIC_WORKER}"
+      }
+    }
+  }
+}
+```
+
+With `LIFIC_API_KEY` already exported, start each worker from its worktree under its own name:
+
+```bash
+LIFIC_WORKER=app-1 claude
+```
+
+Set a different `LIFIC_WORKER` for every session, and check that the reply to a claim names it. Ids can have up to 64 letters, digits, `.`, `_`, `:` or `-`.
+
+To test any setup, claim a spare issue from one session and try again from another. The second call should be refused.
+
+## Pick up after a session stops
+
+For a new coordinator, the plan and issues already hold the state:
+
+```text
+get_briefing(project="APP", since="last")
+get_plan(plan="APP-PLAN-1")
+```
+
+For a stopped worker, start a new session in the same worktree so its uncommitted work is still there. Wait for the claim to end, or take it over. `get_issue` shows the old worker id. Over stdio, including `lific mcp --remote`, pass it once and later calls keep it:
+
+```text
+update_issue(identifier="APP-1", claim=true, claim_minutes=60, worker="p-1a2b3c4d")
+```
+
+Take over only when you know the old session has stopped, and connect with the same account. Over direct HTTP, send the old worker id as `X-Lific-Worker` and leave out `worker`.
+
+This matters if a script runs headless agents, because each launch may be a new process with a new worker id. Have the script do what you would do here: one issue and one worktree per worker, with the old id passed back when it resumes. A [webhook](/docs/rest-api/sync#webhooks) can send the script a `comment.created` event when a worker posts its handoff.
+
+[Claims](/docs/concepts/issues#claims) and [plans](/docs/concepts/plans) have the full rules, and [Working with Lific as an agent](/docs/mcp/agents) covers the rest of the tools.

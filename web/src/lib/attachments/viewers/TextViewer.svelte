@@ -214,9 +214,9 @@
     selStart === null ? null : formatLineAnchor(id, selStart, selEnd ?? selStart),
   );
 
-  function lineDomId(lineNo: number): string {
-    return `att${id}-L${lineNo}`;
-  }
+  // An inline reference and the Files dialog can show the same text.
+  // Scope line selection to this viewer so neither scrolls the other.
+  let viewer: HTMLDivElement;
 
   function selectLine(lineNo: number, extend: boolean) {
     if (extend && selStart !== null) selEnd = lineNo;
@@ -277,7 +277,7 @@
 
   async function scrollToLine(lineNo: number) {
     await tick();
-    const el = document.getElementById(lineDomId(lineNo));
+    const el = viewer?.querySelector(`[data-line="${lineNo}"]`);
     el?.scrollIntoView({ block: "center", behavior: "auto" });
   }
 
@@ -315,6 +315,7 @@
 </script>
 
 <div
+  bind:this={viewer}
   use:whenVisible={{ onVisible: () => void load(), enabled: text === null }}
 >
   <ViewerFrame
@@ -448,7 +449,7 @@
                 </button>
               </div>
             {:else}
-              <div class="tv__row" class:tv__row--sel={inSelection(row)} id={lineDomId(row)}>
+              <div class="tv__row" class:tv__row--sel={inSelection(row)} data-line={row}>
                 <button
                   type="button"
                   class="tv__num"

@@ -41,16 +41,21 @@ import {
   type IssueFilters,
 } from "./filters";
 import { toast } from "../toast/toast.svelte";
+import {
+  ISSUE_SCOPES,
+  carriedScope,
+  carryScope,
+  isIssueScope,
+  resolveScope,
+  type IssueScope,
+} from "./scope";
 
 // LIF-308: issue-list content slices are deliberately separate from the
 // persisted filter/sort/group state below. A tab narrows the current result;
 // it must never overwrite the user's underlying view preferences.
-export type IssueSubTab = "all" | "recent" | "open" | "closed";
-export const ISSUE_SUB_TAB_IDS = ["all", "recent", "open", "closed"] as const;
-
-function isIssueSubTab(id: string): id is IssueSubTab {
-  return ISSUE_SUB_TAB_IDS.includes(id as IssueSubTab);
-}
+// The tab is the issue scope shared by List, Board and Graph (scope.ts).
+export type IssueSubTab = IssueScope;
+export const ISSUE_SUB_TAB_IDS = ISSUE_SCOPES;
 
 // ── LIF-243: undo layer for status/priority/module mutations ────────────
 //
@@ -253,6 +258,9 @@ export class IssueListState {
    *  Kept separately from the issue-view state key, which predates LIF-308
    *  and is keyed by project identifier. */
   private issueSubTabProjectId = $state<string | null>(null);
+  /** Account the scope was resolved for, so an implicit scope carried to
+   *  another view never crosses accounts (scope.ts). */
+  private issueSubTabAccount: string | number | null = null;
 
   // ── Filters ──
   // Multi-select: each holds the chosen values, empty for no filter. An
@@ -300,20 +308,15 @@ export class IssueListState {
   // ── Topbar popovers (only one open at a time, but tracked separately so
   //    the global click/Escape handlers can close whichever is open) ──
   searchExpanded = $state(false);
-  displayOpen = $state(false);
-  sortOpen = $state(false);
   newMenuOpen = $state(false);
   /** Unified filter popover (LIF-222). Replaces the previous row of four
    *  inline `<Select>` filter triggers. */
   filterOpen = $state(false);
-  /** Swimlane-picker popover (LIF-241). Board mode only. */
-  lanesOpen = $state(false);
-  /** Sub-`sm` overflow menu (LIF-350). Below the `sm` breakpoint the
-   *  saved-views, sort and display/swimlane triggers fold behind a single
-   *  button so the topbar fits one row on a 360px phone; this tracks that
-   *  button's popover. At `sm` and up the three controls sit in the row
-   *  and nothing ever sets this. */
+  /** View options: saved views, grouping, sort, density and swimlanes. */
   overflowOpen = $state(false);
+  /** The scope picker (All / Recent / Open / Closed issues) at the start
+   *  of the toolbar. */
+  scopeOpen = $state(false);
 
   // ── Row interaction: keyboard focus, multi-select, inline dropdowns ──
   // Shared between the keyboard handler, the bulk handlers, and IssueRow.
@@ -322,6 +325,11 @@ export class IssueListState {
   focusedIndex = $state(-1);
   selectedIds = $state<Set<number>>(new Set());
   lastSelectedIdx = $state(-1);
+  /** Selection mode, entered from Select in the options menu or the
+   *  preview. A tap on a row then toggles it instead of opening it, and the
+   *  toolbar shows the count with Select all. Selecting by keyboard or with
+   *  a modifier click works without it. */
+  selectMode = $state(false);
   /** Issue id whose inline status picker is open (or null). */
   statusDropdownId = $state<number | null>(null);
   /** Issue id whose inline priority picker is open (or null). */
@@ -347,6 +355,7 @@ export class IssueListState {
   clearSelection(): void {
     this.selectedIds = new Set();
     this.lastSelectedIdx = -1;
+    this.selectMode = false;
   }
 
   // ── Filter helpers ──
@@ -471,12 +480,10 @@ export class IssueListState {
   // ── Popover helpers ──
   /** Close every topbar popover. Used by the global click + Escape paths. */
   closePopovers(): void {
-    this.displayOpen = false;
-    this.sortOpen = false;
     this.newMenuOpen = false;
     this.filterOpen = false;
-    this.lanesOpen = false;
     this.overflowOpen = false;
+    this.scopeOpen = false;
   }
 
   /** Count of active filters, for the topbar Filter button badge. */
@@ -497,19 +504,45 @@ export class IssueListState {
     this.issueSubTabProjectId = null;
   }
 
-  /** Load a project's saved content slice without writing a default. */
-  hydrateIssueSubTab(projectId: string): void {
+  /** Load a project's saved scope without writing a default. Without a
+   *  saved choice, reuse the scope another issue view resolved for this
+   *  account and project in this tab, then `fallback` (All for List and
+   *  Board, Open for a Graph opened directly). */
+  hydrateIssueSubTab(
+    projectId: string,
+    opts: { account?: string | number | null; fallback?: IssueSubTab } = {},
+  ): void {
+    const account = opts.account ?? null;
     this.issueSubTabProjectId = projectId;
-    this.issueSubTab = (loadSubTab("issues", projectId, ISSUE_SUB_TAB_IDS) ?? "all") as IssueSubTab;
+    this.issueSubTabAccount = account;
+    this.issueSubTab = resolveScope(
+      loadSubTab("issues", projectId, ISSUE_SUB_TAB_IDS),
+      carriedScope(account, projectId),
+      opts.fallback ?? "all",
+    );
+    carryScope(account, projectId, this.issueSubTab);
   }
 
   /** Save only an explicit user selection; hydrate/reset never persist. */
   selectIssueSubTab(id: string): void {
-    if (!isIssueSubTab(id)) return;
+    if (!isIssueScope(id)) return;
     this.issueSubTab = id;
     if (this.issueSubTabProjectId) {
       saveSubTab("issues", this.issueSubTabProjectId, id);
+      carryScope(this.issueSubTabAccount, this.issueSubTabProjectId, id);
     }
+  }
+
+  /** Whether anything narrows the shown set: filters, search or a scope
+   *  other than All. */
+  isNarrowed(): boolean {
+    return this.hasActiveFilters() || !!this.searchQuery.trim() || this.issueSubTab !== "all";
+  }
+
+  /** Clear filters, search and scope back to the full project. */
+  showEverything(): void {
+    this.clearFilters();
+    if (this.issueSubTab !== "all") this.selectIssueSubTab("all");
   }
 
   // ── Persistence wiring ──
@@ -517,6 +550,7 @@ export class IssueListState {
    *  localStorage. Sets `hydrated` so the persist effect can start. */
   hydrate(projectId: string): void {
     const s = loadListState(projectId);
+    this.clearSelection();
     this.filterStatus = toFilterList(s.filterStatus);
     this.filterPriority = toFilterList(s.filterPriority);
     this.filterLabel = toFilterList(s.filterLabel);

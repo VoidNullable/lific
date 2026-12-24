@@ -425,12 +425,7 @@ fn search_entities_fts(
                             ELSE cpp.identifier || '-DOC-' || cpg.sequence
                         END
                 END,
-                s.title,
-                CASE WHEN s.body = '' OR s.body IS NULL
-                     THEN snippet(search_index, 0, '**', '**', '...', 32)
-                     ELSE snippet(search_index, 1, '**', '**', '...', 32)
-                END,
-                s.project_id, c.page_id
+                s.title, s.rowid, s.project_id, c.page_id
          FROM search_index s
          LEFT JOIN issues i ON s.entity_type = 'issue' AND i.id = s.entity_id
          LEFT JOIN pages pg ON s.entity_type = 'page' AND pg.id = s.entity_id
@@ -446,11 +441,26 @@ fn search_entities_fts(
         "{base_sql} WHERE {} {order_clause} LIMIT ? OFFSET ?",
         conditions.join(" AND "),
     );
+    let fts_query = params[0].clone();
     params.extend([Value::Integer(limit), Value::Integer(offset)]);
 
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(params), row_to_search_result)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    let mut hits = rows.collect::<Result<Vec<_>, _>>()?;
+
+    // A snippet tokenizes the whole document again, so only the hits on this
+    // page get one. In the query above, every match would.
+    let mut stmt = conn.prepare_cached(
+        "SELECT CASE WHEN body = '' OR body IS NULL
+                     THEN snippet(search_index, 0, '**', '**', '...', 32)
+                     ELSE snippet(search_index, 1, '**', '**', '...', 32)
+                END
+         FROM search_index WHERE search_index MATCH ?1 AND rowid = ?2",
+    )?;
+    for (rowid, hit) in &mut hits {
+        hit.snippet = stmt.query_row(rusqlite::params![fts_query, *rowid], |row| row.get(0))?;
+    }
+    Ok(hits.into_iter().map(|(_, hit)| hit).collect())
 }
 
 /// The `WHERE` fragments and their bound values shared by the entity hit page
@@ -506,17 +516,21 @@ fn count_entities_fts(
     Ok(count)
 }
 
-fn row_to_search_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchResult> {
-    Ok(SearchResult {
-        result_type: row.get(0)?,
-        id: row.get(1)?,
-        identifier: row.get(2)?,
-        title: row.get(3)?,
-        snippet: row.get(4)?,
-        project_id: row.get(5)?,
-        parent_page_id: row.get(6)?,
-        partial_match: false,
-    })
+/// A ranked hit without its snippet, and the index row to read that from.
+fn row_to_search_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, SearchResult)> {
+    Ok((
+        row.get(4)?,
+        SearchResult {
+            result_type: row.get(0)?,
+            id: row.get(1)?,
+            identifier: row.get(2)?,
+            title: row.get(3)?,
+            snippet: String::new(),
+            project_id: row.get(5)?,
+            parent_page_id: row.get(6)?,
+            partial_match: false,
+        },
+    ))
 }
 
 // ── Similar open issues (LIF-477) ────────────────────────────
@@ -720,9 +734,9 @@ fn with_literal_progress_budget<T>(
             callbacks += 1;
             callbacks >= MAX_LITERAL_PROGRESS_CALLBACKS
         }),
-    );
+    )?;
     let result = query();
-    conn.progress_handler(0, None::<fn() -> bool>);
+    conn.progress_handler(0, None::<fn() -> bool>)?;
 
     result.map_err(|error| match error {
         LificError::Database(error)
@@ -805,6 +819,7 @@ fn search_literal_issues(
     let (visibility, visible_ids) =
         super::project_visibility_sql("i.project_id", visible_project_ids);
     params.extend(visible_ids.into_iter().map(Value::Integer));
+    let in_project = literal_project_sql("i.project_id", q.project_id);
     let mut stmt = conn.prepare(&format!(
         "SELECT i.id, p.identifier, i.sequence, i.title, i.description,
                 i.project_id, i.updated_at
@@ -813,7 +828,7 @@ fn search_literal_issues(
          WHERE (instr(lower(i.title), lower(?1)) > 0
             OR instr(lower(i.description), lower(?1)) > 0)
            AND i.deleted_at IS NULL
-           AND (?2 IS NULL OR i.project_id = ?2)
+           AND {in_project}
            AND {visibility}",
     ))?;
     let mapped = stmt.query_map(rusqlite::params_from_iter(params), |row| {
@@ -851,6 +866,7 @@ fn search_literal_pages(
     let (visibility, visible_ids) =
         super::project_visibility_sql("pg.project_id", visible_project_ids);
     params.extend(visible_ids.into_iter().map(Value::Integer));
+    let in_project = literal_project_sql("pg.project_id", q.project_id);
     let mut stmt = conn.prepare(&format!(
         "SELECT pg.id, p.identifier, pg.sequence, pg.title, pg.content,
                 pg.project_id, pg.updated_at
@@ -859,7 +875,7 @@ fn search_literal_pages(
          WHERE (instr(lower(pg.title), lower(?1)) > 0
             OR instr(lower(pg.content), lower(?1)) > 0)
            AND pg.deleted_at IS NULL
-           AND (?2 IS NULL OR pg.project_id = ?2)
+           AND {in_project}
            AND {visibility}",
     ))?;
     let mapped = stmt.query_map(rusqlite::params_from_iter(params), |row| {
@@ -900,6 +916,13 @@ fn search_literal_comments(
         visible_project_ids,
     );
     params.extend(visible_ids.into_iter().map(Value::Integer));
+    let in_project = match q.project_id {
+        Some(_) => {
+            "(c.issue_id IN (SELECT id FROM issues WHERE project_id = ?2)
+              OR c.page_id IN (SELECT id FROM pages WHERE project_id = ?2))"
+        }
+        None => "?2 IS NULL",
+    };
     let mut stmt = conn.prepare(&format!(
         "SELECT c.id, c.content, c.updated_at, c.issue_id, c.page_id,
                 cip.identifier, ci.sequence, ci.project_id,
@@ -911,7 +934,7 @@ fn search_literal_comments(
          LEFT JOIN projects cpp ON cpp.id = cpg.project_id
          WHERE instr(lower(c.content), lower(?1)) > 0
            AND c.deleted_at IS NULL
-           AND (?2 IS NULL OR COALESCE(ci.project_id, cpg.project_id) = ?2)
+           AND {in_project}
            AND {visibility}",
     ))?;
     let mapped = stmt.query_map(rusqlite::params_from_iter(params), |row| {
@@ -974,13 +997,23 @@ fn search_literal_attachments(
     let (link_scope, scope_params) =
         super::attachments::visible_link_scope_sql("a.id", q.project_id, visible_project_ids);
     let mut params = vec![Value::Text(needle.into())];
+    params.extend(scope_params.iter().cloned());
     params.extend(scope_params);
+    // The text index leads, read once: it cannot look a row up by
+    // attachment, so joined the other way it is read again for every file,
+    // which spends the whole budget on a few hundred of them.
     let mut stmt = conn.prepare(&format!(
         "SELECT a.id, a.filename, a.created_at, COALESCE(f.extracted_text, '')
-         FROM attachments a
-         LEFT JOIN attachments_fts f ON f.attachment_id = a.id
+         FROM attachments_fts f
+         CROSS JOIN attachments a ON a.id = f.attachment_id
          WHERE (instr(lower(a.filename), lower(?1)) > 0
                 OR instr(lower(COALESCE(f.extracted_text, '')), lower(?1)) > 0)
+           AND {link_scope}
+         UNION ALL
+         SELECT a.id, a.filename, a.created_at, ''
+         FROM attachments a
+         WHERE instr(lower(a.filename), lower(?1)) > 0
+           AND a.id NOT IN (SELECT attachment_id FROM attachments_fts)
            AND {link_scope}",
     ))?;
     let mapped = stmt.query_map(rusqlite::params_from_iter(params), |row| {
@@ -1014,6 +1047,15 @@ fn search_literal_attachments(
         }
     }
     Ok(())
+}
+
+/// The scope of [`literal_params`]'s `?2`. A plain equality when there is one,
+/// so the project's index keeps every other project's text unread.
+fn literal_project_sql(column: &str, project_id: Option<i64>) -> String {
+    match project_id {
+        Some(_) => format!("{column} = ?2"),
+        None => "?2 IS NULL".into(),
+    }
 }
 
 fn literal_params(needle: &str, project_id: Option<i64>) -> Vec<Value> {
@@ -2388,6 +2430,48 @@ mod tests {
             mode: Some("literal".into()),
             ..Default::default()
         }
+    }
+
+    /// Enough files that reading the text index once per file runs out of
+    /// budget, which failed every literal search on a well-used instance.
+    #[test]
+    fn literal_mode_reaches_the_end_of_many_attachments() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let project = seed_project(&conn, "MNY");
+        let issue = seed_issue(&conn, project, "Holds the files");
+        conn.execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500)
+             INSERT INTO attachments (sha256, filename, mime, size_bytes)
+             SELECT printf('%064x', i), 'file-' || i || '.txt', 'text/plain', 1 FROM n;
+             INSERT INTO attachment_links (attachment_id, entity_type, entity_id)
+             SELECT id, 'issue', {issue} FROM attachments;
+             DELETE FROM attachments_fts
+              WHERE attachment_id = (SELECT id FROM attachments WHERE filename = 'file-1499.txt');"
+        ))
+        .unwrap();
+
+        let named = |needle: &str| -> Vec<String> {
+            search(
+                &conn,
+                &SearchQuery {
+                    query: needle.into(),
+                    project_id: Some(project),
+                    mode: Some("literal".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.title)
+            .collect()
+        };
+        assert_eq!(named("FILE-1500."), ["file-1500.txt"]);
+        assert_eq!(
+            named("file-1499."),
+            ["file-1499.txt"],
+            "missing from the index"
+        );
     }
 
     #[test]

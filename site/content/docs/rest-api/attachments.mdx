@@ -26,7 +26,7 @@ Files may be at most 10 MiB; a larger one is `400`. Lific decides the type from 
 
 Each account may upload 30 files per 10 minutes. The 31st is refused with `403`, not `429`.
 
-A file that is never linked is removed by the hourly cleanup once it is a day old. If the attachment store is busy with a backup or restore, the upload is `503` with `Retry-After: 2`; try again.
+A file that is never linked is removed by the hourly cleanup once it is a day old. If the attachment store is busy, for example with a project export, the upload is `503` with `Retry-After: 2`; try again. Backups don't block uploads.
 
 Returns `id`, `url` (the path to reference in Markdown), `filename`, `mime`, `size`, `width`, `height`, `alt_text` and `has_thumbnail`.
 
@@ -91,7 +91,40 @@ curl -X PUT --data-binary @crash.png "$LIFIC/api/uploads/<token>"
 
 ## GET `/api/attachments`
 
-The files linked to one item. Query: `entity_type` (`issue`, `page` or `comment`) and `entity_id`, both required. **Viewer** on the item's project. Returns an attachment array.
+The files linked to one item. Query: `entity_type` (`issue`, `page` or `comment`) and `entity_id`, both required. **Viewer** on the item's project; a workspace page needs an administrator. Returns an attachment array.
+
+For an issue or page, add `include_comments=true` to include files from the entire discussion, even comments outside the latest page of results. Each attachment ID appears once, with two extra fields:
+
+- `on_document`: true for files linked directly to the issue or page, including uploads without an inline Markdown reference.
+- `comments`: the comments on **this** issue or page that link the file, newest first. Each has an `id`, `kind` (`comment`, `verification` or `decision`) and `created_at`. Empty if no comment links the file.
+
+Direct attachments come first, in the plain listing's order. Files linked only from comments follow, ordered by their newest comment. The listing excludes deleted comments and comments on other items. The same read permissions apply. Using `include_comments=true` with `entity_type=comment` returns `400`.
+
+```bash
+curl "$LIFIC/api/attachments?entity_type=issue&entity_id=42&include_comments=true" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+[
+  {
+    "id": 17,
+    "filename": "crash.png",
+    "mime": "image/png",
+    "size_bytes": 48213,
+    "uploader_id": 3,
+    "created_at": "2026-12-01 14:02:11",
+    "width": 1280,
+    "height": 720,
+    "alt_text": null,
+    "has_thumbnail": true,
+    "on_document": true,
+    "comments": [
+      { "id": 88, "kind": "verification", "created_at": "2026-12-03 09:15:40" }
+    ]
+  }
+]
+```
 
 ## GET `/api/attachments/{id}`
 
@@ -121,7 +154,7 @@ The kind is decided from the file's bytes, not its stored type.
 
 Where the file is used, and which other uploads have the same bytes. Returns:
 
-- `entities`: each place that references it, with `entity_type`, `entity_id`, `identifier` (null for a comment) and `title` (for a comment, its first line).
+- `entities`: each place that references it, with `entity_type`, `entity_id`, `identifier` (null for a comment), `title` (for a comment, its first line), `parent_identifier` (the issue or page a comment is on) and `page_id` (the page to open, for a page or a comment on one).
 - `duplicates`: other attachments with identical content, each with `attachment_id`, `filename` and its own `entities`.
 
 Only places in projects you can read are listed. A duplicate used only in projects you cannot read still appears, with an empty `entities`, so it tells you a copy exists without telling you where.
@@ -140,6 +173,7 @@ Every file linked anywhere in the project, for a file manager. **Viewer.**
 
 | Parameter | Meaning |
 | --- | --- |
+| `search` | Text the filename must contain, ignoring case, at most 255 characters. `%`, `_` and `*` are ordinary characters. |
 | `mime_class` | `image`, `video`, `audio`, `text`, `pdf`, `archive` or `other`. |
 | `uploader` | A username. |
 | `entity_type` | Only files linked from an `issue`, `page` or `comment`. |
@@ -147,7 +181,7 @@ Every file linked anywhere in the project, for a file manager. **Viewer.**
 | `order` | `asc` or `desc`. Defaults to `desc`, except `asc` for `filename`. |
 | `limit`, `offset` | Default 50, at most 500. |
 
-Returns `items`, `has_more`, and `total_count` and `total_bytes` for everything matching the filters, not only this page. Each item has `id`, `filename`, `mime`, `mime_class`, `size_bytes`, `uploader_id`, `uploader`, `uploader_display_name`, `created_at` and `entities`: the places in **this** project that use it, each with `entity_type`, `entity_id`, `identifier`, `title` and `page_id`.
+The filters combine, and all of them apply before paging. Returns `items`, `has_more`, and `total_count` and `total_bytes` for everything matching the filters, not only this page. `uploaders` lists everyone who uploaded a file in the project, whatever the filters: the names `uploader` accepts. Each item has `id`, `filename`, `mime`, `mime_class`, `size_bytes`, `width`, `height`, `has_thumbnail`, `uploader_id`, `uploader`, `uploader_display_name`, `created_at` and `entities`: the places in **this** project that use it, each with `entity_type`, `entity_id`, `identifier`, `title` and `page_id`.
 
 ## GET `/api/projects/{id}/attachments/orphans`
 

@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, params, types::Value};
 
 use crate::db::models::{
-    Attachment, AttachmentActor, AttachmentEntity, LinkedEntity, PendingOrphan, ProjectAttachment,
-    ProjectAttachmentPage, ProjectAttachmentQuery,
+    Attachment, AttachmentActor, AttachmentEntity, CommentKind, LinkedEntity, PendingOrphan,
+    ProjectAttachment, ProjectAttachmentPage, ProjectAttachmentQuery,
 };
 use crate::error::LificError;
 
@@ -162,6 +162,12 @@ pub fn delete_orphan_attachment(conn: &Connection, id: i64) -> Result<Option<Str
            AND NOT EXISTS (
                SELECT 1 FROM attachment_links WHERE attachment_id = ?1
            )
+           AND NOT EXISTS (
+               SELECT 1 FROM milestone_check_results WHERE attachment_id = ?1
+           )
+           AND NOT EXISTS (
+               SELECT 1 FROM feature_attachments WHERE attachment_id = ?1
+           )
          RETURNING sha256",
         params![id],
         |row| row.get::<_, String>(0),
@@ -220,47 +226,192 @@ pub fn list_for_entity(
     rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
 }
 
-/// Every entity an attachment is linked to, in link order. Unknown
-/// `entity_type` values (impossible under the table's CHECK, but cheap to be
-/// defensive about) are skipped rather than erroring.
-pub fn links_for(
+/// One live comment on an issue or page that references an attachment, as
+/// listed by [`list_for_parent_with_comments`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AttachmentCommentRef {
+    pub id: i64,
+    pub kind: CommentKind,
+    pub created_at: String,
+}
+
+/// An attachment used by an issue or page, either linked directly
+/// (`on_document`) or in one or more of its live comments (`comments`, newest
+/// first), or both. Serializes as the ordinary attachment record with those
+/// two fields added.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ParentAttachment {
+    #[serde(flatten)]
+    pub attachment: Attachment,
+    pub on_document: bool,
+    pub comments: Vec<AttachmentCommentRef>,
+}
+
+/// Every attachment an issue or page uses: the directly linked files,
+/// followed by the ones only its comments link. One row per attachment id,
+/// however many comments reference it.
+///
+/// Rows linked by the document keep [`list_for_entity`]'s order. Rows linked
+/// only by comments follow, ordered by their newest referencing comment,
+/// newest first. Each row's `comments` lists the live comments of THIS parent
+/// that link it, newest first; a link from another issue's or page's comment
+/// is not reported. Deleted comments are left out, and a deleted parent
+/// lists nothing from its comments.
+///
+/// Two statements regardless of how many files or comments there are. The
+/// caller resolves the parent and applies the read gate on the same
+/// connection, inside the same read transaction.
+pub fn list_for_parent_with_comments(
     conn: &Connection,
-    attachment_id: i64,
-) -> Result<Vec<(AttachmentEntity, i64)>, LificError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT entity_type, entity_id FROM attachment_links
-         WHERE attachment_id = ?1
-         ORDER BY created_at, entity_id",
-    )?;
-    let rows = stmt.query_map(params![attachment_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    entity: AttachmentEntity,
+    parent_id: i64,
+) -> Result<Vec<ParentAttachment>, LificError> {
+    let (parent_column, parent_table) = match entity {
+        AttachmentEntity::Issue => ("issue_id", "issues"),
+        AttachmentEntity::Page => ("page_id", "pages"),
+        AttachmentEntity::Comment => {
+            return Err(LificError::BadRequest(
+                "include_comments applies to an issue or page, not a comment".into(),
+            ));
+        }
+    };
+
+    let mut rows: Vec<ParentAttachment> = list_for_entity(conn, entity, parent_id)?
+        .into_iter()
+        .map(|attachment| ParentAttachment {
+            attachment,
+            on_document: true,
+            comments: Vec::new(),
+        })
+        .collect();
+    let mut position: std::collections::HashMap<i64, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (row.attachment.id, index))
+        .collect();
+
+    let columns = prefixed_attachment_columns("a");
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {columns}, c.id, c.kind, c.created_at
+         FROM comments c
+         JOIN {parent_table} parent ON parent.id = c.{parent_column} AND parent.deleted_at IS NULL
+         JOIN attachment_links l ON l.entity_type = 'comment' AND l.entity_id = c.id
+         JOIN attachments a ON a.id = l.attachment_id
+         WHERE c.{parent_column} = ?1 AND c.deleted_at IS NULL
+         ORDER BY c.created_at DESC, c.id DESC, a.id"
+    ))?;
+    let linked = stmt.query_map(params![parent_id], |row| {
+        let attachment = row_to_attachment(row)?;
+        let comment = AttachmentCommentRef {
+            id: row.get(10)?,
+            kind: row.get(11)?,
+            created_at: row.get(12)?,
+        };
+        Ok((attachment, comment))
     })?;
-    let mut links = Vec::new();
-    for row in rows {
-        let (entity_type, entity_id) = row?;
-        if let Ok(entity) = entity_type.parse::<AttachmentEntity>() {
-            links.push((entity, entity_id));
+    for item in linked {
+        let (attachment, comment) = item?;
+        match position.get(&attachment.id) {
+            Some(&index) => rows[index].comments.push(comment),
+            None => {
+                position.insert(attachment.id, rows.len());
+                rows.push(ParentAttachment {
+                    attachment,
+                    on_document: false,
+                    comments: vec![comment],
+                });
+            }
         }
     }
-    Ok(links)
+    Ok(rows)
+}
+
+/// One place an attachment is used, as a listing names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkLabel {
+    /// The issue or page identifier; `PRO-1#c7` for a comment on it.
+    pub label: String,
+    /// The project it belongs to, so a caller can drop links it has no role
+    /// on. `None` for a workspace page.
+    pub project_id: Option<i64>,
+}
+
+/// Where each of `attachment_ids` is used, in link order. A link whose
+/// entity, or whose comment's issue or page, is gone (the orphan sweep has
+/// not reached it yet) is left out.
+pub fn link_labels(
+    conn: &Connection,
+    attachment_ids: &[i64],
+) -> Result<std::collections::HashMap<i64, Vec<LinkLabel>>, LificError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT l.attachment_id, c.id,
+                ip.identifier, i.sequence, i.project_id,
+                pp.identifier, pg.sequence, pg.project_id, pg.id
+         FROM attachment_links l
+         LEFT JOIN comments c ON l.entity_type = 'comment' AND c.id = l.entity_id
+              AND c.deleted_at IS NULL
+         LEFT JOIN issues i ON i.deleted_at IS NULL
+              AND i.id = CASE l.entity_type WHEN 'issue' THEN l.entity_id ELSE c.issue_id END
+         LEFT JOIN projects ip ON ip.id = i.project_id
+         LEFT JOIN pages pg ON pg.deleted_at IS NULL
+              AND pg.id = CASE l.entity_type WHEN 'page' THEN l.entity_id ELSE c.page_id END
+         LEFT JOIN projects pp ON pp.id = pg.project_id
+         WHERE l.attachment_id IN (SELECT value FROM json_each(?1))
+         ORDER BY l.attachment_id, l.created_at, l.entity_id, l.entity_type",
+    )?;
+    let mut rows = stmt.query([super::json_ids(attachment_ids)])?;
+    let mut labels = std::collections::HashMap::<i64, Vec<LinkLabel>>::new();
+    while let Some(row) = rows.next()? {
+        let project: Option<String> = row.get(2)?;
+        let (parent, project_id) = match project {
+            Some(project) => (issue_identifier(Some(&project), row.get(3)?), row.get(4)?),
+            None if row.get::<_, Option<i64>>(8)?.is_some() => (
+                page_identifier(row.get::<_, Option<String>>(5)?.as_deref(), row.get(6)?),
+                row.get(7)?,
+            ),
+            None => continue,
+        };
+        let parent = parent.unwrap_or_default();
+        labels.entry(row.get(0)?).or_default().push(LinkLabel {
+            label: match row.get::<_, Option<i64>>(1)? {
+                Some(comment_id) => format!("{parent}#c{comment_id}"),
+                None => parent,
+            },
+            project_id,
+        });
+    }
+    Ok(labels)
 }
 
 /// Every attachment linked to any entity owned by `project_id`, deduplicated
 /// (one attachment can be linked into several entities in the same project).
 /// Comment links resolve through the comment's parent issue or page, matching
 /// how `attachment_allowed_for_project` scopes an attachment to a project.
+/// Files kept by one of the project's Features count too.
 pub fn list_for_project(conn: &Connection, project_id: i64) -> Result<Vec<Attachment>, LificError> {
     let columns = prefixed_attachment_columns("a");
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT DISTINCT {columns}
+        "SELECT {columns}
          FROM attachments a
-         JOIN attachment_links l ON l.attachment_id = a.id
-         LEFT JOIN issues i ON l.entity_type = 'issue' AND i.id = l.entity_id AND i.deleted_at IS NULL
-         LEFT JOIN pages p ON l.entity_type = 'page' AND p.id = l.entity_id AND p.deleted_at IS NULL
-         LEFT JOIN comments c ON l.entity_type = 'comment' AND c.id = l.entity_id AND c.deleted_at IS NULL
-         LEFT JOIN issues ci ON ci.id = c.issue_id AND ci.deleted_at IS NULL
-         LEFT JOIN pages cp ON cp.id = c.page_id AND cp.deleted_at IS NULL
-         WHERE ?1 IN (i.project_id, p.project_id, ci.project_id, cp.project_id)
+         WHERE a.id IN (
+             SELECT l.attachment_id FROM attachment_links l
+             CROSS JOIN issues i ON i.id = l.entity_id
+             WHERE l.entity_type = 'issue' AND i.project_id = ?1 AND i.deleted_at IS NULL
+             UNION ALL
+             SELECT l.attachment_id FROM attachment_links l
+             CROSS JOIN pages p ON p.id = l.entity_id
+             WHERE l.entity_type = 'page' AND p.project_id = ?1 AND p.deleted_at IS NULL
+             UNION ALL
+             SELECT l.attachment_id FROM attachment_links l
+             CROSS JOIN comments c ON c.id = l.entity_id AND c.deleted_at IS NULL
+             LEFT JOIN issues ci ON ci.id = c.issue_id AND ci.deleted_at IS NULL
+             LEFT JOIN pages cp ON cp.id = c.page_id AND cp.deleted_at IS NULL
+             WHERE l.entity_type = 'comment' AND ?1 IN (ci.project_id, cp.project_id)
+             UNION ALL
+             SELECT fa.attachment_id FROM feature_attachments fa
+             JOIN features f ON f.id = fa.feature_id
+             WHERE f.project_id = ?1
+         )
          ORDER BY a.id"
     ))?;
     let rows = stmt.query_map(params![project_id], row_to_attachment)?;
@@ -386,7 +537,8 @@ fn unlink_all(
 /// An authenticated caller may introduce an attachment only when they uploaded
 /// it, they are an administrator, or it is already linked to another entity in
 /// the same project. That is what stops a user who can edit one document from
-/// guessing another user's unlinked attachment id and importing it.
+/// guessing another user's unlinked attachment id and importing it. A file one
+/// of the project's Features keeps counts as linked in that project.
 ///
 /// A trusted local operator (the direct-SQL CLI) is past every gate the moment
 /// they can open the database file, so the check collapses to "does the row
@@ -452,6 +604,11 @@ fn admissible_ids(
                           cp.project_id
                       )
                 )
+                OR EXISTS (
+                    SELECT 1 FROM feature_attachments fa
+                    JOIN features f ON f.id = fa.feature_id
+                    WHERE fa.attachment_id = a.id AND f.project_id = ?{project}
+                )
             )",
         ids = super::placeholders(n),
         is_admin = n + 1,
@@ -497,7 +654,8 @@ pub struct OrphanAttachment {
 }
 
 /// Find attachments with no links whose `created_at` is older than
-/// `grace_seconds` ago. The grace window keeps a just-uploaded attachment
+/// `grace_seconds` ago. Evidence on a milestone check and a file a Feature
+/// keeps both count as a use and are never swept. The grace window keeps a just-uploaded attachment
 /// (linked a moment later, once its markdown is saved) from being swept out
 /// from under an in-progress compose.
 pub fn find_orphans(
@@ -509,6 +667,8 @@ pub fn find_orphans(
          FROM attachments a
          LEFT JOIN attachment_links l ON l.attachment_id = a.id
          WHERE l.attachment_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM milestone_check_results r WHERE r.attachment_id = a.id)
+           AND NOT EXISTS (SELECT 1 FROM feature_attachments fa WHERE fa.attachment_id = a.id)
            AND a.created_at < datetime('now', ?1)",
     )?;
     // A negative grace means "collect everything, even brand-new" (used by
@@ -612,6 +772,48 @@ fn listing_order_clause(sort: Option<&str>, order: Option<&str>) -> Result<Strin
     ))
 }
 
+/// Longest accepted filename search. Stored names stop at 255 characters, and
+/// the bound keeps the pattern well under SQLite's own limit.
+const MAX_FILENAME_SEARCH: usize = 255;
+
+/// `GLOB` pattern for "contains `needle`, ignoring case".
+///
+/// `LIKE` and `lower()` only fold ASCII, so `ÜBERSICHT.pdf` would not answer
+/// to `übersicht`. Spelling each character as a class of its case variants
+/// folds every script, and a class also makes GLOB's own wildcards literal.
+fn filename_pattern(needle: &str) -> String {
+    fn single(mut chars: impl Iterator<Item = char>) -> Option<char> {
+        let first = chars.next()?;
+        chars.next().is_none().then_some(first)
+    }
+    let mut pattern = String::from("*");
+    for c in needle.chars() {
+        let mut variants = vec![c];
+        let upper = single(c.to_uppercase());
+        for variant in [
+            upper,
+            single(c.to_lowercase()),
+            upper.and_then(|u| single(u.to_lowercase())),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !variants.contains(&variant) {
+                variants.push(variant);
+            }
+        }
+        if variants.len() == 1 && !matches!(c, '*' | '?' | '[') {
+            pattern.push(c);
+        } else {
+            pattern.push('[');
+            pattern.extend(variants);
+            pattern.push(']');
+        }
+    }
+    pattern.push('*');
+    pattern
+}
+
 type NamedParams = Vec<(&'static str, Box<dyn rusqlite::ToSql>)>;
 
 /// Bind a `NamedParams` for one `query_map` call.
@@ -641,12 +843,21 @@ pub fn list_project_attachments(
             .parse::<AttachmentEntity>()
             .map_err(LificError::BadRequest)?;
     }
+    let search = query.search.as_deref().filter(|s| !s.trim().is_empty());
+    if search.is_some_and(|s| s.chars().count() > MAX_FILENAME_SEARCH) {
+        return Err(LificError::BadRequest(format!(
+            "search is too long. Use at most {MAX_FILENAME_SEARCH} characters."
+        )));
+    }
     let order_clause = listing_order_clause(query.sort.as_deref(), query.order.as_deref())?;
 
     let (limit, offset) = super::page(query.limit, query.offset);
     let fetch = super::over_fetch(limit);
 
     let mut conditions = vec![project_link_exists(query.entity_type.is_some())];
+    if search.is_some() {
+        conditions.push("a.filename GLOB :search".to_string());
+    }
     if query.mime_class.is_some() {
         conditions.push(format!("({MIME_CLASS_SQL}) = :mime_class"));
     }
@@ -661,6 +872,9 @@ pub fn list_project_attachments(
         if let Some(entity_type) = query.entity_type.clone() {
             params.push((":entity_type", Box::new(entity_type)));
         }
+        if let Some(search) = search {
+            params.push((":search", Box::new(filename_pattern(search))));
+        }
         if let Some(class) = query.mime_class.clone() {
             params.push((":mime_class", Box::new(class)));
         }
@@ -673,7 +887,8 @@ pub fn list_project_attachments(
     let sql = format!(
         "SELECT a.id, a.filename, a.mime, ({MIME_CLASS_SQL}) AS mime_class, a.size_bytes,
                 a.uploader_id, COALESCE(a.imported_author, u.username),
-                COALESCE(a.imported_author, u.display_name), a.created_at
+                COALESCE(a.imported_author, u.display_name), a.created_at,
+                a.width, a.height
          FROM attachments a
          LEFT JOIN users u ON u.id = a.uploader_id
          WHERE {where_clause}
@@ -686,10 +901,16 @@ pub fn list_project_attachments(
 
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(bind(&params).as_slice(), |row| {
+        let mime: String = row.get(2)?;
+        let width: Option<i64> = row.get(9)?;
+        let height: Option<i64> = row.get(10)?;
         Ok(ProjectAttachment {
             id: row.get(0)?,
             filename: row.get(1)?,
-            mime: row.get(2)?,
+            has_thumbnail: crate::storage::expects_thumbnail(&mime, width, height),
+            mime,
+            width,
+            height,
             mime_class: row.get(3)?,
             size_bytes: row.get(4)?,
             uploader_id: row.get(5)?,
@@ -715,6 +936,25 @@ pub fn list_project_attachments(
             Ok((row.get(0)?, row.get(1)?))
         })?;
 
+    // Independent of the filters, so a chosen uploader never hides the others
+    // and a name is offered before any of its rows has been loaded.
+    let uploaders_sql = format!(
+        "SELECT MIN(name) FROM (
+             SELECT COALESCE(a.imported_author, u.username) AS name
+             FROM attachments a
+             LEFT JOIN users u ON u.id = a.uploader_id
+             WHERE {}
+         )
+         WHERE name IS NOT NULL
+         GROUP BY lower(name)
+         ORDER BY lower(name)",
+        project_link_exists(false)
+    );
+    let mut stmt = conn.prepare(&uploaders_sql)?;
+    let uploaders = stmt
+        .query_map(&[(":project_id", &project_id)], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+
     let ids: Vec<i64> = items.iter().map(|item| item.id).collect();
     let mut entities = linked_entities_in_project(conn, project_id, &ids)?;
     for item in &mut items {
@@ -726,6 +966,7 @@ pub fn list_project_attachments(
         has_more: page.has_more,
         total_count,
         total_bytes,
+        uploaders,
     })
 }
 
@@ -886,6 +1127,8 @@ pub fn list_project_orphans(
          LEFT JOIN users u ON u.id = a.uploader_id
          LEFT JOIN attachment_links l ON l.attachment_id = a.id
          WHERE l.attachment_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM milestone_check_results r WHERE r.attachment_id = a.id)
+           AND NOT EXISTS (SELECT 1 FROM feature_attachments fa WHERE fa.attachment_id = a.id)
          ORDER BY a.created_at ASC, a.id ASC",
     )?;
     let rows = stmt.query_map(params![project_id], |row| {
@@ -1129,17 +1372,18 @@ pub fn set_extracted_text(
 /// predate migration 042, or ones whose extraction failed. Returns
 /// `(id, sha256)` so the caller can read the blob and index it.
 ///
-/// Cheap by construction: bounded by the number of `text/*` rows, and the
-/// `NOT EXISTS` short-circuits on the first indexed row per attachment.
+/// Runs at every server start. An FTS table has no index on `attachment_id`,
+/// so the subquery must not depend on the row: this way it is read once, and
+/// not once per text attachment.
 pub fn unindexed_text_attachments(conn: &Connection) -> Result<Vec<(i64, String)>, LificError> {
     let mut stmt = conn.prepare(
         "SELECT a.id, a.sha256
          FROM attachments a
          WHERE a.mime LIKE 'text/%'
            AND a.size_bytes <= ?1
-           AND NOT EXISTS (
-               SELECT 1 FROM attachments_fts f
-               WHERE f.attachment_id = a.id AND f.extracted_text <> ''
+           AND a.id NOT IN (
+               SELECT f.attachment_id FROM attachments_fts f
+               WHERE f.extracted_text <> ''
            )
          ORDER BY a.id",
     )?;
@@ -1208,6 +1452,113 @@ pub fn sync_links(
     }
     let ids = parse_referenced_ids(markdown);
     sync_entity_links(conn, entity, entity_id, &ids, actor, project_id)
+}
+
+// ── Feature attachments (migration 083) ──────────────────────
+
+/// Reconcile the files a Feature keeps with the `/api/attachments/{id}`
+/// references in its description.
+///
+/// A Feature keeps its files in `feature_attachments` rather than
+/// `attachment_links`, but the rules are the ones [`sync_links`] applies to an
+/// issue or page: a reference the text no longer makes is dropped, and a new
+/// reference is kept only when [`admissible_ids`] lets this actor introduce
+/// it. A reference to a file the actor may not introduce, or to no file at
+/// all, is left in the text and kept by nothing.
+///
+/// An unattributed write has no actor to check, so it cannot keep anything.
+/// Unlike an issue or page, which leave their links alone then, a Feature
+/// refuses an unattributed write that adds a reference to an existing file it
+/// does not keep yet: saving it would report success while the orphan sweep
+/// deleted the file a day later.
+pub fn sync_feature_links(
+    conn: &Connection,
+    feature_id: i64,
+    project_id: i64,
+    markdown: &str,
+    actor: AttachmentActor,
+) -> Result<(), LificError> {
+    let referenced_ids = parse_referenced_ids(markdown);
+    if referenced_ids.len() > MAX_BODY_REFERENCES {
+        return Err(LificError::BadRequest(format!(
+            "this feature references more than {MAX_BODY_REFERENCES} distinct attachments; \
+             reduce them before saving"
+        )));
+    }
+    let referenced: HashSet<i64> = referenced_ids.iter().copied().collect();
+
+    let mut stmt =
+        conn.prepare_cached("SELECT attachment_id FROM feature_attachments WHERE feature_id = ?1")?;
+    let current: HashSet<i64> = stmt
+        .query_map(params![feature_id], |row| row.get(0))?
+        .collect::<Result<HashSet<_>, _>>()?;
+    drop(stmt);
+
+    let missing: Vec<i64> = referenced_ids
+        .iter()
+        .copied()
+        .filter(|id| !current.contains(id))
+        .collect();
+
+    if matches!(actor, AttachmentActor::Unattributed) {
+        // "Does the row exist" is exactly what the trusted-local policy asks.
+        let existing = admissible_ids(conn, &missing, AttachmentActor::TrustedLocal, None)?;
+        let mut unkept: Vec<i64> = missing
+            .iter()
+            .copied()
+            .filter(|id| existing.contains(id))
+            .collect();
+        if unkept.is_empty() {
+            return Ok(());
+        }
+        unkept.sort_unstable();
+        let ids = unkept
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(LificError::BadRequest(format!(
+            "this write cannot keep attachments for a feature, so it would lose attachment {ids}; \
+             save the description as a signed-in user"
+        )));
+    }
+
+    let stale: Vec<i64> = current.difference(&referenced).copied().collect();
+    if !stale.is_empty() {
+        let sql = format!(
+            "DELETE FROM feature_attachments WHERE feature_id = ? AND attachment_id IN ({})",
+            super::placeholders(stale.len())
+        );
+        let mut values = vec![Value::Integer(feature_id)];
+        values.extend(stale.iter().map(|id| Value::Integer(*id)));
+        conn.execute(&sql, rusqlite::params_from_iter(values))?;
+    }
+
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let admissible = admissible_ids(conn, &missing, actor, Some(project_id))?;
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO feature_attachments (feature_id, attachment_id) VALUES (?1, ?2)
+         ON CONFLICT(feature_id, attachment_id) DO NOTHING",
+    )?;
+    for id in missing.iter().filter(|id| admissible.contains(id)) {
+        insert.execute(params![feature_id, id])?;
+    }
+    Ok(())
+}
+
+/// Every project whose Features keep this attachment.
+pub fn feature_project_ids(conn: &Connection, attachment_id: i64) -> Result<Vec<i64>, LificError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT f.project_id
+         FROM feature_attachments fa
+         JOIN features f ON f.id = fa.feature_id
+         WHERE fa.attachment_id = ?1
+         ORDER BY f.project_id",
+    )?;
+    let rows = stmt.query_map(params![attachment_id], |row| row.get(0))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
 }
 
 #[cfg(test)]
@@ -1286,6 +1637,73 @@ mod tests {
 
         assert!(delete_attachment(&conn, att.id).unwrap());
         assert!(get_attachment(&conn, att.id).is_err());
+    }
+
+    #[test]
+    fn parent_listing_merges_comment_links_once_per_file() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let user = seed_user(&conn, "writer");
+        let issue = seed_issue(&conn);
+        let comment = |at: &str| {
+            conn.execute(
+                "INSERT INTO comments (issue_id, user_id, content, created_at)
+                 VALUES (?1, ?2, 'c', ?3)",
+                params![issue, user, at],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let older = comment("2026-01-01 10:00:00");
+        let newer = comment("2026-01-01 11:00:00");
+        let gone = comment("2026-01-01 12:00:00");
+        let file = |label: &str| {
+            create_attachment(&conn, &test_sha(label), label, "text/plain", 1, None)
+                .unwrap()
+                .id
+        };
+        let direct = file("direct");
+        let both = file("both");
+        let comment_only = file("comment-only");
+        let removed = file("removed");
+        link_attachment(&conn, direct, AttachmentEntity::Issue, issue).unwrap();
+        link_attachment(&conn, both, AttachmentEntity::Issue, issue).unwrap();
+        for comment_id in [older, newer] {
+            link_attachment(&conn, both, AttachmentEntity::Comment, comment_id).unwrap();
+            link_attachment(&conn, comment_only, AttachmentEntity::Comment, comment_id).unwrap();
+        }
+        link_attachment(&conn, removed, AttachmentEntity::Comment, gone).unwrap();
+        queries::comments::delete_comment(&conn, gone).unwrap();
+
+        let rows = list_for_parent_with_comments(&conn, AttachmentEntity::Issue, issue).unwrap();
+        let summary: Vec<(i64, bool, Vec<i64>)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.attachment.id,
+                    row.on_document,
+                    row.comments.iter().map(|c| c.id).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (direct, true, vec![]),
+                (both, true, vec![newer, older]),
+                (comment_only, false, vec![newer, older]),
+            ]
+        );
+
+        // A deleted parent contributes no comment links even if asked directly.
+        queries::delete_issue(&conn, issue).unwrap();
+        let rows = list_for_parent_with_comments(&conn, AttachmentEntity::Issue, issue).unwrap();
+        assert!(rows.iter().all(|row| row.comments.is_empty()));
+
+        assert!(matches!(
+            list_for_parent_with_comments(&conn, AttachmentEntity::Comment, older),
+            Err(LificError::BadRequest(_))
+        ));
     }
 
     #[test]
@@ -2076,6 +2494,149 @@ mod tests {
         assert_eq!(second.items[0].filename, "small.txt");
     }
 
+    fn search_names(conn: &Connection, project: i64, search: &str) -> Vec<String> {
+        let page = list_project_attachments(
+            conn,
+            project,
+            &ProjectAttachmentQuery {
+                search: Some(search.into()),
+                sort: Some("filename".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(usize::try_from(page.total_count).unwrap(), page.items.len());
+        page.items.into_iter().map(|a| a.filename).collect()
+    }
+
+    #[test]
+    fn project_listing_search_is_literal_and_ignores_case_in_every_script() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let project = seed_named_project(&conn, "SRC");
+        let issue = seed_issue_in(&conn, project, "target");
+        let names = [
+            "100%_done.png",
+            "100X_done.png",
+            "100%-done.png",
+            "ÜBERSICHT Straße.pdf",
+            "отчёт.txt",
+            "ΣΊΣΥΦΟΣ.txt",
+            "結果 レポート.png",
+            "a*b?[c]^d.log",
+            "axbyc.log",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            attach_to_issue(&conn, issue, &format!("s{i}"), name, "image/png", 1, None);
+        }
+
+        for (search, expected) in [
+            ("100%_DONE", vec!["100%_done.png"]),
+            ("0%", vec!["100%-done.png", "100%_done.png"]),
+            ("_", vec!["100%_done.png", "100X_done.png"]),
+            ("übersicht", vec!["ÜBERSICHT Straße.pdf"]),
+            ("STRAßE", vec!["ÜBERSICHT Straße.pdf"]),
+            ("ОТЧЁТ", vec!["отчёт.txt"]),
+            ("σίσυφος", vec!["ΣΊΣΥΦΟΣ.txt"]),
+            ("レポート", vec!["結果 レポート.png"]),
+            ("*", vec!["a*b?[c]^d.log"]),
+            ("B?[C]^", vec!["a*b?[c]^d.log"]),
+            ("[a-z]", vec![]),
+            ("missing", vec![]),
+        ] {
+            assert_eq!(search_names(&conn, project, search), expected, "{search}");
+        }
+        assert_eq!(
+            search_names(&conn, project, "  ").len(),
+            names.len(),
+            "a blank search is no search"
+        );
+        let too_long = ProjectAttachmentQuery {
+            search: Some("é".repeat(256)),
+            ..Default::default()
+        };
+        assert!(list_project_attachments(&conn, project, &too_long).is_err());
+        assert!(search_names(&conn, project, &"é".repeat(255)).is_empty());
+    }
+
+    #[test]
+    fn project_listing_search_covers_every_page_and_combines_with_filters() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let project = seed_named_project(&conn, "BIG");
+        let elsewhere = seed_named_project(&conn, "OTH");
+        let issue = seed_issue_in(&conn, project, "target");
+        let other_issue = seed_issue_in(&conn, elsewhere, "other");
+        let alice = seed_user(&conn, "alice");
+        let bob = seed_user(&conn, "Bob");
+        let carol = seed_user(&conn, "carol");
+        // The oldest row, so the default order puts it on the last page.
+        attach_to_issue(&conn, issue, "n", "Needle.PNG", "image/png", 7, Some(bob));
+        let tx = conn.unchecked_transaction().unwrap();
+        for i in 0..3000 {
+            let (name, mime) = if i % 10 == 0 {
+                (format!("replay-{i:04}.log"), "text/plain")
+            } else {
+                (format!("shot-{i:04}.png"), "image/png")
+            };
+            attach_to_issue(&conn, issue, &format!("b{i}"), &name, mime, 1, Some(alice));
+        }
+        tx.commit().unwrap();
+        attach_to_issue(
+            &conn,
+            other_issue,
+            "o",
+            "needle.png",
+            "image/png",
+            9,
+            Some(carol),
+        );
+
+        let found = list_project_attachments(
+            &conn,
+            project,
+            &ProjectAttachmentQuery {
+                search: Some("needle".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!((found.total_count, found.total_bytes), (1, 7));
+        assert_eq!(found.items[0].filename, "Needle.PNG");
+        assert!(!found.has_more);
+        assert_eq!(
+            found.uploaders,
+            ["alice", "Bob"],
+            "every uploader in this project, and nobody from another one"
+        );
+
+        let query = |offset| ProjectAttachmentQuery {
+            search: Some("REPLAY".into()),
+            mime_class: Some("text".into()),
+            uploader: Some("alice".into()),
+            sort: Some("filename".into()),
+            limit: Some(200),
+            offset: Some(offset),
+            ..Default::default()
+        };
+        let first = list_project_attachments(&conn, project, &query(0)).unwrap();
+        let second = list_project_attachments(&conn, project, &query(200)).unwrap();
+        assert_eq!((first.items.len(), first.has_more), (200, true));
+        assert_eq!((second.items.len(), second.has_more), (100, false));
+        assert_eq!((first.total_count, first.total_bytes), (300, 300));
+        assert_eq!((second.total_count, second.total_bytes), (300, 300));
+        assert_eq!(first.items[199].filename, "replay-1990.log");
+        assert_eq!(second.items[0].filename, "replay-2000.log");
+
+        let mismatch = ProjectAttachmentQuery {
+            uploader: Some("bob".into()),
+            ..query(0)
+        };
+        let none = list_project_attachments(&conn, project, &mismatch).unwrap();
+        assert_eq!((none.total_count, none.total_bytes), (0, 0));
+        assert_eq!(none.uploaders, ["alice", "Bob"]);
+    }
+
     #[test]
     fn project_listing_rejects_unknown_filters() {
         let pool = test_db();
@@ -2367,5 +2928,99 @@ mod tests {
     fn parse_ids_empty_when_none() {
         assert!(parse_referenced_ids("no attachments here").is_empty());
         assert!(parse_referenced_ids("/api/attachments/ trailing slash no id").is_empty());
+    }
+
+    #[test]
+    fn link_labels_name_live_uses_in_link_order() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let user = seed_user(&conn, "labeller");
+        let project = seed_named_project(&conn, "LBL");
+        let [kept, deleted] = ["kept", "deleted"].map(|title| seed_issue_in(&conn, project, title));
+        let page = |project_id| {
+            queries::create_page(
+                &conn,
+                &crate::db::models::CreatePage {
+                    project_id,
+                    title: "Page".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let (in_project, workspace) = (page(Some(project)), page(None));
+        let comment = |issue| {
+            queries::comments::create_comment(
+                &conn,
+                queries::comments::CommentParent::Issue(issue),
+                user,
+                "note",
+            )
+            .unwrap()
+            .id
+        };
+        let (on_kept, on_deleted) = (comment(kept), comment(deleted));
+        let [used, unused] = ["used", "unused"].map(|name| {
+            create_attachment(&conn, &test_sha(name), name, "image/png", 1, Some(user))
+                .unwrap()
+                .id
+        });
+        for (minute, (entity, id)) in [
+            (AttachmentEntity::Comment, on_kept),
+            (AttachmentEntity::Page, workspace.id),
+            (AttachmentEntity::Comment, on_deleted),
+            (AttachmentEntity::Issue, deleted),
+            (AttachmentEntity::Page, in_project.id),
+            (AttachmentEntity::Issue, kept),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            conn.execute(
+                "INSERT INTO attachment_links (attachment_id, entity_type, entity_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    used,
+                    entity.as_str(),
+                    id,
+                    format!("2026-01-01 00:0{minute}:00")
+                ],
+            )
+            .unwrap();
+        }
+        queries::delete_issue(&conn, deleted).unwrap();
+
+        let labels = link_labels(&conn, &[used, unused]).unwrap();
+        let named: Vec<(&str, Option<i64>)> = labels[&used]
+            .iter()
+            .map(|link| (link.label.as_str(), link.project_id))
+            .collect();
+        let comment_label = format!("LBL-1#c{on_kept}");
+        assert_eq!(
+            named,
+            [
+                (comment_label.as_str(), Some(project)),
+                (workspace.identifier.as_str(), None),
+                ("LBL-DOC-1", Some(project)),
+                ("LBL-1", Some(project)),
+            ]
+        );
+        assert!(!labels.contains_key(&unused));
+    }
+
+    #[test]
+    fn link_labels_ignore_missing_entities_but_propagate_database_errors() {
+        let pool = test_db();
+        let conn = pool.write().unwrap();
+        let att = create_attachment(&conn, &test_sha("a"), "a.png", "image/png", 1, None).unwrap();
+        link_attachment(&conn, att.id, AttachmentEntity::Issue, 1).unwrap();
+
+        assert!(link_labels(&conn, &[att.id]).unwrap().is_empty());
+
+        conn.execute("DROP TABLE issues", []).unwrap();
+        assert!(matches!(
+            link_labels(&conn, &[att.id]),
+            Err(LificError::Database(_))
+        ));
     }
 }

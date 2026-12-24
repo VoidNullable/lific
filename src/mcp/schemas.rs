@@ -9,74 +9,63 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchInput {
-    #[schemars(description = "Text to find in issues, pages, comments, and attachments")]
     pub query: String,
-    #[schemars(description = "Only this project")]
     pub project: Option<String>,
-    #[schemars(description = "Only issue, page, comment, or attachment")]
+    #[schemars(description = "issue, page, comment or attachment")]
     pub result_type: Option<String>,
-    #[schemars(description = "relevance (default) or recent")]
+    #[schemars(description = "fts: relevance (default) or recent")]
     pub sort: Option<String>,
     #[schemars(
-        description = "fts (default, word prefixes) or literal (substring, for punctuation)"
+        description = "fts (default, word prefixes) or literal (exact substring, newest first)"
     )]
     pub mode: Option<String>,
-    #[schemars(description = "Max results (default 20)")]
+    #[schemars(description = "Default 20")]
     pub limit: Option<i64>,
-    #[schemars(description = "Offset for paging")]
     pub offset: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListIssuesInput {
-    #[schemars(description = "Project ID, e.g. LIF. Optional in a repo-bound session")]
+    #[schemars(description = "Project ID unless repo-bound or using members")]
     pub project: Option<String>,
-    #[schemars(description = "backlog, todo, active, done, or cancelled")]
+    #[schemars(description = "backlog, todo, active, done or cancelled")]
     pub status: Option<String>,
-    #[schemars(description = "urgent, high, medium, low, or none")]
+    #[schemars(description = "urgent, high, medium, low or none")]
     pub priority: Option<String>,
-    #[schemars(description = "Module name")]
+    #[schemars(description = "Name; requires project")]
     pub module: Option<String>,
-    #[schemars(description = "Label name")]
+    #[schemars(description = "Name; requires project")]
     pub label: Option<String>,
-    #[schemars(description = "Only open issues with no open blocker or holding wait")]
+    #[schemars(description = "Open without unfinished blockers, holding waits or others' claims")]
     pub workable: Option<bool>,
-    #[schemars(description = "Only issues with an open blocker or holding wait")]
+    #[schemars(description = "Unfinished blocker (even cancelled) or holding wait")]
     pub blocked: Option<bool>,
-    #[schemars(
-        description = "Only active issues untouched for the instance's stale threshold (default 3 days)"
-    )]
+    #[schemars(description = "Active but idle (default 3 days)")]
     pub stale: Option<bool>,
-    #[schemars(description = "Created at or after this ISO date or datetime")]
+    #[schemars(description = "ISO date or datetime. since is inclusive, until exclusive")]
     pub created_since: Option<String>,
-    #[schemars(description = "Created before this (exclusive)")]
     pub created_until: Option<String>,
-    #[schemars(description = "Updated at or after this")]
     pub updated_since: Option<String>,
-    #[schemars(description = "Updated before this (exclusive)")]
     pub updated_until: Option<String>,
     #[schemars(
-        description = "sort_order (default), sequence, created, updated, priority, or target_date (undated last)"
+        description = "sort_order (default), sequence, created, updated, priority or target_date"
     )]
     pub order_by: Option<String>,
     #[schemars(description = "asc (default) or desc")]
     pub order: Option<String>,
-    #[schemars(description = "Max results (default 50)")]
+    #[schemars(description = "Default 50, max 500")]
     pub limit: Option<i64>,
-    #[schemars(description = "Offset for paging")]
     pub offset: Option<i64>,
     #[schemars(
-        description = "Issues across the projects where these users have a role (\"me\" is you); project becomes optional. Active and todo unless status/statuses says, sorted by status, priority, recency"
+        description = "Across these users' projects (me for yours). Default active and todo, by status, priority, recency"
     )]
     pub members: Option<Vec<String>>,
-    #[schemars(
-        description = "Roles that count for members: lead, maintainer, viewer, or all (default). Alone: your roles"
-    )]
+    #[schemars(description = "lead, maintainer, viewer or all (default). Alone: your projects")]
     pub roles: Option<Vec<String>>,
-    #[schemars(description = "Several statuses, or all. Not with status")]
+    #[schemars(description = "Several or all, instead of status")]
     pub statuses: Option<Vec<String>>,
-    #[schemars(description = "none (free for agents), human (needs a person), me, or a username")]
+    #[schemars(description = "none, human (any assignment), me or username")]
     pub assignee: Option<String>,
 }
 
@@ -86,80 +75,64 @@ pub struct GetIssueInput {
     // LIF-481: optional so a batch can omit it; the tool requires it
     // whenever `identifiers` is absent.
     #[serde(default)]
-    #[schemars(description = "Issue ID, e.g. PRO-42 (required unless identifiers is given)")]
+    #[schemars(description = "PRO-42")]
     pub identifier: String,
-    #[schemars(
-        description = "Up to 50 issue IDs to read in one call instead of identifier. An unknown one is reported inline"
-    )]
+    #[schemars(description = "Up to 50 IDs")]
     pub identifiers: Option<Vec<String>>,
-    #[schemars(description = "recent (default, last 3), all (newest 500), or none (count only)")]
+    #[schemars(description = "recent (default, last 3), all (newest 500) or none (count only)")]
     pub include_comments: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetActivityInput {
-    #[schemars(description = "Issue (PRO-42), page (PRO-DOC-3), or project (PRO)")]
+    #[schemars(description = "PRO-42, PRO-DOC-3 or PRO")]
     pub identifier: String,
-    #[schemars(
-        description = "Only entries after this ISO date or datetime (UTC unless offset given), oldest first"
-    )]
+    #[schemars(description = "After this ISO date or datetime, oldest first")]
     pub since: Option<String>,
-    #[schemars(description = "Max entries (default 30, cap 200)")]
+    #[schemars(description = "Default 30, max 200")]
     pub limit: Option<i64>,
-    #[schemars(description = "Offset for paging")]
     pub offset: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetBriefingInput {
-    #[schemars(description = "Project ID, e.g. LIF. Optional in a repo-bound session")]
     pub project: Option<String>,
-    #[schemars(
-        description = "last (changes since your previous briefing of this project) or an ISO date or datetime"
-    )]
+    #[schemars(description = "last, or ISO date or datetime")]
     pub since: Option<String>,
-    #[schemars(description = "Page IDs to report on; default recently updated")]
+    #[schemars(description = "Page IDs instead of recently updated pages")]
     pub pages: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateIssueInput {
-    #[schemars(description = "Project ID, e.g. LIF. Optional in a repo-bound session")]
     pub project: Option<String>,
     // LIF-478: optional so a batch can omit it; the tool requires it
     // whenever `issues` is absent.
     #[serde(default)]
-    #[schemars(description = "Issue title (required unless issues is given)")]
     pub title: String,
-    #[schemars(description = "Markdown description")]
     pub description: Option<String>,
-    #[schemars(description = "backlog (default), todo, active, done, or cancelled")]
+    #[schemars(description = "backlog (default), todo, active, done or cancelled")]
     pub status: Option<String>,
-    #[schemars(description = "urgent, high, medium, low, or none (default)")]
+    #[schemars(description = "urgent, high, medium, low or none (default)")]
     pub priority: Option<String>,
-    #[schemars(description = "Module name")]
+    #[schemars(description = "Name")]
     pub module: Option<String>,
-    #[schemars(description = "Label names")]
+    #[schemars(description = "Existing names; unknown labels ignored")]
     pub labels: Option<Vec<String>>,
-    #[schemars(description = "Start date, YYYY-MM-DD")]
     pub start_date: Option<String>,
-    #[schemars(description = "Due date, YYYY-MM-DD")]
     pub target_date: Option<String>,
     #[schemars(
-        description = "Who must do it: [\"human\"] for any person, or usernames (\"me\" is you). Omit to leave it to agents"
+        description = "Omit for agents, [\"human\"] for any person, or usernames (me = caller or bot owner)"
     )]
     pub assignees: Option<Vec<String>>,
-    #[schemars(description = "Issue IDs this one blocks")]
     pub blocks: Option<Vec<String>>,
-    #[schemars(description = "Issue IDs that block this one")]
     pub blocked_by: Option<Vec<String>>,
-    #[schemars(description = "Related issue IDs")]
     pub relates_to: Option<Vec<String>>,
     #[schemars(
-        description = "Up to 50 issues to create in one transaction, each with the fields above; their relations may also name another item by index or title. Only project may accompany it",
+        description = "Up to 50, atomic. Only project and op_key go outside. Relations also accept batch titles or indexes from \"0\"",
         schema_with = "create_issue_items_schema"
     )]
     // Without a serde default, the custom schema made schemars list
@@ -167,21 +140,37 @@ pub struct CreateIssueInput {
     #[serde(default)]
     pub issues: Option<Vec<CreateIssueItem>>,
     #[serde(default, skip_serializing)]
-    #[schemars(
-        description = "Any unique string. When retrying after a timeout or lost reply, reuse it: the first result comes back and nothing is written twice"
-    )]
+    #[schemars(description = "Unique key; reuse when retrying")]
     pub op_key: Option<String>,
 }
 
-/// The published shape of `CreateIssueInput::issues`: objects that need a
-/// title. The derived item schema would repeat every field in `$defs`
-/// (100 tokens or more on every `tools/list`) to say what the description
-/// already does. Deserialization is still strict: `CreateIssueItem` denies
-/// unknown keys.
+/// The published shape of `CreateIssueInput::issues`. It names every field of
+/// [`CreateIssueItem`], though not what each one means: the single-issue
+/// fields beside it do. Gemini refuses a whole request, whichever tool it
+/// wants to call, when a schema requires a property it doesn't declare.
 fn create_issue_items_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let text = serde_json::json!({ "type": "string" });
+    let list = serde_json::json!({ "type": "array", "items": text });
     schemars::json_schema!({
         "type": ["array", "null"],
-        "items": { "type": "object", "required": ["title"] }
+        "items": {
+            "type": "object",
+            "properties": {
+                "title": text,
+                "description": text,
+                "status": text,
+                "priority": text,
+                "module": text,
+                "labels": list,
+                "start_date": text,
+                "target_date": text,
+                "assignees": list,
+                "blocks": list,
+                "blocked_by": list,
+                "relates_to": list
+            },
+            "required": ["title"]
+        }
     })
 }
 
@@ -207,114 +196,100 @@ pub struct CreateIssueItem {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateIssueInput {
-    #[schemars(description = "Issue ID like PRO-42")]
+    #[schemars(description = "PRO-42")]
     pub identifier: String,
-    #[schemars(description = "New title")]
     pub title: Option<String>,
-    #[schemars(description = "New description (markdown)")]
+    #[schemars(description = "Whole body; requires overwrite=true and expected_seq")]
     pub description: Option<String>,
-    #[schemars(description = "backlog, todo, active, done, or cancelled")]
+    pub overwrite: Option<bool>,
+    #[schemars(description = "Exact edit; must match once unless replace_all")]
+    #[serde(alias = "oldString")]
+    pub old_string: Option<String>,
+    #[serde(alias = "newString")]
+    pub new_string: Option<String>,
+    #[serde(alias = "replaceAll")]
+    pub replace_all: Option<bool>,
+    #[schemars(description = "To edit: description (default) or title")]
+    pub field: Option<String>,
+    #[schemars(description = "backlog, todo, active, done or cancelled")]
     pub status: Option<String>,
-    #[schemars(description = "urgent, high, medium, low, or none")]
+    #[schemars(description = "urgent, high, medium, low or none")]
     pub priority: Option<String>,
-    #[schemars(description = "Module name; \"\" clears it")]
+    #[schemars(description = "Name; \"\" clears")]
     pub module: Option<String>,
-    #[schemars(description = "Replace labels")]
+    #[schemars(description = "Replaces all; unknown labels ignored")]
     pub labels: Option<Vec<String>>,
-    #[schemars(description = "Start date, YYYY-MM-DD")]
     pub start_date: Option<String>,
-    #[schemars(description = "Due date, YYYY-MM-DD")]
     pub target_date: Option<String>,
-    #[schemars(
-        description = "The seq you last read; the update is refused if the issue changed since"
-    )]
+    #[schemars(description = "Reject changes if seq differs")]
     pub expected_seq: Option<i64>,
     #[schemars(
-        description = "Replace who must do it: [] frees it for agents, [\"human\"] any person, or usernames (\"me\" is you)"
+        description = "Replace: [] frees for agents, [\"human\"] any person, or usernames (me = caller or bot owner)"
     )]
     pub assignees: Option<Vec<String>>,
-    #[schemars(
-        description = "How you verified the work (markdown), only with status=done. Saved as a verification comment"
-    )]
+    #[schemars(description = "Verification comment; only with status=done")]
     pub evidence: Option<String>,
     #[schemars(
-        description = "true holds it for you (others are refused until it expires; todo or backlog becomes active; again to extend). false releases it"
+        description = "true takes or renews an exclusive claim and activates todo/backlog; false releases"
     )]
     pub claim: Option<bool>,
-    #[schemars(description = "Claim length in minutes, 1 to 1440 (default 15)")]
+    #[schemars(description = "1 to 1440 (default 15)")]
     pub claim_minutes: Option<i64>,
-    #[schemars(
-        description = "The worker id a claim returned, to resume it in a new stdio session. Over HTTP send it as the X-Lific-Worker header instead"
-    )]
+    #[schemars(description = "ID of the stdio claim to resume (HTTP: X-Lific-Worker header)")]
     pub worker: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MoveIssueInput {
-    #[schemars(description = "Issue ID like PRO-42")]
+    #[schemars(description = "PRO-42")]
     pub identifier: String,
-    #[schemars(description = "Target project ID (e.g. LIF)")]
     pub project: String,
-    #[schemars(
-        description = "Module in the target project. Omitted: a module of the same name is kept, else cleared"
-    )]
+    #[schemars(description = "Defaults to the same name there, else none")]
     pub module: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BulkUpdateInput {
-    #[schemars(description = "Project ID (e.g. LIF)")]
     pub project: String,
     // ── Filter (which issues to change; mirrors list_issues) ──
-    #[schemars(description = "Only issues with this status")]
     pub filter_status: Option<String>,
-    #[schemars(description = "Only issues with this priority")]
     pub filter_priority: Option<String>,
-    #[schemars(description = "Only issues in this module")]
     pub filter_module: Option<String>,
-    #[schemars(description = "Only issues with this label")]
     pub filter_label: Option<String>,
     // ── Target (fields to set on every matching issue) ──
-    #[schemars(description = "Status to set")]
     pub set_status: Option<String>,
-    #[schemars(description = "Priority to set")]
     pub set_priority: Option<String>,
-    #[schemars(description = "Module to set")]
     pub set_module: Option<String>,
-    #[schemars(description = "Assignment to set, as in update_issue")]
+    #[schemars(description = "Replace: [] frees for agents, [\"human\"] any person, or usernames")]
     pub set_assignees: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetBoardInput {
-    #[schemars(description = "Project ID, e.g. LIF. Optional in a repo-bound session")]
     pub project: Option<String>,
-    #[schemars(description = "status (default), priority, or module")]
+    #[schemars(description = "status (default), priority or module")]
     pub group_by: Option<String>,
-    #[schemars(description = "Show done and cancelled issues (default false)")]
     pub include_closed: Option<bool>,
-    #[schemars(description = "Max issues per column")]
     pub max_per_column: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LinkIssuesInput {
-    #[schemars(description = "Source issue ID (e.g. PRO-1); omit for a wait")]
+    #[schemars(description = "Issue ID; omit for waits")]
     #[serde(default)]
     pub source: String,
-    #[schemars(description = "Target issue ID (e.g. PRO-2)")]
     pub target: String,
-    #[schemars(description = "Relation type: blocks, relates_to, or duplicate")]
+    #[schemars(description = "blocks (also for waits), relates_to or duplicate")]
     pub relation_type: String,
-    #[schemars(description = "Wait: username target waits on until cleared")]
+    #[schemars(description = "Wait for this username until cleared")]
     pub user: Option<String>,
-    #[schemars(description = "Wait: day (YYYY-MM-DD) target stops being blocked")]
+    #[schemars(description = "Wait lifts on this YYYY-MM-DD")]
     pub from: Option<String>,
-    #[schemars(description = "Wait: last expected day; overdue after it")]
+    #[schemars(description = "Overdue after this date (default from)")]
     pub until: Option<String>,
     #[schemars(description = "Wait note")]
     pub note: Option<String>,
@@ -323,195 +298,148 @@ pub struct LinkIssuesInput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UnlinkIssuesInput {
-    #[schemars(description = "First issue ID; omit to clear a wait")]
+    #[schemars(description = "Issue ID; omit for waits")]
     #[serde(default)]
     pub source: String,
-    #[schemars(description = "Second issue ID")]
     pub target: String,
-    #[schemars(description = "Clear target's wait on this user")]
     pub user: Option<String>,
-    #[schemars(description = "Clear target's date wait starting this day")]
     pub from: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetPageInput {
-    #[schemars(description = "Page ID like LIF-DOC-1, or a workspace page like DOC-1")]
+    #[schemars(description = "PRO-DOC-1 or DOC-1")]
     pub identifier: String,
-    #[schemars(description = "Read one section by heading text or anchor, with its subsections")]
+    #[schemars(description = "Heading or anchor, including subsections")]
     pub section: Option<String>,
-    #[schemars(description = "Return only headings, section sizes, and seq")]
+    #[schemars(description = "Headings, sizes and seq only")]
     pub outline: Option<bool>,
-    #[schemars(description = "Return only the diff since this earlier seq")]
+    #[schemars(description = "Content diff since this seq; use alone")]
     pub since_seq: Option<i64>,
-    #[schemars(description = "Continue a cut read from this character offset")]
+    #[schemars(description = "First character within the section or page; not with outline")]
     pub offset: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreatePageInput {
-    #[schemars(description = "Project ID; omit for a workspace page")]
     pub project: Option<String>,
-    #[schemars(description = "Page title")]
     pub title: String,
-    #[schemars(description = "Markdown content")]
     pub content: Option<String>,
-    #[schemars(description = "Folder name")]
     pub folder: Option<String>,
-    #[schemars(description = "Status: draft, active, complete, archived")]
+    #[schemars(description = "draft (default), active, complete or archived")]
     pub status: Option<String>,
-    #[schemars(description = "Label names (project pages only)")]
+    #[schemars(description = "Existing names; unknown labels ignored")]
     pub labels: Option<Vec<String>>,
-    #[schemars(
-        description = "Make it the project's conventions page; only when the project has none"
-    )]
+    #[schemars(description = "Make this the project's conventions page if it has none")]
     pub conventions: Option<bool>,
     #[serde(default, skip_serializing)]
-    #[schemars(
-        description = "Any unique string. When retrying after a timeout or lost reply, reuse it: the first result comes back and nothing is written twice"
-    )]
+    #[schemars(description = "Unique key; reuse when retrying")]
     pub op_key: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdatePageInput {
-    #[schemars(description = "Page ID like LIF-DOC-1")]
+    #[schemars(description = "PRO-DOC-1 or DOC-1")]
     pub identifier: String,
-    #[schemars(description = "New title")]
     pub title: Option<String>,
-    #[schemars(description = "New markdown content")]
+    #[schemars(description = "Whole body; requires overwrite=true and expected_seq")]
     pub content: Option<String>,
-    #[schemars(description = "Folder name; \"\" moves to the project root")]
+    pub overwrite: Option<bool>,
+    #[schemars(description = "Exact edit; must match once unless replace_all")]
+    #[serde(alias = "oldString")]
+    pub old_string: Option<String>,
+    #[serde(alias = "newString")]
+    pub new_string: Option<String>,
+    #[serde(alias = "replaceAll")]
+    pub replace_all: Option<bool>,
+    #[schemars(description = "To edit: content (default) or title")]
+    pub field: Option<String>,
+    #[schemars(description = "Name; \"\" moves to project root")]
     pub folder: Option<String>,
-    #[schemars(description = "Status: draft, active, complete, archived")]
+    #[schemars(description = "draft, active, complete or archived")]
     pub status: Option<String>,
-    #[schemars(description = "Pin to the top of the page list")]
     pub pinned: Option<bool>,
-    #[schemars(description = "Replace labels; [] clears")]
+    #[schemars(description = "Replaces all; unknown labels ignored")]
     pub labels: Option<Vec<String>>,
-    #[schemars(
-        description = "The seq you last read; the update is refused if the page changed since"
-    )]
+    #[schemars(description = "Reject changes if seq differs")]
     pub expected_seq: Option<i64>,
-}
-
-/// LIF-472: the four edit tools also accept `oldString`, `newString` and
-/// `replaceAll`, the spelling agents trained on camelCase edit tools send.
-/// Serde aliases only: the advertised schema stays snake_case.
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EditIssueInput {
-    #[schemars(description = "Issue ID like PRO-42")]
-    pub identifier: String,
-    #[schemars(description = "Exact text to find; must match once unless replace_all")]
-    #[serde(alias = "oldString")]
-    pub old_string: String,
-    #[schemars(description = "Replacement; must differ")]
-    #[serde(alias = "newString")]
-    pub new_string: String,
-    #[schemars(description = "Field to edit: 'description' (default) or 'title'")]
-    pub field: Option<String>,
-    #[schemars(description = "Replace every match (default false)")]
-    #[serde(alias = "replaceAll")]
-    pub replace_all: Option<bool>,
-}
-
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EditPageInput {
-    #[schemars(description = "Page ID like LIF-DOC-1")]
-    pub identifier: String,
-    #[schemars(description = "Exact text to find; must match once unless replace_all")]
-    #[serde(alias = "oldString")]
-    pub old_string: String,
-    #[schemars(description = "Replacement; must differ")]
-    #[serde(alias = "newString")]
-    pub new_string: String,
-    #[schemars(description = "Field to edit: 'content' (default) or 'title'")]
-    pub field: Option<String>,
-    #[schemars(description = "Replace every match (default false)")]
-    #[serde(alias = "replaceAll")]
-    pub replace_all: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteInput {
-    #[schemars(description = "issue, page, plan, project, module, label, or folder")]
+    #[schemars(
+        description = "issue, page, plan, feature, milestone, project, module, label or folder"
+    )]
     pub resource_type: String,
-    #[schemars(description = "ID (LIF-1, LIF-DOC-1, LIF) or module, label, or folder name")]
+    #[schemars(description = "ID. Modules, labels and folders: name, with project")]
     pub identifier: String,
-    #[schemars(description = "Project ID, for a module, label, or folder")]
     pub project: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListResourcesInput {
-    #[schemars(description = "project, module, label, folder, page, issue, or plan")]
+    #[schemars(
+        description = "project, module, label, folder, page, issue, plan, feature or milestone"
+    )]
     pub resource_type: String,
-    #[schemars(description = "Project ID; needed for most types unless the session is repo-bound")]
+    #[schemars(description = "Omit to list projects or all visible pages")]
     pub project: Option<String>,
-    #[schemars(description = "Folder name (pages)")]
+    #[schemars(description = "Pages; requires project")]
     pub folder: Option<String>,
-    #[schemars(description = "Label name (issues, pages)")]
+    #[schemars(description = "Pages")]
     pub label: Option<String>,
-    #[schemars(description = "Page or plan status")]
+    #[schemars(description = "Pages, plans, features or milestones, like active or archived")]
     pub status: Option<String>,
-    #[schemars(description = "Pages: sort_order (default), title, status, created, or updated")]
+    #[schemars(description = "Pages: sort_order (default), title, status, created or updated")]
     pub order_by: Option<String>,
     #[schemars(description = "Pages: asc (default) or desc")]
     pub order: Option<String>,
-    #[schemars(description = "Max results (issues and pages 100, plans 50, cap 500)")]
+    #[schemars(description = "Default 100 for issues and pages, else 50. Max 500")]
     pub limit: Option<i64>,
-    #[schemars(description = "Offset for issues, pages, or plans")]
     pub offset: Option<i64>,
-    #[schemars(
-        description = "Projects only: keep projects where these users have a role (\"me\" is you)"
-    )]
+    #[schemars(description = "Projects for these users or me")]
     pub members: Option<Vec<String>>,
-    #[schemars(description = "Projects only: roles that count for members (default all)")]
+    #[schemars(description = "Projects: members' roles (default all). Alone: yours")]
     pub roles: Option<Vec<String>>,
-    #[schemars(description = "Projects only: statuses to count (default all); [] prints none")]
+    #[schemars(description = "Projects: issue statuses to count (default all, [] none)")]
     pub statuses: Option<Vec<String>>,
-    #[schemars(
-        description = "Projects only: roles to name every member of (lead, maintainer, viewer, all); [] prints counts only"
-    )]
+    #[schemars(description = "Projects: name members with these roles; [] counts only")]
     pub show_members: Option<Vec<String>>,
-    #[schemars(
-        description = "Projects only: full descriptions (default: first line, up to 100 characters)"
-    )]
+    #[schemars(description = "Projects: full descriptions instead of previews")]
     pub verbose: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManageResourceInput {
-    #[schemars(description = "project, module, label, or folder")]
+    #[schemars(description = "project, module, label or folder")]
     pub resource_type: String,
     #[schemars(description = "create or update")]
     pub action: String,
-    #[schemars(description = "Current name, to update a module, label, or folder")]
+    #[schemars(description = "Module, label or folder to update")]
     pub current_name: Option<String>,
-    #[schemars(description = "Project ID, for modules, labels, folders, and project updates")]
+    #[schemars(description = "Omit only when creating a project")]
     pub project: Option<String>,
-    #[schemars(description = "Name; required to create")]
+    #[schemars(description = "Required to create; new name on update")]
     pub name: Option<String>,
-    #[schemars(description = "Project identifier, e.g. PRO (at most 5 characters, uppercase)")]
+    #[schemars(
+        description = "Required for new projects: 1-5 uppercase letters/digits, letter first, not DOC. Updating it renames every ID"
+    )]
     pub identifier: Option<String>,
-    #[schemars(description = "Description")]
     pub description: Option<String>,
-    #[schemars(description = "Module status: backlog, planned, active, paused, done, cancelled")]
+    #[schemars(description = "Module, active by default")]
     pub status: Option<String>,
-    #[schemars(description = "Label color, e.g. #EF4444")]
+    #[schemars(description = "Label, like #EF4444")]
     pub color: Option<String>,
-    #[schemars(description = "Project or module icon: 'lucide:<Name>' or an emoji; \"\" clears")]
+    #[schemars(description = "Emoji or lucide:Name; \"\" clears")]
     pub emoji: Option<String>,
     #[schemars(
-        description = "Project conventions page, the rules for working in its tracker: empty (default), ai_managed (agents file, edit and close issues), human_managed (people write issues, agents close them) or human_owned (people write and close issues). On update, a template creates the missing page and none stops the briefing suggesting one"
+        description = "Project template: empty (default), ai_managed (agents write and close), human_managed (people write, agents close) or human_owned (people do both). On update, adds a missing conventions page; none stops the reminder"
     )]
     pub conventions: Option<String>,
 }
@@ -541,58 +469,46 @@ impl ManageResourceInput {
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddCommentInput {
-    #[schemars(description = "Issue (LIF-1), page (LIF-DOC-1), or workspace page (DOC-1) ID")]
+    #[schemars(description = "PRO-42, PRO-DOC-1 or DOC-1")]
     pub identifier: String,
-    #[schemars(description = "Comment content (markdown)")]
     pub content: String,
     #[serde(default)]
-    #[schemars(
-        description = "comment (default) or decision. Decisions always appear in get_issue."
-    )]
+    #[schemars(description = "get_issue always lists decisions")]
     pub kind: crate::db::models::CommentWriteKind,
     #[serde(default, skip_serializing)]
-    #[schemars(
-        description = "Any unique string. When retrying after a timeout or lost reply, reuse it: the first result comes back and nothing is written twice"
-    )]
+    #[schemars(description = "Unique key; reuse when retrying")]
     pub op_key: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListCommentsInput {
-    #[schemars(description = "Only comments of this kind: comment, decision, or verification")]
     pub kind: Option<crate::db::models::CommentKind>,
-    #[schemars(description = "Issue (LIF-1), page (LIF-DOC-1), or workspace page (DOC-1) ID")]
+    #[schemars(description = "PRO-42, PRO-DOC-1 or DOC-1")]
     pub identifier: String,
-    #[schemars(description = "Only this author's comments")]
     pub author: Option<String>,
-    #[schemars(description = "desc (default, newest first) or asc")]
+    #[schemars(description = "desc (default) or asc")]
     pub order: Option<String>,
-    #[schemars(description = "Max comments (default 50, cap 500)")]
+    #[schemars(description = "Default 50, max 500")]
     pub limit: Option<i64>,
-    #[schemars(description = "Offset for paging")]
     pub offset: Option<i64>,
 }
 
-/// Two modes, exactly one per call: `content` replaces the whole body, or
-/// `old_string` + `new_string` does the exact-string replacement that
-/// `edit_issue` and `edit_page` do. Unknown fields are rejected so a caller
-/// that guesses the contract wrong gets an error instead of a silently
-/// rewritten comment (GitHub #64).
+/// Comments have no metadata-only mode. The revision belongs to the comment.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditCommentInput {
-    #[schemars(description = "Comment id")]
     pub comment_id: i64,
-    #[schemars(description = "New body, replacing all of it. Not with old_string")]
+    #[schemars(description = "Whole body; requires overwrite=true and expected_seq")]
     pub content: Option<String>,
-    #[schemars(description = "Exact text to find; must match once unless replace_all")]
+    pub overwrite: Option<bool>,
+    #[schemars(description = "Comment seq from list_comments, not the parent seq")]
+    pub expected_seq: Option<i64>,
+    #[schemars(description = "Exact edit; must match once unless replace_all")]
     #[serde(alias = "oldString")]
     pub old_string: Option<String>,
-    #[schemars(description = "Replacement; must differ")]
     #[serde(alias = "newString")]
     pub new_string: Option<String>,
-    #[schemars(description = "Replace every match (default false)")]
     #[serde(alias = "replaceAll")]
     pub replace_all: Option<bool>,
 }
@@ -600,72 +516,63 @@ pub struct EditCommentInput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteCommentInput {
-    #[schemars(description = "Comment id")]
     pub comment_id: i64,
 }
 
 // ── Plans (LIF-168/169/170/171) ──────────────────────────────
 
+// Plain comments, because a doc comment would be published. What an agent has
+// to know is in the description of `CreatePlanInput::steps`.
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(rename = "Step")]
 pub struct PlanStepInput {
-    #[schemars(description = "Step title, short and imperative")]
     pub title: String,
-    #[schemars(description = "Optional longer notes/description for this step")]
     pub description: Option<String>,
-    #[schemars(description = "Issue ID this step mirrors (e.g. LIF-42)")]
+    // The issue this step mirrors.
     pub issue: Option<String>,
-    #[schemars(description = "Pre-mark this step done (default false)")]
+    // Initially checked. Does not close the issue on creation.
     pub done: Option<bool>,
-    #[schemars(description = "Nested child steps (any depth)")]
     pub steps: Option<Vec<PlanStepInput>>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreatePlanInput {
-    #[schemars(description = "Project ID, e.g. LIF. Optional in a repo-bound session")]
     pub project: Option<String>,
-    #[schemars(description = "Plan title")]
     pub title: String,
-    #[schemars(description = "Anchor issue; closing it archives the plan")]
+    #[schemars(description = "Marking this issue done archives the plan")]
     pub anchor_issue: Option<String>,
-    #[schemars(
-        description = "Full nested step tree. Each step: {title, description?, issue?, done?, steps?[]}"
-    )]
+    #[schemars(description = "issue is an ID to mirror; done does not close it")]
     pub steps: Option<Vec<PlanStepInput>>,
     #[serde(default, skip_serializing)]
-    #[schemars(
-        description = "Any unique string. When retrying after a timeout or lost reply, reuse it: the first result comes back and nothing is written twice"
-    )]
+    #[schemars(description = "Unique key; reuse when retrying")]
     pub op_key: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetPlanInput {
-    #[schemars(description = "Plan ID like LIF-PLAN-3")]
+    #[schemars(description = "PRO-PLAN-3")]
     pub plan: String,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditPlanStepInput {
-    #[schemars(description = "Plan ID like LIF-PLAN-3")]
+    #[schemars(description = "PRO-PLAN-3")]
     pub plan: String,
     #[schemars(
         description = "Step ID from get_plan, not its position. For #18, pass integer step_id: 18 (no # or quotes)"
     )]
     pub step_id: i64,
-    #[schemars(description = "Exact text to find; must match once unless replace_all")]
+    #[schemars(description = "Must match once unless replace_all")]
     #[serde(alias = "oldString")]
     pub old_string: String,
-    #[schemars(description = "Replacement string")]
     #[serde(alias = "newString")]
     pub new_string: String,
-    #[schemars(description = "Field to edit: 'description' (default) or 'title'")]
+    #[schemars(description = "description (default) or title")]
     pub field: Option<String>,
-    #[schemars(description = "Replace every match (default false)")]
     #[serde(alias = "replaceAll")]
     pub replace_all: Option<bool>,
 }
@@ -673,45 +580,38 @@ pub struct EditPlanStepInput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdatePlanStepInput {
-    #[schemars(description = "Plan ID like LIF-PLAN-3")]
+    #[schemars(description = "PRO-PLAN-3")]
     pub plan: String,
     #[schemars(
-        description = "Step ID from get_plan, not its position. For #18, pass integer step_id: 18 (no # or quotes). Omit to change the plan"
+        description = "Step ID from get_plan, not its position. For #18, pass integer step_id: 18 (no # or quotes)"
     )]
     pub step_id: Option<i64>,
-    #[schemars(description = "New title for the target")]
+    #[schemars(description = "Rename step, or plan without step_id")]
     pub title: Option<String>,
     // ── Plan-level (step_id omitted) ──
-    #[schemars(description = "Plan status: active, done, or archived")]
+    #[schemars(description = "Plan: active, done or archived. Checking all steps sets done")]
     pub status: Option<String>,
-    #[schemars(description = "Set the plan's anchor issue")]
+    #[schemars(description = "Marking this issue done archives the plan")]
     pub anchor_issue: Option<String>,
-    #[schemars(description = "Clear the plan's anchor issue")]
     pub clear_anchor: Option<bool>,
     // ── Step-level (step_id set) ──
-    #[schemars(description = "Mark the step done or not; a linked issue follows")]
+    #[schemars(description = "Checking closes a linked open issue; unchecking never reopens it")]
     pub done: Option<bool>,
-    #[schemars(description = "Attach an issue (e.g. LIF-42) to the step")]
+    #[schemars(description = "Issue ID to mirror; replaces any link")]
     pub attach_issue: Option<String>,
-    #[schemars(description = "Detach the step's issue")]
     pub detach_issue: Option<bool>,
-    #[schemars(
-        description = "Add a step with this title: under step_id, or top-level when step_id is omitted"
-    )]
+    #[schemars(description = "Append under step_id or at top level without it")]
     pub add_child_title: Option<String>,
-    #[schemars(description = "Description for the new step")]
     pub add_child_description: Option<String>,
     #[schemars(description = "Issue the new step mirrors")]
     pub add_child_issue: Option<String>,
-    #[schemars(description = "Move the step under this step")]
     pub move_parent_step_id: Option<i64>,
-    #[schemars(description = "Move the step to the top level")]
     pub move_to_root: Option<bool>,
-    #[schemars(description = "New position among siblings, from 0")]
+    #[schemars(description = "Sibling sort key from 0. Omit to append")]
     pub move_position: Option<i64>,
-    #[schemars(description = "Delete the step and its children")]
+    #[schemars(description = "Delete the whole subtree")]
     pub delete: Option<bool>,
-    #[schemars(description = "Return the whole tree, not a receipt")]
+    #[schemars(description = "Return tree instead of receipt")]
     pub echo_tree: Option<bool>,
 }
 
@@ -719,39 +619,32 @@ pub struct UpdatePlanStepInput {
 #[serde(deny_unknown_fields)]
 pub struct UploadAttachmentInput {
     #[serde(default)]
-    #[schemars(description = "File name, e.g. crash-log.txt; defaults to the path's name")]
+    #[schemars(description = "Required without path")]
     pub filename: String,
     #[serde(default)]
-    #[schemars(description = "File bytes, base64 (max 10 MiB decoded)")]
     pub content_base64: String,
-    #[schemars(
-        description = "Local file to upload instead of content_base64; stdio connections only"
-    )]
+    #[schemars(description = "Local file, stdio only")]
     pub path: Option<String>,
-    #[schemars(
-        description = "File size in bytes, with no content: returns a one-time URL to PUT the file to"
-    )]
+    #[schemars(description = "HTTP: byte count without file content for a one-time PUT URL")]
     pub size: Option<i64>,
-    #[schemars(description = "Link to this issue or page")]
+    #[schemars(description = "Issue or page ID")]
     pub entity: Option<String>,
-    #[schemars(description = "Link to this comment instead")]
+    #[schemars(description = "Instead of entity")]
     pub comment_id: Option<i64>,
-    #[schemars(
-        description = "What the image shows, for screen readers and agents (max 1000 chars)"
-    )]
+    #[schemars(description = "Max 1000 characters")]
     pub alt_text: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetAttachmentInput {
-    #[schemars(description = "Attachment id, e.g. 12 for /api/attachments/12")]
+    #[schemars(description = "12 for /api/attachments/12")]
     pub attachment_id: i64,
-    #[schemars(description = "Text only: zero-indexed first line to return")]
+    #[schemars(description = "Text/SVG: first line, zero-based")]
     pub offset: Option<i64>,
-    #[schemars(description = "Text only: max lines to return (default 200, cap 500)")]
+    #[schemars(description = "Text/SVG: lines (default 200, max 500)")]
     pub limit: Option<i64>,
-    #[schemars(description = "Images only: the original instead of a copy scaled to 1600px")]
+    #[schemars(description = "Original image instead of 1600px preview")]
     pub full: Option<bool>,
 }
 
@@ -760,17 +653,16 @@ pub struct GetAttachmentInput {
 pub struct ListAttachmentsInput {
     #[schemars(description = "Issue or page ID")]
     pub entity: Option<String>,
-    #[schemars(description = "Every attachment in this project instead")]
     pub project: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportInput {
-    #[schemars(description = "Issue (PRO-42), page (PRO-DOC-3), or project (PRO)")]
+    #[schemars(description = "PRO-42, PRO-DOC-3 or PRO")]
     pub identifier: String,
-    #[schemars(description = "Project only: zero-indexed document offset")]
+    #[schemars(description = "Project documents to skip")]
     pub offset: Option<i64>,
-    #[schemars(description = "Project only: max documents (default 20, cap 100)")]
+    #[schemars(description = "Project documents (default 20, max 100)")]
     pub limit: Option<i64>,
 }

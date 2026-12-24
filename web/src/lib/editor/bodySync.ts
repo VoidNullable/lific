@@ -2,7 +2,7 @@
 //
 // The editor saves on its own a moment after typing stops, and on blur. Saves
 // carry the `expected_seq` the editor last synced with, so a body changed
-// elsewhere (an agent's `edit_issue`, another tab) is never overwritten
+// elsewhere (an agent's `update_issue`, another tab) is never overwritten
 // blindly. Bodies changed elsewhere reach the editor as text; they are turned
 // into edits and applied as a transaction, so the caret, the selection and
 // the undo history survive.

@@ -159,7 +159,9 @@ A create can be written on the server while its reply is lost, and sending it ag
 
 ## Concurrent edits
 
-By default the last write wins. To avoid overwriting someone else's change, send the `expected_seq` you last read with an update. If the issue has changed since, the update is refused: REST answers `409` with the current issue, and MCP returns an error. For a small change to a long description, `edit_issue` replaces one exact string and leaves the rest of the text untouched.
+Pass the issue's last known `seq` as `expected_seq` to guard an update. If the issue has changed, REST answers `409` with the current issue and MCP returns an error. Without this check, the last write to a field wins.
+
+MCP `update_issue` requires `overwrite=true` and `expected_seq` whenever you supply a complete `description`. For a small change, use `old_string` and `new_string` instead. That changes only the matching text.
 
 ## Who can change an issue
 

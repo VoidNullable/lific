@@ -1,3 +1,4 @@
+import type { Folder } from "../api";
 import type { IndexSnapshot, IssueRow, PageRow } from "./types";
 
 const DATABASE = "lific-read-model";
@@ -45,10 +46,16 @@ function row(value: unknown, kind: "issue" | "page"): boolean {
   return true;
 }
 
+function folder(value: unknown): boolean {
+  return record(value) && integer(value.id) && integer(value.project_id) && nullable(value.parent_id, "number") &&
+    typeof value.name === "string" && Number.isFinite(value.sort_order);
+}
+
 /** Disk is an optional cache, never a trusted wire response. */
 export function validSnapshot(value: unknown): value is StoredSnapshot {
   if (!record(value) || value.version !== VERSION || !integer(value.cursor) ||
       typeof value.database_id !== "string" || !value.database_id) return false;
+  if (value.folders !== undefined && !(Array.isArray(value.folders) && value.folders.every(folder))) return false;
   return (["issues", "pages"] as const).every((key) => {
     const rows = value[key];
     return Array.isArray(rows) && rows.every(item => row(item, key === "issues" ? "issue" : "page")) &&
@@ -243,6 +250,6 @@ export function removeScopeSnapshots(scope: string): Promise<void> {
 }
 
 /** Copy the arrays while the in-memory cursor still describes exactly these rows. */
-export function snapshotOf(database_id: string, cursor: number, issues: Map<number, IssueRow>, pages: Map<number, PageRow>): IndexSnapshot {
-  return { database_id, cursor, issues: [...issues.values()], pages: [...pages.values()] };
+export function snapshotOf(database_id: string, cursor: number, issues: Map<number, IssueRow>, pages: Map<number, PageRow>, folders: Folder[] | null = null): IndexSnapshot {
+  return { database_id, cursor, issues: [...issues.values()], pages: [...pages.values()], ...(folders ? { folders } : {}) };
 }

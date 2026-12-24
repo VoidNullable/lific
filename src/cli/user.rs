@@ -9,8 +9,17 @@ pub fn run(
     action: UserAction,
     json_flag: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let json = term::wants_json(json_flag);
     let pool = db::open(&cfg.database.path)?;
+    run_on(cfg, &pool, action, json_flag)
+}
+
+fn run_on(
+    cfg: &Config,
+    pool: &db::DbPool,
+    action: UserAction,
+    json_flag: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let json = term::wants_json(json_flag);
 
     match action {
         UserAction::Create {
@@ -34,25 +43,25 @@ pub fn run(
                 }
             };
 
-            let conn = pool.write()?;
-            // LIF-261: seed the settings row NOW, before this user
-            // exists, so a CLI-first admin creation (`lific user create
-            // --admin` before any `lific start`) still counts the DB as
-            // fresh. `ensure` is a no-op once the row exists, so this never
-            // overrides a prior seed or an admin's later choice.
-            db::queries::settings::ensure(&conn, cfg.auth.allow_signup)?;
-            let user = db::queries::users::create_user(
-                &conn,
-                &db::models::CreateUser {
-                    username,
-                    email,
-                    password: pw,
-                    display_name: None,
-                    is_admin: admin,
-                    is_bot: bot,
-                },
-            )?;
-            drop(conn);
+            let new_user = db::models::CreateUser {
+                username,
+                email,
+                password: pw,
+                display_name: None,
+                is_admin: admin,
+                is_bot: bot,
+            };
+            db::queries::users::validate_new_user(&new_user)?;
+            let password_hash = db::queries::users::hash_password(&new_user.password)?;
+            let user = pool.transaction(|conn| {
+                // LIF-261: seed the settings row NOW, before this user
+                // exists, so a CLI-first admin creation (`lific user create
+                // --admin` before any `lific start`) still counts the DB as
+                // fresh. `ensure` is a no-op once the row exists, so this never
+                // overrides a prior seed or an admin's later choice.
+                db::queries::settings::ensure(conn, cfg.auth.allow_signup)?;
+                db::queries::users::insert_user_with_hash(conn, &new_user, &password_hash)
+            })?;
 
             if json {
                 let out = serde_json::json!({
@@ -122,11 +131,11 @@ pub fn run(
                 }
             };
 
-            let conn = pool.write()?;
-            let user = db::queries::users::get_user_by_username(&conn, &username)?;
+            let user = db::queries::users::get_user_by_username(&*pool.read()?, &username)?;
+            let password_hash = db::queries::users::prepare_new_password(&pw)?;
             // An operator reset is a recovery action, so it carries the same
             // blast radius as the account holder changing their own password:
-            // update the hash and run the full lockdown in one savepoint, so a
+            // update the hash and run the full lockdown in one transaction, so a
             // failure anywhere leaves the old password and the old credentials
             // both intact rather than a half-locked account.
             //
@@ -135,11 +144,10 @@ pub fn run(
             // sockets revalidate before protected deliveries (and on an idle
             // timer). A long-running stdio MCP session revalidates its token
             // on every tool call.
-            db::queries::savepoint(&conn, "cli_set_password", || {
-                db::queries::users::update_password(&conn, user.id, &pw)?;
-                db::queries::users::lock_down_account(&conn, user.id)
+            pool.transaction(|conn| {
+                db::queries::users::update_password_hash(conn, user.id, &password_hash)?;
+                db::queries::users::lock_down_account(conn, user.id)
             })?;
-            drop(conn);
 
             if json {
                 let out = serde_json::json!({
@@ -161,8 +169,7 @@ pub fn run(
             }
         }
         UserAction::Promote { username } => {
-            let conn = pool.write()?;
-            db::queries::users::set_admin(&conn, &username, true)?;
+            pool.transaction(|conn| db::queries::users::set_admin(conn, &username, true))?;
             if json {
                 let out = serde_json::json!({ "promoted": username });
                 println!("{}", serde_json::to_string_pretty(&out)?);
@@ -171,8 +178,7 @@ pub fn run(
             }
         }
         UserAction::Demote { username } => {
-            let conn = pool.write()?;
-            db::queries::users::set_admin(&conn, &username, false)?;
+            pool.transaction(|conn| db::queries::users::set_admin(conn, &username, false))?;
             if json {
                 let out = serde_json::json!({ "demoted": username });
                 println!("{}", serde_json::to_string_pretty(&out)?);
@@ -194,6 +200,21 @@ mod tests {
         let mut cfg = Config::default();
         cfg.database.path = dir.path().join("lific.db");
         run(&cfg, action, true).expect("user command");
+    }
+
+    #[test]
+    fn a_password_reset_is_credited_to_the_cli_beside_another_process() {
+        let seeded = crate::actor::other_process::seeded();
+        let pool = &seeded.pool;
+        crate::auth::create_api_key(pool, "laptop", Some(seeded.admin.id)).unwrap();
+        let other = crate::actor::other_process::OtherProcess::beside(pool);
+        let action = UserAction::SetPassword {
+            username: "ada".into(),
+            password: Some("a new password".into()),
+        };
+        run_on(&Config::default(), pool, action, true).unwrap();
+        // The keys it revokes are in the audit log.
+        other.assert_all_credited_to(None, "system");
     }
 
     /// `lific user set-password` is the operator's recovery door, so it carries

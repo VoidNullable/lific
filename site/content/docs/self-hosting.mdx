@@ -189,6 +189,8 @@ Project membership decides what everyone else sees. Every REST and MCP call chec
 
 ## Backups
 
+**Use the automatic archives or [`lific dump`](/docs/cli#dump) for a manual copy.** Since 4.0, even after every process exits, SQLite can leave recent changes in its write-ahead log (`lific.db-wal`). Copying `lific.db` alone can silently miss those changes. Leave the log in place. Both backup methods include the committed changes.
+
 Automatic backups are on by default:
 
 ```toml
@@ -211,6 +213,10 @@ Each backup is one archive named `<database name>_YYYYMMDD_HHMMSS.tar.gz`, such 
 | `manifest.json` | The Lific version, schema version, time, database size, and attachment and archived-project counts and sizes. |
 
 The archive covers everything in the database: every project, account, API key, setting and audit record. It does not include `lific.toml`, so keep a copy of that yourself. An interrupted backup leaves staging files behind, which the next cycle removes.
+
+Before a backup is written, Lific checks its copy of the database for damage. A damaged one is not written, and the backups you have are kept, so they can't be replaced by archives that won't restore. The log says so, and `lific doctor` fails its `backups` check until a backup succeeds again. After `lific doctor --repair` or a restore, the next cycle runs as usual.
+
+Deleting a lot leaves empty space inside the database file. When at least 16 MB and a quarter of the file are empty, the process that wrote a backup makes the file smaller right after it. Reads carry on, and writes wait a moment at most. It needs free disk space of three times the data that stays, and skips the job when there is less. On Windows the file can stay as large as it was while Lific has it open. New data then goes into the empty part.
 
 `[backup] audit_retention_days` is unrelated to the archives. It is unset by default, which keeps audit history forever; set it to delete audit records older than that many days at the end of each backup cycle.
 
@@ -235,7 +241,7 @@ lific restore /var/backups/lific/lific_20260101_120000.tar.gz --force
 
 Restore checks the archive before it touches anything. The manifest and database must be present, attachment entries must be plain content hashes that match their contents, the database must pass an integrity check, and its schema must not be newer than the running binary. The files are unpacked into a staging directory and moved into place, so a failed restore leaves your current data as it was.
 
-Without `--force`, restore refuses to replace an existing database. With `--force`, the current database is moved aside to `lific.db.pre-restore-<timestamp>` and kept. The current `attachments` and `archived-projects` directories are replaced by the archive's and are not kept, so take a `lific dump` first if you might want it back. Start the server afterwards; if the archive came from an older release, its migrations run on startup.
+Without `--force`, restore refuses to replace an existing database. With `--force`, the current database is moved aside to a file whose name starts with `lific.db.pre-restore-` and kept. The current `attachments` and `archived-projects` directories are replaced by the archive's and are not kept, so take a `lific dump` first if you might want it back. Start the server afterwards; if the archive came from an older release, its migrations run on startup.
 
 Restore also caps the unpacked size, so a hostile archive cannot fill the disk before validation rejects it: 512 MiB of database, 64 MiB per attachment, 512 MiB per archived project, 1 GiB in total and 10,000 entries. A large instance can produce archives beyond that. `--allow-large` accepts them; use it only for an archive you made yourself. Every other check still runs.
 

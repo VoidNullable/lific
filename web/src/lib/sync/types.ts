@@ -11,6 +11,8 @@
 // the highest seq it has applied; `/changes?since=cursor` returns everything
 // above it, tombstones included.
 
+import type { Folder } from "../api";
+
 import type { IssueAssignee, IssueWait } from "../api";
 
 export type SyncKind = "issue" | "page" | "comment";
@@ -114,6 +116,8 @@ export interface IndexSnapshot {
   cursor: number;
   issues: IssueRow[];
   pages: PageRow[];
+  /** Kept with the local copy only; the server lists folders on their own. */
+  folders?: Folder[];
 }
 
 /** `GET /api/projects/{id}/changes?since=N` — ascending by seq. */

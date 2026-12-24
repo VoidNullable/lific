@@ -179,6 +179,7 @@ pub fn map_issue(issue: &LinearIssue, map: &LinearStatusMap) -> NormalizedIssue 
         priority: map_priority(issue.priority),
         labels,
         comments,
+        target_date: None,
     }
 }
 

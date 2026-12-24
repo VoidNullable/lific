@@ -13,9 +13,9 @@ use crate::db::{self, DbPool};
 use crate::error::LificError;
 use crate::storage::{AttachmentStore, valid_sha256};
 
-/// Format 3 preserves number high-water marks even after rows are purged.
-/// Formats 1 and 2 still import: see [`upgrade_manifest`].
-const VERSION: u32 = 3;
+/// Format 4 appends the optional icon to Feature rows. Older archives
+/// still import: see [`upgrade_manifest`].
+const VERSION: u32 = 4;
 
 /// Imported marks must leave room for future allocations.
 const MAX_NUMBER_HIGH_WATER: i64 = 1_000_000_000;
@@ -233,6 +233,64 @@ const SPECS: &[Spec] = &[
         columns: "id,plan_id,parent_step_id,position,title,description,issue_id,done,reopened_via_issue_at,created_at,edited_at",
         scope: "plan_id IN (SELECT id FROM plans WHERE project_id = ?1)",
     },
+    // Features and Milestones (migrations 080 to 082). Archives written
+    // before they existed lack these tables; see `OPTIONAL_TABLES`. Account
+    // IDs (`activated_by`, `closed_by`, `verified_by`) do not travel, like
+    // every other account ID here; `verifier` is the stored name snapshot.
+    Spec {
+        name: "features",
+        columns: "id,project_id,sequence,module_id,title,description,status,created_at,updated_at,emoji",
+        scope: "project_id = ?1",
+    },
+    Spec {
+        name: "feature_issues",
+        columns: "feature_id,issue_id,created_at",
+        scope: "feature_id IN (SELECT id FROM features WHERE project_id = ?1)",
+    },
+    Spec {
+        name: "feature_plans",
+        columns: "feature_id,plan_id,created_at",
+        scope: "feature_id IN (SELECT id FROM features WHERE project_id = ?1)",
+    },
+    Spec {
+        name: "milestones",
+        columns: "id,project_id,sequence,title,goal,status,start_date,target_date,activated_at,closed_at,final_figures,check_mark,created_at,updated_at",
+        scope: "project_id = ?1",
+    },
+    // `source_id` names an Issue, Plan or Feature by `source`, and may name
+    // one that was deleted since; see `delivery::retained_reference`.
+    Spec {
+        name: "milestone_issues",
+        columns: "milestone_id,issue_id,source,source_id,source_label,created_at",
+        scope: "milestone_id IN (SELECT id FROM milestones WHERE project_id = ?1)",
+    },
+    Spec {
+        name: "milestone_plans",
+        columns: "milestone_id,plan_id,created_at",
+        scope: "milestone_id IN (SELECT id FROM milestones WHERE project_id = ?1)",
+    },
+    Spec {
+        name: "milestone_features",
+        columns: "milestone_id,feature_id,created_at",
+        scope: "milestone_id IN (SELECT id FROM milestones WHERE project_id = ?1)",
+    },
+    // The starting scope keeps Issues that were purged or moved away since
+    // activation, so `issue_id` is not a foreign key here either.
+    Spec {
+        name: "milestone_baseline",
+        columns: "milestone_id,issue_id,identifier,title,status",
+        scope: "milestone_id IN (SELECT id FROM milestones WHERE project_id = ?1)",
+    },
+    Spec {
+        name: "milestone_checks",
+        columns: "id,milestone_id,number,title,description,required,created_at,updated_at",
+        scope: "milestone_id IN (SELECT id FROM milestones WHERE project_id = ?1)",
+    },
+    Spec {
+        name: "milestone_check_results",
+        columns: "id,check_id,result,note,url,attachment_id,verifier,transport,recorded_at",
+        scope: "check_id IN (SELECT c.id FROM milestone_checks c JOIN milestones m ON m.id = c.milestone_id WHERE m.project_id = ?1)",
+    },
     Spec {
         name: "comments",
         columns: "id,issue_id,page_id,content,created_at,updated_at,deleted_at,imported_author,kind",
@@ -279,15 +337,25 @@ const SPECS: &[Spec] = &[
         columns: "attachment_id,entity_type,entity_id,created_at",
         scope: "(entity_type = 'issue' AND entity_id IN (SELECT id FROM issues WHERE project_id = ?1)) OR (entity_type = 'page' AND entity_id IN (SELECT id FROM pages WHERE project_id = ?1)) OR (entity_type = 'comment' AND entity_id IN (SELECT c.id FROM comments c LEFT JOIN issues i ON i.id = c.issue_id LEFT JOIN pages p ON p.id = c.page_id WHERE i.project_id = ?1 OR p.project_id = ?1))",
     },
+    // The files a Feature's description uses (migration 083). Archives
+    // written before it lack the table; see `OPTIONAL_TABLES`.
+    Spec {
+        name: "feature_attachments",
+        columns: "feature_id,attachment_id,created_at",
+        scope: "feature_id IN (SELECT id FROM features WHERE project_id = ?1)",
+    },
     Spec {
         name: "attachments",
         columns: "id,sha256,filename,mime,size_bytes,created_at,width,height,alt_text,imported_author",
-        scope: "id IN (SELECT attachment_id FROM attachment_links WHERE (entity_type = 'issue' AND entity_id IN (SELECT id FROM issues WHERE project_id = ?1)) OR (entity_type = 'page' AND entity_id IN (SELECT id FROM pages WHERE project_id = ?1)) OR (entity_type = 'comment' AND entity_id IN (SELECT c.id FROM comments c LEFT JOIN issues i ON i.id = c.issue_id LEFT JOIN pages p ON p.id = c.page_id WHERE i.project_id = ?1 OR p.project_id = ?1)))",
+        // Check evidence can be an upload nothing links to, so it is in
+        // scope through the check result that names it. A file a Feature
+        // keeps is in scope through that Feature.
+        scope: "id IN (SELECT attachment_id FROM attachment_links WHERE (entity_type = 'issue' AND entity_id IN (SELECT id FROM issues WHERE project_id = ?1)) OR (entity_type = 'page' AND entity_id IN (SELECT id FROM pages WHERE project_id = ?1)) OR (entity_type = 'comment' AND entity_id IN (SELECT c.id FROM comments c LEFT JOIN issues i ON i.id = c.issue_id LEFT JOIN pages p ON p.id = c.page_id WHERE i.project_id = ?1 OR p.project_id = ?1))) OR id IN (SELECT r.attachment_id FROM milestone_check_results r JOIN milestone_checks c ON c.id = r.check_id JOIN milestones m ON m.id = c.milestone_id WHERE m.project_id = ?1) OR id IN (SELECT fa.attachment_id FROM feature_attachments fa JOIN features f ON f.id = fa.feature_id WHERE f.project_id = ?1)",
     },
     Spec {
         name: "audit_log",
         columns: "id,ts,transport,entity_type,entity_id,entity_label,project_id,issue_id,page_id,action,field,old_value,new_value,imported_author,imported_source",
-        scope: "project_id = ?1 AND entity_type IN ('project','module','label','folder','issue','page','comment','plan','plan_step') AND (entity_type <> 'project' OR field IS NULL OR field IN ('name','identifier','description','emoji','sort_order'))",
+        scope: "project_id = ?1 AND entity_type IN ('project','module','label','folder','issue','page','comment','plan','plan_step','feature','milestone') AND (entity_type <> 'project' OR field IS NULL OR field IN ('name','identifier','description','emoji','sort_order'))",
     },
     Spec {
         name: "status_transitions",
@@ -447,19 +515,27 @@ struct NumberHighWater {
     issues: i64,
     pages: i64,
     plans: i64,
+    /// Absent from archives written before Features and Milestones.
+    #[serde(default)]
+    features: i64,
+    #[serde(default)]
+    milestones: i64,
 }
 
 impl NumberHighWater {
     fn read(conn: &Connection, project: i64) -> Result<Self> {
         Ok(conn
             .query_row(
-                "SELECT issues, pages, plans FROM project_number_sequences WHERE project_id = ?1",
+                "SELECT issues, pages, plans, features, milestones
+                   FROM project_number_sequences WHERE project_id = ?1",
                 [project],
                 |row| {
                     Ok(Self {
                         issues: row.get(0)?,
                         pages: row.get(1)?,
                         plans: row.get(2)?,
+                        features: row.get(3)?,
+                        milestones: row.get(4)?,
                     })
                 },
             )
@@ -467,21 +543,42 @@ impl NumberHighWater {
             .unwrap_or_default())
     }
 
+    fn marks(&self) -> [(&'static str, i64); 5] {
+        [
+            ("issue", self.issues),
+            ("page", self.pages),
+            ("plan", self.plans),
+            ("feature", self.features),
+            ("milestone", self.milestones),
+        ]
+    }
+
     fn apply(&self, conn: &Connection, project: i64) -> Result<()> {
         // Import suspends triggers. Seed from the rows as well as the archive
         // so legacy archives and restore hooks cannot leave counters behind.
         conn.execute(
-            "INSERT INTO project_number_sequences (project_id, issues, pages, plans)
+            "INSERT INTO project_number_sequences (project_id, issues, pages, plans, features, milestones)
              VALUES (?1,
                  MAX(?2, (SELECT COALESCE(MAX(sequence), 0) FROM issues WHERE project_id = ?1),
                          (SELECT COALESCE(MAX(sequence), 0) FROM issue_aliases WHERE project_id = ?1)),
                  MAX(?3, (SELECT COALESCE(MAX(sequence), 0) FROM pages WHERE project_id = ?1)),
-                 MAX(?4, (SELECT COALESCE(MAX(sequence), 0) FROM plans WHERE project_id = ?1)))
+                 MAX(?4, (SELECT COALESCE(MAX(sequence), 0) FROM plans WHERE project_id = ?1)),
+                 MAX(?5, (SELECT COALESCE(MAX(sequence), 0) FROM features WHERE project_id = ?1)),
+                 MAX(?6, (SELECT COALESCE(MAX(sequence), 0) FROM milestones WHERE project_id = ?1)))
              ON CONFLICT(project_id) DO UPDATE SET
                  issues = MAX(issues, excluded.issues),
                  pages = MAX(pages, excluded.pages),
-                 plans = MAX(plans, excluded.plans)",
-            params![project, self.issues, self.pages, self.plans],
+                 plans = MAX(plans, excluded.plans),
+                 features = MAX(features, excluded.features),
+                 milestones = MAX(milestones, excluded.milestones)",
+            params![
+                project,
+                self.issues,
+                self.pages,
+                self.plans,
+                self.features,
+                self.milestones
+            ],
         )?;
         Ok(())
     }
@@ -611,9 +708,10 @@ fn read_table(
         } else { c.to_string() }
     }).collect::<Vec<_>>().join(",");
     let sql = format!(
-        "SELECT {columns} FROM {} WHERE ({}) ORDER BY rowid LIMIT {}",
+        "SELECT {columns} FROM {} WHERE ({}) ORDER BY {} LIMIT {}",
         s.name,
         s.scope,
+        delivery::row_order(s.name),
         limits().max_rows + 1
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -664,6 +762,8 @@ fn table_for_entity(entity: &str) -> Result<&'static str> {
         "comment" => Ok("comments"),
         "plan" => Ok("plans"),
         "plan_step" => Ok("plan_steps"),
+        "feature" => Ok("features"),
+        "milestone" => Ok("milestones"),
         _ => Err(invalid("unsupported entity type")),
     }
 }
@@ -673,6 +773,9 @@ fn table_for_entity(entity: &str) -> Result<&'static str> {
 fn foreign_keys(s: &Spec) -> Vec<(&'static str, &'static str, bool)> {
     let mut keys = Vec::new();
     for c in s.cols() {
+        if delivery::retained_column(s.name, c) {
+            continue;
+        }
         let target = match c {
             "project_id" => "projects",
             "module_id" => "modules",
@@ -683,13 +786,18 @@ fn foreign_keys(s: &Spec) -> Vec<(&'static str, &'static str, bool)> {
             "issue_id" | "source_id" | "target_id" => "issues",
             "page_id" => "pages",
             "attachment_id" => "attachments",
+            "feature_id" => "features",
+            "milestone_id" => "milestones",
+            "check_id" => "milestone_checks",
             _ => continue,
         };
+        // A check result outlives its evidence file (ON DELETE SET NULL).
         let optional = matches!(
             c,
             "module_id" | "folder_id" | "parent_id" | "parent_step_id"
         ) || (c == "issue_id" && matches!(s.name, "plans" | "plan_steps"))
-            || (c == "page_id" && s.name == "project_conventions");
+            || (c == "page_id" && s.name == "project_conventions")
+            || (c == "attachment_id" && s.name == "milestone_check_results");
         keys.push((c, target, optional));
     }
     keys
@@ -822,10 +930,8 @@ fn collect_manifest_by_id(conn: &Connection, id: i64) -> Result<Manifest> {
     for t in &m.tables {
         let s = spec(&t.name)?;
         for row in &t.rows {
-            for column in ["description", "content", "old_value", "new_value"] {
-                if s.cols().contains(&column)
-                    && let Some(body) = s.get(row, column).as_str()
-                {
+            for column in markdown_columns(s) {
+                if let Some(body) = s.get(row, column).as_str() {
                     remap_markdown(body, &maps, &mut external)?;
                 }
             }
@@ -1164,13 +1270,35 @@ fn upgrade_manifest(m: &mut Manifest) {
     }
     if matches!(m.format_version, 1 | 2) {
         m.number_high_water.get_or_insert_with(Default::default);
+    }
+    if matches!(m.format_version, 1..=3) {
+        for table in m.tables.iter_mut().filter(|t| t.name == "features") {
+            for row in &mut table.rows {
+                row.push(Value::Null);
+            }
+        }
         m.format_version = VERSION;
     }
 }
 
 /// Tables added after format v1 shipped. An archive from an older Lific
 /// lacks them, which means "none of these rows", not a damaged archive.
-const OPTIONAL_TABLES: &[&str] = &["issue_waits", "issue_assignees", "project_conventions"];
+const OPTIONAL_TABLES: &[&str] = &[
+    "issue_waits",
+    "issue_assignees",
+    "project_conventions",
+    "features",
+    "feature_issues",
+    "feature_plans",
+    "milestones",
+    "milestone_issues",
+    "milestone_plans",
+    "milestone_features",
+    "milestone_baseline",
+    "milestone_checks",
+    "milestone_check_results",
+    "feature_attachments",
+];
 
 fn backfill_optional_tables(m: &mut Manifest) {
     for name in OPTIONAL_TABLES {
@@ -1367,14 +1495,10 @@ fn validate_manifest(m: &Manifest) -> Result<()> {
         .number_high_water
         .as_ref()
         .ok_or_else(|| invalid("missing number high-water marks"))?;
-    if marks.issues < 0 || marks.pages < 0 || marks.plans < 0 {
+    if marks.marks().iter().any(|(_, value)| *value < 0) {
         return Err(invalid("negative number high-water mark"));
     }
-    for (entity, value) in [
-        ("issue", marks.issues),
-        ("page", marks.pages),
-        ("plan", marks.plans),
-    ] {
+    for (entity, value) in marks.marks() {
         if value > MAX_NUMBER_HIGH_WATER {
             return Err(invalid(format!(
                 "{entity} number high-water mark exceeds {MAX_NUMBER_HIGH_WATER}"
@@ -1414,6 +1538,9 @@ fn validate_manifest(m: &Manifest) -> Result<()> {
                             | "done"
                             | "pinned"
                             | "enabled"
+                            | "required"
+                            | "number"
+                            | "check_mark"
                             | "width"
                             | "height"
                             | "size_bytes"
@@ -1428,7 +1555,7 @@ fn validate_manifest(m: &Manifest) -> Result<()> {
                 if !valid_type {
                     return Err(invalid(format!("invalid type for {}.{column}", s.name)));
                 }
-                if matches!(column, "done" | "pinned" | "enabled")
+                if matches!(column, "done" | "pinned" | "enabled" | "required")
                     && !matches!(value.as_i64(), Some(0 | 1))
                 {
                     return Err(invalid(format!("invalid boolean for {}.{column}", s.name)));
@@ -1584,11 +1711,14 @@ fn validate_manifest(m: &Manifest) -> Result<()> {
     }
     validate_wait_rows(m)?;
     validate_assignee_rows(m)?;
-    let linked: BTreeSet<i64> = m
+    delivery::validate_rows(m, &maps)?;
+    let mut linked: BTreeSet<i64> = m
         .rows("attachment_links")
         .iter()
         .map(|r| number(&r[0]))
         .collect::<Result<_>>()?;
+    linked.extend(delivery::evidence_attachments(m)?);
+    linked.extend(delivery::feature_attachments(m)?);
     if linked.len() != maps["attachments"].len() {
         return Err(invalid("unlinked attachment metadata"));
     }
@@ -1926,15 +2056,27 @@ fn imported_row(
         }
         s.set(&mut row, "transport", "imported".into());
     }
-    for c in ["description", "content", "old_value", "new_value"] {
-        if s.cols().contains(&c)
-            && let Some(body) = s.get(&row, c).as_str()
-        {
+    delivery::retain_references(s, original, &mut row, maps)?;
+    for c in markdown_columns(s) {
+        if let Some(body) = s.get(&row, c).as_str() {
             let rewritten = remap_markdown(body, maps, external)?;
             s.set(&mut row, c, rewritten.into());
         }
     }
     Ok(row)
+}
+
+/// Columns whose text can embed `/api/attachments/N` links.
+fn markdown_columns(s: &Spec) -> Vec<&'static str> {
+    s.cols()
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                *c,
+                "description" | "content" | "old_value" | "new_value" | "goal"
+            ) || (*c == "note" && s.name == "milestone_check_results")
+        })
+        .collect()
 }
 
 fn insert_row(conn: &Connection, s: &Spec, row: &Row) -> Result<()> {
@@ -2124,6 +2266,7 @@ pub(crate) fn import_with_hooks(
             }
         }
         settle_imported_assignments(&tx, project)?;
+        delivery::settle_check_marks(&tx, project)?;
         // Preserve the source timestamp while assigning the destination lead.
         tx.execute("UPDATE projects SET lead_user_id = ?1 WHERE id = ?2", params![admin, project])?;
         result.external_references = external.references.into_iter().collect();
@@ -2195,8 +2338,16 @@ pub(crate) fn import_with_hooks(
     })
 }
 
+mod delivery;
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod delivery_tests;
+
+#[cfg(test)]
+mod feature_attachment_tests;
 
 #[cfg(test)]
 mod comment_kind_tests;

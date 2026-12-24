@@ -1,282 +1,249 @@
 <script lang="ts">
-  // One page in the Pages list: a single line (title, status word, labels,
-  // then fixed columns for links, editor, id and date), with the excerpt
-  // under it when excerpts are on. The parent's list is a size container,
-  // so the columns drop out one by one as the list narrows.
-  import { Check, FileText, Link2, Pin } from "lucide-svelte";
-  import type { Label, PageMeta } from "../api";
-  import TimeAgo from "../TimeAgo.svelte";
-  import Tooltip from "../Tooltip.svelte";
-  import { longpress } from "../actions/longpress";
-  import { safeLabelColor } from "../labelColors";
-  import { copyToClipboard } from "../clipboard";
-  import EditorMark from "./EditorMark.svelte";
-  import { describeLinks, excerptOf, linkTotal, personLabel, STATUS_LABEL, type ListPage } from "./list";
   import type { Snippet } from "svelte";
+  import { Check, Ellipsis, Eye, Link2, Pin } from "lucide-svelte";
+  import type { PageMeta } from "../api";
+  import TimeAgo from "../TimeAgo.svelte";
+  import { longpress } from "../actions/longpress";
+  import { describeLinks, excerptOf, linkTotal, STATUS_LABEL, type ListPage } from "./list";
 
   let {
-    page,
-    meta,
-    labels,
-    href,
-    folderLabel = null,
-    excerpts = true,
-    focused = false,
-    selected = false,
-    selecting = false,
-    changed = false,
-    flashing = false,
-    dragging = false,
-    canEdit = false,
-    showStatus = true,
-    snippet = null,
-    note,
-    onActivate,
-    onOpen,
-    onToggleSelect,
-    onTogglePin,
-    onContextMenu,
-    onLongPress,
-    onHover,
-    onDragStart,
-    onDragEnd,
+    page, meta, href, folderLabel, excerpts, snippet, note,
+    focused, selected, selecting, changed, flashing, dragging,
+    canEdit, showStatus, showLinks, onActivate, onPreview, onFocus,
+    onToggleSelect, onTogglePin, onContextMenu, onLongPress, onDragStart, onDragEnd,
   }: {
     page: ListPage;
-    meta: PageMeta | undefined;
-    labels: Label[];
+    meta?: PageMeta;
     href: string;
-    /** Shown when the list is not grouped by folder. */
-    folderLabel?: string | null;
-    excerpts?: boolean;
-    focused?: boolean;
-    selected?: boolean;
-    /** Something is selected, so every row shows its checkbox. */
-    selecting?: boolean;
-    changed?: boolean;
-    flashing?: boolean;
-    dragging?: boolean;
-    canEdit?: boolean;
-    /** Off in a tab that already names the status. */
-    showStatus?: boolean;
-    /** Search: the matching text, shown in place of the excerpt. */
-    snippet?: string | null;
-    /** Extra trailing content for a tab (Drafts: the age and Mark active). */
+    folderLabel: string | null;
+    excerpts: boolean;
+    snippet: string | null;
     note?: Snippet;
-    /** Plain click on the row. */
+    focused: boolean;
+    selected: boolean;
+    selecting: boolean;
+    changed: boolean;
+    flashing: boolean;
+    dragging: boolean;
+    canEdit: boolean;
+    showStatus: boolean;
+    showLinks: boolean;
     onActivate: (page: ListPage) => void;
-    onOpen: (page: ListPage) => void;
-    onToggleSelect: (page: ListPage, shift: boolean) => void;
+    onPreview: (page: ListPage) => void;
+    onFocus: (id: number) => void;
+    onToggleSelect: (page: ListPage) => void;
     onTogglePin: (page: ListPage) => void;
-    onContextMenu: (page: ListPage, e: MouseEvent) => void;
-    /** Press and hold on touch. */
-    onLongPress: (page: ListPage, e: PointerEvent) => void;
-    onHover?: (page: ListPage, e: MouseEvent) => void;
-    onDragStart?: (page: ListPage, e: DragEvent) => void;
-    onDragEnd?: () => void;
+    onContextMenu: (page: ListPage, event: MouseEvent) => void;
+    onLongPress: (page: ListPage, event: PointerEvent) => void;
+    onDragStart: (page: ListPage, event: DragEvent) => void;
+    onDragEnd: () => void;
   } = $props();
 
   const excerpt = $derived(snippet ?? (excerpts ? excerptOf(page, meta) : ""));
   const links = $derived(linkTotal(meta));
-  const editor = $derived(meta?.updated_by ?? null);
-  const labelColor = (name: string) => {
-    const l = labels.find((x) => x.name === name);
-    return l ? safeLabelColor(l.color) : "var(--text-faint)";
-  };
 
-  function onClick(e: MouseEvent) {
-    if (e.defaultPrevented) return;
-    const t = e.target as HTMLElement;
-    // Modified clicks on the title link keep the browser's behavior.
-    if (t.closest("a") && (e.metaKey || e.ctrlKey || e.altKey || e.button !== 0)) return;
-    if (t.closest("button,[role=button]") && !t.closest("a")) return;
+  function click(e: MouseEvent) {
+    if (e.defaultPrevented || (e.target as Element).closest("button")) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
-    if (e.shiftKey && canEdit) {
-      onToggleSelect(page, true);
-      return;
-    }
-    onActivate(page);
+    if (e.shiftKey && canEdit) onToggleSelect(page);
+    else onActivate(page);
   }
 </script>
 
+<!-- The title link handles keyboard activation. The row extends its pointer target. -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <div
-  class="page-row group relative flex flex-col justify-center gap-0.5 px-3 sm:px-5
-         {excerpt ? 'sm:min-h-[3.4rem] min-h-[2.75rem] py-2' : 'min-h-[2.75rem] sm:min-h-[2.6rem] py-1.5'}
-         border-l-2 border-b border-b-[color-mix(in_srgb,var(--border)_60%,transparent)]
-         transition-colors duration-100 cursor-default select-none
-         {focused ? 'border-l-[var(--accent)]' : 'border-l-transparent'}
-         {selected
-    ? 'bg-[var(--accent-subtle)]'
-    : focused
-      ? 'bg-[color-mix(in_srgb,var(--accent-subtle)_70%,transparent)]'
-      : 'hover:bg-[var(--bg-subtle)]'}
-         {flashing ? 'row-flash' : ''}
-         {dragging ? 'opacity-40' : ''}"
+  class="page-row"
+  class:row-flash={flashing}
+  class:focused
+  class:selected
+  class:selecting
+  class:dragging
   role="group"
   aria-label={page.title || page.identifier}
   data-page-id={page.id}
   data-testid="page-row"
-  draggable={canEdit}
-  ondragstart={(e) => onDragStart?.(page, e)}
-  ondragend={() => onDragEnd?.()}
-  onclick={onClick}
-  ondblclick={(e) => {
-    if ((e.target as HTMLElement).closest("button")) return;
-    onOpen(page);
-  }}
+  draggable={canEdit && !selecting}
+  ondragstart={(e) => onDragStart(page, e)}
+  ondragend={onDragEnd}
+  onclick={click}
   oncontextmenu={(e) => onContextMenu(page, e)}
-  onpointerenter={(e) => { if (e.pointerType !== "touch") onHover?.(page, e); }}
-  use:longpress={{ onLongPress: (e) => onLongPress(page, e) }}
+  use:longpress={{ onLongPress: (e) => onLongPress(page, e), enabled: !selecting }}
 >
-  <div class="flex items-center gap-2.5 min-w-0">
-    <!-- Lead: the page icon, or the checkbox on hover and while selecting. -->
-    <span class="relative size-4 shrink-0 grid place-items-center">
-      <FileText
-        size={15}
-        class="text-[var(--text-faint)] transition-opacity
-               {canEdit && (selected || selecting) ? 'opacity-0' : ''}
-               {canEdit ? '[@media(hover:hover)]:group-hover:opacity-0' : ''}"
-      />
-      {#if canEdit}
-        <button
-          class="absolute inset-0 rounded-[5px] border-[1.5px] grid place-items-center
-                 transition-[opacity,background,border-color] duration-150
-                 {selected
-            ? 'opacity-100 bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-text)]'
-            : `${selecting ? 'opacity-100' : 'opacity-0 [@media(hover:hover)]:group-hover:opacity-100'}
-               border-[var(--text-faint)] text-transparent hover:border-[var(--text)]`}"
-          role="checkbox"
-          aria-checked={selected}
-          aria-label={`Select ${page.identifier}`}
-          title={selected ? "Deselect" : "Select  ·  X"}
-          onclick={(e) => {
-            e.stopPropagation();
-            onToggleSelect(page, e.shiftKey);
-          }}
-        >
-          <Check size={11} strokeWidth={3} />
-        </button>
-      {/if}
-    </span>
-
-    <span class="w-1.5 -ml-1 shrink-0 flex items-center justify-center">
-      {#if changed}
-        <Tooltip content="Updated since you last looked">
-          <span class="block size-1.5 rounded-full bg-[var(--accent)]" data-testid="page-changed"></span>
-        </Tooltip>
-        <span class="sr-only">Updated since you last looked</span>
-      {/if}
-    </span>
-
-    <span class="flex-1 min-w-0 flex items-center gap-2">
-      <a
-        {href}
-        draggable="false"
-        class="min-w-0 truncate text-body text-[var(--text)] font-medium hover:underline decoration-[var(--text-faint)] underline-offset-2"
-      >
-        {page.title || "Untitled"}
-      </a>
-      {#if showStatus && page.status !== "active"}
-        <span
-          class="shrink-0 text-micro font-medium px-1.5 py-px rounded
-                 {page.status === 'complete'
-            ? 'text-[var(--success)] bg-[color-mix(in_srgb,var(--success)_12%,transparent)]'
-            : 'text-[var(--text-muted)] bg-[var(--bg-subtle)] ring-1 ring-inset ring-[var(--border)]'}"
-          data-status={page.status}
-        >
-          {STATUS_LABEL[page.status] ?? page.status}
-        </span>
-      {/if}
-      {#if page.pinned}
-        <Pin size={12} class="shrink-0 fill-current text-[var(--accent)]" aria-label="Pinned" />
-      {/if}
-      {#if page.labels.length > 0}
-        <span class="hidden @md:flex items-center gap-2 shrink min-w-0 overflow-hidden">
-          {#each page.labels.slice(0, 2) as name (name)}
-            <span class="flex items-center gap-1 min-w-0 text-caption text-[var(--text-muted)]">
-              <span class="size-2 rounded-full shrink-0" style="background: {labelColor(name)}"></span>
-              <span class="truncate">{name}</span>
-            </span>
-          {/each}
-          {#if page.labels.length > 2}
-            <span class="text-caption text-[var(--text-faint)] shrink-0">+{page.labels.length - 2}</span>
-          {/if}
-        </span>
-        <span class="flex @md:hidden items-center -space-x-0.5 shrink-0" aria-label={page.labels.join(", ")}>
-          {#each page.labels.slice(0, 3) as name (name)}
-            <span class="size-2 rounded-full ring-1 ring-[var(--surface)]" style="background: {labelColor(name)}"></span>
-          {/each}
-        </span>
-      {/if}
-    </span>
-
-    {#if folderLabel}
-      <span class="hidden @2xl:block shrink-0 max-w-[10rem] truncate text-caption text-[var(--text-faint)]">
-        {folderLabel}
+  {#if canEdit}
+    <button class="select" role="checkbox" aria-checked={selected} aria-label="Select {page.identifier}"
+      onclick={() => onToggleSelect(page)}>
+      <span>{#if selected}<Check size={13} strokeWidth={3} />{/if}</span>
+    </button>
+  {/if}
+  <div class="description">
+    {#if changed}
+      <span class="changed" data-testid="page-changed" title="Updated since your last visit">
+        <span class="sr-only">Updated since your last visit</span>
       </span>
     {/if}
-
-    {#if note}
-      {@render note()}
-    {/if}
-
-    <span class="hidden @lg:flex w-9 shrink-0 justify-end">
-      {#if links > 0}
-        <Tooltip content={describeLinks(meta)}>
-          <span class="flex items-center gap-1 text-caption tabular-nums text-[var(--text-muted)]" data-testid="page-links">
-            <Link2 size={12} class="text-[var(--text-faint)]" />{links}
-          </span>
-        </Tooltip>
-      {/if}
-    </span>
-
-    <span class="hidden @sm:flex w-[18px] shrink-0 justify-center">
-      {#if editor}
-        <EditorMark person={editor} tip={`Last edited by ${personLabel(editor)}`} />
-      {/if}
-    </span>
-
-    <button
-      class="hidden @xl:block w-[5.5rem] shrink-0 text-left text-caption font-mono truncate
-             text-[var(--text-faint)] hover:text-[var(--accent)] transition-colors"
-      title="Copy {page.identifier}"
-      onclick={(e) => {
-        e.stopPropagation();
-        void copyToClipboard(page.identifier);
-      }}
-    >
-      {page.identifier}
-    </button>
-
-    <TimeAgo
-      class="w-[3.75rem] shrink-0 text-right text-caption tabular-nums text-[var(--text-faint)]
-             group-hover:text-[var(--text-muted)] transition-colors"
-      date={page.updated_at}
-    />
-
-    {#if canEdit}
-      <button
-        class="hidden [@media(hover:hover)]:grid size-6 -mr-1.5 shrink-0 place-items-center rounded-md
-               text-[var(--text-faint)] hover:text-[var(--accent)] hover:bg-[var(--bg-subtle)]
-               opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
-        title={page.pinned ? "Unpin  ·  P" : "Pin  ·  P"}
-        aria-label={page.pinned ? `Unpin ${page.identifier}` : `Pin ${page.identifier}`}
-        onclick={(e) => {
-          e.stopPropagation();
-          onTogglePin(page);
-        }}
-      >
-        <Pin size={13} class={page.pinned ? "fill-current" : ""} />
-      </button>
+    <a {href} data-page-title draggable="false" onfocus={() => onFocus(page.id)}>
+      {page.title || "Untitled"}
+    </a>
+    {#if excerpt}
+      <p class:match={!!snippet} data-testid="page-excerpt">{excerpt}</p>
     {/if}
   </div>
-
-  {#if excerpt}
-    <p
-      class="pl-[1.75rem] pr-2 text-body-sm text-[var(--text-muted)] truncate {snippet ? 'italic' : 'max-sm:hidden'}"
-      data-testid="page-excerpt"
-    >
-      {excerpt}
-    </p>
+  <div class="details">
+    {@render note?.()}
+    <div class="meta">
+      {#if page.pinned}<Pin size={12} aria-label="Pinned" class="shrink-0 text-[var(--accent)]" />{/if}
+      {#if folderLabel}<span class="folder truncate" title={folderLabel}>{folderLabel}</span>{/if}
+      {#if showLinks && links > 0}
+        <span class="links" data-testid="page-links" title={describeLinks(meta)} aria-label={describeLinks(meta)}>
+          <Link2 size={13} /> {links}
+        </span>
+      {/if}
+      <span class="when">
+        {#if showStatus && page.status !== "active"}
+          <span data-status={page.status}>{STATUS_LABEL[page.status] ?? page.status}</span>
+        {/if}
+        <TimeAgo date={page.updated_at} />
+      </span>
+    </div>
+  </div>
+  {#if !selecting}
+    <div class="tools">
+      <button aria-label="Preview {page.title}" title="Preview · Space" onclick={() => onPreview(page)}>
+        <Eye size={16} />
+      </button>
+      {#if canEdit}
+        <button aria-label="{page.pinned ? 'Unpin' : 'Pin'} {page.identifier}" title="{page.pinned ? 'Unpin' : 'Pin'} · P"
+          onclick={() => onTogglePin(page)}>
+          <Pin size={15} class={page.pinned ? "fill-current text-[var(--accent)]" : ""} />
+        </button>
+      {/if}
+      <button aria-label="Actions for {page.title}" title="Page actions" aria-haspopup="menu"
+        onclick={(e) => onContextMenu(page, e)}><Ellipsis size={18} /></button>
+    </div>
   {/if}
 </div>
+
+<style>
+  .page-row {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 1.2rem;
+    min-height: 2.875rem;
+    padding: 0.565rem 1.7rem 0.565rem var(--title-x);
+    cursor: pointer;
+    user-select: none;
+    color: var(--text);
+  }
+  :global(.page-row) + .page-row::before {
+    content: "";
+    position: absolute;
+    inset: 0 1.7rem auto var(--title-x);
+    height: 1px;
+    background: color-mix(in srgb, var(--border) 56%, transparent);
+  }
+  .focused { box-shadow: inset 2px 0 var(--accent); }
+  .selected { background: var(--accent-subtle); }
+  .dragging { opacity: 0.45; }
+  .description { position: relative; min-width: 0; }
+  .description a {
+    display: block;
+    color: inherit;
+    font-size: var(--text-body);
+    line-height: 1.34;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .description p {
+    margin-top: 0.16rem;
+    font-size: var(--text-body-sm);
+    line-height: 1.34;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 74ch;
+  }
+  .match { font-style: italic; }
+  .details, .meta, .tools, .links { display: flex; align-items: center; }
+  .details { gap: 0.7rem; min-width: 0; }
+  .meta, .when {
+    min-width: 7rem;
+    justify-content: flex-end;
+    font-size: var(--text-caption);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    gap: 1.5rem;
+  }
+  .when { display: flex; align-items: center; }
+  .meta :global(time) { text-align: right; min-width: 3.8rem; color: var(--text-faint); }
+  .folder { max-width: min(12cqi, 10rem); }
+  .links { gap: 0.25rem; }
+  .changed {
+    position: absolute;
+    left: calc(var(--gutter-mid) - var(--title-x) - 0.175rem);
+    top: calc(var(--text-body) * 0.67 - 0.175rem);
+    width: 0.35rem;
+    height: 0.35rem;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .select, .tools button { display: grid; place-items: center; width: 2rem; height: 2rem; }
+  .select, .tools { position: absolute; top: 50%; transform: translateY(-50%); }
+  .select { left: calc(var(--gutter-mid) - 0.875rem); width: 1.75rem; }
+  .select span {
+    display: grid;
+    place-items: center;
+    width: 1rem;
+    height: 1rem;
+    border: 1px solid var(--text-faint);
+    border-radius: 4px;
+  }
+  .selected .select span { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  .tools { right: 1.35rem; color: var(--text-muted); }
+  .tools button { border-radius: 0.35rem; }
+  .tools, .select { opacity: 0; pointer-events: none; }
+  .selecting .select, .select:focus-visible, .tools:focus-within { opacity: 1; pointer-events: auto; }
+  .selecting .changed, .page-row:has(.select:focus-visible) .changed { visibility: hidden; }
+  @media (hover: hover) {
+    .page-row:not(.selected):hover { background: var(--bg-subtle); }
+    .page-row:hover .tools, .page-row:hover .select { opacity: 1; pointer-events: auto; }
+    .tools button:hover { background: var(--surface); color: var(--text); }
+    .page-row:hover:has(.select) .changed { visibility: hidden; }
+  }
+  /* On wide pointer layouts the controls take the date's place. Keep
+     the grid track so a hover can never move or cover the title. */
+  @container (min-width: 40rem) {
+    .page-row:has(.tools:focus-within) .when { visibility: hidden; }
+    @media (hover: hover) {
+      .page-row:has(.tools):hover .when { visibility: hidden; }
+    }
+  }
+  @container (width < 40rem) {
+    .page-row { padding: 0.45rem 3.1rem 0.45rem var(--title-x); grid-template-columns: minmax(0, 1fr); row-gap: 0.1rem; }
+    :global(.page-row) + .page-row::before { right: 1rem; }
+    .details { flex-wrap: wrap; row-gap: 0.3rem; }
+    .meta { min-width: 0; justify-content: flex-start; flex-wrap: wrap; gap: 0.4rem; line-height: 1.35; }
+    .when { display: contents; }
+    .meta :global(time) { text-align: left; min-width: 0; }
+    .meta [data-status]::after { content: "·"; margin-left: 0.4rem; color: var(--text-faint); }
+    .folder { max-width: min(100%, 12rem); }
+    .tools { right: 0.32rem; top: 0; transform: none; opacity: 1; pointer-events: auto; }
+    .tools button:not(:last-child), .page-row:not(.selecting) .select { display: none; }
+    .tools button, .select { width: 44px; height: 44px; }
+    .select { left: calc(var(--gutter-mid) - 22px); }
+    .selecting { padding-right: 1rem; }
+  }
+  @media (hover: none) {
+    .page-row:not(.selecting) .select, .tools button:not(:last-child) { display: none; }
+    .tools { opacity: 1; pointer-events: auto; }
+    .tools button { width: 44px; height: 44px; }
+    @container (min-width: 40rem) {
+      .page-row:not(.selecting) { padding-right: 4rem; }
+      .tools { right: 0.5rem; }
+    }
+  }
+</style>

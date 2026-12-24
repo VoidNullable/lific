@@ -64,6 +64,7 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::db::models::{AuthUser, Role};
+use crate::db::queries::CachedQuery;
 use crate::db::{DbPool, queries};
 use crate::error::LificError;
 use crate::resolve_caller::ResolvedIdentity;
@@ -84,7 +85,7 @@ pub fn effective_user(conn: &Connection, auth_user: &Option<AuthUser>) -> Option
     // Some(None)           = bot with no owner
     // None                 = not a bot (or the id doesn't exist)
     let bot_owner: Option<Option<i64>> = conn
-        .query_row(
+        .query_row_cached(
             "SELECT owner_id FROM users WHERE id = ?1 AND is_bot = 1",
             params![user.id],
             |row| row.get::<_, Option<i64>>(0),
@@ -197,9 +198,16 @@ pub(crate) fn can_view_project(
     identity: &ResolvedIdentity,
     project_id: i64,
 ) -> Result<bool, LificError> {
-    let conn = db.read()?;
-    let effective = effective_user(&conn, &Some(identity.user.clone()));
-    Ok(project_role(&conn, &effective, project_id)?.is_some())
+    can_view_project_conn(&*db.read()?, identity, project_id)
+}
+
+pub(crate) fn can_view_project_conn(
+    conn: &Connection,
+    identity: &ResolvedIdentity,
+    project_id: i64,
+) -> Result<bool, LificError> {
+    let effective = effective_user(conn, &Some(identity.user.clone()));
+    Ok(project_role(conn, &effective, project_id)?.is_some())
 }
 
 pub(crate) fn require_role_conn(
@@ -387,21 +395,24 @@ pub(crate) fn hide_unreadable_plan_issue_refs(
     identity: &Option<ResolvedIdentity>,
     plan: &mut crate::db::models::Plan,
 ) -> Result<(), LificError> {
+    hide_unreadable_plans_issue_refs(db, identity, std::slice::from_mut(plan))
+}
+
+/// [`hide_unreadable_plan_issue_refs`] for a list, resolving the caller's
+/// projects once.
+pub(crate) fn hide_unreadable_plans_issue_refs(
+    db: &DbPool,
+    identity: &Option<ResolvedIdentity>,
+    plans: &mut [crate::db::models::Plan],
+) -> Result<(), LificError> {
     let Some(readable) = readable_project_ids(db, identity)? else {
         return Ok(());
     };
     let conn = db.read()?;
     let hidden = |issue_id: i64| -> bool {
-        queries::get_issue(&conn, issue_id)
-            .ok()
-            .is_none_or(|issue| !readable.contains(&issue.project_id))
+        queries::issue_project_id(&conn, issue_id)
+            .map_or(true, |project_id| !readable.contains(&project_id))
     };
-    if let Some(issue_id) = plan.issue_id
-        && hidden(issue_id)
-    {
-        plan.issue_id = None;
-        plan.anchor_identifier = None;
-    }
     fn walk(steps: &mut [crate::db::models::PlanStepNode], hidden: &dyn Fn(i64) -> bool) {
         for step in steps {
             if step.issue_id.is_some_and(hidden) {
@@ -412,7 +423,13 @@ pub(crate) fn hide_unreadable_plan_issue_refs(
             walk(&mut step.children, hidden);
         }
     }
-    walk(&mut plan.steps, &hidden);
+    for plan in plans {
+        if plan.issue_id.is_some_and(hidden) {
+            plan.issue_id = None;
+            plan.anchor_identifier = None;
+        }
+        walk(&mut plan.steps, &hidden);
+    }
     Ok(())
 }
 
@@ -427,15 +444,23 @@ pub fn readable_project_ids(
     db: &DbPool,
     identity: &Option<ResolvedIdentity>,
 ) -> Result<Option<HashSet<i64>>, LificError> {
+    let conn = db.read()?;
+    readable_project_ids_conn(&conn, identity)
+}
+
+/// Resolve visibility on the writer's snapshot when saving a response for replay.
+pub(crate) fn readable_project_ids_conn(
+    conn: &Connection,
+    identity: &Option<ResolvedIdentity>,
+) -> Result<Option<HashSet<i64>>, LificError> {
     if identity.is_none() {
-        let conn = db.read()?;
-        return Ok(Some(queries::published_project_ids(&conn)?));
+        return Ok(Some(queries::published_project_ids(conn)?));
     }
-    match visible_project_ids(db, identity)? {
+    let effective = effective_user(conn, &user_of(identity));
+    match visible_project_ids_conn(conn, &effective)? {
         None => Ok(None),
         Some(mut ids) => {
-            let conn = db.read()?;
-            ids.extend(queries::published_project_ids(&conn)?);
+            ids.extend(queries::published_project_ids(conn)?);
             Ok(Some(ids))
         }
     }

@@ -587,6 +587,7 @@ mod tests {
             labels: Vec::new(),
             blocks: Vec::new(),
             blocked_by: Vec::new(),
+            hidden_blocker: false,
             relates_to: Vec::new(),
             duplicates: Vec::new(),
             duplicated_by: Vec::new(),

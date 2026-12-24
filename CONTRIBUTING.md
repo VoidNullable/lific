@@ -43,7 +43,7 @@ devenv --profile promo tasks run lific:promo:check
 ```
 
 Project build tasks always build the frontend before compiling the Rust binary,
-and release binaries must embed a current `web/dist/` through `rust-embed`:
+and release binaries must embed a current `web/dist/` through `build.rs`:
 
 ```bash
 devenv tasks run lific:debug-build

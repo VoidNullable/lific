@@ -1,27 +1,37 @@
 <script lang="ts">
-  // List-view issue row. Extracted from IssueList.svelte (LIF-99) — the
-  // single biggest chunk of the monolith.
+  // List-view issue row. Extracted from IssueList.svelte (LIF-99).
   //
   // The row is deliberately "dumb": it reads the current selection / focus /
   // open-dropdown state as plain props and emits every mutation as a
   // callback. The parent owns the shared state machine (selection set,
-  // focused index, which dropdown is open, optimistic issue updates). A
-  // later refactor (LIF-99 Phase 3b) collapses these props into a shared
-  // state instance; keeping them explicit here first makes the seam
-  // reviewable and build-verifiable.
-  import type { Issue, Label, Module } from "../api";
-  import { safeLabelColor } from "../labelColors";
-  import { Check, Signal, Layers, PanelRight, ExternalLink, Copy } from "lucide-svelte";
+  // focused index, which dropdown is open, optimistic issue updates).
+  //
+  // The title comes first and keeps the width. Metadata sits after it, quiet:
+  // on a narrow list a line under the title (identifier, module, labels),
+  // on a wide one fixed columns (labels, module, age). What needs attention
+  // stays visible on every row: urgent and high priority, waits, and work a
+  // person has to do. Status shows only where the group heading doesn't
+  // already say it.
+  //
+  // Editing lives where it is asked for. With a pointer or keyboard the
+  // active row (hovered or focused) shows status, priority, module and
+  // Preview over the metadata columns, without moving anything. On touch,
+  // a tap opens the issue and the always-visible "…" (or a long press)
+  // opens the preview, which edits the same fields and starts a selection.
+  import type { Issue, Module } from "../api";
+  import { Check, Signal, Layers, PanelRight, ExternalLink, Copy, Ellipsis, SquareCheckBig } from "lucide-svelte";
   import { longpress } from "../actions/longpress"; // press-and-hold peek on touch
   import StatusIcon from "../StatusIcon.svelte";
   import PriorityIcon from "../PriorityIcon.svelte";
   import ProjectIcon from "../ProjectIcon.svelte";
   import Tooltip from "../Tooltip.svelte";
-  import TimeAgo from "../TimeAgo.svelte";
   import { STATUSES, PRIORITIES, descriptionPreview } from "./grouping";
   import { openContextMenu } from "../contextMenuState.svelte"; // LIF-248
   import { copyToClipboard } from "../clipboard";
   import { projectCodeOf } from "../references"; // LIF-248
+  import { formatDate } from "../format";
+  import { ageLabel, daysSince } from "./importance";
+  import { capitalize } from "./state.svelte";
   import WaitChip from "./WaitChip.svelte"; // LIF-485
   import AssigneeMarker from "./AssigneeMarker.svelte"; // LIF-147
 
@@ -29,14 +39,15 @@
     issue,
     idx,
     isLast = false,
-    labels,
     modules,
     density,
-    groupBy,
+    showStatus = true,
     isFocused,
     isSelected,
     isChanged = false,
     isFlashing = false,
+    selecting = false,
+    selectionActive = false,
     hitSnippet,
     statusOpen,
     priorityOpen,
@@ -63,46 +74,38 @@
   }: {
     issue: Issue;
     idx: number;
-    /** LIF-246: last row in its group/list — drives the border like the
-     *  old `last:border-b-0` did. Explicit now (not CSS `:last-child`)
-     *  because each row is wrapped in its own animate:flip div for the
-     *  reorder glide, which would make `:last-child` match every row
-     *  (each is the sole child of its own wrapper). */
+    /** Last row in its group/list: no divider under it. Explicit because
+     *  each row sits in its own animate:flip wrapper. */
     isLast?: boolean;
-    labels: Label[];
     modules: Module[];
     density: "compact" | "comfortable";
-    groupBy: "status" | "priority" | "module" | "none";
+    /** Show the row's status. Off inside a status group, whose heading
+     *  already says it. */
+    showStatus?: boolean;
     /** Keyboard-focused row. */
     isFocused: boolean;
     /** Row is in the multi-select set. */
     isSelected: boolean;
-    /** LIF-153: this issue has been updated (or created) since the snapshot
-     *  taken the last time the user looked at this project's list. Renders
-     *  the accent dot in the identifier gutter. */
+    /** LIF-153: show the "updated since you last looked" dot. The parent
+     *  leaves it off when the whole group changed and its heading says so. */
     isChanged?: boolean;
-    /** The row just changed (a mutation here, a create, or a realtime
-     *  update) and glows once so the eye can find it. */
+    /** The row just changed and glows once so the eye can find it. */
     isFlashing?: boolean;
+    /** Selection mode: a tap toggles the row instead of opening it. */
+    selecting?: boolean;
+    /** Something is selected, so every row shows its checkbox. */
+    selectionActive?: boolean;
     /** Search snippet to show under the title, if this row matched on body. */
     hitSnippet: string | null;
-    /** This row's inline status dropdown is open. */
     statusOpen: boolean;
-    /** This row's inline priority dropdown is open. */
     priorityOpen: boolean;
-    /** This row's inline module dropdown is open (LIF-245). */
     moduleOpen: boolean;
-    /** Highlighted index within the open status picker. */
     statusPickerIdx: number;
-    /** Highlighted index within the open priority picker (LIF-245). */
     priorityPickerIdx: number;
-    /** Highlighted index within the open module picker — 0 is "No module",
-     *  n+1 is `modules[n]` (LIF-245). */
+    /** 0 is "No module", n+1 is `modules[n]` (LIF-245). */
     modulePickerIdx: number;
     onOpen: (issue: Issue) => void;
-    /** LIF-244: opens the peek panel on this issue (hover affordance —
-     *  mod-click stays reserved for ctrl/cmd-toggle-select on rows, see
-     *  the row's own onclick below). */
+    /** LIF-244: opens the preview on this issue. */
     onPeek: (issue: Issue) => void;
     onRangeSelect: (idx: number) => void;
     onToggleSelect: (id: number, idx: number) => void;
@@ -116,10 +119,8 @@
     onHoverStatusOption: (si: number) => void;
     onHoverPriorityOption: (pi: number) => void;
     onHoverModuleOption: (mi: number) => void;
-    /** LIF-234: when false (a viewer), the row is read-only:
-     *  the selection checkbox is hidden and the inline status/priority/module
-     *  pickers render as static icons (no dropdown). Opening the issue and
-     *  peeking still work. */
+    /** LIF-234: when false (a viewer), the row is read-only: no checkbox and
+     *  no pickers. Opening the issue and previewing still work. */
     editable?: boolean;
     /** Width of the identifier column, shared by every row of the list so
      *  the titles line up: the list's longest identifier (`idColumnWidth`). */
@@ -131,11 +132,13 @@
       ? undefined
       : modules.find((m) => m.id === issue.module_id),
   );
+  const closed = $derived(issue.status === "done" || issue.status === "cancelled");
+  const pickerOpen = $derived(statusOpen || priorityOpen || moduleOpen);
+  const showCheckbox = $derived(editable && (selecting || selectionActive));
+  const priorityName = $derived(issue.priority === "none" ? "No priority" : capitalize(issue.priority));
 
-  // LIF-248: right-click → preview / open-in-new-tab. A separate event
-  // from the row's own `onclick` below, so it can't touch selection
-  // (shift-click stays range-select, ctrl/cmd-click stays multi-select —
-  // both untouched here) or navigation.
+  // LIF-248: right-click: preview, new tab, copy, select. A separate event
+  // from the row's own click, so it can't touch selection or navigation.
   function handleContextMenu(e: MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
@@ -152,54 +155,118 @@
           ),
       },
       {
-        // The row's identifier column is exactly as wide as the list's
-        // longest identifier and butts against the title, so a
-        // hover-revealed button there would squeeze one or shove the
-        // other on every row the pointer crosses. The menu that already
-        // exists costs no pixels. Toasts rather than flipping a
-        // checkmark: the menu closes on action.
         label: "Copy identifier",
         icon: Copy,
         action: () => copyToClipboard(issue.identifier),
       },
+      ...(editable
+        ? [{
+            label: isSelected ? "Deselect" : "Select",
+            icon: SquareCheckBig,
+            action: () => onToggleSelect(issue.id, idx),
+          }]
+        : []),
     ]);
   }
-</script>
 
-<div
-  class="relative w-full flex items-center gap-2 sm:gap-3 px-3 sm:px-6 text-left
-         {density === 'comfortable' ? 'min-h-[3.75rem] py-2.5' : 'min-h-[2.875rem] py-1.5'}
-         {isLast ? '' : 'border-b border-[color-mix(in_srgb,var(--border)_65%,transparent)]'}
-         border-l-2 transition-colors duration-100 group
-         {isFocused ? 'border-l-[var(--accent)]' : 'border-l-transparent'}
-         {isSelected
-    ? 'bg-[var(--accent-subtle)]'
-    : isFocused
-      ? 'bg-[color-mix(in_srgb,var(--accent-subtle)_70%,transparent)]'
-      : 'hover:bg-[var(--bg-subtle)]'}
-         {isFlashing ? 'row-flash' : ''}"
-  data-issue-index={idx}
-  data-issue-id={issue.id}
-  role="group"
-  aria-label={issue.identifier}
-  tabindex="-1"
-  use:longpress={{ onLongPress: () => onPeek(issue) }}
-  onclick={(e) => {
-    // Modifier clicks select; only the identifier and title navigate.
+  /** Title and identifier open on desktop. Touch gets the full row. */
+  function rowClick(e: MouseEvent) {
     if (e.shiftKey) {
       e.preventDefault();
-      onRangeSelect(idx);
+      if (editable) onRangeSelect(idx);
       return;
     }
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
+      if (editable) onToggleSelect(issue.id, idx);
+      return;
+    }
+    if (selecting && editable) {
       onToggleSelect(issue.id, idx);
       return;
     }
-  }}
+    if (e instanceof PointerEvent && e.pointerType === "touch") onOpen(issue);
+  }
+
+  // Pickers open downward unless the row sits too close to the bottom of
+  // the scrolling list (the last row, or one just above the bulk bar).
+  let rowEl = $state<HTMLDivElement | null>(null);
+  let openUp = $state(false);
+  const PICKER_ROOM = 280;
+  $effect(() => {
+    if (!pickerOpen || !rowEl) return;
+    const scroller = rowEl.closest<HTMLElement>("[data-issue-scroller]");
+    const row = rowEl.getBoundingClientRect();
+    const box = scroller?.getBoundingClientRect();
+    const reserve = Number(scroller?.dataset.bottomReserve ?? 0);
+    const bottom = (box?.bottom ?? window.innerHeight) - reserve;
+    const top = box?.top ?? 0;
+    openUp = row.bottom + PICKER_ROOM > bottom && row.top - PICKER_ROOM > top;
+  });
+  const popover = $derived(
+    `popover-in absolute right-3 @lg:right-6 z-30 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-lg p-1
+     ${openUp ? "bottom-full mb-1 origin-bottom-right" : "top-full -mt-1 origin-top-right"}`,
+  );
+  const option = (on: boolean) =>
+    `w-full flex items-center gap-2 px-2.5 h-8 pointer-coarse:h-10 rounded-md text-left text-body-sm transition-colors ${
+      on ? "text-[var(--accent)] bg-[var(--accent-subtle)] font-medium" : "text-[var(--text)] hover:bg-[var(--bg-subtle)]"
+    }`;
+  const tool =
+    "h-7 min-w-0 flex items-center gap-1.5 px-1.5 rounded-md text-caption text-[var(--text-muted)] transition-colors";
+</script>
+
+<!-- What a person must notice: urgent or high priority, waits and human
+     assignments. Lower priorities live in the preview and priority groups. -->
+{#snippet flags()}
+  {#if issue.priority === "urgent" || issue.priority === "high"}
+    <span
+      class="inline-flex items-center gap-1 shrink-0 text-caption font-medium leading-4 whitespace-nowrap
+             {issue.priority === 'urgent' ? 'text-[var(--error)]' : 'text-[var(--warn-text)]'}"
+      data-priority-flag={issue.priority}
+    >
+      <PriorityIcon priority={issue.priority} size={13} />
+      {priorityName}
+    </span>
+  {/if}
+  <WaitChip waits={issue.waits} />
+  <AssigneeMarker {issue} />
+{/snippet}
+
+{#snippet statusText()}
+  <span class="inline-flex items-center gap-1 min-w-0 capitalize" data-row-status>
+    <StatusIcon status={issue.status} size={12} />
+    <span class="truncate">{issue.status}</span>
+  </span>
+{/snippet}
+
+<!-- The row is a click target for pointers; keyboard users reach the same
+     actions through the title button and the list's shortcuts. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div
+  bind:this={rowEl}
+  class="issue-row group relative w-full flex items-center text-left {selecting ? 'cursor-pointer' : ''}
+         pl-4 @2xl:gap-3 @2xl:pl-6 @2xl:pr-6
+         {showCheckbox ? 'gap-3 pr-4' : 'gap-1 pr-0.5'}
+         {density === 'comfortable' ? 'min-h-[4.25rem] py-2.5 @2xl:min-h-[3.75rem]' : 'min-h-[3.625rem] py-[0.4375rem] @2xl:min-h-[3.0625rem] @2xl:py-2'}
+         transition-colors duration-100
+         {isSelected
+    ? '[--row-bg:color-mix(in_srgb,var(--accent)_13%,var(--bg))]'
+    : isFocused || pickerOpen
+      ? '[--row-bg:var(--bg-subtle)]'
+      : '[--row-bg:var(--bg)] [@media(hover:hover)]:hover:[--row-bg:var(--bg-subtle)]'}
+         {isFlashing ? 'row-flash' : ''}"
+  style:background="var(--row-bg)"
+  data-issue-index={idx}
+  data-issue-id={issue.id}
+  data-active={isFocused || pickerOpen ? "true" : undefined}
+  data-selected={isSelected ? "true" : undefined}
+  role="group"
+  aria-label={issue.identifier}
+  tabindex="-1"
+  use:longpress={{ onLongPress: () => onPeek(issue) }}
+  onclick={rowClick}
   onmousedown={(e) => {
-    // Shift-click means "extend selection" — suppress the native
-    // text-selection sweep it would otherwise trigger.
+    // Shift-click means "extend selection": no native text-selection sweep.
     if (e.shiftKey) e.preventDefault();
   }}
   onpointerenter={(e) => { if (e.pointerType !== "touch") onMouseEnterRow(e, idx); }}
@@ -208,167 +275,107 @@
     if ((e.key === "Enter" || e.key === " ") && (e.target as HTMLElement).closest("button")) e.stopPropagation();
   }}
 >
-  <!-- Keep selection visible and distinct from the circular status icon. -->
-  {#if editable}
-  <button
-    class="size-4 shrink-0 rounded-[5px] border-[1.5px] flex items-center justify-center
-           transition-[background,border-color,color,transform] duration-150
-           motion-safe:active:scale-90
-           {isSelected
-      ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-text)]'
-      : 'border-[var(--text-faint)] text-transparent hover:border-[var(--text)] hover:text-[var(--text-faint)]'}
-           cursor-pointer"
-    title={isSelected ? "Deselect" : "Select  ·  X"}
-    role="checkbox"
-    aria-checked={isSelected}
-    aria-label={`Select ${issue.identifier}`}
-    onclick={(e) => {
-      e.stopPropagation();
-      if (e.shiftKey) onRangeSelect(idx);
-      else onToggleSelect(issue.id, idx);
-    }}
-  >
-    <Check size={11} strokeWidth={3} />
-  </button>
-  {:else}
-    <!-- Keep the row's leading alignment identical to editable rows. -->
-    <span class="size-4 shrink-0" aria-hidden="true"></span>
+  {#if !isLast}
+    <span class="row-rule pointer-events-none absolute bottom-0 left-4 right-4 @2xl:left-6 @2xl:right-6 h-px" aria-hidden="true"></span>
+  {/if}
+  {#if isFocused}
+    <span class="pointer-events-none absolute left-0 inset-y-0 w-0.5 bg-[var(--accent)]" aria-hidden="true"></span>
   {/if}
 
-  <!-- Status indicator (clickable to pick). Tooltip suppressed while the
-       status picker is open for this row, otherwise it'd hover-fight with
-       the dropdown. -->
-  <div class="relative shrink-0 flex">
-    <Tooltip
-      content={statusOpen
-        ? null
-        : issue.status[0].toUpperCase() + issue.status.slice(1)}
-    >
-      <button
-        class="size-6 -m-1 flex items-center justify-center rounded-full transition-[background,transform]
-               {editable ? 'hover:bg-[var(--bg-subtle)] motion-safe:hover:scale-110' : 'cursor-default'}
-               {isFlashing ? 'status-pop' : ''}"
-        aria-label={`Status: ${issue.status}`}
-        onclick={(e) => {
-          e.stopPropagation();
-          if (!editable) return;
-          onToggleStatusDropdown(issue);
-        }}
-      >
-        <StatusIcon status={issue.status} size={16} />
-      </button>
-    </Tooltip>
-    {#if statusOpen && editable}
-      <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-      <div
-        class="popover-in origin-top-left absolute left-0 top-full mt-2 z-30 w-[176px]
-               bg-[var(--surface)] border border-[var(--border)]
-               rounded-xl shadow-lg p-1"
-        onclick={(e) => e.stopPropagation()}
-      >
-        {#each STATUSES as s, si}
-          <button
-            class="w-full flex items-center gap-2 px-2.5 h-8 rounded-md text-left
-                   text-body-sm transition-colors capitalize
-                   {si === statusPickerIdx
-              ? 'text-[var(--accent)] bg-[var(--accent-subtle)] font-medium'
-              : 'text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
-            onclick={() => onPickStatus(issue, s)}
-            onmouseenter={() => onHoverStatusOption(si)}
-          >
-            <StatusIcon status={s} size={14} />
-            <span class="flex-1">{s}</span>
-            {#if s === issue.status}<Check size={13} class="text-[var(--accent)]" />{/if}
-          </button>
-        {/each}
-      </div>
-    {/if}
-  </div>
+  <!-- LIF-153: changed since the last visit. In the gutter, so a row gaining
+       or losing it never moves the title. -->
+  {#if isChanged}
+    <span
+      class="pointer-events-none absolute left-1.5 top-[1.125rem] size-[5px] rounded-full bg-[var(--accent)]
+              @2xl:left-[0.5625rem] @2xl:top-1/2 @2xl:-translate-y-1/2 @2xl:size-1.5"
+      title="Updated since you last looked"
+      data-changed-dot
+    ></span>
+    <span class="sr-only">Updated since you last looked.</span>
+  {/if}
 
-  <!-- Identifier. Hidden on mobile so the title gets the room; from sm up
-       it is never truncated: every row takes the list's `idWidth`.
-
-       LIF-153: the changed-since-last-visit dot sits in a gutter to its
-       left, inside this wrapper rather than as another row-level flex
-       child, because the row's `gap-2 sm:gap-3` would otherwise charge a
-       full 8/12px gap for a 6px dot. The gutter is ALWAYS rendered at
-       `w-1.5`, whether or not the dot is in it, so a row gaining or losing
-       its dot (on a poll tick, or the moment it's marked seen) never nudges
-       the identifier or the title beside it. It reuses the accent of the
-       row's focus rail: one "this one, right here" color across the list. -->
-  <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
-    <span class="w-1.5 shrink-0 flex items-center justify-center">
-      {#if isChanged}
-        <Tooltip content="Updated since you last looked">
-          <span class="block size-1.5 rounded-full bg-[var(--accent)]"></span>
-        </Tooltip>
-        <!-- The tooltip is hover/focus-only and this row isn't focusable,
-             so the dot needs its own text for a screen reader. `sr-only`
-             is absolutely positioned, so it costs no width. -->
-        <span class="sr-only">Updated since you last looked</span>
-      {/if}
-    </span>
-    <button class="hidden sm:block text-caption tabular-nums text-left text-[var(--text-faint)] hover:text-[var(--accent)] cursor-pointer font-mono whitespace-nowrap transition-colors"
-      style:width={idWidth}
+  <!-- Selection. In selection mode every row shows it in place; otherwise a
+       pointer reveals it in the gutter on the active row, and touch keeps it
+       out of the way. -->
+  {#if editable}
+    <button
+      class="{showCheckbox
+        ? 'shrink-0 grid touch-target'
+        : `hidden @2xl:grid absolute left-[0.3125rem] top-1/2 -translate-y-1/2 pointer-coarse:!hidden
+           ${isFocused ? '' : 'opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100'}`}
+             size-[18px] place-items-center rounded-[5px] border-[1.5px]
+             transition-[background,border-color,color,opacity] duration-150 motion-safe:active:scale-90
+             {isSelected
+        ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-text)]'
+        : 'bg-[var(--row-bg)] border-[var(--text-faint)] text-transparent hover:border-[var(--text)]'}"
+      title={isSelected ? "Deselect" : "Select  ·  X"}
+      role="checkbox"
+      aria-checked={isSelected}
+      aria-label={`Select ${issue.identifier}`}
+      data-row-checkbox
       onclick={(e) => {
-        if (e.shiftKey || e.ctrlKey || e.metaKey) return;
         e.stopPropagation();
-        onOpen(issue);
-      }}>
-      {issue.identifier}
+        if (e.shiftKey) onRangeSelect(idx);
+        else onToggleSelect(issue.id, idx);
+      }}
+    >
+      <Check size={12} strokeWidth={3} />
     </button>
-  </div>
+  {/if}
 
-  <!-- Title (and, in search mode, an optional content snippet below it when
-       the description was the reason this issue surfaced). The column flexes
-       vertically to stack the two lines while the outer row stays
-       items-center, so icons remain aligned to the title column as a whole. -->
-  <div class="flex-1 min-w-0 flex flex-col gap-0.5">
-    <!-- The wait chip and assignee marker follow the title rather than the
-         row's fixed label and module columns: only some rows have them, so
-         in front of those columns they would push them out of line. -->
-    <div class="flex items-center gap-2 min-w-0">
+  <!-- Identifier column (wide lists). Never truncated: every row takes the
+       list's `idWidth`. -->
+  <button
+    class="hidden @2xl:block shrink-0 font-mono text-caption tabular-nums text-left whitespace-nowrap
+           text-[var(--text-faint)] hover:text-[var(--accent)] transition-colors"
+    style:width={idWidth}
+    tabindex="-1"
+    onclick={(e) => {
+      if (e.shiftKey || e.ctrlKey || e.metaKey || selecting) return;
+      e.stopPropagation();
+      onOpen(issue);
+    }}
+  >
+    {issue.identifier}
+  </button>
+
+  <!-- Title, then (narrow) the metadata line or (wide) the flags. -->
+  <div class="flex-1 min-w-0 flex flex-col gap-[3px] @2xl:gap-0.5">
+    <div class="flex flex-wrap items-center gap-x-[7px] gap-y-[3px] @2xl:gap-x-2.5 min-w-0">
       <button
+        data-row-title
         onclick={(e) => {
-          if (e.shiftKey || e.ctrlKey || e.metaKey) return;
+          if (e.shiftKey || e.ctrlKey || e.metaKey || selecting) return;
           e.stopPropagation();
           onOpen(issue);
         }}
-        class="text-body text-left min-w-0 cursor-pointer truncate
-               max-sm:whitespace-normal max-sm:line-clamp-2 max-sm:leading-snug
-               hover:underline underline-offset-[3px] decoration-[var(--text-faint)]
-               {issue.status === 'done' || issue.status === 'cancelled'
-          ? 'line-through decoration-[var(--text-faint)] text-[var(--text-muted)]'
-          : 'text-[var(--text)]'}"
+        class="min-w-0 w-full @2xl:w-auto @2xl:flex-[1_1_16rem] text-left text-body leading-[1.35] @2xl:leading-5 font-[460] [overflow-wrap:anywhere] [text-wrap:pretty]
+               cursor-pointer decoration-[var(--text-faint)] underline-offset-[3px]
+               [@media(hover:hover)]:hover:underline
+               {closed ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text)]'}"
       >
         {issue.title}
       </button>
 
-      <!-- LIF-485: who or when this issue waits on. Shown at every width:
-           unlike labels, an overdue wait is something to act on. -->
-      <WaitChip waits={issue.waits} />
-
-      <!-- LIF-147: who must do it, when a person must. Small and fixed-width,
-           so it stays at every width like the wait chip. -->
-      <AssigneeMarker {issue} />
-    </div>
-    <!-- Phones: the identifier and module move under the title, which gets
-         the whole width and two lines instead of a sliver of one. -->
-    <span class="sm:hidden flex items-center gap-1.5 min-w-0 text-micro text-[var(--text-faint)]">
-      <span class="font-mono tabular-nums shrink-0">{issue.identifier}</span>
-      {#if mod}
-        <span aria-hidden="true">·</span>
-        <span class="truncate">{mod.name}</span>
-      {/if}
-      {#if issue.labels.length > 0}
-        <span aria-hidden="true">·</span>
-        <span class="truncate">{issue.labels.join(", ")}</span>
-      {/if}
-    </span>
-    {#if hitSnippet}
-      <span class="text-caption text-[var(--text-muted)] truncate">
-        {hitSnippet}
+      <!-- The same flags follow the title on wide lists and the metadata
+           line on narrow ones. They can wrap without squeezing the title. -->
+      <span class="contents @2xl:hidden text-caption leading-4 text-[var(--text-faint)]">
+        <span class="font-mono text-[0.71875rem] tabular-nums shrink-0">{issue.identifier}</span>
+        {#if mod}
+          <span class="min-w-0 max-w-full truncate text-[var(--text-muted)]" title={mod.name}><span aria-hidden="true" class="mr-[7px] text-[var(--text-faint)]">·</span>{mod.name}</span>
+        {/if}
+        {#if issue.labels.length > 0}
+          <span class="min-w-0 max-w-full truncate" title={issue.labels.join(", ")}><span aria-hidden="true" class="mr-[7px]">·</span>{issue.labels.join(", ")}</span>
+        {/if}
+        {#if showStatus}
+          <span class="inline-flex items-center min-w-0 text-[var(--text-muted)]"><span aria-hidden="true" class="mr-[7px] text-[var(--text-faint)]">·</span>{@render statusText()}</span>
+        {/if}
       </span>
+      {@render flags()}
+    </div>
+
+    {#if hitSnippet}
+      <span class="text-caption text-[var(--text-muted)] truncate">{hitSnippet}</span>
     {:else if density === "comfortable"}
       {@const prev = descriptionPreview(issue.description)}
       {#if prev}
@@ -377,196 +384,196 @@
     {/if}
   </div>
 
-  <!-- Labels. A fixed-width column, reserved on rows without labels too, so
-       the label and module columns line up down the list; a long label
-       name truncates inside its chip. Shown only when the list (its
-       @container) leaves the title room beside it: secondary metadata that
-       would otherwise crush the title (LIF-229). -->
-  <div class="hidden @4xl:flex w-[11.5rem] items-center gap-1 shrink-0 overflow-hidden" data-column="labels">
-    {#each issue.labels.slice(0, 2) as lbl}
-      {@const labelObj = labels.find((l) => l.name === lbl)}
-      {@const c = labelObj ? safeLabelColor(labelObj.color) : "var(--text-faint)"}
-      <span
-        class="inline-flex items-center gap-1.5 h-5 pl-1.5 pr-2 rounded-full min-w-0 max-w-[5rem]
-               text-micro font-medium text-[var(--text-muted)]"
-        style="background: color-mix(in srgb, {c} 13%, transparent)"
-        title={lbl}
-      >
-        <span class="size-1.5 rounded-full shrink-0" style="background: {c}"></span>
-        <span class="truncate">{lbl}</span>
-      </span>
-    {/each}
-    {#if issue.labels.length > 2}
-      <span class="shrink-0 text-micro text-[var(--text-faint)]">
-        +{issue.labels.length - 2}
-      </span>
+  <!-- Wide: metadata columns. Fixed widths, so the columns line up down
+       the list. On the active row the tools take exactly their box, so
+       nothing moves and the title is never covered. -->
+  <div class="hidden @2xl:block relative shrink-0 self-stretch">
+  <div class="row-meta h-full flex items-center gap-3 text-caption">
+    <span
+      class="w-[4.5rem] @4xl:w-[6.25rem] truncate text-right text-[var(--text-faint)]"
+      title={issue.labels.length ? issue.labels.join(", ") : undefined}
+      data-column="labels"
+    >{issue.labels.join(", ")}</span>
+    {#if showStatus}
+      <span class="w-[5.25rem] flex text-[var(--text-muted)]">{@render statusText()}</span>
     {/if}
+    <span class="w-[5.5rem] @4xl:w-[7.75rem] flex items-center gap-1 min-w-0 text-[var(--text-muted)]" data-column="module">
+      {#if mod}
+        {#if mod.emoji}<ProjectIcon value={mod.emoji} size={12} class="shrink-0" />{/if}
+        <span class="truncate" title={mod.name}>{mod.name}</span>
+      {/if}
+    </span>
+    <span
+      class="hidden @4xl:block w-9 text-right tabular-nums text-[var(--text-faint)]"
+      title="Updated {formatDate(issue.updated_at)}"
+    >{ageLabel(daysSince(issue.updated_at))}</span>
   </div>
 
-  <!-- M opens the picker even when the column is hidden. On narrow lists
-       `contents` lets it anchor to the row without taking space from the title. -->
-  <div class="contents @2xl:block @2xl:relative shrink-0">
-    <div class="hidden @2xl:block w-[140px]" data-column="module">
-      {#if editable}
-        <Tooltip content={moduleOpen ? null : mod ? mod.name : "Set module"}>
-          <button
-            class="max-w-[140px] h-5 flex items-center gap-1 px-1.5 rounded-md text-micro
-                   text-[var(--text-muted)] transition-[opacity,background,color] hover:text-[var(--text)]
-                   hover:bg-[var(--bg-subtle)]
-                   {mod ? '' : 'opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100'}"
-            onclick={(e) => {
-              e.stopPropagation();
-              onToggleModuleDropdown(issue);
-            }}
-          >
-            {#if mod?.emoji}
-              <ProjectIcon value={mod.emoji} size={12} />
-            {:else}
-              <Layers size={11} class="text-[var(--text-faint)]" />
-            {/if}
-            <span class="truncate">{mod ? mod.name : "Module"}</span>
-          </button>
-        </Tooltip>
-      {:else if mod}
-        <span class="max-w-[130px] flex items-center gap-1 text-micro text-[var(--text-muted)]">
-          {#if mod.emoji}
-            <ProjectIcon value={mod.emoji} size={12} />
-          {:else}
-            <Layers size={11} class="text-[var(--text-faint)]" />
-          {/if}
-          <span class="truncate">{mod.name}</span>
-        </span>
-      {/if}
-    </div>
-    {#if editable && moduleOpen}
-      <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-      <div
-        class="popover-in absolute top-full @max-2xl:right-3 @2xl:left-0 @2xl:mt-1.5
-               origin-top-right @2xl:origin-top-left z-30 w-[196px] max-h-[260px]
-               overflow-y-auto bg-[var(--surface)] border border-[var(--border)]
-               rounded-xl shadow-lg p-1"
-        onclick={(e) => e.stopPropagation()}
-      >
-        <button
-          class="w-full flex items-center gap-2 px-2.5 h-8 rounded-md text-left
-                 text-body-sm transition-colors
-                 {modulePickerIdx === 0
-            ? 'text-[var(--accent)] bg-[var(--accent-subtle)] font-medium'
-            : 'text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
-          onclick={() => onPickModule(issue, null)}
-          onmouseenter={() => onHoverModuleOption(0)}
-        >
-          <Layers size={13} class="text-[var(--text-faint)]" />
-          No module
-        </button>
-        {#each modules as m, mi}
-          <button
-            class="w-full flex items-center gap-2 px-2.5 h-8 rounded-md text-left
-                   text-body-sm transition-colors truncate
-                   {mi + 1 === modulePickerIdx
-              ? 'text-[var(--accent)] bg-[var(--accent-subtle)] font-medium'
-              : 'text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
-            onclick={() => onPickModule(issue, m.id)}
-            onmouseenter={() => onHoverModuleOption(mi + 1)}
-          >
-            {#if m.emoji}
-              <ProjectIcon value={m.emoji} size={13} />
-            {:else}
-              <Layers size={13} class="text-[var(--text-faint)]" />
-            {/if}
-            <span class="truncate">{m.name}</span>
-          </button>
-        {/each}
-      </div>
-    {/if}
-  </div>
-
-  <!-- LIF-191: priority — click to pick in place (mirrors the status
-       picker). When 'none', a faint affordance appears on row hover.
-       LIF-234: read-only for viewers — only shown when set, as a static icon
-       (the 'none' hover affordance is an edit control). -->
-  <div class="relative shrink-0 w-9 flex items-center justify-end">
-    {#if !editable}
-      {#if issue.priority !== "none"}
-        <span class="size-6 flex items-center justify-end">
-          <PriorityIcon priority={issue.priority} size={21} />
-        </span>
-      {/if}
-    {:else}
-    <Tooltip
-      content={priorityOpen
-        ? null
-        : issue.priority === "none"
-          ? "Set priority"
-          : issue.priority[0].toUpperCase() + issue.priority.slice(1)}
-    >
+  <!-- Quick edits and Preview. Labelled where the columns leave room;
+       icons with their names in the accessible label below that. -->
+  <div
+    class="row-tools absolute inset-0 flex items-center justify-end gap-0.5 @3xl:gap-1"
+    data-row-tools
+  >
+    {#if editable}
       <button
-        class="size-7 flex items-center justify-center rounded-md transition-[opacity,background] hover:opacity-100
-               hover:bg-[var(--bg-subtle)]
-               {issue.priority === 'none' ? 'opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100' : ''}"
-        onclick={(e) => {
-          e.stopPropagation();
-          onTogglePriorityDropdown(issue);
-        }}
+        class="{tool} shrink-0 hover:text-[var(--text)] hover:bg-[var(--surface)] {statusOpen ? 'bg-[var(--surface)] text-[var(--text)]' : ''}"
+        aria-label={`Status: ${issue.status}`}
+        aria-haspopup="menu"
+        aria-expanded={statusOpen}
+        onclick={(e) => { e.stopPropagation(); onToggleStatusDropdown(issue); }}
       >
-        {#if issue.priority !== "none"}
-          <PriorityIcon priority={issue.priority} size={21} />
-        {:else}
-          <Signal size={15} class="text-[var(--text-faint)]" />
-        {/if}
+        <StatusIcon status={issue.status} size={14} />
+        <span class="hidden @4xl:inline truncate capitalize">{issue.status}</span>
       </button>
-    </Tooltip>
-    {#if priorityOpen}
-      <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-      <div
-        class="popover-in origin-top-right absolute right-0 top-full mt-1.5 z-30 w-[168px]
-               bg-[var(--surface)] border border-[var(--border)]
-               rounded-xl shadow-lg p-1"
-        onclick={(e) => e.stopPropagation()}
+      <button
+        class="{tool} shrink-0 hover:text-[var(--text)] hover:bg-[var(--surface)] {priorityOpen ? 'bg-[var(--surface)] text-[var(--text)]' : ''}"
+        aria-label={`Priority: ${issue.priority}`}
+        aria-haspopup="menu"
+        aria-expanded={priorityOpen}
+        onclick={(e) => { e.stopPropagation(); onTogglePriorityDropdown(issue); }}
       >
-        {#each PRIORITIES as p, pi}
-          <button
-            class="w-full flex items-center gap-2 px-2.5 h-8 rounded-md text-left
-                   text-body-sm capitalize transition-colors
-                   {pi === priorityPickerIdx
-              ? 'text-[var(--accent)] bg-[var(--accent-subtle)] font-medium'
-              : 'text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
-            onclick={() => onPickPriority(issue, p)}
-            onmouseenter={() => onHoverPriorityOption(pi)}
-          >
-            <span class="w-4 flex justify-center"><PriorityIcon priority={p} size={15} /></span>
-            <span class="flex-1">{p}</span>
-            {#if p === issue.priority}<Check size={13} class="text-[var(--accent)]" />{/if}
-          </button>
-        {/each}
-      </div>
+        {#if issue.priority === "none"}
+          <Signal size={13} class="text-[var(--text-faint)]" />
+        {:else}
+          <PriorityIcon priority={issue.priority} size={14} />
+        {/if}
+        <span class="hidden @4xl:inline truncate">{issue.priority === "none" ? "Priority" : priorityName}</span>
+      </button>
+      <button
+        class="{tool} min-w-0 hover:text-[var(--text)] hover:bg-[var(--surface)] {moduleOpen ? 'bg-[var(--surface)] text-[var(--text)]' : ''}"
+        aria-label={`Module: ${mod ? mod.name : "none"}`}
+        aria-haspopup="menu"
+        aria-expanded={moduleOpen}
+        onclick={(e) => { e.stopPropagation(); onToggleModuleDropdown(issue); }}
+      >
+        {#if mod?.emoji}<ProjectIcon value={mod.emoji} size={13} class="shrink-0" />{:else}<Layers size={13} class="shrink-0 text-[var(--text-faint)]" />{/if}
+        <span class="hidden @4xl:inline truncate">{mod ? mod.name : "Module"}</span>
+      </button>
     {/if}
-    {/if}
+    <button
+      class="{tool} shrink-0 px-2 @2xl:px-2.5 ml-0.5 bg-[var(--surface)] text-[var(--text)] shadow-[inset_0_0_0_1px_var(--border)]"
+      aria-label={`Preview ${issue.identifier}`}
+      title="Preview  ·  Space"
+      onclick={(e) => { e.stopPropagation(); onPeek(issue); }}
+    >
+      <PanelRight size={14} />
+      <span class="hidden @4xl:inline">Preview</span>
+    </button>
+  </div>
   </div>
 
-  <!-- LIF-244: peek affordance. Hover-revealed on pointer devices. On touch
-       (LIF-275) it's ALWAYS visible instead of removed — the peek panel is
-       the mobile bottom sheet with full status/priority/module editing, so
-       hiding its only trigger made that whole surface unreachable. -->
-  <Tooltip content="Peek">
+  <!-- Touch: one always-visible action, the preview (status, priority,
+       module, Select). Narrow lists show it on every pointer. -->
+  {#if !showCheckbox}
     <button
-      class="hidden shrink-0 size-6 items-center justify-center rounded
-             text-[var(--text-faint)] hover:text-[var(--accent)]
-             hover:bg-[var(--bg-subtle)] transition-colors
-             [@media(hover:hover)]:flex [@media(hover:hover)]:opacity-0
-             [@media(hover:hover)]:group-hover:opacity-100
-             pointer-coarse:flex pointer-coarse:opacity-100 pointer-coarse:size-8"
-      onclick={(e) => {
-        e.stopPropagation();
-        onPeek(issue);
-      }}
+      class="@2xl:hidden @2xl:pointer-coarse:grid grid shrink-0 size-11 place-items-center rounded-md
+             text-[var(--text-faint)] hover:text-[var(--text)] active:bg-[var(--bg-subtle)]"
+      aria-label={`Preview ${issue.identifier}`}
+      data-row-more
+      onclick={(e) => { e.stopPropagation(); onPeek(issue); }}
     >
-      <PanelRight size={13} />
+      <Ellipsis size={18} />
     </button>
-  </Tooltip>
+  {/if}
 
-  <!-- Updated time. Hidden below sm to give the title room (LIF-229). -->
-  <span class="hidden sm:block text-caption tabular-nums text-[var(--text-faint)] shrink-0 w-[64px] text-right">
-    <TimeAgo date={issue.updated_at} />
-  </span>
+  {#if statusOpen && editable}
+    <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+    <div class="{popover} w-[176px]" role="menu" tabindex="-1" aria-label="Status" onclick={(e) => e.stopPropagation()}>
+      {#each STATUSES as s, si (s)}
+        <button
+          role="menuitemradio"
+          aria-checked={s === issue.status}
+          class="{option(si === statusPickerIdx)} capitalize"
+          onclick={() => onPickStatus(issue, s)}
+          onmouseenter={() => onHoverStatusOption(si)}
+        >
+          <StatusIcon status={s} size={14} />
+          <span class="flex-1">{s}</span>
+          {#if s === issue.status}<Check size={13} class="text-[var(--accent)]" />{/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+  {#if priorityOpen && editable}
+    <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+    <div class="{popover} w-[168px]" role="menu" tabindex="-1" aria-label="Priority" onclick={(e) => e.stopPropagation()}>
+      {#each PRIORITIES as p, pi (p)}
+        <button
+          role="menuitemradio"
+          aria-checked={p === issue.priority}
+          class="{option(pi === priorityPickerIdx)} capitalize"
+          onclick={() => onPickPriority(issue, p)}
+          onmouseenter={() => onHoverPriorityOption(pi)}
+        >
+          <span class="w-4 flex justify-center"><PriorityIcon priority={p} size={15} /></span>
+          <span class="flex-1">{p}</span>
+          {#if p === issue.priority}<Check size={13} class="text-[var(--accent)]" />{/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+  {#if moduleOpen && editable}
+    <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+    <div class="{popover} w-[196px] max-h-[260px] overflow-y-auto" role="menu" tabindex="-1" aria-label="Module" onclick={(e) => e.stopPropagation()}>
+      <button
+        role="menuitemradio"
+        aria-checked={issue.module_id == null}
+        class={option(modulePickerIdx === 0)}
+        onclick={() => onPickModule(issue, null)}
+        onmouseenter={() => onHoverModuleOption(0)}
+      >
+        <Layers size={13} class="text-[var(--text-faint)]" />
+        No module
+      </button>
+      {#each modules as m, mi (m.id)}
+        <button
+          role="menuitemradio"
+          aria-checked={issue.module_id === m.id}
+          class={option(mi + 1 === modulePickerIdx)}
+          onclick={() => onPickModule(issue, m.id)}
+          onmouseenter={() => onHoverModuleOption(mi + 1)}
+        >
+          {#if m.emoji}<ProjectIcon value={m.emoji} size={13} class="shrink-0" />{:else}<Layers size={13} class="shrink-0 text-[var(--text-faint)]" />{/if}
+          <span class="truncate">{m.name}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
 </div>
+
+<style>
+  .row-rule {
+    background: color-mix(in srgb, var(--border) 60%, transparent);
+  }
+  /* The tools take the metadata columns' place on the active row. */
+  .row-tools {
+    visibility: hidden;
+  }
+  @media (hover: hover) {
+    .issue-row:hover .row-tools {
+      visibility: visible;
+    }
+    .issue-row:hover .row-meta {
+      visibility: hidden;
+    }
+  }
+  .issue-row[data-active="true"] .row-tools,
+  .issue-row:focus-within .row-tools {
+    visibility: visible;
+  }
+  .issue-row[data-active="true"] .row-meta,
+  .issue-row:focus-within .row-meta {
+    visibility: hidden;
+  }
+  /* Touch has no hover: the "…" is its way to the same tools, so the active
+     row keeps its columns. */
+  @media (pointer: coarse) {
+    .issue-row[data-active="true"]:not(:focus-within) .row-tools {
+      visibility: hidden;
+    }
+    .issue-row[data-active="true"]:not(:focus-within) .row-meta {
+      visibility: visible;
+    }
+  }
+</style>

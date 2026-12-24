@@ -1,9 +1,9 @@
 ---
 title: Quickstart
-description: Create a Lific instance on your machine, sign in, connect your AI tools, and create a first project and issue.
+description: Create a local Lific instance, add your first issue and check that a coding agent can read it.
 ---
 
-This page takes you from an installed `lific` binary to a running tracker that your coding agent can use. If `lific --version` does not work yet, start with [Installation](/docs/installation).
+If your team already runs Lific, skip `init` and [connect to the shared server](/docs/agent-setup#shared-server). For a new local instance, check `lific --version` first. If that fails, start with [Installation](/docs/installation).
 
 ## Create the instance
 
@@ -27,7 +27,7 @@ lific init --auth-mode login-free --name "Ada Lovelace"
 lific init --auth-mode passwords --name "Ada Lovelace" --password "<PASSWORD>"
 ```
 
-`init` does not create an API key. `lific connect` creates the keys your AI tools need, and `lific key create` makes one by hand.
+`init` does not create an API key. Leave agent setup until you have a project to test against.
 
 ### Without a background service
 
@@ -58,25 +58,7 @@ Open [http://127.0.0.1:3456](http://127.0.0.1:3456).
 
 In login-free mode you are signed in as the administrator already. In password mode, sign in with your username and the password you chose. Your username is your name in lowercase with hyphens between words: `Ada Lovelace` becomes `ada-lovelace`.
 
-## Connect your AI tools
-
-```bash
-lific connect
-```
-
-`connect` asks how your tools should reach Lific, then which tools to configure. Tools it finds on your machine are already selected. For each one it writes a `lific` entry into that tool's MCP configuration and creates a separate API key, so the activity log shows which tool made each change and you can revoke one without touching the others.
-
-The interactive menu preselects local stdio. With that transport, your tool starts `lific mcp` and talks to the database directly, so it works even while the server is stopped. Non-interactive runs use remote HTTP by default, so pass `--stdio` in a script if you want the same behaviour as the interactive default. [Connect agents](/docs/connect) explains the other transports and lists every supported tool.
-
-Restart the tool, then check the connection by asking your agent:
-
-> List my Lific projects.
-
-A fresh instance has none, and the agent should say so rather than report an error.
-
 ## Create a project and an issue
-
-Ask your agent, or use the CLI. Both write to the same database.
 
 ```bash
 lific project create --name "Example" --identifier EX
@@ -88,16 +70,23 @@ The issue is `EX-1`. A project identifier is one to five uppercase letters or di
 
 These commands work on the database directly and do not need the server. To run them against a remote server instead, see the [CLI reference](/docs/cli).
 
+## Connect your AI tools
+
+Follow [Set up a coding agent](/docs/agent-setup#local-client) to preview the client file and choose the account. Use local stdio only with Claude Code, OpenCode or Codex on a trusted machine. For [other clients](/docs/connect#supported-clients), use HTTP.
+
+Restart the client and ask the agent to call `get_issue(identifier="EX-1")`. It should return **Write the README**. [Check the acting account](/docs/agent-setup#check-the-account-and-project) before giving it work.
+
 ## Check the setup
 
 ```bash
 lific doctor
 ```
 
-`doctor` checks the configuration, the database, the running server, OAuth discovery and a real MCP round trip. It exits with a nonzero status when something is broken, so scripts and agents can rely on it.
+`doctor` checks the configuration and database. If the server is reachable, it also checks OAuth discovery and the HTTP MCP endpoint. Those checks can pass without signing in, so they don't verify the agent's identity.
 
 ## Next steps
 
+- [Run agents in parallel](/docs/parallel-agents) to give two workers separate claims and worktrees.
 - In a git checkout, run `lific bind EX` so agents working there use project `EX` without being told. See [Repository bindings](/docs/repository-bindings).
 - To add people, have them sign up in the browser or create accounts with `lific user create`. Signup is open by default, so anyone who can reach the server can make an ordinary account; an administrator can close it in instance settings. `lific user promote --username <name>` makes someone an administrator. [Self-hosting](/docs/self-hosting) covers accounts, backups and running Lific for a team.
 - [Concepts](/docs/concepts) explains how projects, issues, pages and plans fit together.

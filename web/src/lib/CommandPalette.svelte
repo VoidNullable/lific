@@ -8,6 +8,7 @@
   //                                        the current project's pinned first
   //   "doc 3"                            → page 3 of the current project
   //   (empty)                            → recently viewed, then projects
+  //   "board" / "omni board"             → that view, here or in Omni
   //   anything else                      → local search over the selected
   //                                        project's warm read model, merged
   //                                        with client fuzzy over projects,
@@ -29,6 +30,8 @@
     listFolders,
     listPages,
     listPlans,
+    listFeatures,
+    listMilestones,
     createPage,
     getPage,
     resolveIssue,
@@ -39,14 +42,23 @@
     type Folder,
     type Plan,
     type IssueAssignee,
+    type SearchResult,
   } from "./api";
   import { fuzzyMatch } from "./fuzzy";
   import { mobileNavState } from "./mobileNavState.svelte";
+  // 4.0: Features and Milestones, found by name and made on demand.
+  import { featureRoute, milestoneRoute } from "./planning/shared/routes";
+  import { createFeatureNamed, createMilestoneNamed } from "./planning/shared/create";
+  import { FeatureMark, MilestoneMark } from "./planning/shared/marks";
+  import { planningInUse } from "./planning/shared/presence.svelte";
+  import { projectRole } from "./projectRole.svelte";
+  import { currentUser } from "./userState";
+  import { projectViews, settingsViews, workspaceViews, type NamedView } from "./dock/views";
+  import { projectViewHits, viewScore } from "./dock/destinations";
   import {
     CURRENT_PROJECT_REF_SCORE,
     EXACT_REF_SCORE,
     LOCAL_HIT_SERVER_THRESHOLD,
-    dedupeByIdentifier,
     dedupeByKey,
     highlightSegments,
     isStaleSearch,
@@ -57,6 +69,7 @@
     refIdentifier,
     projectCatalogChanged,
     searchLocalDocsPerKind,
+    serverHitsToShow,
     type RefQuery,
   } from "./paletteSearch";
   import {
@@ -70,12 +83,11 @@
   import { commandPaletteState } from "./commandPaletteState.svelte";
   import { shortcutHelpState } from "./shortcutHelpState.svelte";
   import ProjectIcon from "./ProjectIcon.svelte";
-  import { ScrollText } from "lucide-svelte";
-  import { conventionsRoute, pageRoute } from "./pages/conventions"; // LIF-524
+  import { CONVENTIONS_TITLE, pageRoute } from "./pages/conventions"; // LIF-524
   import {
     Search, CircleDot, FileText, Layers, FolderClosed, Box,
     Zap, ChevronRight, X, ListChecks, SquarePen, FilePlus, ArrowLeftRight, FolderPlus, ChevronsUpDown,
-    CornerDownLeft, ExternalLink, Link, Hash, SignalHigh,
+    CornerDownLeft, ExternalLink, Link, Hash, SignalHigh, Paperclip, MessageSquare,
   } from "lucide-svelte";
   import { tick, untrack } from "svelte";
   import StatusIcon from "./StatusIcon.svelte";
@@ -174,7 +186,16 @@
     return { query, key: it ? flatKey(it) : null, idx: selectedIdx };
   }
 
+  // Where focus goes back to when the palette is dismissed (Esc, the close
+  // button, the scrim, the toggle chord). A pick navigates or runs an action
+  // that may focus something of its own, so it never restores.
+  let returnFocus: HTMLElement | null = null;
+
   async function show() {
+    if (!open) {
+      const active = document.activeElement;
+      returnFocus = active instanceof HTMLElement && active !== document.body ? active : null;
+    }
     const generation = ++openingGeneration;
     const restore =
       lastSession && Date.now() - lastSession.at < RESTORE_WINDOW_MS ? lastSession : null;
@@ -199,7 +220,7 @@
     void ensureCatalog();
   }
 
-  function hide() {
+  function hide(restoreFocus = false) {
     if (open) lastSession = { ...rootSnapshot(), scope, at: Date.now() };
     openingGeneration++;
     open = false;
@@ -207,6 +228,18 @@
     // A response that lands after the palette closes must not repopulate it.
     cancelSearch();
     mode = { type: "root" };
+    const target = restoreFocus ? returnFocus : null;
+    returnFocus = null;
+    if (target) {
+      // Once the overlay is gone focus has fallen to <body>; put it back on
+      // the launcher or row that opened the palette, if it still exists.
+      void tick().then(() => {
+        const active = document.activeElement;
+        if (target.isConnected && (!active || active === document.body || !active.isConnected)) {
+          target.focus({ preventScroll: true });
+        }
+      });
+    }
   }
 
   // LIF-192: let the sidebar's "Jump to…" button summon the palette.
@@ -217,7 +250,7 @@
   /** Esc / backspace-on-empty: submenu/prompt step back; root closes. */
   function stepBack() {
     if (mode.type === "root") {
-      hide();
+      hide(true);
       return;
     }
     if ((mode.type === "submenu" || mode.type === "prompt") && mode.parent) {
@@ -274,7 +307,7 @@
     if ((e.metaKey || e.ctrlKey) && ["k", "p"].includes(e.key.toLowerCase())) {
       if (shortcutHelpState.open || mobileNavState.open) return;
       e.preventDefault();
-      if (open) hide();
+      if (open) hide(true);
       else void show();
       return;
     }
@@ -283,8 +316,39 @@
       e.preventDefault();
       e.stopPropagation();
       stepBack();
+      return;
+    }
+    // The palette is modal. The input owns Tab (it cycles the scope); from
+    // the scope chip or the close button, Tab returns to the input rather
+    // than walking into the page behind the scrim.
+    if (e.key === "Tab" && e.target !== inputEl) {
+      e.preventDefault();
+      inputEl?.focus();
     }
   }
+
+  // A software keyboard shrinks the visual viewport but not the layout
+  // viewport that `position: fixed` follows, so the bottom of the results
+  // would sit under the keys. While open, pin the overlay to what is
+  // actually visible. Pinch zoom also shrinks it; leave that alone.
+  let visibleBox = $state<{ top: number; height: number } | null>(null);
+  $effect(() => {
+    if (!open) return;
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const sync = () => {
+      const keyboard = Math.abs(vv.scale - 1) < 0.01 && vv.height < window.innerHeight - 1;
+      visibleBox = keyboard ? { top: Math.round(vv.offsetTop), height: Math.round(vv.height) } : null;
+    };
+    sync();
+    vv.addEventListener("resize", sync);
+    vv.addEventListener("scroll", sync);
+    return () => {
+      vv.removeEventListener("resize", sync);
+      vv.removeEventListener("scroll", sync);
+      visibleBox = null;
+    };
+  });
 
   // ── Catalog: projects × (modules, folders), session-cached ──
 
@@ -293,8 +357,18 @@
     modules: Array<Module & { projectIdent: string }>;
     folders: Array<Folder & { projectIdent: string }>;
     plans: Array<Plan & { projectIdent: string }>;
+    /** Features and open Milestones of every visible project: one
+     *  cross-project read each, whatever the project count. */
+    planning: Array<{
+      kind: "feature" | "milestone";
+      emoji?: string | null;
+      id: number;
+      identifier: string;
+      title: string;
+      projectIdent: string;
+    }>;
   };
-  let catalog = $state<Catalog>({ projects: [], modules: [], folders: [], plans: [] });
+  let catalog = $state<Catalog>({ projects: [], modules: [], folders: [], plans: [], planning: [] });
   let catalogAt = 0;
   let projectsAt = 0;
   const CATALOG_TTL = 60_000;
@@ -311,7 +385,7 @@
         if (!response.ok) return null;
         const projectsChanged = projectCatalogChanged(catalog.projects, response.data);
         catalog = projectsChanged
-          ? { projects: response.data, modules: [], folders: [], plans: [] }
+          ? { projects: response.data, modules: [], folders: [], plans: [], planning: [] }
           : { ...catalog, projects: response.data };
         if (projectsChanged) {
           catalogAt = 0;
@@ -338,6 +412,8 @@
       const modules: Catalog["modules"] = [];
       const folders: Catalog["folders"] = [];
       const plans: Catalog["plans"] = [];
+      const identOf = new Map(projects.map((p) => [p.id, p.identifier]));
+      const planningLoad = Promise.all([listFeatures({ limit: 500 }), listMilestones({ limit: 500 })]);
       // Bound the fanout: three requests per project, four projects per batch.
       for (let start = 0; start < projects.length; start += 4) {
         if (!open || generation !== catalogGeneration) return;
@@ -363,8 +439,22 @@
           })));
         }
       }
+      const [features, milestones] = await planningLoad;
+      const planning: Catalog["planning"] = [
+        ...(features.ok ? features.data.filter((f) => f.status !== "archived").map((f) => ({ ...f, kind: "feature" as const })) : []),
+        ...(milestones.ok
+          ? milestones.data
+              .filter((m) => m.status === "planned" || m.status === "active")
+              .map((m) => ({ ...m, kind: "milestone" as const }))
+          : []),
+      ].flatMap((r) => {
+        const projectIdent = identOf.get(r.project_id);
+        return projectIdent
+          ? [{ kind: r.kind, id: r.id, identifier: r.identifier, title: r.title, projectIdent, emoji: r.kind === "feature" ? r.emoji : null }]
+          : [];
+      });
       if (generation !== catalogGeneration) return;
-      catalog = { projects, modules, folders, plans };
+      catalog = { projects, modules, folders, plans, planning };
       catalogAt = Date.now();
       // A scoped empty query lists catalog rows (projects, plans), so it too
       // needs a refresh once the catalog lands.
@@ -383,9 +473,14 @@
   // ── Results ──────────────────────────────────────────
 
   type PaletteResult = {
-    kind: "issue" | "page" | "plan" | "project" | "module" | "folder";
+    kind:
+      | "issue" | "page" | "plan" | "feature" | "milestone" | "project" | "module" | "folder"
+      | "comment" | "attachment";
     title: string;
+    /** For a comment or file, the issue or page it belongs to. */
     identifier?: string;
+    /** Several files can share a name and an issue, so their id tells them apart. */
+    fileId?: number;
     /** Owning project's name, shown as the row's muted right column. */
     project?: string;
     /** Server FTS snippet with `**match**` markers: why a server hit matched. */
@@ -448,20 +543,27 @@
   }
 
   const GROUP_ORDER: PaletteResult["kind"][] = [
-    "issue", "page", "plan", "project", "module", "folder",
+    "issue", "page", "plan", "feature", "milestone", "project", "module", "folder",
+    "comment", "attachment",
   ];
   const GROUP_LABEL: Record<PaletteResult["kind"], string> = {
     issue: "Issues",
     page: "Pages",
     plan: "Plans",
+    feature: "Features",
+    milestone: "Milestones",
     project: "Projects",
     module: "Modules",
     folder: "Folders",
+    comment: "Comments",
+    attachment: "Files",
   };
   const GROUP_CAP = 8;
 
   let results = $state<PaletteResult[]>([]);
   let searching = $state(false);
+  /** The last server search failed, so an empty list proves nothing. */
+  let searchFailed = $state(false);
   let searchGen = 0;
 
   // Universal actions, available from every view. The first three are the
@@ -475,6 +577,34 @@
         hint: p.identifier,
         run: () => go(p),
       }));
+    // Pages are found by typing. Conventions, and Features and Milestones
+    // where a project uses them, are also listed before anything is typed.
+    const listed = (slug: string) =>
+      slug === "conventions" ||
+      ((slug === "features" || slug === "milestones") && !!here && planningInUse(here.id));
+    const pages = projectViews.map((view): PaletteAction & { view: NamedView } => ({
+      ...(here
+        ? openView(view, here)
+        : {
+            id: viewCommand(view).id,
+            title: `${viewCommand(view).title}…`,
+            children: projectChildren((p) => navigate(`/${p.identifier}/${view.slug}`)),
+          }),
+      view,
+      onlyWhenTyped: !listed(view.slug),
+    }));
+    const placed = ["features", "milestones", "conventions"];
+    const pagesIn = (slugs: string[]) => pages.filter((a) => slugs.includes(a.view.slug));
+    const otherPages = pages.filter((a) => !placed.includes(a.view.slug));
+    const workspace = [...workspaceViews, ...settingsViews($currentUser?.is_admin === true)].map(
+      (view): PaletteAction => ({
+        ...viewCommand(view),
+        view,
+        path: view.path,
+        onlyWhenTyped: true,
+        run: () => navigate(view.path),
+      }),
+    );
     return [
       here
         ? {
@@ -514,25 +644,74 @@
           run: () => navigate(`/${p.identifier}/overview`),
         })),
       },
+      ...planningActions(here),
+      ...pagesIn(["features", "milestones"]),
       {
         id: "new-project",
         title: "New project",
         run: () => navigate("/projects/new"),
       },
-      here
-        ? {
-            id: "open-conventions",
-            title: "Open conventions",
-            hint: here.name,
-            run: () => navigate(conventionsRoute(here.identifier)),
-          }
-        : {
-            id: "open-conventions",
-            title: "Open conventions…",
-            children: projectChildren((p) => navigate(conventionsRoute(p.identifier))),
-          },
+      ...pagesIn(["conventions"]),
+      ...(here ? [...otherPages, ...workspace] : [...workspace, ...otherPages]),
     ];
   });
+
+  /** Opens one of a project's pages. */
+  function openView(view: NamedView, project: Project): PaletteAction {
+    const path = `/${project.identifier}/${view.slug}`;
+    const { id, title } = viewCommand(view);
+    return { id, title, hint: project.name, view, path, run: () => navigate(path) };
+  }
+
+  function viewCommand(view: NamedView): { id: string; title: string } {
+    return view.slug === "conventions"
+      ? { id: "open-conventions", title: "Open conventions" }
+      : { id: `go-${view.slug}`, title: `Go to ${view.label}` };
+  }
+
+  /** New Features and Milestones on demand (4.0): reachable even in a
+   *  project that has neither, once you type for them. They start from a
+   *  name; the rest is set on the record's page. */
+  function planningActions(here: Project | null): PaletteAction[] {
+    // The role store describes the active project once loaded; until then
+    // it fails open like every other gate, and the server still decides.
+    if (!here || (projectRole.projectId === here.id && !projectRole.canEdit)) return [];
+    return [
+      {
+        id: "new-feature",
+        title: "New feature…",
+        hint: here.name,
+        onlyWhenTyped: true,
+        prompt: {
+          placeholder: `Name a feature in ${here.name}, e.g. Refunds`,
+          submit: (title: string) => void createPlanningIn("feature", here, title),
+        },
+      },
+      {
+        id: "new-milestone",
+        title: "New milestone…",
+        hint: here.name,
+        onlyWhenTyped: true,
+        prompt: {
+          placeholder: `Name a milestone in ${here.name}, e.g. Refunds pilot`,
+          submit: (title: string) => void createPlanningIn("milestone", here, title),
+        },
+      },
+    ];
+  }
+
+  async function createPlanningIn(kind: "feature" | "milestone", project: Project, title: string) {
+    if (!title.trim()) return;
+    const res = kind === "feature"
+      ? await createFeatureNamed(project, title)
+      : await createMilestoneNamed(project, title);
+    if (!res.ok) {
+      toast(`Couldn't create the ${kind}: ${res.error}`, { kind: "error" });
+      return;
+    }
+    catalogAt = 0;
+    if (res.route) navigate(res.route);
+  }
 
   async function createPageIn(project: Project, title: string) {
     const res = await createPage({ project_id: project.id, title });
@@ -549,7 +728,8 @@
     "new-page": FilePlus,
     "switch-project": ArrowLeftRight,
     "new-project": FolderPlus,
-    "open-conventions": ScrollText,
+    "new-feature": FeatureMark,
+    "new-milestone": MilestoneMark,
     "item-open": CornerDownLeft,
     "item-new-tab": ExternalLink,
     "item-copy-link": Link,
@@ -569,16 +749,42 @@
       return [] as PaletteAction[];
     }
     const q = query.trim();
-    if (!q) return allActions;
+    if (!q) return allActions.filter((a) => !a.onlyWhenTyped);
     // A reference is navigation. Actions list above results, so letting
     // one fuzzy-match "34" would bury the issue it names.
     if (parseRefQuery(q)) return [] as PaletteAction[];
-    return allActions
-      .map((a) => ({ a, m: fuzzyMatch(q, a.title) }))
-      .filter((x) => x.m !== null && x.m.score >= 0.3)
-      .sort((x, y) => y.m!.score - x.m!.score)
-      .map((x) => x.a);
+    const scored = allActions.map((a) => ({
+      a,
+      score: a.view ? viewScore(q, a.view) : (fuzzyMatch(q, a.title)?.score ?? 0),
+    }));
+    const here = activeProject()?.id;
+    for (const { project, view, score } of projectViewHits(q, catalog.projects, projectViews)) {
+      const a = openView(view, project);
+      scored.push({ a: project.id === here ? a : { ...a, id: `${a.id}:${project.id}` }, score });
+    }
+    return dedupeByKey(
+      scored.filter((x) => x.score >= 0.3).sort((x, y) => y.score - x.score).map((x) => x.a),
+      (a) => a.id,
+    );
   });
+
+  /** Results that outrank the pages a query names: a record of the current
+   *  project (of any, outside one) titled exactly that, or such a project. */
+  let exactHits = $derived.by(() => {
+    if (scope !== "all" || !actionHits.some((a) => a.view)) return [] as PaletteResult[];
+    const q = query.trim().toLowerCase();
+    const here = activeProject()?.identifier;
+    return results.filter((r) => {
+      if (r.recent || !EXACT_KINDS.has(r.kind)) return false;
+      if (r.title.trim().toLowerCase() !== q && r.identifier?.toLowerCase() !== q) return false;
+      // Every project has a page by this name, and the command opens it.
+      if (r.kind === "page" && r.title === CONVENTIONS_TITLE) return false;
+      return r.kind === "project" || !here || r.route.startsWith(`/${here}/`);
+    });
+  });
+  const EXACT_KINDS = new Set<PaletteResult["kind"]>([
+    "issue", "page", "plan", "feature", "milestone", "project",
+  ]);
 
   // Submenu children filtered by the query.
   let childHits = $derived.by(() => {
@@ -589,6 +795,9 @@
     return all.filter((c) => (fuzzyMatch(q, c.title)?.score ?? 0) >= 0.3);
   });
 
+  // A page already offered as a command is not listed a second time.
+  let commandPaths = $derived(new Set(actionHits.map((a) => a.path)));
+
   // Groups order by their strongest hit, not a fixed sequence — typing
   // a project name must surface Projects above a pile of FTS issue
   // matches (especially on detail pages, where Actions already sit on
@@ -597,7 +806,9 @@
     const groups = [false, true].flatMap((remote) => {
       const section = GROUP_ORDER.map((kind, gi) => {
         const rs = results.filter(
-          (r) => !r.recent && r.kind === kind && Boolean(r.remote) === remote,
+          (r) =>
+            !r.recent && r.kind === kind && Boolean(r.remote) === remote &&
+            !exactHits.includes(r) && !(scope === "all" && commandPaths.has(r.route)),
         );
         return { kind, gi, rs, remote, best: rs.reduce((m, r) => Math.max(m, r.score), 0) };
       }).filter((g) => g.rs.length > 0);
@@ -629,10 +840,19 @@
         label: "Actions",
         items: actionHits.map((a) => ({ t: "action" as const, a })),
       };
-      const inScope = (r: PaletteResult) => scope === "all" || r.kind === scope;
+      // A comment is part of its issue or page.
+      const inScope = (r: PaletteResult) =>
+        scope === "all" || r.kind === scope ||
+        (r.kind === "comment" && r.route.split("/")[2] === `${scope}s`);
       const recent = results.filter((r) => r.recent && inScope(r));
       if (!query.trim()) {
         raw.push({ label: "Recent", items: recent.map((r) => ({ t: "nav" as const, r })) });
+      }
+      for (const kind of GROUP_ORDER) {
+        raw.push({
+          label: GROUP_LABEL[kind],
+          items: exactHits.filter((r) => r.kind === kind).map((r) => ({ t: "nav" as const, r })),
+        });
       }
       raw.push(actionSection);
       for (const g of grouped) {
@@ -828,6 +1048,23 @@
         });
       }
     }
+    for (const r of catalog.planning) {
+      const m = fuzzyMatch(q, r.title);
+      const exact = r.identifier.toLowerCase() === q.trim().toLowerCase();
+      if (exact || (m && m.score >= 0.3)) {
+        hits.push({
+          kind: r.kind,
+          title: r.title,
+          identifier: r.identifier,
+          emoji: r.emoji,
+          project: projectName(r.projectIdent),
+          route: r.kind === "feature"
+            ? featureRoute(r.projectIdent, r.identifier)
+            : milestoneRoute(r.projectIdent, r.identifier),
+          score: exact ? EXACT_REF_SCORE : m!.score,
+        });
+      }
+    }
     for (const f of catalog.folders) {
       const m = fuzzyMatch(q, f.name);
       if (m && m.score >= 0.3) {
@@ -861,6 +1098,10 @@
     return projectByIdent(ident) ?? cachedProject(ident);
   }
 
+  /** The example reference names a project you know: the one you are in,
+   *  or outside one, the first you can open. */
+  let hintPrefix = $derived((activeProject() ?? catalog.projects[0])?.identifier);
+
   /** Issue + page hits from the selected project's read model, but only when
    *  it is `ready`. A loading or cold model has nothing to say, and guessing
    *  from a half-filled replica would rank worse than the server. */
@@ -890,7 +1131,7 @@
 
   /** Stable identity for a result row, matching the `{#each}` key. */
   function resultKey(r: PaletteResult): string {
-    return r.route + (r.identifier ?? r.title);
+    return r.fileId ? `file:${r.fileId}` : r.route + (r.identifier ?? r.title);
   }
 
   function flatKey(it: FlatItem): string {
@@ -1096,6 +1337,37 @@
     publish([...remote, ...pendingLocal, ...pendingCatalog], true);
   }
 
+  /** A server hit as a row, or null when it has nowhere to open. Files and
+   *  comments open the issue or page they belong to. */
+  function serverResult(r: SearchResult, project: Project): PaletteResult | null {
+    const base = `/${project.identifier}`;
+    const host = r.parent_page_id
+      ? `${base}/pages/${r.parent_page_id}`
+      : r.identifier ? `${base}/issues/${r.identifier}` : null;
+    const row = {
+      title: r.title,
+      identifier: r.identifier ?? undefined,
+      project: project.name,
+      snippet: r.snippet || undefined,
+      score: 0,
+      remote: true,
+      partial: r.partial_match === true,
+    };
+    if (r.result_type === "page") return { ...row, kind: "page", route: `${base}/pages/${r.id}` };
+    if (!host) return null;
+    if (r.result_type === "comment") {
+      // A comment has no title of its own; what it says is the row.
+      const said = snippetSegments(r.snippet).map((seg) => seg.text).join("");
+      return { ...row, kind: "comment", title: said, snippet: undefined, route: `${host}?comment=${r.id}` };
+    }
+    if (r.result_type === "attachment") {
+      // A name match only repeats the name.
+      const repeats = snippetSegments(r.snippet).map((seg) => seg.text).join("") === r.title;
+      return { ...row, kind: "attachment", fileId: r.id, snippet: repeats ? undefined : row.snippet, route: host };
+    }
+    return r.result_type === "issue" ? { ...row, kind: "issue", route: host } : null;
+  }
+
   /** The network half: identifier fast paths always, server FTS only when
    *  the local answer was thin. Both are guarded by `gen` and by the project
    *  they were issued against. */
@@ -1129,38 +1401,21 @@
       return;
     }
 
+    searchFailed = fts?.ok === false;
     const remoteResults: PaletteResult[] = [...idHits];
 
     if (fts?.ok) {
       // FTS rank is positional — decay the score with position so identifier
       // hits, local hits and strong catalog matches outrank weak FTS tails.
       // A failed request is simply not merged: the local results stand.
-      const fresh = dedupeByIdentifier(fts.data, [
+      const fresh = serverHitsToShow(fts.data, [
         ...idHits.map((h) => h.identifier),
         ...pendingLocal.map((h) => h.identifier),
       ]);
       fresh.forEach((r, i) => {
         const project = catalog.projects.find((p) => p.id === r.project_id);
-        const route =
-          r.result_type === "page"
-            ? project
-              ? `/${project.identifier}/pages/${r.id}`
-              : null
-            : project && r.identifier
-              ? `/${project.identifier}/issues/${r.identifier}`
-              : null;
-        if (!route) return;
-        remoteResults.push({
-          kind: r.result_type === "page" ? "page" : "issue",
-          title: r.title,
-          identifier: r.identifier ?? undefined,
-          project: project?.name,
-          snippet: r.snippet || undefined,
-          route,
-          score: 1 - i * 0.03,
-          remote: true,
-          partial: r.partial_match === true,
-        });
+        const hit = project ? serverResult(r, project) : null;
+        if (hit) remoteResults.push({ ...hit, score: 1 - i * 0.03 });
       });
     }
 
@@ -1326,7 +1581,7 @@
         run: () => void copyToClipboard(absoluteLink(r.route), `link to ${r.identifier ?? noun}`),
       },
     ];
-    if (r.identifier) {
+    if (r.identifier && r.kind !== "attachment" && r.kind !== "comment") {
       list.push({
         id: "item-copy-id",
         title: "Copy identifier",
@@ -1414,6 +1669,8 @@
   };
 
   let fetchedPreview = $state<Record<string, PreviewDetail>>({});
+  /** The route whose preview could not be read; moving away clears it. */
+  let previewFailed = $state("");
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Markdown flattened to a few readable sentences. */
@@ -1495,9 +1752,10 @@
     const r = p.r;
     previewTimer = setTimeout(async () => {
       previewTimer = null;
+      previewFailed = "";
       if (r.kind === "issue" && r.identifier) {
         const res = await resolveIssue(r.identifier);
-        if (!res.ok) return;
+        if (!res.ok) { previewFailed = r.route; return; }
         fetchedPreview[r.route] = {
           status: res.data.status,
           priority: res.data.priority,
@@ -1508,7 +1766,7 @@
         };
       } else if (r.kind === "page") {
         const res = await getPage(Number(r.route.split("/").pop()));
-        if (!res.ok) return;
+        if (!res.ok) { previewFailed = r.route; return; }
         fetchedPreview[r.route] = { labels: res.data.labels, text: plainText(res.data.content ?? "") };
       }
     }, 150);
@@ -1533,9 +1791,13 @@
     issue: "Issue",
     page: "Page",
     plan: "Plan",
+    feature: "Feature",
+    milestone: "Milestone",
     project: "Project",
     module: "Module",
     folder: "Folder",
+    comment: "Comment",
+    attachment: "File",
   };
 
   // ⌘ on Mac, Ctrl elsewhere, for the footer keycaps.
@@ -1548,11 +1810,19 @@
     window.open(`${location.pathname}${location.search}#${path}`, "_blank", "noopener");
   }
 
+  /** Rows that open a page, so a new-tab gesture means something. */
+  function opensPage(it: FlatItem): boolean {
+    return it.t === "nav" || (it.t === "action" && !!it.a.path);
+  }
+
   function pickItem(it: FlatItem, newTab = false) {
     if (it.t === "nav") {
       hide();
       if (newTab) openInNewTab(it.r.route);
       else navigate(it.r.route);
+    } else if (it.t === "action" && it.a.path && newTab) {
+      hide();
+      openInNewTab(it.a.path);
     } else if (it.t === "action") {
       enterAction(it.a);
     } else {
@@ -1623,9 +1893,10 @@
 {#if open}
   <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
   <div
-    class="fixed inset-0 z-[100] bg-black/25 flex items-start justify-center
-           sm:pt-[14dvh] sm:px-4"
-    onclick={hide}
+    class="palette-scrim fixed inset-0 z-[100] bg-black/25 flex items-start justify-center
+           sm:pt-[14dvh] sm:px-4 sm:pb-4"
+    style={visibleBox ? `top: ${visibleBox.top}px; bottom: auto; height: ${visibleBox.height}px` : undefined}
+    onclick={() => hide(true)}
   >
     <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
     <!-- LIF-227: full-screen on phones rather than a bottom sheet. The sheet
@@ -1637,10 +1908,14 @@
          them — which is also what every native search surface does. -->
     <div
       data-command-palette
-      class="command-palette w-full h-full flex flex-col bg-[var(--surface)]
-             border-[var(--border)] shadow-[0_16px_48px_rgba(0,0,0,0.28)] overflow-hidden
-             sm:h-auto sm:border sm:rounded-xl
+      class="command-palette palette-panel w-full h-full flex flex-col bg-[var(--surface)]
+             border-[var(--border)] shadow-[0_16px_48px_rgba(0,0,0,0.28)] overflow-hidden outline-none
+             sm:h-auto sm:max-h-full sm:border sm:rounded-xl
              {wide && mode.type !== 'prompt' ? 'sm:max-w-[880px]' : 'sm:max-w-[640px]'}"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Search and commands"
+      tabindex="-1"
       onclick={(e) => e.stopPropagation()}
     >
       <!-- Input row -->
@@ -1659,7 +1934,7 @@
           bind:this={inputEl}
           bind:value={query}
           type="text"
-          class="flex-1 bg-transparent border-0 outline-none text-body-lg
+          class="flex-1 min-w-0 bg-transparent border-0 outline-none text-body-lg
                  text-[var(--text)] placeholder:text-[var(--text-faint)]"
           placeholder={mode.type === "prompt"
             ? (mode.action.prompt?.placeholder ?? "Type a value…")
@@ -1687,7 +1962,7 @@
           class="sm:hidden size-11 -mr-2 shrink-0 grid place-items-center rounded-lg
                  text-[var(--text-muted)] active:bg-[var(--bg-subtle)] transition-colors"
           aria-label="Close search"
-          onclick={hide}
+          onclick={() => hide(true)}
         >
           <X size={20} />
         </button>
@@ -1695,7 +1970,9 @@
 
       <!-- Results -->
       {#if mode.type !== "prompt"}
-      <div class="flex-1 min-h-0 flex sm:flex-none">
+      <!-- On wider screens the list keeps its 420px cap but may shrink
+           when the window (or the space above a keyboard) is shorter. -->
+      <div class="flex-1 min-h-0 flex sm:flex-initial">
       <div
         class="flex-1 min-w-0 min-h-0 overflow-y-auto overscroll-contain py-1
                pb-[env(safe-area-inset-bottom)] sm:pb-1 sm:max-h-[420px]"
@@ -1710,7 +1987,7 @@
             data-palette-hint
             class="px-4 pt-1.5 pb-1 text-caption text-[var(--text-faint)] truncate"
           >
-            <code class="palette-code">34</code>{#if !narrow} or <code class="palette-code">OMN-156</code>{/if}
+            <code class="palette-code">34</code>{#if !narrow && hintPrefix} or <code class="palette-code">{hintPrefix}-156</code>{/if}
             jumps to an issue, <code class="palette-code">doc 3</code> to a page{#if !narrow},
               <kbd class="palette-code">Tab</kbd> changes scope{/if}
           </p>
@@ -1719,6 +1996,8 @@
           <p class="px-4 py-6 text-center text-body-sm text-[var(--text-faint)]">
             {searching
               ? "Searching…"
+              : query.trim() && searchFailed && mode.type === "root"
+                ? "Couldn't search. Check your connection and type again."
               : query.trim()
                 ? `Nothing matches “${query.trim()}”`
                 : "Nothing here"}
@@ -1783,17 +2062,19 @@
 {/if}
 
 {#snippet row(it: FlatItem, flatIdx: number)}
+  <!-- Phones have no preview pane to disclose a cut title, so rows there
+       wrap to two lines and keep a full touch target. -->
   <button
-    class="palette-row mx-1.5 w-[calc(100%-0.75rem)] h-9 flex items-center gap-2.5 px-2.5
-           rounded-md text-left"
+    class="palette-row mx-1.5 w-[calc(100%-0.75rem)] min-h-11 py-1.5 sm:min-h-0 sm:h-9 sm:py-0
+           flex items-center gap-2.5 px-2.5 rounded-md text-left"
     role="option"
     aria-selected={flatIdx === selectedIdx}
     data-flat-idx={flatIdx}
     data-kind={it.t === "nav" ? it.r.kind : it.t}
-    onclick={(e) => pickItem(it, it.t === "nav" && (e.metaKey || e.ctrlKey))}
-    onmousedown={(e) => { if (e.button === 1 && it.t === "nav") e.preventDefault(); }}
+    onclick={(e) => pickItem(it, opensPage(it) && (e.metaKey || e.ctrlKey))}
+    onmousedown={(e) => { if (e.button === 1 && opensPage(it)) e.preventDefault(); }}
     onauxclick={(e) => {
-      if (e.button !== 1 || it.t !== "nav") return;
+      if (e.button !== 1 || !opensPage(it)) return;
       e.preventDefault();
       pickItem(it, true);
     }}
@@ -1813,7 +2094,7 @@
         {/if}
       </span>
       <span
-        class="flex-1 min-w-0 text-body text-[var(--text)] truncate
+        class="palette-title flex-1 min-w-0 text-body text-[var(--text)]
                {c.status !== undefined || c.priority !== undefined ? 'capitalize' : ''}"
       >
         {@render marked(c.title)}
@@ -1825,11 +2106,11 @@
       {/if}
     {:else if it.t === "action"}
       {@const a = it.a}
-      {@const Icon = ACTION_ICONS[a.id] ?? Zap}
+      {@const Icon = a.view?.icon ?? ACTION_ICONS[a.id] ?? Zap}
       <span class="size-4 grid place-items-center shrink-0 text-[var(--text-faint)]">
         <Icon size={14} />
       </span>
-      <span class="flex-1 min-w-0 text-body text-[var(--text)] truncate">
+      <span class="palette-title flex-1 min-w-0 text-body text-[var(--text)]">
         {@render marked(a.title)}
       </span>
       {#if a.hint}
@@ -1859,10 +2140,18 @@
           <FileText size={14} />
         {:else if r.kind === "plan"}
           <ListChecks size={14} />
+        {:else if r.kind === "feature"}
+          <FeatureMark size={14} />
+        {:else if r.kind === "milestone"}
+          <MilestoneMark size={14} />
         {:else if r.kind === "module"}
           <Layers size={14} />
         {:else if r.kind === "folder"}
           <FolderClosed size={14} />
+        {:else if r.kind === "comment"}
+          <MessageSquare size={14} />
+        {:else if r.kind === "attachment"}
+          <Paperclip size={14} />
         {:else}
           <Box size={14} />
         {/if}
@@ -1873,7 +2162,7 @@
         </span>
       {/if}
       <span
-        class="min-w-0 truncate text-body text-[var(--text)]
+        class="palette-title min-w-0 text-body text-[var(--text)]
                {r.snippet ? 'shrink max-sm:flex-1' : 'flex-1'}"
       >
         {@render marked(r.title)}
@@ -1924,8 +2213,13 @@
         {#if r.kind === "project" && r.emoji}
           <ProjectIcon value={r.emoji} size={14} />
         {/if}
-        <span class="font-mono">{r.identifier ?? KIND_NOUN[r.kind]}</span>
-        {#if r.identifier}<span>· {KIND_NOUN[r.kind]}</span>{/if}
+        {#if r.kind === "comment" || r.kind === "attachment"}
+          <span>{KIND_NOUN[r.kind]}{r.identifier ? " in" : ""}</span>
+          {#if r.identifier}<span class="font-mono">{r.identifier}</span>{/if}
+        {:else}
+          <span class="font-mono">{r.identifier ?? KIND_NOUN[r.kind]}</span>
+          {#if r.identifier}<span>· {KIND_NOUN[r.kind]}</span>{/if}
+        {/if}
       </div>
       <h2 class="font-display text-heading font-semibold leading-snug text-[var(--text)] break-words line-clamp-4">
         {r.title}
@@ -1961,7 +2255,7 @@
           {d?.text || preview.description}
         </p>
       {:else if preview.pending}
-        <p class="text-body-sm text-[var(--text-faint)]">Loading…</p>
+        <p class="text-body-sm text-[var(--text-faint)]">{previewFailed === r.route ? "Couldn't load a preview." : "Loading…"}</p>
       {/if}
     {:else if selectedItem?.t === "action"}
       {@const a = selectedItem.a}
@@ -1978,3 +2272,45 @@
     {/if}
   </aside>
 {/snippet}
+
+<style>
+  /* One line beside the preview pane; two on phones, where the row is the
+     only place the title can be read. Long unbroken names break anywhere. */
+  .palette-title {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  @media (width < 40rem) {
+    .palette-title {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  /* Entrance only: closing is immediate so nothing lingers over the page
+     and input is never held up. html[data-motion="reduced"] (app.css)
+     shortens both to nothing. */
+  .palette-scrim {
+    animation: palette-fade 120ms var(--ease-out-expo);
+  }
+  .palette-panel {
+    animation: palette-rise 160ms var(--ease-out-expo);
+  }
+  @media (width < 40rem) {
+    /* Full screen on phones: a fade, no movement under the keyboard. */
+    .palette-panel {
+      animation-name: palette-fade;
+    }
+  }
+  @keyframes palette-fade {
+    from { opacity: 0; }
+  }
+  @keyframes palette-rise {
+    from { opacity: 0; transform: translateY(-6px) scale(0.985); }
+  }
+</style>

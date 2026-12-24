@@ -46,6 +46,10 @@
   // topbar as `› ALP-1`, and costing ~20px in a row that had none to
   // spare. So a separator also hides below sm when every crumb before it
   // does: at that point it is not separating anything.
+  // A trail that ends in a name cuts that name first. If every crumb gave
+  // way, the ones before it would shift as the bar's actions arrive.
+  let endsInName = $derived(!segments.at(-1)?.mono);
+
   let sepHiddenBelowSm = $derived(
     segments.map((seg, i) =>
       Boolean(seg.hideBelowSm) || segments.slice(0, i).every((s) => s.hideBelowSm),
@@ -66,7 +70,7 @@
         </li>
       {/if}
       <li
-        class="group min-w-0 flex items-center {seg.hideBelowSm
+        class="group flex items-center {endsInName && !isLast ? 'shrink-0' : 'min-w-0'} {seg.hideBelowSm
           ? 'hidden sm:flex'
           : ''}"
       >

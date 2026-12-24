@@ -37,7 +37,12 @@ export async function checkDecisionComments(context: BrowserContext, base: strin
     if (await thread.getByText("Old decision: use SQLite", { exact: true }).count()) {
       throw new Error("Old decision should start outside the newest comment window");
     }
-    await thread.getByLabel("Decisions only", { exact: true }).check();
+    const order = thread.getByLabel("Show comments", { exact: true });
+    const first = thread.locator(".cmt__item").first();
+    await first.getByText("Discussion note 51", { exact: true }).waitFor();
+    await order.selectOption("oldest");
+    await first.getByText("Discussion note 2", { exact: true }).waitFor();
+    await order.selectOption("decisions");
     await thread.getByText("Old decision: use SQLite", { exact: true }).waitFor();
     await thread.locator(".cmt__kind").getByText("Decision", { exact: true }).waitFor();
     if (await thread.getByText("Discussion note 51", { exact: true }).count()) {
@@ -55,14 +60,15 @@ export async function checkDecisionComments(context: BrowserContext, base: strin
     }
     await page.reload();
     await thread.getByText("New decision: keep the public API", { exact: true }).waitFor();
-    await thread.getByLabel("Decisions only", { exact: true }).check();
+    await order.selectOption("decisions");
     await thread.getByText("Old decision: use SQLite", { exact: true }).waitFor();
     if (await thread.locator(".cmt__item").count() !== 2) throw new Error("Expected both saved decisions after reload");
-    await thread.getByLabel("Decisions only", { exact: true }).uncheck();
+    await order.selectOption("latest");
     await thread.getByText("Discussion note 51", { exact: true }).waitFor();
     console.log("ok   browser composer saves a decision and filter toggles back to discussion");
 
     await page.goto(`${base}/DEMO/pages/${pageId}`);
+    await page.getByRole("button", { name: "Comments", exact: true }).click();
     await thread.getByLabel("Record as decision", { exact: true }).check();
     await thread.locator("textarea").fill("Page decision: document the protocol");
     await thread.getByRole("button", { name: "Comment", exact: true }).click();
@@ -72,7 +78,7 @@ export async function checkDecisionComments(context: BrowserContext, base: strin
     await thread.locator("textarea").fill("Page discussion note");
     await thread.getByRole("button", { name: "Comment", exact: true }).click();
     await thread.getByText("Page discussion note", { exact: true }).waitFor();
-    await thread.getByLabel("Decisions only", { exact: true }).check();
+    await order.selectOption("decisions");
     await thread.getByText("Page decision: document the protocol", { exact: true }).waitFor();
     if (await thread.getByText("Page discussion note", { exact: true }).count()) {
       throw new Error("Page decision filter left discussion comments visible");

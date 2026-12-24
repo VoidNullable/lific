@@ -17,7 +17,7 @@
  *      the seed guarantees should be visible.
  *
  * Run locally:   devenv --profile e2e tasks run lific:e2e
- * Binary picked: $LIFIC_BIN, else target/debug/lific (debug rust-embed reads
+ * Binary picked: $LIFIC_BIN, else target/debug/lific (a debug build reads
  * web/dist from disk at runtime; the task graph builds it first).
  *
  * Everything is owned by this process and torn down in `finally`; nothing
@@ -319,18 +319,25 @@ async function main(): Promise<number> {
       const scenario = "deep-link back";
       const page = await context.newPage();
       try {
+        // Set a known parent in another tab, independent of which of List,
+        // Board or Graph the earlier scenarios visited last.
+        const board = await context.newPage();
+        try {
+          await board.goto(`${base}/DEMO/board`);
+          await board.locator("[data-board-cell]").getByText("Smoke issue", { exact: true }).first().waitFor();
+        } finally {
+          await board.close();
+        }
         await page.goto(`${base}/DEMO/issues/DEMO-1`, { waitUntil: "load", timeout: 15_000 });
         await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
         // goBack() resolves null for same-document (hash) navigations, so
-        // the URL, not the response, is the assertion. The parent is the
-        // issue list or the board, whichever layout localStorage last saw
-        // (the board route above persisted "board" for this context).
+        // the URL, not the response, is the assertion.
         await page.goBack({ timeout: 5_000 }).catch(() => null);
-        await page.waitForURL(/#\/DEMO\/(issues|board)$/, { timeout: 5_000 }).catch(() => {});
-        if (!/#\/DEMO\/(issues|board)$/.test(page.url())) {
+        await page.waitForURL(/#\/DEMO\/board$/, { timeout: 5_000 }).catch(() => {});
+        if (!/#\/DEMO\/board$/.test(page.url())) {
           failures.push(
             `${scenario}: back from deep-linked issue landed on ${page.url()}, ` +
-              `not the issue list; parent entry was not synthesized`,
+              `not the board; parent entry was not synthesized`,
           );
         } else {
           // The list still has to fetch after the hash flips; wait for the

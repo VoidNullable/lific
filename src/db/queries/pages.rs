@@ -1,5 +1,8 @@
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::CachedQuery;
 use crate::db::models::*;
 use crate::error::LificError;
 
@@ -63,21 +66,14 @@ fn populate_page_labels(conn: &Connection, pages: &mut [Page]) -> Result<(), Lif
     if pages.is_empty() {
         return Ok(());
     }
-    let ids: Vec<i64> = pages.iter().map(|p| p.id).collect();
-    let placeholders: String = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let sql = format!(
+    let mut stmt = conn.prepare_cached(
         "SELECT pl.page_id, l.name FROM page_labels pl
          JOIN labels l ON l.id = pl.label_id
-         WHERE pl.page_id IN ({placeholders})
-         ORDER BY l.name"
-    );
-    let params: Vec<Box<dyn rusqlite::types::ToSql>> = ids
-        .iter()
-        .map(|id| Box::new(*id) as Box<dyn rusqlite::types::ToSql>)
-        .collect();
-    let params_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params_refs.as_slice(), |row| {
+         WHERE pl.page_id IN (SELECT value FROM json_each(?1))
+         ORDER BY l.name",
+    )?;
+    let ids = super::json_ids(pages.iter().map(|page| &page.id));
+    let rows = stmt.query_map([ids], |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
     })?;
     for row in rows {
@@ -110,6 +106,25 @@ pub fn list_pages(
     .items)
 }
 
+/// Which pages a listing covers.
+enum PageScope<'a> {
+    /// Workspace pages only.
+    Workspace,
+    Project {
+        project_id: i64,
+        folder_id: Option<i64>,
+    },
+    /// Pages of these projects; `None` is every project and the workspace.
+    Readable(Option<&'a HashSet<i64>>),
+}
+
+/// How a listing names the label it filters by.
+enum PageLabel<'a> {
+    Name(&'a str),
+    /// One label per project: ids, because each project spells its own.
+    Ids(&'a [i64]),
+}
+
 /// [`list_pages`] as a [`Page`](super::Page) (the pagination kind, not the
 /// document kind). An absent `limit` still means "everything", and such a read
 /// reports `has_more: false` because there is nothing past everything. A
@@ -127,46 +142,128 @@ pub fn list_pages_page(
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> Result<super::Page<Page>, LificError> {
+    let scope = match project_id {
+        Some(project_id) => PageScope::Project {
+            project_id,
+            folder_id,
+        },
+        None => PageScope::Workspace,
+    };
+    let label = label.map(PageLabel::Name);
+    select_pages(conn, scope, label, status, order_by, order, limit, offset)
+}
+
+/// LIF-590: one page of every page a caller may read, across projects.
+/// `readable` is [`crate::authz::readable_project_ids`]: `None` lists all
+/// projects and the workspace, a set lists those projects only. It is applied
+/// in the query, so `has_more` and offsets never count a hidden page.
+#[allow(clippy::too_many_arguments)]
+pub fn list_readable_pages(
+    conn: &Connection,
+    readable: Option<&HashSet<i64>>,
+    label_ids: Option<&[i64]>,
+    status: Option<&str>,
+    order_by: Option<&str>,
+    order: Option<&str>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<super::Page<Page>, LificError> {
+    let scope = PageScope::Readable(readable);
+    let label = label_ids.map(PageLabel::Ids);
+    select_pages(conn, scope, label, status, order_by, order, limit, offset)
+}
+
+/// The projects with at least one labeled live page, for resolving a label
+/// name across projects without asking the ones that cannot match.
+pub fn projects_with_labeled_pages(conn: &Connection) -> Result<Vec<i64>, LificError> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT pg.project_id FROM page_labels pl
+         JOIN pages pg ON pg.id = pl.page_id
+         WHERE pg.deleted_at IS NULL AND pg.project_id IS NOT NULL",
+    )?;
+    let ids = stmt.query_map([], |row| row.get(0))?;
+    Ok(ids.collect::<Result<_, _>>()?)
+}
+
+/// Bind `ids` as further parameters and return the `(?n, ...)` list that
+/// names them.
+fn bind_ids<'a>(
+    params: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
+    ids: impl IntoIterator<Item = &'a i64>,
+) -> String {
+    let names: Vec<String> = ids
+        .into_iter()
+        .map(|id| {
+            params.push(Box::new(*id));
+            format!("?{}", params.len())
+        })
+        .collect();
+    format!("({})", names.join(", "))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_pages(
+    conn: &Connection,
+    scope: PageScope,
+    label: Option<PageLabel>,
+    status: Option<&str>,
+    order_by: Option<&str>,
+    order: Option<&str>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<super::Page<Page>, LificError> {
     // Build the query incrementally so the optional label filter can
-    // graft on a JOIN. Using DISTINCT shields against a page joining
-    // multiple labels and double-appearing if the filter weren't there
-    // (it should be impossible since label is filtered by name, but
-    // DISTINCT keeps the query robust to future joins).
-    let mut sql = String::from(
-        "SELECT DISTINCT pg.id, pg.project_id, pg.sequence, p.identifier,
+    // graft on a JOIN. Only that join can repeat a page (through labels of
+    // the same name in several projects), and DISTINCT over whole rows
+    // hashes every page's content.
+    let distinct = if label.is_some() { "DISTINCT " } else { "" };
+    let mut sql = format!(
+        "SELECT {distinct}pg.id, pg.project_id, pg.sequence, p.identifier,
                 pg.folder_id, pg.title, pg.content, pg.sort_order, pg.status,
                 pg.created_at, pg.updated_at, pg.pinned, pg.seq,
                 pc.page_id IS NOT NULL, COALESCE(pc.enabled, 1)
          FROM pages pg
          LEFT JOIN projects p ON p.id = pg.project_id
-         LEFT JOIN project_conventions pc ON pc.page_id = pg.id",
+         LEFT JOIN project_conventions pc ON pc.page_id = pg.id"
     );
     // LIF-438: tombstones keep their row for delta sync; reads are live-only.
     let mut conditions: Vec<String> = vec!["pg.deleted_at IS NULL".to_string()];
     let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
 
-    match (project_id, folder_id) {
-        (Some(pid), Some(fid)) => {
+    match scope {
+        PageScope::Project {
+            project_id,
+            folder_id,
+        } => {
             conditions.push(format!("pg.project_id = ?{}", param_values.len() + 1));
-            param_values.push(Box::new(pid));
-            conditions.push(format!("pg.folder_id = ?{}", param_values.len() + 1));
-            param_values.push(Box::new(fid));
+            param_values.push(Box::new(project_id));
+            if let Some(folder_id) = folder_id {
+                conditions.push(format!("pg.folder_id = ?{}", param_values.len() + 1));
+                param_values.push(Box::new(folder_id));
+            }
         }
-        (Some(pid), None) => {
-            conditions.push(format!("pg.project_id = ?{}", param_values.len() + 1));
-            param_values.push(Box::new(pid));
+        PageScope::Workspace => conditions.push("pg.project_id IS NULL".to_string()),
+        PageScope::Readable(Some(ids)) => {
+            let ids = bind_ids(&mut param_values, ids);
+            conditions.push(format!("pg.project_id IN {ids}"));
         }
-        (None, _) => {
-            conditions.push("pg.project_id IS NULL".to_string());
-        }
+        PageScope::Readable(None) => {}
     }
 
-    if let Some(label_name) = label {
+    if let Some(label) = label {
         sql.push_str(
             " JOIN page_labels pl ON pl.page_id = pg.id JOIN labels l ON l.id = pl.label_id",
         );
-        conditions.push(format!("l.name = ?{}", param_values.len() + 1));
-        param_values.push(Box::new(label_name.to_string()));
+        match label {
+            PageLabel::Name(name) => {
+                conditions.push(format!("l.name = ?{}", param_values.len() + 1));
+                param_values.push(Box::new(name.to_string()));
+            }
+            PageLabel::Ids(ids) => {
+                let ids = bind_ids(&mut param_values, ids);
+                conditions.push(format!("l.id IN {ids}"));
+            }
+        }
     }
 
     if let Some(status_filter) = status {
@@ -222,7 +319,7 @@ pub fn list_pages_page(
 
     let params_refs: Vec<&dyn rusqlite::types::ToSql> =
         param_values.iter().map(|p| p.as_ref()).collect();
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(params_refs.as_slice(), page_from_row)?;
     let rows: Vec<Page> = rows.collect::<Result<Vec<_>, _>>()?;
     // Trim before the label round-trip so the over-fetched row costs nothing.
@@ -236,7 +333,7 @@ pub fn list_pages_page(
 
 pub fn get_page(conn: &Connection, id: i64) -> Result<Page, LificError> {
     let mut page = conn
-        .query_row(
+        .query_row_cached(
             &format!("{PAGE_SELECT} WHERE pg.id = ?1 AND pg.deleted_at IS NULL"),
             params![id],
             page_from_row,
@@ -252,7 +349,7 @@ pub fn get_page(conn: &Connection, id: i64) -> Result<Page, LificError> {
 }
 
 pub fn page_project_id(conn: &Connection, id: i64) -> Result<Option<i64>, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT project_id FROM pages WHERE id = ?1 AND deleted_at IS NULL",
         [id],
         |row| row.get(0),
@@ -272,7 +369,7 @@ pub fn resolve_page_identifier(conn: &Connection, identifier: &str) -> Result<i6
             let sequence: i64 = seq_str.parse().map_err(|_| {
                 LificError::BadRequest(format!("invalid page identifier: {identifier}"))
             })?;
-            conn.query_row(
+            conn.query_row_cached(
                 "SELECT pg.id FROM pages pg JOIN projects p ON p.id = pg.project_id WHERE p.identifier = ?1 AND pg.sequence = ?2 AND pg.deleted_at IS NULL",
                 params![project_ident, sequence], |row| row.get(0),
             ).map_err(|e| match e { rusqlite::Error::QueryReturnedNoRows => LificError::NotFound(format!("page {identifier} not found")), _ => e.into() })
@@ -281,7 +378,7 @@ pub fn resolve_page_identifier(conn: &Connection, identifier: &str) -> Result<i6
             let sequence: i64 = seq_str.parse().map_err(|_| {
                 LificError::BadRequest(format!("invalid page identifier: {identifier}"))
             })?;
-            conn.query_row(
+            conn.query_row_cached(
                 "SELECT id FROM pages WHERE project_id IS NULL AND sequence = ?1 AND deleted_at IS NULL",
                 params![sequence],
                 |row| row.get(0),
@@ -400,7 +497,7 @@ pub fn create_page(conn: &Connection, input: &CreatePage) -> Result<Page, LificE
 /// LIF-524: a project's live conventions page, toggled on or off.
 pub fn conventions_page(conn: &Connection, project_id: i64) -> Result<Option<Page>, LificError> {
     let id: Option<i64> = conn
-        .query_row(
+        .query_row_cached(
             "SELECT pg.id FROM project_conventions pc
                JOIN pages pg ON pg.id = pc.page_id AND pg.deleted_at IS NULL
               WHERE pc.project_id = ?1",
@@ -415,7 +512,7 @@ pub fn conventions_page(conn: &Connection, project_id: i64) -> Result<Option<Pag
 /// Only a project that has never had one and has not dismissed the
 /// suggestion gets it; deleting the page is a choice, not a reason to nag.
 pub fn conventions_hint_due(conn: &Connection, project_id: i64) -> Result<bool, LificError> {
-    Ok(conn.query_row(
+    Ok(conn.query_row_cached(
         "SELECT NOT EXISTS (SELECT 1 FROM project_conventions WHERE project_id = ?1)",
         params![project_id],
         |row| row.get(0),
@@ -432,6 +529,15 @@ pub fn dismiss_conventions_hint(conn: &Connection, project_id: i64) -> Result<()
 }
 
 pub fn update_page(conn: &Connection, id: i64, input: &UpdatePage) -> Result<Page, LificError> {
+    update_page_with_source(conn, id, input, super::TextSource::Client)
+}
+
+pub(crate) fn update_page_with_source(
+    conn: &Connection,
+    id: i64,
+    input: &UpdatePage,
+    source: super::TextSource,
+) -> Result<Page, LificError> {
     let page = get_page(conn, id)?;
     if let Some(folder_id) = input.folder_id {
         validate_page_folder(conn, page.project_id, folder_id)?;
@@ -466,7 +572,7 @@ pub fn update_page(conn: &Connection, id: i64, input: &UpdatePage) -> Result<Pag
             let before = crate::db::page_audit::last_audit_id(conn)?;
             conn.execute(
                 "UPDATE pages SET content = ?1 WHERE id = ?2",
-                params![unescape_text(content), id],
+                params![source.prepare(content), id],
             )?;
             crate::db::page_audit::compact(conn, Some(id), before)?;
         }
@@ -572,7 +678,7 @@ pub fn delete_page(conn: &Connection, id: i64) -> Result<(), LificError> {
 /// counterpart of [`super::issues::issue_seq`]; see that function for why the
 /// caller's pre-delete copy of the row is the wrong seq to publish.
 pub fn page_seq(conn: &Connection, id: i64) -> Result<i64, LificError> {
-    conn.query_row("SELECT seq FROM pages WHERE id = ?1", [id], |row| {
+    conn.query_row_cached("SELECT seq FROM pages WHERE id = ?1", [id], |row| {
         row.get(0)
     })
     .map_err(|error| match error {

@@ -13,6 +13,7 @@ fn published_reads_are_allowed_without_a_credential() {
         "/api/projects",
         "/api/projects/3",
         "/api/projects/3/index",
+        "/api/projects/3/planning-counts",
         "/api/issues",
         "/api/issues/12",
         "/api/issues/resolve/LIF-1",

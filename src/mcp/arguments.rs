@@ -34,6 +34,40 @@ pub(super) fn unquote_if_wrapped(value: &str) -> Option<&str> {
     value.strip_prefix(quote)?.strip_suffix(quote)
 }
 
+// Some clients fill every optional parameter they have no value for with an
+// empty one. These helpers are the one definition of "not sent" for the tools
+// that share a flat argument list across actions or resource types.
+
+/// Nothing but whitespace, with or without a pair of quotes around it.
+pub(crate) fn is_blank(value: &str) -> bool {
+    let value = value.trim();
+    unquote_if_wrapped(value).unwrap_or(value).trim().is_empty()
+}
+
+/// The value of a text parameter, or `None` when it was left blank.
+pub(super) fn sent(value: Option<String>) -> Option<String> {
+    value.filter(|value| !is_blank(value))
+}
+
+/// Like [`sent`], for a parameter where an empty string clears the field:
+/// every blank form becomes `""`.
+pub(super) fn sent_or_clear(value: Option<String>) -> Option<String> {
+    value.map(|value| {
+        if is_blank(&value) {
+            String::new()
+        } else {
+            value
+        }
+    })
+}
+
+/// A list parameter without its blank entries, or `None` when none are left.
+pub(super) fn sent_entries(values: Option<Vec<String>>) -> Option<Vec<String>> {
+    let mut values = values?;
+    values.retain(|value| !is_blank(value));
+    (!values.is_empty()).then_some(values)
+}
+
 /// The published top-level parameter names of one tool, taken from its
 /// `input_schema.properties`. This is the contract the error rewrite relies
 /// on, made a type instead of a comment: aliases (LIF-472's `oldString`)
@@ -338,7 +372,7 @@ mod tests {
             "{rewritten}"
         );
         let aliased = describe(
-            "edit_page",
+            "update_page",
             None,
             &[],
             "unknown field `old`, expected one of `identifier`, `old_string`, `oldString`",

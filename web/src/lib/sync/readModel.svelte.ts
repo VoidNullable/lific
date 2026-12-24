@@ -22,8 +22,10 @@
 // loop. Bursts coalesce; duplicates are idempotent (upsert-if-newer);
 // gaps are impossible because the cursor only ever moves by applying rows.
 
-import { getProjectChanges, getProjectIndex, type Project } from "../api";
+import { getProjectChanges, getProjectIndex, type Issue, type Project } from "../api";
 import type { ChangesPage, IssueRow, PageRow, SyncEvent } from "./types";
+import type { Folder } from "../api";
+import { failureOf, isGone, type LoadFailure } from "./failure";
 import { onReadModelAccountChange, onReadModelProjects, readModelAccount, readModelScope } from "./account";
 import { loadSnapshot, removeScopeSnapshots, removeSnapshot, snapshotOf, storeSnapshot } from "./persistence";
 
@@ -48,15 +50,18 @@ export class ProjectReadModel {
    *  so `$state` sees the change — a plain Map is not deeply reactive. */
   issues = $state<Map<number, IssueRow>>(new Map());
   pages = $state<Map<number, PageRow>>(new Map());
+  /** The page folders as last seen, so a list groups its rows in the frame
+   *  they appear in. Not part of the stream: the page list keeps them. */
+  folders = $state.raw<Folder[] | null>(null);
 
   /** Highest stream position applied. Only `applyIndex`/`applyChanges` move
    *  it. See the delta discipline note at the top of this file. */
   cursor = $state(0);
 
   status = $state<ReadModelStatus>("cold");
-  /** Last bootstrap failure, for a route that wants to surface it. Cleared
-   *  by the next successful bootstrap. */
-  error = $state("");
+  /** Last bootstrap failure or lost access. Cleared by the next successful
+   *  bootstrap. Routes read `failure`. */
+  private lastFailure = $state<LoadFailure | null>(null);
 
   issueList = $derived([...this.issues.values()]);
   pageList = $derived([...this.pages.values()]);
@@ -66,6 +71,13 @@ export class ProjectReadModel {
    *  keeps navigation between the list, the board and the page tree free of
    *  loading skeletons. */
   coldStart = $derived(this.status !== "ready" && this.issues.size === 0 && this.pages.size === 0);
+
+  /** Why there is nothing to render: the first load failed, or access was
+   *  lost. It stays while another try runs, so a page does not flash back to
+   *  its skeleton, and is null whenever there are rows to show. */
+  failure = $derived(
+    this.coldStart && this.lastFailure ? { ...this.lastFailure, retrying: this.status === "loading" } : null,
+  );
 
   // Non-reactive plumbing.
   private pullTimer: ReturnType<typeof setTimeout> | null = null;
@@ -103,8 +115,15 @@ export class ProjectReadModel {
     this.pullTimer = this.writeTimer = null;
     this.issues = new Map();
     this.pages = new Map();
+    this.folders = null;
     this.cursor = 0;
     this.status = "cold";
+  }
+
+  keepFolders(folders: Folder[]): void {
+    if (JSON.stringify(folders) === JSON.stringify(this.folders)) return;
+    this.folders = folders;
+    if (this.status === "ready") this.persist();
   }
 
   private persist(): void {
@@ -112,11 +131,13 @@ export class ProjectReadModel {
     this.writeTimer = setTimeout(() => {
       this.writeTimer = null;
       if (!this.inScope() || this.epoch === null) return;
-      void storeSnapshot(this.key, snapshotOf(this.databaseId, this.cursor, this.issues, this.pages), this.epoch);
+      void storeSnapshot(this.key, snapshotOf(this.databaseId, this.cursor, this.issues, this.pages, this.folders), this.epoch);
     }, WRITE_BEHIND_MS);
   }
 
-  reset(): Promise<void> {
+  /** Start over from a fresh snapshot. The rows stay on screen until it
+   *  lands, unless `discard` says they belong to another database. */
+  reset(discard = false): Promise<void> {
     if (!this.inScope()) return Promise.resolve();
     if (this.resetRun) return this.resetRun;
     this.revision++;
@@ -124,8 +145,11 @@ export class ProjectReadModel {
     if (this.writeTimer) clearTimeout(this.writeTimer);
     if (this.pullTimer) clearTimeout(this.pullTimer);
     this.writeTimer = this.pullTimer = null;
-    this.issues = new Map();
-    this.pages = new Map();
+    if (discard) {
+      this.issues = new Map();
+      this.pages = new Map();
+      this.folders = null;
+    }
     this.cursor = 0;
     this.databaseId = "";
     this.epoch = null;
@@ -162,9 +186,10 @@ export class ProjectReadModel {
         if (cached.snapshot && !this.skipCache) {
           this.issues = new Map(cached.snapshot.issues.map(row => [row.id, row]));
           this.pages = new Map(cached.snapshot.pages.map(row => [row.id, row]));
+          this.folders ??= cached.snapshot.folders ?? null;
           this.cursor = cached.snapshot.cursor;
           this.databaseId = cached.snapshot.database_id;
-          this.error = "";
+          this.lastFailure = null;
           this.status = "ready";
           this.pullAfterBootstrap = true;
           return;
@@ -185,12 +210,18 @@ export class ProjectReadModel {
         // raced the bootstrap is re-delivered by the first pull rather than
         // silently skipped. Never move a cursor backwards.
         if (res.data.cursor > this.cursor) this.cursor = res.data.cursor;
-        this.error = "";
+        this.lastFailure = null;
         this.status = "ready";
         this.persist();
         this.pullAfterBootstrap = true;
       } else {
-        this.error = res.error;
+        // Revoked access must not leave private rows on screen.
+        if (res.status === 401 || isGone(res.status)) {
+          this.issues = new Map();
+          this.pages = new Map();
+          this.folders = null;
+        }
+        this.lastFailure = failureOf(res);
         this.status = "cold";
       }
     })().finally(() => {
@@ -269,15 +300,15 @@ export class ProjectReadModel {
           if (!this.inScope() || revision !== this.revision) return;
           if (!res.ok) {
             // Revoked access must not leave cached private rows on screen.
-            if (res.status === 401 || res.status === 403 || res.status === 404) {
+            if (res.status === 401 || isGone(res.status)) {
               this.dispose();
-              this.error = res.error;
+              this.lastFailure = failureOf(res);
               void removeSnapshot(this.key);
             }
             return;
           }
           if (res.data.reset || res.data.database_id !== this.databaseId) {
-            await this.reset();
+            await this.reset(true);
             return;
           }
           this.applyChanges(res.data);
@@ -332,6 +363,17 @@ export class ProjectReadModel {
     if (pagesDirty) this.pages = pages;
     if (page.cursor > this.cursor) this.cursor = page.cursor;
     this.persist();
+  }
+
+  /** Take a saved write's own answer into the replica, so a view that falls
+   *  back to it keeps the change even when the catch-up pull fails. The row
+   *  keeps its old `seq` and the cursor stays put: the next delta still
+   *  delivers the full row. */
+  acknowledge(issue: Pick<Issue, "id" | "seq" | "status" | "priority" | "module_id" | "updated_at">): void {
+    const row = this.issues.get(issue.id);
+    if (!this.inScope() || !row || issue.seq === undefined || issue.seq <= row.seq) return;
+    const { status, priority, module_id, updated_at } = issue;
+    this.issues = new Map(this.issues).set(row.id, { ...row, status, priority, module_id, updated_at });
   }
 
   /** Handle one realtime envelope. Returns whether it scheduled a pull, so

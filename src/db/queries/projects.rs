@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, params};
 
+use super::CachedQuery;
 use crate::db::models::*;
 use crate::error::LificError;
 
@@ -38,6 +39,11 @@ pub fn list_projects(conn: &Connection) -> Result<Vec<Project>, LificError> {
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+/// Whether the database has any project at all, visible to the caller or not.
+pub fn any_project(conn: &Connection) -> Result<bool, LificError> {
+    Ok(conn.prepare_cached("SELECT 1 FROM projects")?.exists([])?)
 }
 
 /// Whether `project_id` names a published project. A missing project is not
@@ -81,74 +87,53 @@ pub fn list_projects_for_user(conn: &Connection, user_id: i64) -> Result<Vec<Pro
     Ok(projects)
 }
 
-/// Fetch workload signals for every project in one SQL statement.
-///
-/// The workable predicate intentionally mirrors `issues::list_issues` exactly:
-/// a blocker is unresolved until its source issue is `done` (a cancelled
-/// blocker therefore continues to block, matching the existing list filter).
-/// A holding user or date wait (LIF-484) blocks here as it does there.
+/// Fetch workload signals for every project, one grouped scan per table. A
+/// single statement joining them read every issue twice and sorted the lot.
 pub fn project_agent_stats(
     conn: &Connection,
+    claimant: Option<&Claimant>,
 ) -> Result<HashMap<i64, ProjectAgentStats>, LificError> {
-    let mut stmt = conn.prepare_cached(
-        "WITH workable AS (
-             SELECT i.project_id, COUNT(*) AS count
-             FROM issues i
-             WHERE i.status NOT IN ('done', 'cancelled')
-               AND i.deleted_at IS NULL
-               AND NOT EXISTS (
-                   SELECT 1 FROM issue_relations ir
-                   JOIN issues blocker ON blocker.id = ir.source_id
-                   WHERE ir.target_id = i.id
-                     AND ir.relation_type = 'blocks'
-                     AND blocker.status != 'done'
-                     AND blocker.deleted_at IS NULL
-               )
-               AND NOT EXISTS (
-                   SELECT 1 FROM issue_waits w
-                   WHERE w.issue_id = i.id AND (w.kind = 'user' OR w.earliest > ?1)
-               )
-             GROUP BY i.project_id
-         ),
-         active_plans AS (
-             SELECT project_id, COUNT(*) AS count
-             FROM plans
-             WHERE status = 'active'
-             GROUP BY project_id
-         ),
-         activity AS (
-             SELECT project_id, updated_at FROM issues WHERE deleted_at IS NULL
-             UNION ALL
-             SELECT project_id, updated_at FROM pages
-              WHERE project_id IS NOT NULL AND deleted_at IS NULL
-             UNION ALL
-             SELECT project_id, updated_at FROM plans
-         ),
-         last_activity AS (
-             SELECT project_id, MAX(updated_at) AS updated_at
-             FROM activity
-             GROUP BY project_id
-         )
-         SELECT p.id,
-                COALESCE(w.count, 0),
-                COALESCE(ap.count, 0),
-                la.updated_at
-         FROM projects p
-         LEFT JOIN workable w ON w.project_id = p.id
-         LEFT JOIN active_plans ap ON ap.project_id = p.id
-         LEFT JOIN last_activity la ON la.project_id = p.id",
+    let mut stats: HashMap<i64, ProjectAgentStats> = conn
+        .prepare_cached("SELECT id FROM projects")?
+        .query_map([], |row| Ok((row.get(0)?, ProjectAgentStats::default())))?
+        .collect::<Result<_, _>>()?;
+    let mut add = |sql: &str, values: &[Box<dyn rusqlite::types::ToSql>]| {
+        let mut stmt = conn.prepare_cached(sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
+        while let Some(row) = rows.next()? {
+            let Some(project) = stats.get_mut(&row.get(0)?) else {
+                continue;
+            };
+            project.last_activity = project.last_activity.take().max(row.get(1)?);
+            project.workable += row.get::<_, i64>(2)?;
+            project.active_plans += row.get::<_, i64>(3)?;
+        }
+        Ok::<_, LificError>(())
+    };
+
+    let mut values = Vec::new();
+    let workable = super::issues::workable_sql(claimant, &mut values);
+    add(
+        &format!(
+            // CASE, not SUM of the condition: SQLite 3.46 evaluates every part
+            // of an AND outside a test, and most issues are closed.
+            "SELECT i.project_id, MAX(i.updated_at),
+                    SUM(CASE WHEN {workable} THEN 1 ELSE 0 END), 0
+             FROM issues i WHERE i.deleted_at IS NULL GROUP BY i.project_id"
+        ),
+        &values,
     )?;
-    let rows = stmt.query_map([super::waits::today_text()], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            ProjectAgentStats {
-                workable: row.get(1)?,
-                active_plans: row.get(2)?,
-                last_activity: row.get(3)?,
-            },
-        ))
-    })?;
-    Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
+    add(
+        "SELECT project_id, MAX(updated_at), 0, 0 FROM pages
+         WHERE project_id IS NOT NULL AND deleted_at IS NULL GROUP BY project_id",
+        &[],
+    )?;
+    add(
+        "SELECT project_id, MAX(updated_at), 0, SUM(status = 'active')
+         FROM plans GROUP BY project_id",
+        &[],
+    )?;
+    Ok(stats)
 }
 
 pub fn resolve_project_identifier(conn: &Connection, identifier: &str) -> Result<i64, LificError> {
@@ -163,7 +148,7 @@ pub fn resolve_project_identifier(conn: &Connection, identifier: &str) -> Result
 }
 
 pub fn get_project(conn: &Connection, id: i64) -> Result<Project, LificError> {
-    conn.query_row(
+    conn.query_row_cached(
         "SELECT id, name, identifier, description, emoji, lead_user_id, sort_order, created_at, updated_at, is_public
          FROM projects WHERE id = ?1",
         params![id],
@@ -185,6 +170,46 @@ pub fn get_project(conn: &Connection, id: i64) -> Result<Project, LificError> {
     .map_err(|e| match e {
         rusqlite::Error::QueryReturnedNoRows => {
             LificError::NotFound(format!("project {id} not found"))
+        }
+        _ => e.into(),
+    })
+}
+
+/// Exact totals for a project's four planning directories, every status
+/// included (archived, done, cancelled), for the navigation's Planning menu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PlanningCounts {
+    pub plans: i64,
+    pub modules: i64,
+    pub features: i64,
+    pub milestones: i64,
+}
+
+/// One statement of four indexed `COUNT(*)` subqueries, no row limit, so the
+/// answer never undercounts the way a capped list would. A project that does
+/// not exist yields no row and answers `NotFound`.
+pub fn count_planning_items(
+    conn: &Connection,
+    project_id: i64,
+) -> Result<PlanningCounts, LificError> {
+    conn.prepare_cached(
+        "SELECT (SELECT COUNT(*) FROM plans WHERE project_id = p.id),
+                (SELECT COUNT(*) FROM modules WHERE project_id = p.id),
+                (SELECT COUNT(*) FROM features WHERE project_id = p.id),
+                (SELECT COUNT(*) FROM milestones WHERE project_id = p.id)
+         FROM projects p WHERE p.id = ?1",
+    )?
+    .query_row(params![project_id], |row| {
+        Ok(PlanningCounts {
+            plans: row.get(0)?,
+            modules: row.get(1)?,
+            features: row.get(2)?,
+            milestones: row.get(3)?,
+        })
+    })
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => {
+            LificError::NotFound(format!("project {project_id} not found"))
         }
         _ => e.into(),
     })
@@ -800,7 +825,7 @@ mod tests {
         )
         .unwrap();
 
-        let stats = project_agent_stats(&conn).unwrap();
+        let stats = project_agent_stats(&conn, None).unwrap();
         let stats = stats.get(&project_id).expect("stats for project");
         assert_eq!(stats.workable, 2);
         assert_eq!(stats.active_plans, 1);

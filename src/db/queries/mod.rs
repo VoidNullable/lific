@@ -7,12 +7,14 @@ pub(crate) mod briefing;
 pub(crate) mod changes;
 pub(crate) mod claims;
 pub(crate) mod comments;
+pub(crate) mod features;
 pub(crate) mod home;
 pub(crate) mod human_queue;
 pub(crate) mod insights;
 pub(crate) mod issue_move;
 mod issues;
 pub(crate) mod members;
+pub(crate) mod milestones;
 pub(crate) mod number_sequences;
 pub(crate) mod op_keys;
 pub(crate) mod page_meta;
@@ -24,6 +26,8 @@ mod projects;
 pub(crate) mod repo_bindings;
 mod resources;
 mod search;
+#[cfg(test)]
+pub(crate) mod search_index_tests;
 pub(crate) mod settings;
 pub(crate) mod stale;
 pub(crate) mod trash;
@@ -44,6 +48,24 @@ pub(crate) fn unescape_text(s: &str) -> String {
         return s.to_string();
     }
     s.replace("\\n", "\n").replace("\\t", "\t")
+}
+
+/// Only repair text received from a client. An exact edit has already
+/// normalized its two operands. Reprocessing the assembled body can change
+/// untouched code when the edit removes the last actual newline.
+#[derive(Clone, Copy)]
+pub(crate) enum TextSource {
+    Client,
+    ExactEdit,
+}
+
+impl TextSource {
+    fn prepare(self, text: &str) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Client => std::borrow::Cow::Owned(unescape_text(text)),
+            Self::ExactEdit => std::borrow::Cow::Borrowed(text),
+        }
+    }
 }
 
 /// The SQL expression that stamps a tombstone's `deleted_at` (LIF-438).
@@ -165,6 +187,41 @@ pub(crate) fn placeholders(count: usize) -> String {
         }
         out.push('?');
     }
+    out
+}
+
+/// `Connection::query_row` for fixed SQL on a read path: the statement stays
+/// compiled on the connection. Compiling usually costs more than running.
+pub(crate) trait CachedQuery {
+    fn query_row_cached<T, P, F>(&self, sql: &str, params: P, row: F) -> rusqlite::Result<T>
+    where
+        P: rusqlite::Params,
+        F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>;
+}
+
+impl CachedQuery for rusqlite::Connection {
+    fn query_row_cached<T, P, F>(&self, sql: &str, params: P, row: F) -> rusqlite::Result<T>
+    where
+        P: rusqlite::Params,
+        F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    {
+        self.prepare_cached(sql)?.query_row(params, row)
+    }
+}
+
+/// `ids` as the JSON array that `IN (SELECT value FROM json_each(?n))` reads.
+/// One bound value whatever the count, so the statement's text never changes
+/// and stays cached, where a list of `?` compiles again for each length.
+pub(crate) fn json_ids<'a>(ids: impl IntoIterator<Item = &'a i64>) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("[");
+    for id in ids {
+        if out.len() > 1 {
+            out.push(',');
+        }
+        let _ = write!(out, "{id}");
+    }
+    out.push(']');
     out
 }
 
@@ -352,5 +409,15 @@ mod tests {
     #[test]
     fn unescape_text_repairs_single_line_double_escaped_newline() {
         assert_eq!(unescape_text("line1\\nline2"), "line1\nline2");
+    }
+
+    #[test]
+    fn json_ids_writes_what_json_each_reads() {
+        assert_eq!(super::json_ids(&[]), "[]");
+        assert_eq!(super::json_ids(&[7]), "[7]");
+        assert_eq!(
+            super::json_ids(&[7, -1, i64::MAX]),
+            "[7,-1,9223372036854775807]"
+        );
     }
 }

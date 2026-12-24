@@ -2,8 +2,9 @@
   // LIF-237 — Home: the landing dashboard at "/".
   //
   // LIF-507 rebuilt the body around two lanes of work: what an agent can
-  // pick up (unassigned, unblocked, ranked by the same importance score as
-  // the project overview) and what only a person can do (the LIF-506
+  // pick up (Todo, unassigned, unblocked and unclaimed, so Backlog stays out
+  // since LIF-579; ranked by the same importance score as the project
+  // overview) and what only a person can do (the LIF-506
   // attention groups). Above them, open work by how long it has been
   // sitting, a quiet 90-day open count, and which projects are going stale.
   // The aggregates come from one cross-project read, `getHomeOverview`, so
@@ -12,7 +13,6 @@
   import {
     me,
     listProjects,
-    listIssues,
     listAllPages,
     listProjectActivity,
     getAttention,
@@ -22,6 +22,7 @@
     type HomeOverview,
     type Project,
     type Issue,
+    type IssueWait,
     type Page,
     type Activity,
   } from "../lib/api";
@@ -29,6 +30,7 @@
     selectActivityRate,
     type ActivityCountsReader,
   } from "../lib/activityRate";
+  import { loadIcons } from "../lib/projectIcons";
   import StatusIcon from "../lib/StatusIcon.svelte";
   import PriorityIcon from "../lib/PriorityIcon.svelte";
   import Mascot from "../lib/Mascot.svelte";
@@ -41,19 +43,24 @@
   import HeatBar from "../lib/home/HeatBar.svelte";
   import ClaimChip from "../lib/issues/ClaimChip.svelte"; // LIF-525
   import { liveClaim } from "../lib/issues/claims";
-  import { ensureServerClock, serverNow } from "../lib/serverClock.svelte";
+  import { refreshOnClaimExpiry, serverNow } from "../lib/serverClock.svelte";
+  import { homeActivityText } from "../lib/home/activity";
   import { recordHomeVisit } from "../lib/home/lastVisit";
-  import { ageLabel, daysSince, heat, importanceScore } from "../lib/issues/importance";
+  import { ageLabel, daysSince, heat } from "../lib/issues/importance";
   import { idColumnWidth } from "../lib/issues/idColumn";
+  import WaitChip from "../lib/issues/WaitChip.svelte";
+  import { navLink } from "../lib/navLink";
   import {
     Plus,
     Search,
     FileText,
     UserCheck,
+    Users,
     User,
     Hourglass,
     Bot,
     Lock,
+    ArrowRight,
   } from "lucide-svelte";
   import { projectCodeOf } from "../lib/references";
   import { ownedName } from "../lib/agentName";
@@ -92,8 +99,6 @@
    *  the request fails, which hides the lane rather than the dashboard. */
   let attention = $state<Attention | null>(null);
   let overview = $state<HomeOverview | null>(null);
-  /** Unassigned, workable issues across projects, ranked client-side. */
-  let agentPool = $state<Issue[]>([]);
   let allPages = $state<Page[]>([]);
   let activityItems = $state<Activity[]>([]);
   let activityNow = $state(Date.now());
@@ -126,35 +131,39 @@
     }),
   );
 
+  let loadId = 0;
   async function loadData(initial = true) {
+    const request = ++loadId;
     if (initial) {
       loading = true;
       error = "";
     }
 
     const [meRes, projRes] = await Promise.all([me(), listProjects()]);
+    if (request !== loadId) return;
     if (!meRes.ok) {
-      if (initial) {
-        error = meRes.error;
-        loading = false;
-      }
+      error = meRes.error;
+      loading = false;
+      return;
+    }
+    user = meRes.data;
+    if (projRes.ok) projects = projRes.data;
+    const icons = loadIcons(projects.map((p) => p.emoji));
+
+    const [attentionRes, overviewRes, pagesRes] = await Promise.all([
+      getAttention(),
+      getHomeOverview(sinceIso),
+      listAllPages(),
+    ]);
+    if (request !== loadId) return;
+    if (!overviewRes.ok || !overviewRes.data.agent_queue) {
+      error = overviewRes.ok ? "Agent queue unavailable." : overviewRes.error;
+      loading = false;
       return;
     }
     error = "";
-    user = meRes.data;
-    if (projRes.ok) projects = projRes.data;
-
-    // The pool is ordered by priority server-side, so the 500-row cap can
-    // only ever drop the least pressing issues before ranking.
-    const [attentionRes, overviewRes, poolRes, pagesRes] = await Promise.all([
-      getAttention(),
-      getHomeOverview(sinceIso),
-      listIssues({ workable: true, assignee: "none", order_by: "priority", limit: 500 }),
-      listAllPages(),
-    ]);
     attention = attentionRes.ok ? attentionRes.data : null;
-    overview = overviewRes.ok ? overviewRes.data : null;
-    agentPool = poolRes.ok ? poolRes.data : [];
+    overview = overviewRes.data;
     allPages = pagesRes.ok ? pagesRes.data : [];
 
     // There is no cross-project activity feed: merge the three most
@@ -162,11 +171,16 @@
     const feeds = await Promise.all(
       activeProjectIds.slice(0, 3).map((pid) => listProjectActivity(pid, 8, 0)),
     );
+    if (request !== loadId) return;
     const combined = feeds.flatMap((f) => (f.ok ? f.data.items : []));
     combined.sort((a, b) => b.ts.localeCompare(a.ts));
     activityItems = combined.slice(0, 8);
 
-    if (initial) loading = false;
+    if (initial) {
+      await icons;
+      if (request !== loadId) return;
+      loading = false;
+    }
   }
 
   /** Visible projects, most recently active first. */
@@ -184,41 +198,31 @@
     return projects.find((p) => p.id === id)?.identifier ?? null;
   }
 
-  function issueProjectIdent(issue: Issue): string {
-    return projectIdent(issue.project_id) ?? projectCodeOf(issue.identifier);
-  }
-
-  function openIssue(issue: Issue) {
-    navigate(`/${issueProjectIdent(issue)}/issues/${issue.identifier}`);
+  function openIssue(issue: Pick<Issue, "project_id" | "identifier">) {
+    const ident = projectIdent(issue.project_id) ?? projectCodeOf(issue.identifier);
+    navigate(`/${ident}/issues/${issue.identifier}`);
   }
 
   // ── Agent queue ──────────────────────────────────────────────
 
-  const QUEUE_CAP = 7;
+  const agentQueue = $derived(overview?.agent_queue ?? []);
+  const agentTotal = $derived(overview?.age_buckets.reduce((n, b) => n + b.agent_ready, 0) ?? 0);
 
-  let agentQueue = $derived.by(() => {
-    const now = Date.now();
-    return agentPool
-      .filter((i) => i.status !== "active" && !i.needs_human)
-      .map((issue) => ({ issue, score: importanceScore(issue, now) }))
-      .sort((a, b) => b.score - a.score);
-  });
-
-  // LIF-525: claimed issues are out of the queue (the pool is `workable`,
-  // which leaves them out); they are listed under it with their holder.
+  // This team queue excludes all live claims, even the reader's own.
   // Checked on the server's clock (see lib/issues/claims.ts).
   let liveClaims = $derived(
     (overview?.claims ?? []).filter((held) => liveClaim(held.claim, serverNow(activityNow))),
   );
   $effect(() => {
-    if (overview?.claims.length) ensureServerClock(activityNow);
+    if (overview && !loading && !error) return refreshOnClaimExpiry(overview.claims, () => loadData(false));
   });
 
-  // ── Only you (LIF-506) ───────────────────────────────────────
+  // ── Needs you (LIF-506) ──────────────────────────────────────
   //
   // Open issues assigned to you, marked for any person, or with a wait on
   // you, across every project you can see. Empty groups are hidden. An
-  // issue can show in "Waiting on you" and in one of the other two.
+  // issue can show in "Waiting on you" and in one of the other two. The
+  // labels match the Inbox's reasons (lib/inbox/inbox.ts).
 
   const ATTENTION_CAP = 4;
   let attentionExpanded = $state<Set<string>>(new Set());
@@ -226,13 +230,43 @@
   let attentionGroups = $derived.by(() => {
     if (!attention) return [];
     return [
-      { key: "assigned", label: "Assigned to you", icon: UserCheck, items: attention.assigned },
-      { key: "human", label: "Marked for a person", icon: User, items: attention.human },
-      { key: "waiting", label: "Waiting on you", icon: Hourglass, items: attention.waiting },
+      {
+        key: "assigned",
+        label: "Assigned to you",
+        hint: "Issues that name you",
+        icon: UserCheck,
+        items: attention.assigned,
+      },
+      {
+        key: "human",
+        label: "For anyone",
+        hint: "Marked for a person, naming no one. Any person can take these.",
+        icon: Users,
+        items: attention.human,
+      },
+      {
+        key: "waiting",
+        label: "Waiting on you",
+        hint: "Someone set a wait on you. Clear it when you have answered.",
+        icon: Hourglass,
+        items: attention.waiting,
+      },
     ].filter((g) => g.items.length > 0);
   });
   let attentionIssues = $derived(attentionGroups.flatMap((g) => g.items));
   let attentionTotal = $derived(new Set(attentionIssues.map((i) => i.id)).size);
+
+  /** The person wait that put an issue under "Waiting on you", for its note. */
+  function waitOnMe(issue: Issue) {
+    return issue.waits?.find((w) => w.kind === "user" && w.user_id === user?.id);
+  }
+
+  /** The waits a row's chip names. Under "Waiting on you" the heading already
+   *  says you, so only the others are left. */
+  function chipWaits(group: string, issue: Issue): IssueWait[] {
+    const waits = issue.waits ?? [];
+    return group === "waiting" ? waits.filter((w) => w !== waitOnMe(issue)) : waits;
+  }
 
   function toggleAttentionGroup(key: string) {
     const next = new Set(attentionExpanded);
@@ -247,11 +281,18 @@
     return new Date(ts.replace(" ", "T") + "Z").getTime();
   }
 
+  /** Changed since the last visit. An edit, a comment or a status move all
+   *  count, so the row says "changed", never "new": the issue may have needed
+   *  you long before. */
+  function changedSinceVisit(issue: Issue): boolean {
+    return visitSince !== null && serverTime(issue.updated_at) > visitSince;
+  }
+
   let sinceLine = $derived.by(() => {
     if (visitSince === null || !overview?.since) return null;
     const s = overview.since;
     const fresh = new Set(
-      attentionIssues.filter((i) => serverTime(i.updated_at) > visitSince).map((i) => i.id),
+      attentionIssues.filter(changedSinceVisit).map((i) => i.id),
     ).size;
     const parts: string[] = [];
     const did = [
@@ -260,7 +301,9 @@
     ].filter(Boolean);
     if (did.length > 0) parts.push(`agents ${did.join(" and ")}.`);
     if (fresh > 0) {
-      parts.push(fresh === 1 ? "1 new thing needs you." : `${fresh} new things need you.`);
+      parts.push(
+        fresh === 1 ? "1 issue that needs you changed." : `${fresh} issues that need you changed.`,
+      );
     }
     const when = relative(visitSince);
     if (parts.length === 0) return `Quiet since you were last here (${when}).`;
@@ -296,39 +339,6 @@
   );
 
   // ── Activity digest ──────────────────────────────────────────
-
-  function activityVerb(a: Activity): string {
-    switch (a.action) {
-      case "create":
-        return a.entity_type === "comment" ? "commented on" : `created ${a.entity_type}`;
-      case "delete":
-        return a.entity_type === "comment" ? "deleted a comment on" : `deleted ${a.entity_type}`;
-      case "update":
-        return a.entity_type === "comment"
-          ? "edited a comment on"
-          : a.field
-            ? `changed ${a.field} on`
-            : "updated";
-      case "attach":
-        return "labeled";
-      case "detach":
-        return "unlabeled";
-      case "link":
-        return "linked";
-      case "unlink":
-        return "unlinked";
-      case "assign":
-        return "assigned";
-      case "unassign":
-        return "unassigned";
-      case "wait":
-        return "set a wait on";
-      case "unwait":
-        return "cleared a wait on";
-      default:
-        return a.action;
-    }
-  }
 
   function activityActor(a: Activity): string {
     return ownedName(a.actor_display_name || a.actor_username || "system", a.actor_owner_username);
@@ -388,57 +398,105 @@
 </script>
 
 {#snippet topbarContent()}
-  <div class="flex items-center gap-3 px-6 py-2 w-full">
+  <!-- Below md the mobile header names the page and has Search; New issue
+       sits beside the greeting. -->
+  <div class="hidden md:flex items-center gap-2 px-6 py-2 w-full min-w-0">
     <span class="text-body-sm font-medium text-[var(--text)]">Home</span>
+    <div class="ml-auto flex items-center gap-2">
+      <button
+        type="button"
+        class="toolbar-pill h-8"
+        onclick={openPalette}
+        title="Open command palette"
+        aria-label="Jump to"
+      >
+        <Search size={14} class="shrink-0" />
+        <span>Jump to…</span>
+        <span class="pointer-coarse:hidden inline-flex gap-0.5 ml-0.5">
+          {#each [modKey, "K"] as key (key)}
+            <kbd class="font-mono text-micro leading-none text-[var(--text-faint)]
+                        border border-[var(--border)] rounded px-1 py-0.5">{key}</kbd>
+          {/each}
+        </span>
+      </button>
+      {@render newIssue("h-8")}
+    </div>
   </div>
 {/snippet}
 
-{#snippet sectionHeading(title: string, count?: number, note?: string)}
-  <div class="mb-4">
-    <h2 class="flex items-center gap-2.5 text-[1.35rem] font-semibold tracking-tight leading-tight text-[var(--text)]">
-      {title}
-      {#if count !== undefined}
-        <span
-          class="text-[0.8rem] font-medium tabular-nums text-[var(--text)] bg-[var(--chart-tile)]
-                 min-w-6 h-6 px-2 rounded-full inline-flex items-center justify-center"
-        >
-          {count}
-        </span>
+{#snippet newIssue(size: string)}
+  {#if quickIssueProject}
+    <button
+      type="button"
+      class="{size} flex items-center gap-1.5 px-3 rounded-md text-body-sm font-medium whitespace-nowrap
+             text-[var(--btn-success-text)] bg-[var(--btn-success)] hover:bg-[var(--btn-success-hover)]
+             active:scale-[0.98] transition-[background-color,transform] duration-150"
+      onclick={() => navigate(`/${quickIssueProject}/issues/new`)}
+      title="New issue in {quickIssueProject}"
+    >
+      <Plus size={14} class="shrink-0" /> New issue
+    </button>
+  {/if}
+{/snippet}
+
+{#snippet sectionHeading(
+  title: string,
+  count?: number,
+  note?: string,
+  link?: { label: string; path: string },
+)}
+  <div class="flex items-start justify-between gap-3 mb-3">
+    <div class="min-w-0">
+      <h2 class="flex items-baseline gap-2 text-heading leading-tight">
+        {title}
+        {#if count !== undefined}
+          <span class="text-body-sm font-medium tabular-nums text-[var(--text-faint)]" style="font-family: var(--font-body)">
+            {count}
+          </span>
+        {/if}
+      </h2>
+      {#if note}
+        <p class="text-body-sm text-[var(--text-muted)] mt-1">{note}</p>
       {/if}
-    </h2>
-    {#if note}
-      <p class="text-[0.95rem] text-[var(--text-muted)] mt-1">{note}</p>
+    </div>
+    {#if link}
+      <a
+        href="#{link.path}"
+        use:navLink={navigate}
+        class="home-link shrink-0 inline-flex items-center gap-1 pt-0.5 text-caption whitespace-nowrap
+               text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
+      >
+        {link.label} <ArrowRight size={12} class="shrink-0" />
+      </a>
     {/if}
   </div>
 {/snippet}
 
 <div class="home h-full overflow-y-auto">
-  <div class="max-w-[1320px] mx-auto px-6 md:px-10 pt-7 pb-12">
+  <div class="home-inner max-w-[1320px] mx-auto pt-6 md:pt-8 pb-12">
     {#if loading}
       <!-- LIF-281: content-shaped skeleton mirroring the loaded layout:
-           the header, the charts row, then the two lanes. -->
-      <div class="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-[var(--border)]">
-        <div class="flex flex-col gap-2.5">
-          <Skeleton variant="bar" class="h-7 w-64" />
-          <Skeleton variant="bar" class="h-3.5 w-40" />
-        </div>
-        <div class="flex items-center gap-2">
-          <Skeleton variant="bar" class="h-8 w-28 rounded-md" />
-          <Skeleton variant="bar" class="h-8 w-24 rounded-md" />
-        </div>
+           the greeting, the two lanes, then the charts. -->
+      <div class="flex flex-col gap-2.5 pb-5">
+        <Skeleton variant="bar" class="h-7 w-64 max-w-full" />
+        <Skeleton variant="bar" class="h-3.5 w-40" />
       </div>
-      <div class="py-6 border-b border-[var(--border)]">
-        <Skeleton variant="bar" class="h-5 w-48 mb-5" />
-        <Skeleton variant="block" class="h-[264px] w-full rounded-lg" />
-      </div>
-      <div class="pt-6 flex flex-col gap-4">
-        <Skeleton variant="bar" class="h-5 w-40 mb-1" />
-        {#each [0, 1, 2, 3] as row (row)}
-          <div class="flex items-center gap-3">
-            <Skeleton variant="bar" class="h-3 w-[8ch] shrink-0 font-mono text-caption" />
-            <Skeleton variant="bar" class="h-3 flex-1 max-w-[360px]" />
+      <div class="home-split border-t border-[var(--border)]">
+        {#each [0, 1] as lane (lane)}
+          <div class="py-6 flex flex-col gap-4 min-w-0 {lane === 1 ? 'home-aside' : ''}">
+            <Skeleton variant="bar" class="h-5 w-40 mb-1" />
+            {#each [0, 1, 2, 3] as row (row)}
+              <div class="flex items-center gap-3">
+                <Skeleton variant="bar" class="h-3 w-[8ch] shrink-0 font-mono text-caption" />
+                <Skeleton variant="bar" class="h-3 flex-1 max-w-[360px]" />
+              </div>
+            {/each}
           </div>
         {/each}
+      </div>
+      <div class="py-6 border-t border-[var(--border)]">
+        <Skeleton variant="bar" class="h-5 w-48 mb-5" />
+        <Skeleton variant="block" class="h-[264px] w-full rounded-lg" />
       </div>
     {:else if error}
       <ErrorState title="Couldn't load your dashboard" message={error}>
@@ -450,52 +508,227 @@
         </button>
       </ErrorState>
     {:else}
-      <!-- ── HEADER + QUICK ACTIONS ───────────────────────── -->
-      <header class="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-[var(--border)]">
-        <div class="min-w-0">
-          <h1 class="text-[1.9rem] font-semibold tracking-tight leading-tight text-[var(--text)]">
-            {greeting}{user ? `, ${user.display_name || user.username}` : ""}
-          </h1>
-          <p class="text-[0.95rem] text-[var(--text-muted)] mt-1">{todayLabel}</p>
-          {#if sinceLine}
-            <p class="text-[0.95rem] text-[var(--text-muted)] mt-0.5" data-testid="since-line">{sinceLine}</p>
-          {/if}
+      <!-- ── GREETING ─────────────────────────────────────── -->
+      <header class="pb-5 min-w-0">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h1 class="text-title md:text-display leading-tight break-words">
+              {greeting}{user ? `, ${user.display_name || user.username}` : ""}
+            </h1>
+            <p class="text-body text-[var(--text-muted)] mt-1">{todayLabel}</p>
+          </div>
+          <div class="md:hidden shrink-0">{@render newIssue("h-11")}</div>
         </div>
-
-        <div class="flex items-center gap-2">
-          {#if quickIssueProject}
-            <button
-              class="flex items-center gap-1.5 text-body-sm font-medium
-                     text-[var(--btn-success-text)] bg-[var(--btn-success)]
-                     px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-              onclick={() => navigate(`/${quickIssueProject}/issues/new`)}
-            >
-              <Plus size={14} /> New issue
-            </button>
-          {/if}
-          <button
-            class="flex items-center gap-1.5 text-body-sm text-[var(--text-muted)]
-                   hover:text-[var(--text)] border border-[var(--border)]
-                   px-3 py-1.5 rounded-md hover:bg-[var(--chart-hover)] transition-colors"
-            onclick={openPalette}
-            title="Open command palette"
-          >
-            <Search size={13} />
-            Jump to…
-            <span class="pointer-coarse:hidden inline-flex gap-0.5 ml-0.5">
-              {#each [modKey, "K"] as key (key)}
-                <kbd class="font-mono text-micro leading-none text-[var(--text-faint)]
-                            border border-[var(--border)] rounded px-1 py-0.5">{key}</kbd>
-              {/each}
-            </span>
-          </button>
-        </div>
+        {#if sinceLine}
+          <p class="text-body text-[var(--text-muted)] mt-0.5" data-testid="since-line">{sinceLine}</p>
+        {/if}
       </header>
+
+      <!-- ── THE TWO LANES: what needs a person, what agents can take ── -->
+      <div class="home-split border-t border-[var(--border)]">
+        <section class="lane py-6 min-w-0" data-testid="needs-you">
+          {@render sectionHeading(
+            "Needs you",
+            attention && attentionTotal > 0 ? attentionTotal : undefined,
+            undefined,
+            { label: "Inbox", path: "/inbox" },
+          )}
+          {#if !attention}
+            <p class="text-body text-[var(--text-muted)]">
+              Couldn't load what needs you.
+              <button
+                type="button"
+                class="ml-1 underline underline-offset-2 hover:text-[var(--text)]"
+                onclick={() => loadData(false)}
+              >
+                Try again
+              </button>
+            </p>
+          {:else if attentionGroups.length === 0}
+            <div class="py-2">
+              <p class="text-body text-[var(--text)]">Nothing needs you right now.</p>
+              <p class="text-body-sm text-[var(--text-muted)] mt-1 max-w-[46ch]">
+                Mark an issue for a person, assign it to someone, or set a wait on them, and it lands here.
+              </p>
+            </div>
+          {:else}
+            <div class="flex flex-col gap-5">
+              {#each attentionGroups as group (group.key)}
+                {@const expanded = attentionExpanded.has(group.key)}
+                {@const shown = expanded ? group.items : group.items.slice(0, ATTENTION_CAP)}
+                {@const idWidth = idColumnWidth(shown.map((i) => i.identifier))}
+                <div data-attention-group={group.key}>
+                  <div
+                    class="flex items-center gap-2 pb-1.5 text-caption font-medium text-[var(--text-muted)]"
+                    title={group.hint}
+                  >
+                    <group.icon
+                      size={13}
+                      class="shrink-0 {group.key === 'waiting' ? 'text-[var(--warn-text)]' : group.key === 'assigned' ? 'text-[var(--accent)]' : 'text-[var(--text-faint)]'}"
+                    />
+                    <span>{group.label}</span>
+                    <span class="text-[var(--text-faint)] tabular-nums">{group.items.length}</span>
+                  </div>
+                  <div class="flex flex-col border-t border-[var(--border)]">
+                    {#each shown as issue (issue.id)}
+                      {@const changed = changedSinceVisit(issue)}
+                      {@const myWait = group.key === "waiting" ? waitOnMe(issue) : undefined}
+                      {@const waits = chipWaits(group.key, issue)}
+                      <button
+                        type="button"
+                        class="home-row w-full flex items-start gap-2.5 px-1 py-2 pointer-coarse:py-2.5 text-left
+                               border-b border-[var(--border)] hover:bg-[var(--chart-hover)] transition-colors"
+                        data-identifier={issue.identifier}
+                        onclick={() => openIssue(issue)}
+                      >
+                        <span class="h-5 flex items-center shrink-0"><StatusIcon status={issue.status} size={14} /></span>
+                        <span
+                          class="h-5 flex items-center text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap"
+                          style:width={idWidth}
+                        >
+                          {issue.identifier}
+                        </span>
+                        <span class="flex-1 min-w-0">
+                          <span class="block text-body-sm leading-5 text-[var(--text)] line-clamp-2 break-words">{issue.title}</span>
+                          {#if myWait?.note}
+                            <span class="block text-caption leading-5 text-[var(--text-muted)] line-clamp-2 break-words">{myWait.note}</span>
+                          {/if}
+                          {#if waits.length}
+                            <span class="wait-below mt-1"><WaitChip {waits} /></span>
+                          {/if}
+                        </span>
+                        {#if changed}
+                          <span
+                            class="h-5 flex items-center gap-1 shrink-0 text-micro text-[var(--accent)]"
+                            title="Changed since your last visit"
+                          >
+                            <span class="size-1.5 rounded-full bg-current"></span>
+                            <span class="changed-word">changed</span>
+                            <span class="sr-only changed-sr">Changed since your last visit</span>
+                          </span>
+                        {/if}
+                        {#if waits.length}
+                          <span class="wait-beside h-5 items-center shrink-0"><WaitChip {waits} /></span>
+                        {/if}
+                        <span class="h-5 flex items-center shrink-0"><PriorityIcon priority={issue.priority} size={15} /></span>
+                      </button>
+                    {/each}
+                  </div>
+                  {#if group.items.length > ATTENTION_CAP}
+                    <button
+                      type="button"
+                      class="mt-1.5 py-1 text-caption text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
+                      aria-expanded={expanded}
+                      onclick={() => toggleAttentionGroup(group.key)}
+                    >
+                      {expanded ? "Show fewer" : `Show all ${group.items.length}`}
+                    </button>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </section>
+
+        <section class="lane home-aside py-6 min-w-0" data-testid="agent-queue">
+          {@render sectionHeading(
+            "Agent queue",
+            agentTotal,
+            "Unassigned Todo issues with no blockers or claims, ranked by priority, age and idle time.",
+            { label: "Agent activity", path: "/agents" },
+          )}
+          {#if agentQueue.length === 0}
+            <div class="flex flex-col items-center justify-center py-8 gap-2 text-center">
+              <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.16} />
+              <p class="text-body text-[var(--text-muted)]">Nothing is waiting for an agent.</p>
+              <p class="text-body-sm text-[var(--text-faint)] max-w-[40ch]">
+                Move an unassigned, unblocked issue to Todo and it queues here.
+              </p>
+            </div>
+          {:else}
+            {@const idWidth = idColumnWidth(agentQueue.map((issue) => issue.identifier))}
+            <ol class="flex flex-col border-t border-[var(--border)]">
+              {#each agentQueue as issue, rank (issue.id)}
+                {@const idle = daysSince(issue.updated_at)}
+                <li>
+                  <button
+                    type="button"
+                    class="home-row w-full flex items-center gap-3 px-1 py-2.5 text-left border-b border-[var(--border)]
+                           hover:bg-[var(--chart-hover)] transition-colors"
+                    data-identifier={issue.identifier}
+                    title={issue.title}
+                    onclick={() => openIssue(issue)}
+                  >
+                    <span class="w-4 shrink-0 text-caption tabular-nums text-[var(--text-faint)] text-right">{rank + 1}</span>
+                    <span class="q-heat w-14 shrink-0"><HeatBar value={heat(issue.score)} /></span>
+                    <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap" style:width={idWidth}>
+                      {issue.identifier}
+                    </span>
+                    <span class="text-body-sm text-[var(--text)] truncate flex-1 min-w-0">{issue.title}</span>
+                    <PriorityIcon priority={issue.priority} size={15} />
+                    <span class="q-age shrink-0 w-[60px] text-right text-micro tabular-nums text-[var(--text-faint)]">
+                      {ageLabel(daysSince(issue.created_at))} old
+                    </span>
+                    {#if idle >= 14}
+                      <span
+                        class="q-idle shrink-0 text-micro tabular-nums px-1.5 py-0.5 rounded-full
+                               text-[var(--warn)] bg-[color-mix(in_oklab,var(--warn)_14%,transparent)]"
+                      >
+                        idle {ageLabel(idle)}
+                      </span>
+                    {:else}
+                      <span class="q-idle shrink-0 text-micro tabular-nums px-1.5 py-0.5 text-[var(--text-faint)]">
+                        idle {ageLabel(idle)}
+                      </span>
+                    {/if}
+                  </button>
+                </li>
+              {/each}
+            </ol>
+            {#if agentTotal > agentQueue.length}
+              <p class="pt-2.5 text-caption text-[var(--text-muted)]">
+                {agentTotal - agentQueue.length} more ready after these.
+              </p>
+            {/if}
+          {/if}
+
+          <!-- LIF-525: what workers hold right now, and who. -->
+          {#if liveClaims.length > 0}
+            {@const idWidth = idColumnWidth(liveClaims.map((c) => c.identifier))}
+            <div class="pt-6" data-testid="claimed-now">
+              <div class="flex items-center gap-2 pb-1.5 text-caption font-medium text-[var(--text-muted)]">
+                <Lock size={13} class="shrink-0 text-[var(--text-faint)]" />
+                <span>Claimed now</span>
+                <span class="text-[var(--text-faint)] tabular-nums">{liveClaims.length}</span>
+              </div>
+              <div class="flex flex-col border-t border-[var(--border)]">
+                {#each liveClaims as held (held.issue_id)}
+                  <button
+                    type="button"
+                    class="home-row w-full flex items-center gap-2.5 px-1 py-2 text-left border-b border-[var(--border)]
+                           hover:bg-[var(--chart-hover)] transition-colors"
+                    data-identifier={held.identifier}
+                    title={held.title}
+                    onclick={() => navigate(`/${projectIdent(held.project_id) ?? projectCodeOf(held.identifier)}/issues/${held.identifier}`)}
+                  >
+                    <StatusIcon status={held.status} size={14} />
+                    <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap" style:width={idWidth}>
+                      {held.identifier}
+                    </span>
+                    <span class="text-body-sm text-[var(--text)] truncate flex-1 min-w-0">{held.title}</span>
+                    <ClaimChip claim={held.claim} />
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        </section>
+      </div>
 
       <!-- ── OPEN WORK: AGE AND TREND ──────────────────────── -->
       {#if overview}
         {@const busyProjects = overview.projects.filter((p) => p.open > 0).length}
-        <div class="home-split border-b border-[var(--border)]">
+        <div class="home-split border-t border-[var(--border)]">
           <section class="py-6 min-w-0" data-testid="open-by-age">
             {@render sectionHeading(
               "Open work by age",
@@ -516,145 +749,8 @@
         </div>
       {/if}
 
-      <!-- ── THE TWO LANES ─────────────────────────────────── -->
-      <div class="home-split border-b border-[var(--border)]">
-        <section class="py-6 min-w-0" data-testid="agent-queue">
-          {@render sectionHeading(
-            "Agent queue",
-            agentQueue.length,
-            "Unassigned and unblocked, ranked by priority, age and idle time.",
-          )}
-          {#if agentQueue.length === 0}
-            <div class="flex flex-col items-center justify-center py-10 gap-3">
-              <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.16} />
-              <p class="text-[0.95rem] text-[var(--text-muted)]">Nothing is waiting for an agent.</p>
-            </div>
-          {:else}
-            {@const idWidth = idColumnWidth(agentQueue.slice(0, QUEUE_CAP).map((q) => q.issue.identifier))}
-            <ol class="flex flex-col border-t border-[var(--border)]">
-              {#each agentQueue.slice(0, QUEUE_CAP) as { issue, score }, rank (issue.id)}
-                {@const idle = daysSince(issue.updated_at)}
-                <li>
-                  <button
-                    class="w-full flex items-center gap-3 px-1 py-2.5 text-left border-b border-[var(--border)]
-                           hover:bg-[var(--chart-hover)] transition-colors"
-                    data-identifier={issue.identifier}
-                    onclick={() => openIssue(issue)}
-                  >
-                    <span class="w-4 shrink-0 text-caption tabular-nums text-[var(--text-faint)] text-right">{rank + 1}</span>
-                    <span class="w-14 shrink-0 hidden sm:block"><HeatBar value={heat(score)} /></span>
-                    <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap" style:width={idWidth}>
-                      {issue.identifier}
-                    </span>
-                    <span class="text-body-sm text-[var(--text)] truncate flex-1">{issue.title}</span>
-                    <PriorityIcon priority={issue.priority} size={15} />
-                    <span class="shrink-0 hidden md:flex items-center gap-1.5 text-micro tabular-nums">
-                      <span class="w-[52px] text-right text-[var(--text-faint)]">{ageLabel(daysSince(issue.created_at))} old</span>
-                      {#if idle >= 14}
-                        <span class="px-1.5 py-0.5 rounded-full text-[var(--warn)] bg-[color-mix(in_oklab,var(--warn)_14%,transparent)]">
-                          idle {ageLabel(idle)}
-                        </span>
-                      {:else}
-                        <span class="px-1.5 py-0.5 text-[var(--text-faint)]">idle {ageLabel(idle)}</span>
-                      {/if}
-                    </span>
-                  </button>
-                </li>
-              {/each}
-            </ol>
-            {#if agentQueue.length > QUEUE_CAP}
-              <p class="pt-2.5 text-caption text-[var(--text-muted)]">
-                {agentQueue.length - QUEUE_CAP} more ready after these.
-              </p>
-            {/if}
-          {/if}
-
-          <!-- LIF-525: what workers hold right now, and who. -->
-          {#if liveClaims.length > 0}
-            {@const idWidth = idColumnWidth(liveClaims.map((c) => c.identifier))}
-            <div class="pt-6" data-testid="claimed-now">
-              <div class="flex items-center gap-2 pb-1.5 text-caption font-medium text-[var(--text-muted)]">
-                <Lock size={13} class="shrink-0 text-[var(--text-faint)]" />
-                <span>Claimed now</span>
-                <span class="text-[var(--text-faint)] tabular-nums">{liveClaims.length}</span>
-              </div>
-              <div class="flex flex-col border-t border-[var(--border)]">
-                {#each liveClaims as held (held.issue_id)}
-                  <button
-                    class="w-full flex items-center gap-2.5 px-1 py-2 text-left border-b border-[var(--border)]
-                           hover:bg-[var(--chart-hover)] transition-colors"
-                    data-identifier={held.identifier}
-                    onclick={() => navigate(`/${projectIdent(held.project_id) ?? projectCodeOf(held.identifier)}/issues/${held.identifier}`)}
-                  >
-                    <StatusIcon status={held.status} size={14} />
-                    <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap" style:width={idWidth}>
-                      {held.identifier}
-                    </span>
-                    <span class="text-body-sm text-[var(--text)] truncate flex-1">{held.title}</span>
-                    <ClaimChip claim={held.claim} />
-                  </button>
-                {/each}
-              </div>
-            </div>
-          {/if}
-        </section>
-
-        <section class="home-aside py-6 min-w-0" data-testid="needs-you">
-          {@render sectionHeading(
-            "Only you",
-            attention ? attentionTotal : undefined,
-            "Assigned to you, marked for a person, or waiting on you.",
-          )}
-          {#if !attention}
-            <p class="text-[0.95rem] text-[var(--text-muted)]">Couldn't load what needs you.</p>
-          {:else if attentionGroups.length === 0}
-            <p class="text-[0.95rem] text-[var(--text-muted)]">Nothing is assigned to you or waiting on you.</p>
-          {:else}
-            <div class="flex flex-col gap-5">
-              {#each attentionGroups as group (group.key)}
-                {@const expanded = attentionExpanded.has(group.key)}
-                {@const shown = expanded ? group.items : group.items.slice(0, ATTENTION_CAP)}
-                {@const idWidth = idColumnWidth(shown.map((i) => i.identifier))}
-                <div data-attention-group={group.key}>
-                  <div class="flex items-center gap-2 pb-1.5 text-caption font-medium text-[var(--text-muted)]">
-                    <group.icon size={13} class="shrink-0 text-[var(--text-faint)]" />
-                    <span>{group.label}</span>
-                    <span class="text-[var(--text-faint)] tabular-nums">{group.items.length}</span>
-                  </div>
-                  <div class="flex flex-col border-t border-[var(--border)]">
-                    {#each shown as issue (issue.id)}
-                      <button
-                        class="w-full flex items-center gap-2.5 px-1 py-2 text-left border-b border-[var(--border)]
-                               hover:bg-[var(--chart-hover)] transition-colors"
-                        data-identifier={issue.identifier}
-                        onclick={() => openIssue(issue)}
-                      >
-                        <StatusIcon status={issue.status} size={14} />
-                        <span class="text-caption font-mono text-[var(--text-faint)] shrink-0 whitespace-nowrap" style:width={idWidth}>
-                          {issue.identifier}
-                        </span>
-                        <span class="text-body-sm text-[var(--text)] truncate flex-1">{issue.title}</span>
-                        <PriorityIcon priority={issue.priority} size={15} />
-                      </button>
-                    {/each}
-                  </div>
-                  {#if group.items.length > ATTENTION_CAP}
-                    <button
-                      class="mt-1.5 text-caption text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
-                      onclick={() => toggleAttentionGroup(group.key)}
-                    >
-                      {expanded ? "Show fewer" : `Show all ${group.items.length}`}
-                    </button>
-                  {/if}
-                </div>
-              {/each}
-            </div>
-          {/if}
-        </section>
-      </div>
-
       <!-- ── FRESHNESS, YOUR WEEKS, ACTIVITY, PINS ─────────── -->
-      <div class="home-split">
+      <div class="home-split border-t border-[var(--border)]">
         <section class="pt-6 min-w-0" data-testid="project-freshness">
           {@render sectionHeading("Project freshness", undefined, "Open work per project, colored by its last change.")}
           {#if overview}
@@ -662,7 +758,7 @@
           {/if}
         </section>
 
-        <div class="home-aside pt-6 max-xl:mt-6 min-w-0 flex flex-col gap-8">
+        <div class="home-aside pt-6 home-stack-gap min-w-0 flex flex-col gap-8">
           {#if overview}
             <section>
               {@render sectionHeading("Your last 12 weeks", undefined, "Issues you and your agents finished.")}
@@ -676,17 +772,17 @@
               realtimeActivityReady ? `${activityRate.value} ${activityRate.unit}` : undefined,
             )}
             {#if activityItems.length === 0}
-              <p class="text-[0.95rem] text-[var(--text-muted)]">No recent activity.</p>
+              <p class="text-body text-[var(--text-muted)]">No recent activity yet. Changes to issues and pages show here.</p>
             {:else}
               <ol class="flex flex-col">
                 {#each activityItems as a (a.id)}
                   {@const dest = activityDest(a)}
-                  {@const ident = projectIdent(a.project_id)}
+                  {@const text = homeActivityText(a, projectIdent(a.project_id) ?? "")}
                   <li>
                     <button
                       type="button"
                       disabled={!dest}
-                      class="w-full flex items-start gap-3 px-1 py-2 rounded-md text-body-sm leading-snug text-left
+                      class="home-row w-full flex items-start gap-3 px-1 py-2 rounded-md text-body-sm leading-snug text-left
                              {dest ? 'hover:bg-[var(--chart-hover)]' : ''}
                              transition-colors disabled:cursor-default min-w-0"
                       onclick={() => dest && navigate(dest)}
@@ -698,14 +794,11 @@
                           <User size={14} />
                         {/if}
                       </span>
-                      <span class="flex-1 min-w-0 pt-1 text-[var(--text-muted)]">
+                      <span class="flex-1 min-w-0 pt-1 text-[var(--text-muted)] break-words">
                         <span class="font-medium text-[var(--text)]">{activityActor(a)}</span>
-                        {activityVerb(a)}
-                        {#if ident}
-                          <span class="font-mono text-caption text-[var(--accent)]">
-                            {a.entity_label ?? `${ident} #${a.entity_id}`}
-                          </span>
-                        {/if}
+                        {text.verb}
+                        <span class="font-mono text-caption text-[var(--accent)]">{text.target}</span>
+                        {text.detail ?? ""}
                       </span>
                     </button>
                   </li>
@@ -722,8 +815,10 @@
                   {@const ident = projectIdent(page.project_id)}
                   {#if ident}
                     <button
-                      class="w-full flex items-center gap-2.5 px-1 py-2 text-left border-b border-[var(--border)]
+                      type="button"
+                      class="home-row w-full flex items-center gap-2.5 px-1 py-2 text-left border-b border-[var(--border)]
                              hover:bg-[var(--chart-hover)] transition-colors"
+                      title={page.title}
                       onclick={() => navigate(`/${ident}/pages/${page.id}`)}
                     >
                       <FileText size={14} class="shrink-0 text-[var(--text-faint)]" />
@@ -750,6 +845,33 @@
     --chart-hover: color-mix(in oklab, var(--text) 4.5%, transparent);
     --chart-tile: color-mix(in oklab, var(--text) 7.5%, transparent);
   }
+  /* The page's width, not the viewport's, decides the columns, so opening
+     or collapsing the sidebar reflows Home on its own. */
+  .home {
+    container: home / inline-size;
+  }
+  .home-inner {
+    padding-inline: 1rem;
+  }
+  @container home (min-width: 560px) {
+    .home-inner {
+      padding-inline: 1.5rem;
+    }
+  }
+  @container home (min-width: 900px) {
+    .home-inner {
+      padding-inline: 2.5rem;
+    }
+  }
+  .home :global(:is(.home-row, .home-link):focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    border-radius: 4px;
+  }
+  .home-row:active:not(:disabled) {
+    background: var(--chart-hover);
+  }
+
   /* Two columns split by a hairline on wide screens; stacked, the second
      column gets a rule above it instead. */
   .home-split {
@@ -759,9 +881,14 @@
   .home-aside {
     border-top: 1px solid var(--border);
   }
-  @media (min-width: 1280px) {
+  .home-stack-gap {
+    margin-top: 1.5rem;
+  }
+  @container home (min-width: 980px) {
+    /* Equal columns, so every row's divider lines up and the two lanes
+       weigh the same. */
     .home-split {
-      grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     }
     .home-split > :first-child {
       padding-right: 2rem;
@@ -770,6 +897,56 @@
       border-top: 0;
       border-left: 1px solid var(--border);
       padding-left: 2rem;
+    }
+    .home-stack-gap {
+      margin-top: 0;
+    }
+  }
+
+  /* Each lane drops its quieter columns by its own width. */
+  .lane {
+    container-type: inline-size;
+  }
+  .q-heat,
+  .q-age,
+  .q-idle,
+  .wait-beside,
+  .changed-word {
+    display: none;
+  }
+  /* Under the title a wait has the whole line, so its chip can use it. */
+  .wait-below {
+    display: flex;
+  }
+  .wait-below :global(> *) {
+    min-width: 0;
+  }
+  .wait-below :global(.wait-chip) {
+    max-width: 100%;
+  }
+  @container (min-width: 400px) {
+    .q-heat,
+    .changed-word {
+      display: block;
+    }
+    .changed-sr {
+      display: none;
+    }
+  }
+  @container (min-width: 480px) {
+    .q-idle {
+      display: block;
+    }
+    .wait-beside {
+      display: flex;
+    }
+    .wait-below {
+      display: none;
+    }
+  }
+  @container (min-width: 600px) {
+    .q-age {
+      display: block;
     }
   }
 </style>

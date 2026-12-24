@@ -1,7 +1,6 @@
 <script lang="ts">
   // LIF-543: tiny per-agent trend of total actions per bucket. Straight
-  // segments rather than the smoothed curve in insights/curve.ts, because a
-  // spline overshoots below zero on spiky counts. An all-zero series draws
+  // segments keep spiky counts above zero. An all-zero series draws
   // a flat baseline in the border color.
 
   let {

@@ -11,8 +11,9 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-title" content="Lific" />
-    <meta name="theme-color" content="#fafcfb" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#1c221f" media="(prefers-color-scheme: dark)" />
+    <!-- Match the installed app's default. The boot script applies the
+         reader's choice before first paint, even if it differs from the OS. -->
+    <meta name="theme-color" content="#1c221f" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -29,8 +30,9 @@
         var themePref = localStorage.getItem("lific_theme");
         var dark =
           themePref === "dark" ||
-          (!themePref && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          (themePref !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
         if (dark) html.classList.add("dark");
+        else document.querySelector('meta[name="theme-color"]').content = "#fafcfb";
 
         var accent = localStorage.getItem("lific_accent");
         html.setAttribute(

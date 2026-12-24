@@ -1,4 +1,4 @@
-mod arguments;
+pub(crate) mod arguments;
 pub(crate) mod local_file;
 pub(crate) mod outputs;
 pub(crate) mod page_reads;
@@ -432,14 +432,33 @@ pub(crate) fn issue_link_context_reads() -> usize {
 /// `get_info`. This is unconditional context cost on every session, so the
 /// convention guidance appended after the discovery guidance is kept tight
 /// (imperative, no filler). Extracted as a const so it stays testable.
-const SERVER_INSTRUCTIONS: &str = "Lific is an issue tracker. Open every session with get_briefing(project='X', since='last'). \
-     list_resources(resource_type='project') lists projects. list_issues filters issues; workable=true gives open issues with no open blocker. \
-     search finds text in issues and pages. \
-     When you finish an issue, set status='done'. Keep each issue one self-contained change, filed in one of the project's modules. \
-     For small text changes use edit_issue and edit_page, not full updates. \
-     Use plans (create_plan) for multi-step or multi-session work; a step can mirror an issue. get_plan(plan='X-PLAN-1') gives a plan's full tree. \
-     Use pages for documentation and design notes. \
-     A project can have a conventions page, the rules for working with its issues, pages and plans; get_briefing opens with it, and you follow it when working in that tracker.";
+///
+/// LIF-528: one worked example (a duplicate-refund bug) tells the four
+/// planning records apart: an issue per change, a plan for steps across
+/// sessions, and the optional features and milestones. It appears here once
+/// and nowhere else; briefings report the project's real records instead.
+const SERVER_INSTRUCTIONS: &str = "Open every session with get_briefing(project='X', since='last'). Follow its conventions page. \
+     Projects: list_resources(resource_type='project'). Pick from list_issues(status='todo', assignee='none', workable=true). search: issues and pages. \
+     One issue per change (prevent duplicate refunds). Reuse modules (Billing). \
+     Plans organize steps across sessions (save request ID, retry, verify). \
+     Optional: features track lasting capabilities (refunds); milestones track agreed outcomes (pilot: 100 retries, one refund). \
+     Reuse existing records. Finish with status='done'. create_plan steps can mirror issues. \
+     get_plan(plan='X-PLAN-1') gives a plan's full tree. Use pages for documentation. \
+     Edits: old_string and new_string. Whole body: overwrite=true and expected_seq.";
+
+/// A cached tool name must never grant access to a broader update operation.
+/// Give the caller the new spelling instead of forwarding the old request.
+pub(crate) fn retired_edit_hint(name: &str) -> Option<&'static str> {
+    match name {
+        "edit_issue" => {
+            Some("edit_issue was removed. Use update_issue with old_string and new_string.")
+        }
+        "edit_page" => {
+            Some("edit_page was removed. Use update_page with old_string and new_string.")
+        }
+        _ => None,
+    }
+}
 
 /// LIF-452: the one sentence a repository-bound stdio session appends to
 /// [`SERVER_INSTRUCTIONS`]. Kept to a single clause for the same reason the
@@ -479,8 +498,12 @@ pub struct LificMcp {
     bound_project: Option<String>,
     /// LIF-525: this stdio process's worker id, minted at startup and
     /// replaced when a claim passes back an earlier id to resume it. `None`
-    /// on HTTP, where the worker comes from each request's session header.
+    /// on HTTP, where the worker comes from each request's session header,
+    /// and for `lific tool` ([`Self::for_cli`]), whose claims are the
+    /// account's.
     stdio_worker: Option<Arc<std::sync::Mutex<String>>>,
+    /// See [`Self::with_early_reader`]. `None` opens readers when asked for.
+    early_reader: Option<Arc<std::sync::Once>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -508,14 +531,25 @@ impl LificMcp {
             stdio_auth: None,
             bound_project: None,
             stdio_worker: None,
+            early_reader: None,
         }
     }
 
     /// LIF-451: point this server at the project the session's repository is
-    /// bound to. Only `lific mcp` (stdio) calls this; every other constructor
-    /// leaves it `None`, which is the pre-binding behavior exactly.
+    /// bound to. Only the stdio servers (`lific mcp`, `lific tool`) call
+    /// this; every other constructor leaves it `None`, which is the
+    /// pre-binding behavior exactly.
     pub fn with_bound_project(mut self, project: Option<String>) -> Self {
         self.bound_project = project;
+        self
+    }
+
+    /// The first write of a stdio session, usually its first briefing, turns
+    /// the session's only connection into the writer. With this, the reader
+    /// the next call needs opens then, beside the reply, and not when that
+    /// call arrives. For `lific mcp`; a single `lific tool` call has no next.
+    pub fn with_early_reader(mut self) -> Self {
+        self.early_reader = Some(Arc::new(std::sync::Once::new()));
         self
     }
 
@@ -536,6 +570,21 @@ impl LificMcp {
         }
     }
 
+    /// The `lific tool` constructor: a stdio server for one CLI call.
+    ///
+    /// The same as [`Self::for_stdio`], except that the process keeps no
+    /// worker id. Every `lific tool` run is a new process, so a per-process
+    /// worker would make each run a stranger to the claim the previous run
+    /// took. Like a stateless HTTP request without `X-Lific-Worker`, its
+    /// claims are tied to the account alone, unless a call passes `worker`
+    /// to act on a claim a `lific mcp` session holds.
+    pub fn for_cli(db: DbPool, auth: Option<StdioAuth>) -> Self {
+        Self {
+            stdio_worker: None,
+            ..Self::for_stdio(db, auth)
+        }
+    }
+
     /// LIF-525: this session's worker id: the HTTP request's session header,
     /// else the stdio process's own id. `None` for a stateless HTTP request
     /// with no session header, whose claims are tied to the account alone.
@@ -551,11 +600,10 @@ impl LificMcp {
             })
     }
 
-    /// LIF-525: whether this server is a stdio process, which keeps a worker
-    /// id of its own and can take over another. Over HTTP the worker is each
-    /// request's header.
-    pub(crate) fn has_own_worker(&self) -> bool {
-        self.stdio_worker.is_some()
+    /// LIF-525: whether this server runs over stdio, where a call may name
+    /// the worker it resumes. Over HTTP the worker is each request's header.
+    pub(crate) fn is_stdio(&self) -> bool {
+        self.transport == McpTransport::Stdio
     }
 
     /// LIF-525: a stdio process takes over the worker id a resumed claim
@@ -656,9 +704,10 @@ impl LificMcp {
     }
 
     /// LIF-387: one borrowed read connection for a tool's whole pre-flight
-    /// (resolve the project, then its module or folder), instead of a fresh
-    /// checkout per resolver. Reads never block each other, so holding it
-    /// across the authz gates that follow costs nothing.
+    /// (resolve a module, then the relations), instead of a fresh checkout per
+    /// resolver. Give it back before an authz gate or another read: holding
+    /// two makes the pool open a connection, and parse the schema, that the
+    /// session has no other use for.
     pub(crate) fn read_conn(&self) -> Result<crate::db::ReadConn, String> {
         self.db.read().map_err(sanitize_error)
     }
@@ -685,13 +734,26 @@ impl LificMcp {
         );
     }
 
+    /// See [`Self::with_early_reader`].
+    fn open_next_reader(&self) {
+        let Some(once) = &self.early_reader else {
+            return;
+        };
+        once.call_once(|| {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let db = self.db.clone();
+                runtime.spawn_blocking(move || {
+                    let _ = db.read_for_upkeep(crate::db::queries::any_project);
+                });
+            }
+        });
+    }
+
     fn write<F, T>(&self, f: F) -> Result<T, String>
     where
         F: FnOnce(&rusqlite::Connection) -> Result<T, crate::error::LificError>,
     {
-        let conn = self.db.write().map_err(sanitize_error)?;
-        Self::stamp_request_actor(&conn);
-        f(&conn).map_err(sanitize_error)
+        self.transaction(f)
     }
 
     fn transaction<F, T>(&self, f: F) -> Result<T, String>
@@ -700,6 +762,7 @@ impl LificMcp {
     {
         self.db
             .transaction(|conn| {
+                self.open_next_reader();
                 Self::stamp_request_actor(conn);
                 f(conn)
             })
@@ -717,10 +780,7 @@ impl LificMcp {
 pub(crate) fn sanitize_error(error: crate::error::LificError) -> String {
     use crate::error::LificError;
     match &error {
-        LificError::Database(inner) => {
-            tracing::error!(error = %inner, "database error");
-            "internal server error".to_string()
-        }
+        LificError::Database(inner) => crate::error::report_database_error(inner).to_string(),
         LificError::Internal(message) => {
             tracing::error!(error = %message, "internal error");
             "internal server error".to_string()
@@ -954,6 +1014,12 @@ impl ServerHandler for LificMcp {
                         arguments::explain_unknown_parameter(&tool, params, &provided, result);
                     Ok(mark_tool_error(result).into())
                 }
+                Err(error) if error.code == rmcp::model::ErrorCode::INVALID_PARAMS => {
+                    match retired_edit_hint(&tool) {
+                        Some(hint) => Err(rmcp::ErrorData::invalid_params(hint, None)),
+                        None => Err(error),
+                    }
+                }
                 other => other,
             }
         }
@@ -1104,6 +1170,12 @@ mod tests {
         assert_eq!(
             sanitize_error(LificError::Internal("/srv/lific/lific.db is locked".into())),
             "internal server error"
+        );
+        assert_eq!(
+            sanitize_error(LificError::Database(crate::error::tests::search_damage(
+                "DELETE FROM search_index_data WHERE id > 10"
+            ))),
+            crate::error::DAMAGED_DATABASE
         );
 
         for (error, expected) in [
@@ -1367,7 +1439,7 @@ mod tests {
     //
     // Every connected agent receives these at session start, so the string
     // must keep the discovery guidance AND surface the key conventions
-    // (mark done, prefer edit_* for small changes, use plans/pages/modules).
+    // (mark done, edit text safely, use plans/pages/modules).
     #[test]
     fn get_info_instructions_include_conventions() {
         let pool = crate::db::open_memory().expect("test db");
@@ -1379,18 +1451,18 @@ mod tests {
 
         // Discovery guidance is preserved.
         assert!(instructions.contains("list_resources(resource_type='project')"));
-        assert!(instructions.contains("workable=true"));
+        assert!(
+            instructions.contains("list_issues(status='todo', assignee='none', workable=true)")
+        );
 
         // Convention guidance is present.
         assert!(
             instructions.contains("done"),
             "instructions must tell agents to mark finished issues done"
         );
-        assert!(
-            instructions.contains("edit_issue"),
-            "instructions must steer agents to edit_issue for small changes"
-        );
-        assert!(instructions.contains("edit_page"));
+        assert!(instructions.contains("old_string and new_string"));
+        assert!(instructions.contains("overwrite=true") && instructions.contains("expected_seq"));
+        assert!(!instructions.contains("edit_issue") && !instructions.contains("edit_page"));
         assert!(instructions.contains("modules"));
         assert!(instructions.contains("create_plan"));
         // LIF-483: resuming starts with one briefing instead of a plan listing.
@@ -1963,8 +2035,7 @@ mod surface_tests {
     /// read.
     #[test]
     fn every_tool_declares_its_annotations() {
-        let db = crate::db::open_memory().expect("test db");
-        let tools = LificMcp::new(db).tool_router.list_all();
+        let tools = LificMcp::declared_tools().list_all();
         assert!(tools.len() > 15);
         for tool in tools {
             let name = tool.name.as_ref();
@@ -1999,6 +2070,44 @@ mod surface_tests {
             .and_then(|tool| tool.annotations.clone())
             .expect("delete is annotated");
         assert_eq!(delete.destructive_hint, Some(true));
+    }
+
+    /// `tools/list` may leave out a hint only when MCP gives a missing one
+    /// the declared value, so every host still reads what the source says.
+    #[test]
+    fn published_annotations_mean_what_the_tools_declare() {
+        let db = crate::db::open_memory().expect("test db");
+        let published = LificMcp::new(db).tool_router;
+        for tool in LificMcp::declared_tools().list_all() {
+            let name = tool.name.as_ref();
+            let declared = tool.annotations.expect("annotated");
+            let hints = published
+                .get(name)
+                .and_then(|tool| tool.annotations.clone())
+                .unwrap_or_else(|| panic!("{name} publishes no annotations"));
+            assert_eq!(
+                hints.read_only_hint.unwrap_or(false),
+                declared.read_only_hint.unwrap_or(false),
+                "{name}"
+            );
+            assert_eq!(
+                hints.idempotent_hint.unwrap_or(false),
+                declared.idempotent_hint.unwrap_or(false),
+                "{name}"
+            );
+            assert_eq!(hints.destructive_hint, declared.destructive_hint, "{name}");
+            assert_eq!(hints.open_world_hint, declared.open_world_hint, "{name}");
+            assert_ne!(
+                hints.read_only_hint,
+                Some(false),
+                "{name} repeats a default"
+            );
+            assert_ne!(
+                hints.idempotent_hint,
+                Some(false),
+                "{name} repeats a default"
+            );
+        }
     }
 
     /// Agents read `upload_attachment`'s description to decide whether a file

@@ -28,6 +28,12 @@ doc is the exact runbook for (re)publishing.
 - **Run command is `lific mcp`.** Expressed in `server.json` as a single
   positional `packageArguments` entry (`{"type":"positional","value":"mcp"}`),
   so a client resolves the launch as `lific mcp` over stdio.
+- **Require an agent key for catalog installs.** The package declares
+  `LIFIC_TOKEN` as a required secret. A user needs an initialized local
+  instance and an account-bound key. A client that ignores this field can
+  launch a privileged operator session. Check the acting account against
+  the [agent setup guide](https://lific.dev/docs/agent-setup) before writing.
+  Give clients that cannot pass the credential an authenticated HTTP connection.
 
 ## Namespace and casing: READ THIS
 

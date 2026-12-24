@@ -76,7 +76,17 @@ Your folders, depth-first.
 
 ### GET `/api/project-groups/layout`
 
-Your whole sidebar tree: `root` (the top level, as items), `groups` (every folder, depth-first) and `max_depth`.
+Your whole sidebar tree: `root` (the top level, as items), `groups` (every folder, depth-first), `max_depth` and `dock_pins`.
+
+`dock_pins` lists the project ids you can read in shortcut order. `null` means you haven't edited the dock yet, so it shows the first four projects in sidebar order. `[]` leaves the dock empty.
+
+### PUT `/api/project-groups/dock-pins`
+
+Send `{"project_id": 7, "pinned": true}` to pin a project at the front or `{"project_id": 7, "pinned": false}` to remove it. You must be able to read the project. Repeating a request leaves the order alone. The first edit starts with the four default shortcuts, or fewer if you have fewer projects.
+
+To import an older browser's shortcuts, send `{"import_ids": [7, 3]}`. The server skips duplicates and projects you can't read. It accepts the list only if your account has no saved dock yet. Both forms return the current shortcuts, for example `{"dock_pins": [7, 3]}`.
+
+Clients that share a login cookie can send `X-Lific-Expected-User` with the user id they loaded. If the active account has changed, the server returns `409` and leaves both accounts' pins alone.
 
 ### POST `/api/project-groups`
 
@@ -188,18 +198,28 @@ The project's issues grouped into columns. **Viewer.** Query: `group_by`, which 
 
 Issue counts by status: `backlog`, `todo`, `active`, `done`, `cancelled` and `total`. **Viewer.** Issues in the trash are not counted.
 
+### GET `/api/projects/{id}/planning-counts`
+
+Returns `plans`, `modules`, `features` and `milestones` as counts for the whole project. **Viewer.** Each count includes all statuses, even completed or archived records. An empty project returns four zeros.
+
 ### GET `/api/projects/{id}/insights`
 
-Charts for the project's insights tab. **Viewer.** Query: `weeks` (default 12, clamped to 1 through 52).
+Charts for Insights, available from the project overview. **Viewer.** Query: `weeks` (default 12, clamped to 1 through 52).
 
 Returns:
 
 - `weeks`
-- `created_per_week` and `closed_per_week`: arrays of `week_start` and `count`
+- `created_per_week` and `closed_per_week`: arrays of `week_start` and `count`. Each week begins on Monday in UTC. The last week is in progress. Created counts current issues by creation date. Closed counts the latest recorded status change per issue when it landed on Done or Cancelled. A reopened issue drops out; closing it again counts only the last close.
 - `status_counts`: the issue-count object above
 - `priority_counts`: `urgent`, `high`, `medium`, `low`, `none` and `total`
 - `module_counts`: `module_id` (null for no module), `name` and `count`
 - `top_actors`: the actor summary described under [project activity](#get-apiprojectsidactivityactors)
+
+Add `details=true` for the interactive report. The response adds a `details` object from the same database snapshot:
+
+- `through`: the current UTC date. `weeks` has one entry per `week_start`, with `done` and `cancelled` separately. `issue_changes`, `page_changes`, `comment_changes`, `planning_changes` and `other_changes` count audit entries. Planning includes plans, steps, features and milestones. Several edits to one item count as several changes.
+- `issues`, `pages`, `relations` and `work`: current rows, project-local links and work availability as in the [project index](/docs/rest-api/sync). These describe the project now, regardless of the chosen number of weeks.
+- `outcomes`: `issue_id` and `closed_at` for closures that still map to live issues in this project. Historical counts can include removed issues without exposing a link to them. `elapsed_seconds` measures elapsed time from the first recorded Active transition in this project to the final Done transition, including time spent reopened. It is null for cancellations and missing or inconsistent timestamps.
 
 ### GET `/api/projects/{id}/mention-candidates`
 
@@ -211,7 +231,7 @@ The activity log records who changed what, through which interface. The per-issu
 
 ### GET `/api/projects/{id}/activity`
 
-The project's activity, newest first. **Viewer.** Query: `limit` (default 50, at most 200) and `offset`.
+The project's activity, newest first. **Viewer.** Query: `limit` (default 50, at most 200), `offset` and `actor`. Set `actor` to an `actor_user_id` from [the actors list](#get-apiprojectsidactivityactors) for one person or agent, or to `system` for changes made without a user. The filter applies before paging, so `offset` and `has_more` count only that actor's entries. Any other value is `400`.
 
 Returns `items` and `has_more`. Each item has:
 
@@ -219,12 +239,15 @@ Returns `items` and `has_more`. Each item has:
 - `actor_user_id`, `actor_username`, `actor_display_name` (null once the account is gone), `actor_is_bot` and, for a connected agent, `actor_owner_username`
 - `transport`: `web`, `mcp`, `api`, `cli` or `system`
 - `entity_type`, `entity_id`, `entity_label`, and `project_id`, `issue_id`, `page_id` where they apply
-- `action`: such as `create`, `update`, `delete`, `attach`, `detach`, `link` or `unlink`
+- `entity_title`, when it still exists and you can open it: the current title of the issue, page, plan, feature or milestone. A step has its plan's title and a comment has its issue's or page's.
+- `plan_id`: the plan a step belongs to, or the plan a feature or milestone linked or unlinked, while it exists
+- `part_title`: the current title of the plan step or milestone check that changed, while it exists
+- `action`: `create`, `update`, `delete`, `restore`, `attach`, `detach`, `link`, `unlink`, `assign`, `unassign`, `wait`, `unwait`, `mention`, `auto-complete`, `auto-reopen` or `auto-archive`. Expect more in later versions.
 - `field`, `old_value` and `new_value` for a field change. A page content edit has `field` set to `content_diff`, `old_value` null and `new_value` holding a unified diff of the change (hunks with three lines of context, no file header) instead of both full bodies. Entries written before this format, or by a direct database update, carry `field: "content"` with the full old and new content.
 
 ### GET `/api/projects/{id}/activity/actors`
 
-Totals per actor in the project. **Viewer.** Each entry has `actor_user_id`, `username`, `display_name`, `is_bot`, `actions`, `last_ts` and `top_transport` (the interface they used most).
+Totals per actor in the project. **Viewer.** Each entry has `actor_user_id`, `username`, `display_name`, `is_bot`, `actions`, `last_ts` and `top_transport` (the interface they used most). `actions` counts the entries you can read, the same ones the `actor` filter returns.
 
 ### GET `/api/agents/activity`
 
@@ -239,7 +262,7 @@ Each action is one of four kinds: `read`, `edit`, `create` (of an issue, page, p
 - `totals`: the counts for the whole window
 - `agents`: every agent that acted in the last 30 days, each with `user_id`, `username`, `display_name`, `tool_id` (such as `opencode`), `owner` (`user_id`, `username`, `display_name`), `status` (`active` when it last acted under 10 minutes ago, `idle` under an hour, otherwise `inactive`), `last_seen`, `counts` and `series` (its total actions per bucket)
 - `active_count`: how many agents are `active`
-- `recent`: the latest actions, newest first, at most 30, each with `at`, `kind`, `agent` (`user_id`, `display_name`), `entity_type`, `identifier`, `title`, `detail`, `route` (the web UI path, or null when the item is gone) and `tool` (the MCP tool, for reads)
+- `recent`: the latest actions, newest first, at most 30, each with `at`, `kind`, `agent` (`user_id`, `display_name`), `entity_type`, `identifier`, `title`, `detail`, `route` (the web UI path, or null when the item is gone or has moved to a project you can't see) and `tool` (the MCP tool, for reads)
 
 ### GET `/api/home/overview`
 
@@ -250,7 +273,8 @@ Query, every field optional: `since` (an ISO 8601 instant; anything else is `400
 Returns:
 
 - `open_total`: open issues (not `done` or `cancelled`)
-- `age_buckets`: open issues by age, youngest first, with `key` (`week`, `month`, `quarter`, `half` or `older`), `total`, a count per priority (`urgent`, `high`, `medium`, `low`, `none`), `agent_ready` (unassigned, unblocked, not active and not claimed) and `needs_human`
+- `age_buckets`: open issues by age, youngest first, with `key` (`week`, `month`, `quarter`, `half` or `older`), `total`, a count per priority (`urgent`, `high`, `medium`, `low`, `none`), `agent_ready` (unassigned `todo` issues without a blocker, holding wait or live claim) and `needs_human`
+- `agent_queue`: up to seven ready issues, ranked by priority, age and idle time. Sum `agent_ready` across the age buckets for the full count.
 - `open_trend`: `date` and `count` of open issues at the end of each of the last 91 days, ending today
 - `projects`: `project_id`, `open` and `last_activity` for each project with open issues or any activity
 - `since`: `agents_opened`, `agents_closed`, `people_opened` and `people_closed` after `since`, or null without it

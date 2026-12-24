@@ -147,7 +147,14 @@
     editorRef?.focus("keep");
   }
 
-  /** Put a snippet (a file from the Attachments panel) at the caret, or at
+  /** Enter on a page title continues into the first line. An editor that
+   *  is still loading already starts at offset zero and queues the focus. */
+  export function focusStart() {
+    editorRef?.getHandle()?.view.dispatch({ selection: { anchor: 0 } });
+    editorRef?.focus("keep");
+  }
+
+  /** Put a snippet from Files at the caret, or at
    *  the end of the body when the caret was never placed. */
   export function insertMarkdown(snippet: string) {
     if (!editable) return;

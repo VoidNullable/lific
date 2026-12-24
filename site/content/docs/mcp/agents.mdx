@@ -1,13 +1,13 @@
 ---
 title: Working with Lific as an agent
-description: "Conventions for an MCP client using Lific: resuming with a briefing, identifiers, triaging workable and waiting issues, closing with evidence, edit versus update, long pages, plans, paging, errors and attribution."
+description: "Conventions for an MCP client using Lific: resuming with a briefing, identifiers, triage, closing with evidence, exact edits, whole-body replacements, long pages, plans, paging, errors and attribution."
 ---
 
 This page is for the agent making the calls. It assumes a working connection; [MCP](/docs/mcp) covers transports and authentication, and the [tool reference](/docs/mcp/tools) lists every parameter. The server sends a shorter version of this guidance in its initialization instructions.
 
 ## Name things by identifier
 
-Projects, issues, pages and plans are named by readable identifiers. Comments, plan steps and attachments are named by number.
+Projects, issues, pages, plans, features and milestones are named by readable identifiers. Comments, plan steps and attachments are named by number.
 
 | Thing | Shape | Example |
 | --- | --- | --- |
@@ -16,6 +16,9 @@ Projects, issues, pages and plans are named by readable identifiers. Comments, p
 | Project page | Project identifier, `-DOC-`, a number | `APP-DOC-3` |
 | Workspace page | `DOC-`, a number | `DOC-3` |
 | Plan | Project identifier, `-PLAN-`, a number | `APP-PLAN-2` |
+| Feature | Project identifier, `-FEAT-`, a number | `APP-FEAT-3` |
+| Milestone | Project identifier, `-MS-`, a number | `APP-MS-1` |
+| Acceptance check | Milestone identifier, `-C`, a number | `APP-MS-1-C2` |
 | Comment | A number, returned by `add_comment` and shown by `list_comments` | `128` |
 | Plan step | A number, shown by `get_plan` as `#18` | `18` |
 | Attachment | A number, returned by `upload_attachment` | `12` |
@@ -34,14 +37,16 @@ Lific remembers where each of your briefings of a project left off, so you carry
 
 When you do not know the project yet, start with `list_resources(resource_type='project')`. Projects are sorted by recent activity, and each row carries its workable-issue count, active-plan count and how long since anything happened, so the list already shows where work is waiting.
 
-Then triage with `list_issues`:
+To pick up work, use **Available to pick up** in the briefing or call `list_issues(project='APP', status='todo', assignee='none', workable=true, order_by='priority')`. This keeps backlog ideas and work assigned to people out of the selection.
 
-- `workable=true` returns issues that are open (not `done` or `cancelled`), whose blockers are all `done`, that have no wait still holding, and that no other worker has claimed. This answers "what can I start now".
+For broader triage with `list_issues`:
+
+- `workable=true` returns issues that are open (not `done` or `cancelled`), whose blockers are all `done`, that have no wait still holding, and that no other worker has claimed. This filter alone includes backlog, active and assigned issues.
 - `blocked=true` returns issues with at least one blocker that is not `done`, or a wait still holding, and annotates each row with `blocked_by:APP-3,APP-7` and any wait tokens. It ignores the issue's own status, so a closed issue with an open blocker still appears.
 
 These are independent filters, not opposites. A cancelled blocker still blocks, deliberately: cancelling a prerequisite does not make the dependent work possible. See [ready and blocked work](/docs/concepts/issues#ready-and-blocked-work).
 
-When other agents may pick from the same list, claim the issue before you start: `update_issue(identifier='APP-12', claim=true)`. If another worker holds it, the call fails and names them, so pick something else. The claim lasts 15 minutes by default (`claim_minutes` up to 1440); call again before it ends to keep it, and pass `claim=false` when you stop without closing the issue. Closing it ends the claim. The response names your worker id; a new session resumes the claim by passing it as `worker` over stdio, or by sending it as the `X-Lific-Worker` header over HTTP. See [Claims](/docs/concepts/issues#claims).
+When other agents may pick from the same list, claim the issue before you start: `update_issue(identifier='APP-12', claim=true)`. If another worker holds it, the call fails and names them, so pick something else. The claim lasts 15 minutes by default (`claim_minutes` up to 1440); call again before it ends to keep it, and pass `claim=false` when you stop without closing the issue. Closing it ends the claim. The response names your worker id; a new session resumes the claim by passing it as `worker` over stdio, or by sending it as the `X-Lific-Worker` header over HTTP. See [Claims](/docs/concepts/issues#claims). [Run agents in parallel](/docs/parallel-agents) follows a coordinator and its workers from plan to merge.
 
 Rows show checklist progress when the description has a Markdown task list (`checklist: 2/5`), so you can see how far an issue got without opening it. Rows also show the due date when one is set (`due:2026-11-20`), so a deadline check needs no `get_issue` per issue.
 
@@ -66,23 +71,33 @@ Link an issue as you create it rather than with a separate `link_issues` call: `
 
 ## Edit instead of rewriting
 
-`update_issue` and `update_page` replace whole fields, so changing one sentence of a long description means resending all of it. `edit_issue`, `edit_page`, `edit_plan_step` and `edit_comment` replace one exact string instead.
+To change a sentence, use `old_string` and `new_string` on `update_issue`, `update_page` or `edit_comment`. You can change metadata in the same call:
 
-Use an edit tool for a targeted change to existing text. Use an update tool to set structured fields (status, priority, module, labels, dates, folder, pin) or to replace a body wholesale.
+```text
+update_page(identifier="APP-DOC-3", pinned=true)
+update_page(identifier="APP-DOC-3", old_string="July 8", new_string="July 9")
+update_issue(identifier="APP-42", old_string="Blocked", new_string="Ready", status="todo")
+```
 
-The edit tools share one contract. `old_string` must appear exactly once, or the call fails and says whether it matched nowhere or how many places it matched; pass `replace_all=true` to change every occurrence. Matching is byte-exact, so whitespace and newlines count. If your client double-escapes JSON, a string with no real newline or tab has its literal `\n` and `\t` turned into real ones before matching; this applies to issue descriptions, page contents, step descriptions and comments, not to titles. Nothing is written when an edit fails.
+On issues and pages, use `field="title"` to target the title instead of the body. To set the entire title, just pass `title`. For a plan step, use `edit_plan_step` with the step id and the same string pair.
 
-`edit_issue`, `edit_page` and `edit_comment` also reject an empty `old_string` and a `new_string` identical to it. `edit_comment` has a second mode, `content`, that replaces the whole body; use one mode per call.
+Copy `old_string` exactly, including whitespace. It must match once unless you set `replace_all=true`. If a match fails, nothing in that call changes. [Exact edits and overwrites](/docs/mcp/tools#exact-edits-and-overwrites) covers double-escaped JSON and how to migrate older calls.
 
 ## Avoid overwriting someone else
 
-By default the last write wins. `update_issue` and `update_page` accept `expected_seq`, a record's change counter, and refuse the update if the record has changed since. The refusal names the current `seq` and summarizes the current state in one line, so you can decide how to merge without another read.
+To replace an entire issue description, page or comment, read it first. Send the complete new body with `overwrite=true` and the `seq` you read as `expected_seq`. For example, if the page's revision was 118:
 
-`get_issue` and `get_page` print the record's `seq` on their status line, for example `Status: active | Priority: high | Module: Core | seq: 118`; pass that number as `expected_seq`. `get_briefing` shows it for the pages it lists, the REST API's issue and page responses carry it, and a refusal names it. When you have no `seq`, prefer an exact-string edit: it cannot clobber text it did not match.
+```text
+update_page(identifier="APP-DOC-3", content="Complete new page.", overwrite=true, expected_seq=118)
+```
+
+Pass `description` for an issue or `content` for a page or comment. `get_issue` and `get_page` show `seq` on the status line. For a comment, use its own `seq` beside the comment id in `list_comments`. On a conflict, read again and merge the changes. Retrying the same text with a newer number can erase someone else's work.
+
+For metadata and exact edits, `expected_seq` is optional. A page section or a truncated read is enough for an exact edit. Sending it as `content` would replace the entire page.
 
 ## Retry a create without filing it twice
 
-A create can succeed on the server while its reply is lost. `create_issue`, `add_comment`, `create_page` and `create_plan` take an `op_key`, any unique string: retry with the same one and you get the first result back, marked as a replay, with nothing written twice. Keys last 24 hours. `lific mcp --remote` adds one to every create for you. See [Retrying a create](/docs/mcp/tools#retrying-a-create-with-op_key).
+A create can succeed on the server while its reply is lost. `create_issue`, `add_comment`, `create_page` and `create_plan` take an `op_key`, any unique string, and so do `manage_feature` and `manage_milestone` for the writes a retry could repeat: retry with the same one and you get the first result back, marked as a replay, with nothing written twice. Keys last 24 hours. `lific mcp --remote` adds one to every create for you. See [Retrying a create](/docs/mcp/tools#retrying-a-create-with-op_key).
 
 ## Read long pages a piece at a time
 
@@ -99,6 +114,19 @@ A plan is a nested step tree stored in the project, so multi-session work does n
 On resume, `get_briefing` lists active plans with their next step. For the whole tree, or a plan that is not active, use `list_resources(resource_type='plan', project='APP')`, then `get_plan(plan='APP-PLAN-2')`. The tree shows each step's `#id`, whether it is done and its linked issue. Those ids are what `edit_plan_step` and `update_plan_step` take.
 
 `update_plan_step` answers with a short receipt of what changed and the plan's progress. Pass `echo_tree=true` for the whole tree, or call `get_plan`. See [Plans](/docs/concepts/plans).
+
+## Use features and milestones only when they answer the question
+
+Features and milestones are optional, and most requests need neither. [The worked example](/docs/concepts#a-worked-example) follows one refund bug from a single issue to a pilot milestone and shows the question each record answers. In short:
+
+- A one-off fix is one issue. File it without asking the user to classify it, and do not create a feature for a button or a milestone for the next session.
+- Work that spans sessions gets a plan.
+- "What do we support for partial refunds?" is a question for an existing feature: `list_resources(resource_type='feature', project='APP')`, then `get_feature`. Reading it creates nothing.
+- Record a milestone only when the user or the project's conventions establish a delivery commitment. Making a plan is not one, and a plan's growth never widens a milestone: adding a plan to a milestone takes the issues its steps point at then, or only those you `choose`.
+
+Search for an existing feature or milestone before creating one. When a project has an active milestone, `get_briefing` lists it with the required checks that keep it open, their latest result and evidence, and its blocked work. A project without one gets no such section.
+
+Record a check result with its evidence: `manage_milestone(action='record', identifier='APP-MS-1', check='C1', result='failed', note='Store 7 got two credits', url='https://ci.example/run/812')`, or pass `attachment_id` from `upload_attachment`. Closing every issue or passing every check never completes a milestone; `manage_milestone(action='complete')` does, and only once no required check is failed or pending. See [Features and milestones](/docs/concepts/features-and-milestones).
 
 ## Attach files without base64
 
@@ -142,7 +170,8 @@ If the client launched `lific mcp` or `lific mcp --remote` inside a checkout bou
 | Tool | Applies |
 | --- | --- |
 | `list_issues`, `create_issue`, `get_board`, `create_plan`, `get_briefing` | Always |
-| `list_resources` | For `resource_type` `issue`, `plan`, `module`, `label` or `folder` |
+| `manage_feature`, `manage_milestone` | For `action='create'` |
+| `list_resources` | For `resource_type` `issue`, `plan`, `feature`, `milestone`, `module`, `label` or `folder` |
 
 An explicit `project` always wins. The binding never changes what a call means: `search` still covers every project you can see, `create_page` without `project` still creates a workspace page, and `list_resources` for pages still lists every project's pages. `bulk_update` and `delete` never take it, because a destructive call should name its target. A binding grants no permissions.
 

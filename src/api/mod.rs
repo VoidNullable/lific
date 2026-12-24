@@ -11,11 +11,14 @@ mod attachment_import;
 pub(crate) mod attachments;
 mod auth;
 #[cfg(test)]
+mod author_tests;
+#[cfg(test)]
 mod publication_tests;
 // `pub` only for the three comment paging header names, which the global CORS
 // layer in `server` has to expose by the same names this module sets them by.
 pub mod comments;
 mod export;
+mod features;
 mod git_hook;
 mod home;
 /// `pub(crate)` for the header names the global CORS layer allows and exposes.
@@ -23,11 +26,12 @@ pub(crate) mod idempotency;
 mod insights;
 mod issues;
 mod members;
+mod milestones;
 mod page_meta;
 mod pages;
 mod plans;
 mod project_archives;
-mod project_groups;
+pub(crate) mod project_groups;
 mod projects;
 mod repo_bindings;
 mod resources;
@@ -181,6 +185,10 @@ fn router_impl(
             put(project_groups::reorder_groups),
         )
         .route("/api/project-groups/layout", get(project_groups::layout))
+        .route(
+            "/api/project-groups/dock-pins",
+            put(project_groups::update_dock_pins),
+        )
         .route("/api/project-groups/move", put(project_groups::move_item))
         .route(
             "/api/project-groups/{id}",
@@ -333,6 +341,93 @@ fn router_impl(
             "/api/plans/{plan_id}/steps/{step_id}",
             put(plans::update_step).delete(plans::delete_step_handler),
         )
+        // Features
+        .route(
+            "/api/features",
+            get(features::list_features).post(features::create_feature),
+        )
+        .route(
+            "/api/features/{id}",
+            get(features::get_feature)
+                .put(features::update_feature)
+                .delete(features::delete_feature),
+        )
+        .route(
+            "/api/features/resolve/{identifier}",
+            get(features::resolve_feature),
+        )
+        .route(
+            "/api/features/{id}/activity",
+            get(activity::feature_activity),
+        )
+        .route("/api/features/{id}/issues", post(features::link_issue))
+        .route(
+            "/api/features/{id}/issues/{issue_id}",
+            delete(features::unlink_issue),
+        )
+        .route("/api/features/{id}/plans", post(features::link_plan))
+        .route(
+            "/api/features/{id}/plans/{plan_id}",
+            delete(features::unlink_plan),
+        )
+        // Milestones
+        .route(
+            "/api/milestones",
+            get(milestones::list_milestones).post(milestones::create_milestone),
+        )
+        .route(
+            "/api/milestones/{id}",
+            get(milestones::get_milestone)
+                .put(milestones::update_milestone)
+                .delete(milestones::delete_milestone),
+        )
+        .route(
+            "/api/milestones/resolve/{identifier}",
+            get(milestones::resolve_milestone),
+        )
+        .route(
+            "/api/milestones/{id}/activity",
+            get(activity::milestone_activity),
+        )
+        .route("/api/milestones/{id}/issues", post(milestones::add_issue))
+        .route(
+            "/api/milestones/{id}/issues/{issue_id}",
+            delete(milestones::remove_issue),
+        )
+        .route("/api/milestones/{id}/plans", post(milestones::add_plan))
+        .route(
+            "/api/milestones/{id}/plans/{plan_id}",
+            delete(milestones::remove_plan),
+        )
+        .route(
+            "/api/milestones/{id}/plans/{plan_id}/preview",
+            get(milestones::plan_preview),
+        )
+        .route(
+            "/api/milestones/{id}/features",
+            post(milestones::add_feature),
+        )
+        .route(
+            "/api/milestones/{id}/features/{feature_id}",
+            delete(milestones::remove_feature),
+        )
+        .route("/api/milestones/{id}/activate", post(milestones::activate))
+        .route("/api/milestones/{id}/complete", post(milestones::complete))
+        .route("/api/milestones/{id}/cancel", post(milestones::cancel))
+        .route(
+            "/api/milestones/{id}/checks",
+            post(milestones::create_check),
+        )
+        .route(
+            "/api/milestones/{id}/checks/{check_id}",
+            get(milestones::get_check)
+                .put(milestones::update_check)
+                .delete(milestones::delete_check),
+        )
+        .route(
+            "/api/milestones/{id}/checks/{check_id}/results",
+            post(milestones::record_result),
+        )
         // Folders
         .route(
             "/api/folders",
@@ -384,6 +479,11 @@ fn router_impl(
         .route(
             "/api/projects/{id}/issue-counts",
             get(projects::issue_counts),
+        )
+        // Exact Planning menu totals, archived included (LIF-573).
+        .route(
+            "/api/projects/{id}/planning-counts",
+            get(projects::planning_counts),
         )
         // GitHub import (LIF-264) — lead-gated. dry_run in the body drives the
         // preview step.
@@ -767,6 +867,8 @@ where
 
 /// LIF-488: drop relation identifiers into projects the caller cannot view
 /// before issues are returned. See [`queries::retain_visible_relations`].
+/// A signed-out reader of a published project isn't told that something
+/// private holds an issue.
 fn retain_visible_relations(
     db: &DbPool,
     identity: &Option<crate::resolve_caller::ResolvedIdentity>,
@@ -775,17 +877,22 @@ fn retain_visible_relations(
     let visible = crate::authz::readable_project_ids(db, identity)?;
     with_read(db, |conn| {
         queries::retain_visible_relations(conn, issues, visible.as_ref());
+        if identity.is_none() {
+            for issue in issues.iter_mut() {
+                issue.hidden_blocker = false;
+            }
+        }
         Ok(())
     })
 }
 
-/// Execute a write operation against the exclusive write connection.
+/// Run a write operation in one transaction with the author the audit log
+/// credits it to.
 fn with_write<F, T>(db: &DbPool, f: F) -> Result<T, LificError>
 where
     F: FnOnce(&rusqlite::Connection) -> Result<T, LificError>,
 {
-    let conn = db.write()?;
-    f(&conn)
+    db.transaction(|conn| f(conn))
 }
 
 /// Check if the authenticated user can manage a project (update settings, manage structure).

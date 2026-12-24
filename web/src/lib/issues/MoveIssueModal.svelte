@@ -50,6 +50,21 @@
     };
   });
 
+  // Focus goes back to what opened the modal (the "…" menu's trigger, or
+  // wherever the palette left it) once it closes.
+  let dialogEl = $state<HTMLDivElement | null>(null);
+  $effect(() => {
+    if (!open) return;
+    const active = document.activeElement;
+    const opener = active instanceof HTMLElement && active !== document.body ? active : null;
+    return () => {
+      const now = document.activeElement;
+      if (opener?.isConnected && (!now || now === document.body || !now.isConnected || dialogEl?.contains(now))) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  });
+
   $effect(() => {
     if (!open) return;
     query = "";
@@ -116,7 +131,30 @@
     inputEl?.focus();
   }
 
+  // Tab stays inside the dialog while it is open.
+  function trapTab(e: KeyboardEvent) {
+    if (!dialogEl) return;
+    const items = [
+      ...dialogEl.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled])"),
+    ].filter((el) => el.offsetParent !== null);
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const now = document.activeElement;
+    if (e.shiftKey && now === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && now === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
   function onKeydown(e: KeyboardEvent) {
+    if (e.key === "Tab") {
+      trapTab(e);
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -161,11 +199,14 @@
     onclick={close}
     onkeydown={onKeydown}
   >
+    <!-- On a short window the dialog caps at what is left below its top
+         offset, and the project list is the part that gives way. -->
     <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
     <div
+      bind:this={dialogEl}
       class="w-full h-full flex flex-col bg-[var(--surface)]
              border-[var(--border)] shadow-[0_16px_48px_rgba(0,0,0,0.28)] overflow-hidden
-             sm:h-auto sm:max-w-[460px] sm:border sm:rounded-xl"
+             sm:h-auto sm:max-h-[calc(86dvh-1rem)] sm:max-w-[460px] sm:border sm:rounded-xl"
       role="dialog"
       aria-modal="true"
       aria-label="Move {issue.identifier} to another project"
@@ -221,12 +262,16 @@
       {/if}
 
       {#if chosen}
-        <div class="px-4 pt-2 pb-4 flex flex-col gap-3">
-          <p class="flex items-center gap-2 text-body text-[var(--text)]">
-            <span class="font-mono">{issue.identifier}</span>
-            <ArrowRight size={14} class="text-[var(--text-faint)]" />
-            <ProjectIcon value={chosen.emoji} size={14} class="shrink-0" />
-            <span class="font-medium">{chosen.name}</span>
+        <div class="min-h-0 overflow-y-auto px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-4 flex flex-col gap-3">
+          <p class="flex items-start gap-2 text-body text-[var(--text)]">
+            <span class="font-mono shrink-0">{issue.identifier}</span>
+            <span class="h-[1lh] shrink-0 flex items-center">
+              <ArrowRight size={14} class="text-[var(--text-faint)]" />
+            </span>
+            <span class="h-[1lh] shrink-0 flex items-center">
+              <ProjectIcon value={chosen.emoji} size={14} />
+            </span>
+            <span class="min-w-0 break-words font-medium">{chosen.name}</span>
           </p>
           <p class="text-body-sm text-[var(--text-muted)]">
             It gets the next {chosen.identifier} number, and {issue.identifier} keeps pointing to
@@ -235,16 +280,16 @@
           </p>
           <div class="flex items-center gap-2">
             <button
-              class="text-body-sm font-medium text-[var(--accent-text,white)] bg-[var(--accent)]
-                     px-3 py-1.5 rounded-md hover:opacity-90 transition-opacity
-                     disabled:opacity-50 disabled:cursor-not-allowed"
+              class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)]
+                     px-3 py-1.5 pointer-coarse:py-2 rounded-md hover:bg-[var(--btn-success-hover)]
+                     transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               disabled={moving}
               onclick={confirmMove}
             >
               {moving ? "Moving..." : `Move to ${chosen.identifier}`}
             </button>
             <button
-              class="text-body-sm text-[var(--text-muted)] px-3 py-1.5
+              class="text-body-sm text-[var(--text-muted)] px-3 py-1.5 pointer-coarse:py-2
                      rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
               disabled={moving}
               onclick={() => choose(null)}
@@ -255,8 +300,9 @@
         </div>
       {:else}
         <div
-          class="flex-1 min-h-0 overflow-y-auto overscroll-contain py-1.5
-                 sm:flex-none sm:max-h-[320px]"
+          class="flex-1 min-h-0 overflow-y-auto overscroll-contain pt-1.5
+                 pb-[max(0.375rem,env(safe-area-inset-bottom))]
+                 sm:flex-initial sm:max-h-[320px] sm:pb-1.5"
           bind:this={listEl}
         >
           {#if shown.length === 0}
@@ -265,7 +311,7 @@
                 ? "Loading projects…"
                 : query.trim()
                   ? `No project matches “${query.trim()}”`
-                  : "No other project you can write to"}
+                  : "No other project you can write to. A project lead can make you a maintainer there."}
             </p>
           {:else}
             {#each shown as project, i (project.id)}
@@ -279,7 +325,7 @@
                 <span class="size-5 flex items-center justify-center shrink-0">
                   <ProjectIcon value={project.emoji} size={14} />
                 </span>
-                <span class="flex-1 min-w-0 text-body text-[var(--text)] truncate">
+                <span class="flex-1 min-w-0 text-body text-[var(--text)] truncate" title={project.name}>
                   {project.name}
                 </span>
                 <span class="font-mono text-micro text-[var(--text-faint)] shrink-0">

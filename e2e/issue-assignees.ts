@@ -17,7 +17,7 @@
  *   - the picker works at 390px, as a bottom sheet over the details drawer.
  *
  * Run:  cd e2e && bun issue-assignees.ts
- * Binary: $LIFIC_BIN, else target/debug/lific (debug rust-embed reads
+ * Binary: $LIFIC_BIN, else target/debug/lific (a debug build reads
  * web/dist from disk, so build the web UI first).
  */
 import { strict as assert } from "node:assert";
@@ -248,6 +248,7 @@ async function main(): Promise<number> {
 
     // Issue view: any person, two people, back to agents.
     await page.goto(`${base}/ASGN/issues/${lead.identifier}`);
+    await page.getByRole("button", { name: "Show details" }).click();
     const field = page.getByTestId("issue-assignee");
     await field.filter({ hasText: "Any agent" }).waitFor();
     await openFieldPicker(page);
@@ -294,9 +295,11 @@ async function main(): Promise<number> {
     console.log("ok   list filters by Me, Needs a person and Any agent");
 
     // Bulk: two issues to any person.
+    await page.getByRole("group", { name: bulkA.identifier, exact: true }).hover();
     await page.getByRole("checkbox", { name: `Select ${bulkA.identifier}`, exact: true }).click();
     await page.getByRole("checkbox", { name: `Select ${bulkB.identifier}`, exact: true }).click();
-    await page.getByRole("button", { name: "Assign", exact: true }).click();
+    await page.getByRole("button", { name: "More actions for 2 issues" }).click();
+    await page.getByRole("menuitem", { name: "Assign", exact: true }).click();
     await picker(page).waitFor({ state: "visible" });
     await choose(page, "human");
     await expectStored(page, bulkA.id, { needs_human: true, assignees: [] }, "bulk A for any person");
@@ -329,6 +332,7 @@ async function main(): Promise<number> {
 
     // Back to agents from the issue view, then the activity timeline.
     await page.goto(`${base}/ASGN/issues/${lead.identifier}`);
+    await page.getByTestId("issue-summary-owner").click();
     await field.filter({ hasText: "mia" }).waitFor();
     await openFieldPicker(page);
     await choose(page, "agents");
@@ -336,9 +340,10 @@ async function main(): Promise<number> {
     await field.filter({ hasText: "Any agent" }).waitFor();
     console.log("ok   issue view hands an issue back to agents");
 
-    const activity = page.locator("section", { has: page.getByRole("heading", { name: "Activity" }) });
+    await page.getByRole("region", { name: "Discussion" }).getByRole("button", { name: /^Activity/ }).click();
+    const activity = page.getByRole("region", { name: "Activity", exact: true });
     await activity.getByRole("button", { name: /^Show all/ }).click().catch(() => {});
-    for (const line of ["marked for any person", "assigned @ada", "assigned @mia", "removed the any-person mark", "unassigned @mia"]) {
+    for (const line of ["marked this for any person", "assigned this to @ada", "assigned this to @mia", "cleared the any-person mark", "unassigned @mia"]) {
       await activity.getByText(line, { exact: false }).first().waitFor();
     }
     console.log("ok   activity timeline reads assign and unassign entries");
@@ -359,6 +364,7 @@ async function main(): Promise<number> {
     viewer.setDefaultTimeout(10_000);
     viewer.on("pageerror", (err) => errors.push(String(err)));
     await viewer.goto(`${base}/ASGN/issues/${lead.identifier}`);
+    await viewer.getByRole("button", { name: "Show details" }).click();
     const viewerField = viewer.getByTestId("issue-assignee");
     await viewerField.filter({ hasText: "ada" }).waitFor();
     assert.equal(await viewerField.getByRole("button").isDisabled(), true, "viewer field is read-only");

@@ -92,7 +92,7 @@
   </div>
   <p class="text-caption text-[var(--text-muted)] mb-3 leading-relaxed">
     Pull issues from a GitHub repo into this project. Pull requests are skipped.
-    Re-running never duplicates — already-imported issues are recognized and left alone.
+    Issues you already imported are recognized and left alone, so you can run it again.
   </p>
 
   <div class="rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)] p-4">

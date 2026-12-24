@@ -11,7 +11,7 @@
 //     identically to a saved view being applied vs. the user changing
 //     things by hand
 //   - `configsDiffer`, which drives the "this view has unsaved changes" dot
-//   - `shouldAutoApplyDefault`, the once-per-project-per-browser-tab-session
+//   - `firstIssueViewVisit`, the once-per-project-per-browser-tab-session
 //     gate for auto-applying the user's default view on first visit
 //
 // Deliberately excludes ephemeral UI state from `ViewConfig` — selection,
@@ -23,6 +23,7 @@ import type { IssueListState } from "./state.svelte";
 import type { SortField, SortDir } from "./sort";
 import type { GroupBy, Density, LaneBy } from "./grouping";
 import { saveListState, saveLayout, saveHiddenStatuses } from "./persistence";
+import { readModelScope } from "../sync/account";
 import { sameFilterList, toAssigneeFilterList, toFilterList } from "./filters";
 import {
   listSavedViews,
@@ -226,7 +227,7 @@ export type { SavedView };
 // reach this session) already loads whatever was in localStorage for the
 // project when the route mounts — filters/sort/display + the per-project
 // collapsed/hidden sets. `SavedViews.svelte` calls
-// `shouldAutoApplyDefault(projectIdentifier)` once `view.hydrated` is true;
+// `firstIssueViewVisit(projectIdentifier)` once `view.hydrated` is true;
 // if it returns `true`, it fetches the view list, looks for
 // `is_default`, and if found applies it via `applyConfig` — overwriting
 // whatever `hydrate()` just loaded from localStorage with the user's
@@ -234,9 +235,9 @@ export type { SavedView };
 // (project, tab session): remounting Topbar (e.g. toggling list <-> board
 // within the same project) never re-triggers it, so manual changes made
 // later in the same session survive a later remount within that project.
-const sessionCheckedKey = (projectId: string) => `lific:views:session-checked:${projectId}`;
+const sessionCheckedKey = (projectId: string) => `lific:views:session-checked:${readModelScope()}${projectId}`;
 
-export function shouldAutoApplyDefault(projectIdentifier: string): boolean {
+export function firstIssueViewVisit(projectIdentifier: string): boolean {
   try {
     if (sessionStorage.getItem(sessionCheckedKey(projectIdentifier))) return false;
     sessionStorage.setItem(sessionCheckedKey(projectIdentifier), "1");
@@ -253,7 +254,7 @@ export function shouldAutoApplyDefault(projectIdentifier: string): boolean {
 // a preset to re-apply, not a sticky mode) so navigating between issue
 // detail and the list within the same tab keeps showing the right name in
 // the Topbar trigger without an extra round trip.
-const activeViewKey = (projectId: string) => `lific:views:active:${projectId}`;
+const activeViewKey = (projectId: string) => `lific:views:active:${readModelScope()}${projectId}`;
 
 export function getActiveViewId(projectIdentifier: string): number | null {
   try {

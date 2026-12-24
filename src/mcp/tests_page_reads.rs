@@ -68,7 +68,9 @@ fn section_returns_one_heading_and_nothing_after_it() {
 
     let result = read(&m, &identifier, Some("Beta"), false);
 
-    assert!(result.contains("Section: ## Beta ("), "got: {result}");
+    assert!(result.contains("Section: ("), "got: {result}");
+    assert_eq!(result.matches("## Beta").count(), 1);
+    assert!(!result.contains("Created:") && !result.contains("Updated:"));
     assert!(result.ends_with("## Beta\nbeta body\n"), "got: {result}");
     assert!(!result.contains("alpha body"), "got: {result}");
     assert!(!result.contains("Intro line"), "got: {result}");
@@ -151,6 +153,32 @@ fn an_ambiguous_section_lists_each_candidate_with_its_anchor() {
 }
 
 #[test]
+fn scoped_outlines_and_continuations_use_the_same_anchors_as_the_whole_page() {
+    let (m, _guard) = mcp();
+    seed_project(&m, "Test", "SCP");
+    let text = format!(
+        "## Archive\n### notes\nObsolete\n### Next steps\nold\n\
+         ## Current\n### notes\nLive\n### next-steps\n{}\nNew ending\n\
+         ## Appendix\n### notes\nOther\n",
+        "é".repeat(PAGE_READ_BUDGET + 100)
+    );
+    let id = seed_page(&m, "SCP", &text);
+    for outline in [true, false] {
+        let result = read(&m, &id, Some("Current"), outline);
+        assert!(result.contains("### notes [notes-1] (15)"), "{result}");
+        assert!(result.contains("### next-steps [next-steps-1]"), "{result}");
+        assert!(!result.contains("Obsolete") && !result.contains("Appendix"));
+    }
+    let notes = read(&m, &id, Some("notes-1"), false);
+    assert!(notes.ends_with("### notes\nLive\n"), "{notes}");
+    let long = read(&m, &id, Some("next-steps-1"), false);
+    assert!(long.contains("section=\"next-steps-1\", offset="));
+    let (_, offset) = shown_after(&long, "Start of the section:\n");
+    let rest = read_at(&m, &id, Some("next-steps-1"), offset.unwrap());
+    assert!(rest.ends_with("New ending\n\n"));
+}
+
+#[test]
 fn an_unknown_section_is_an_error_that_points_at_the_outline() {
     let (m, _guard) = mcp();
     seed_project(&m, "Test", "UNK");
@@ -158,7 +186,44 @@ fn an_unknown_section_is_an_error_that_points_at_the_outline() {
 
     let result = read(&m, &identifier, Some("Gamma"), false);
     assert!(result.starts_with("Error: no heading"), "got: {result}");
+    assert!(!result.contains("Try section"), "got: {result}");
     assert!(result.contains("outline=true"), "got: {result}");
+}
+
+#[test]
+fn a_missing_section_suggests_up_to_three_usable_anchors_without_reading_the_bodies() {
+    let (m, _guard) = mcp();
+    seed_project(&m, "Test", "HNT");
+    let text = format!(
+        "```\n## Rollback code\n```\n## Rollback {}\n## Rollback checklist\nold body\n\
+         ## Rollback checklist\nnew body\n## Rollback (manual)\nmanual body\n## Rollback plan\n",
+        "x".repeat(100)
+    );
+    let id = seed_page(&m, "HNT", &text);
+    let miss = read(&m, &id, Some("## Rollback"), false);
+    assert!(miss.starts_with("Error: no heading"), "{miss}");
+    assert!(
+        !miss.contains("body") && miss.contains("outline=true"),
+        "{miss}"
+    );
+    let suggestions: Vec<_> = miss
+        .split("section=\"")
+        .skip(1)
+        .map(|s| s.split_once('"').unwrap().0)
+        .collect();
+    assert_eq!(
+        suggestions,
+        [
+            "rollback-checklist",
+            "rollback-checklist-1",
+            "rollback-manual"
+        ]
+    );
+    let result = read(&m, &id, Some(suggestions[1]), false);
+    assert!(
+        result.ends_with("## Rollback checklist\nnew body\n"),
+        "{result}"
+    );
 }
 
 #[test]
@@ -185,6 +250,7 @@ fn outline_lists_headings_with_levels_section_sizes_and_the_seq() {
     );
     assert!(result.ends_with(&expected), "got: {result}");
     assert!(!result.contains("alpha body"), "outline only: {result}");
+    assert!(!result.contains("Created:") && !result.contains("Updated:"));
 }
 
 #[test]
@@ -338,10 +404,10 @@ fn read_since(m: &LificMcp, identifier: &str, since_seq: i64) -> String {
 }
 
 fn edit(m: &LificMcp, identifier: &str, old: &str, new: &str) {
-    let result = m.edit_page(Parameters(EditPageInput {
+    let result = m.update_page(Parameters(UpdatePageInput {
         identifier: identifier.into(),
-        old_string: old.into(),
-        new_string: new.into(),
+        old_string: Some(old.into()),
+        new_string: Some(new.into()),
         ..Default::default()
     }));
     assert!(result.starts_with("Edited "), "got: {result}");
@@ -565,7 +631,7 @@ fn page_history_is_deleted_with_the_page() {
 
 // ── LIF-481: page writes warn above the read budget ──
 
-const OVERSIZE_NOTE: &str = "over the 30,000-char read budget, so get_page returns its outline and opening instead of the whole page. Consider splitting it or moving history to an archive page.";
+const OVERSIZE_NOTE: &str = "over the 30,000-char read budget. get_page returns the outline and opening. Consider splitting.";
 
 #[test]
 fn create_page_warns_only_when_the_content_exceeds_the_read_budget() {
@@ -586,7 +652,7 @@ fn create_page_warns_only_when_the_content_exceeds_the_read_budget() {
     let big = create("x".repeat(PAGE_READ_BUDGET + 1));
     assert_eq!(
         big,
-        format!("Created WCR-DOC-2: Notes\nNote: this page is 30,001 chars, {OVERSIZE_NOTE}")
+        format!("Created WCR-DOC-2: Notes\nNote: 30,001 chars, {OVERSIZE_NOTE}")
     );
 }
 
@@ -598,6 +664,8 @@ fn update_page_warns_only_when_the_resulting_content_exceeds_the_read_budget() {
     let update = |content: Option<String>, title: Option<&str>| {
         m.update_page(Parameters(UpdatePageInput {
             identifier: identifier.clone(),
+            overwrite: content.as_ref().map(|_| true),
+            expected_seq: content.as_ref().map(|_| page_seq(&m, &identifier)),
             content,
             title: title.map(Into::into),
             ..Default::default()
@@ -606,7 +674,10 @@ fn update_page_warns_only_when_the_resulting_content_exceeds_the_read_budget() {
 
     assert_eq!(
         update(Some("still short".into()), None),
-        "Updated WUP-DOC-1: Working notes"
+        format!(
+            "Updated WUP-DOC-1: Working notes | seq: {}",
+            page_seq(&m, &identifier)
+        )
     );
     let grown = update(Some("y".repeat(40_000)), None);
     assert!(
@@ -616,7 +687,10 @@ fn update_page_warns_only_when_the_resulting_content_exceeds_the_read_budget() {
     // The warning follows the stored content, not just this write's fields.
     let renamed = update(None, Some("Renamed"));
     assert!(
-        renamed.starts_with("Updated WUP-DOC-1: Renamed\nNote: "),
+        renamed.starts_with(&format!(
+            "Updated WUP-DOC-1: Renamed | seq: {}\nNote: ",
+            page_seq(&m, &identifier)
+        )),
         "got: {renamed}"
     );
 }
@@ -631,18 +705,27 @@ fn edit_page_warns_only_when_the_edited_content_exceeds_the_read_budget() {
         &format!("head\n{}", "z".repeat(PAGE_READ_BUDGET - 10)),
     );
     let edit_to = |old: &str, new: &str| {
-        m.edit_page(Parameters(EditPageInput {
+        m.update_page(Parameters(UpdatePageInput {
             identifier: identifier.clone(),
-            old_string: old.into(),
-            new_string: new.into(),
+            old_string: Some(old.into()),
+            new_string: Some(new.into()),
             ..Default::default()
         }))
     };
 
-    assert_eq!(edit_to("head", "top"), "Edited WED-DOC-1: Working notes");
+    assert_eq!(
+        edit_to("head", "top"),
+        format!(
+            "Edited WED-DOC-1: content | 1 replaced | seq: {}",
+            page_seq(&m, &identifier)
+        )
+    );
     let over = edit_to("top", "top line that pushes the page over");
     assert!(
-        over.starts_with("Edited WED-DOC-1: Working notes\nNote: this page is "),
+        over.starts_with(&format!(
+            "Edited WED-DOC-1: content | 1 replaced | seq: {}\nNote: ",
+            page_seq(&m, &identifier)
+        )),
         "got: {over}"
     );
     assert!(over.ends_with(OVERSIZE_NOTE), "got: {over}");

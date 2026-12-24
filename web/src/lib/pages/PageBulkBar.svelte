@@ -39,8 +39,10 @@
     `text-body-sm px-2 py-1 rounded-md transition-colors disabled:opacity-50 ${
       on ? "text-[var(--text)] bg-[var(--bg-subtle)]" : "text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]"
     }`;
+  // On a phone the menus open from the bar's left edge, not their button,
+  // so they stay on screen.
   const pop =
-    "absolute bottom-full mb-1.5 left-0 bg-[var(--surface)] border border-[var(--border)] rounded-lg shadow-lg py-1.5 max-h-[40vh] overflow-y-auto";
+    "absolute bottom-full mb-1.5 left-0 max-w-full bg-[var(--surface)] border border-[var(--border)] rounded-lg shadow-lg py-1.5 max-h-[40vh] overflow-y-auto";
   const item = "w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors";
 
   function run(fn: () => void) {
@@ -51,10 +53,16 @@
 
 <svelte:window onclick={() => (menu = null)} />
 
-<div class="fixed z-40 inset-x-3 bottom-[max(1rem,env(safe-area-inset-bottom))] sm:inset-x-auto sm:bottom-6 sm:left-1/2 sm:-translate-x-1/2">
+<!-- Fixed to the viewport, so it clears the phone dock (--dock-bottom holds
+     the dock and the safe area while the dock shows). -->
+<div
+  class="fixed z-40 inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2
+         bottom-[max(1rem,env(safe-area-inset-bottom),calc(var(--dock-bottom,0px)+0.75rem))]
+         sm:bottom-[max(1.5rem,calc(var(--dock-bottom,0px)+0.75rem))]"
+>
   <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
   <div
-    class="flex flex-wrap items-center justify-center gap-0.5 gap-y-1 pl-3 pr-1.5 py-1.5
+    class="relative flex flex-wrap items-center justify-center gap-0.5 gap-y-1 pl-3 pr-1.5 py-1.5
            bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-[0_8px_28px_rgba(0,0,0,0.18)]"
     in:fly={{ y: 8, duration: motionReduced() ? 0 : 180 }}
     onclick={(e) => e.stopPropagation()}
@@ -64,7 +72,7 @@
     {#if busy}<span class="text-caption text-[var(--text-faint)] animate-pulse pr-1">Working...</span>{/if}
     <div class="w-px h-4 bg-[var(--border)] mx-1"></div>
 
-    <div class="relative">
+    <div class="sm:relative">
       <button class={trigger(menu === "move")} disabled={busy} onclick={() => (menu = menu === "move" ? null : "move")}>Move</button>
       {#if menu === "move"}
         <div class="{pop} w-[220px]">
@@ -78,7 +86,7 @@
       {/if}
     </div>
 
-    <div class="relative">
+    <div class="sm:relative">
       <button class={trigger(menu === "status")} disabled={busy} onclick={() => (menu = menu === "status" ? null : "status")}>Status</button>
       {#if menu === "status"}
         <div class="{pop} w-[160px]">
@@ -90,7 +98,7 @@
     </div>
 
     {#if labels.length > 0}
-      <div class="relative">
+      <div class="sm:relative">
         <button class={trigger(menu === "label")} disabled={busy} onclick={() => (menu = menu === "label" ? null : "label")}>Label</button>
         {#if menu === "label"}
           <div class="{pop} w-[200px]">

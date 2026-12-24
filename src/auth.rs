@@ -144,6 +144,22 @@ impl PreparedApiKey {
         })
     }
 
+    /// The plaintext this preparation will store, readable before the insert.
+    ///
+    /// `lific connect` renders and stages the client config that carries the
+    /// key *before* any database write, so a config it cannot write never
+    /// costs the tool its working credential. Nothing is persisted by reading
+    /// it; the key only becomes live through [`PreparedApiKey::insert`].
+    pub(crate) fn plaintext(&self) -> &str {
+        &self.plaintext
+    }
+
+    /// The lookup id the key will be stored under. Lets a caller tell, after
+    /// an ambiguous commit error, whether this exact key was persisted.
+    pub(crate) fn key_id(&self) -> &str {
+        &self.key_id
+    }
+
     /// Claim the name and store the key on `conn`, returning the plaintext.
     ///
     /// Takes a borrowed connection rather than the pool so the caller controls
@@ -476,50 +492,63 @@ pub fn rotate_api_key_bound(
     // landing in that gap left the tool with no credential at all and no way
     // to tell that from a rotation that had not started.
     let prepared = PreparedApiKey::generate()?;
-    db.transaction(|tx| {
-        // Capture the owner and expiry before deleting so rotation preserves
-        // both security properties by default. If multiple rows share the
-        // name (revoked leftovers), prefer the most recent active row.
-        let (previous_user_id, previous_expires_at): (Option<i64>, Option<String>) = tx
-            .query_row(
-                "SELECT user_id, expires_at FROM api_keys WHERE name = ?1 \
+    db.transaction(|tx| rotate_api_key_in(tx, prepared, name, user_id))
+}
+
+/// The body of [`rotate_api_key_bound`], on a transaction the caller owns.
+///
+/// `lific connect` runs this in the same transaction that publishes the
+/// client config carrying the new key, so the old key stays the only working
+/// one until both halves succeed, and a failure in either rolls the rotation
+/// back instead of revoking and recreating anything.
+pub(crate) fn rotate_api_key_in(
+    tx: &rusqlite::Transaction<'_>,
+    prepared: PreparedApiKey,
+    name: &str,
+    user_id: Option<i64>,
+) -> Result<String, crate::error::LificError> {
+    // Capture the owner and expiry before deleting so rotation preserves
+    // both security properties by default. If multiple rows share the
+    // name (revoked leftovers), prefer the most recent active row.
+    let (previous_user_id, previous_expires_at): (Option<i64>, Option<String>) = tx
+        .query_row(
+            "SELECT user_id, expires_at FROM api_keys WHERE name = ?1 \
                  ORDER BY revoked ASC, id DESC LIMIT 1",
-                params![name],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    crate::error::LificError::NotFound(format!("no key named '{name}'"))
-                }
-                other => other.into(),
-            })?;
-
-        if let Some(expiry) = previous_expires_at.as_deref() {
-            let still_live = tx.query_row(
-                "SELECT COALESCE(datetime(?1) > datetime('now'), 0)",
-                params![expiry],
-                |row| row.get::<_, bool>(0),
-            )?;
-            if !still_live {
-                return Err(crate::error::LificError::BadRequest(format!(
-                    "key '{name}' has expired or an invalid expiry and cannot be rotated. Revoke it, then create a replacement with a new expiry and the same owner if needed."
-                )));
-            }
-        }
-
-        // Delete old key entirely (not just revoke) so the name can be reused.
-        // This clears every row for the name, so `insert`'s active-name and
-        // owner checks see a free name: rotation is explicitly allowed to
-        // replace a live key, which is the whole point of it.
-        tx.execute("DELETE FROM api_keys WHERE name = ?1", params![name])?;
-
-        prepared.insert(
-            tx,
-            name,
-            previous_expires_at.as_deref(),
-            user_id.or(previous_user_id),
+            params![name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-    })
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => {
+                crate::error::LificError::NotFound(format!("no key named '{name}'"))
+            }
+            other => other.into(),
+        })?;
+
+    if let Some(expiry) = previous_expires_at.as_deref() {
+        let still_live = tx.query_row(
+            "SELECT COALESCE(datetime(?1) > datetime('now'), 0)",
+            params![expiry],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !still_live {
+            return Err(crate::error::LificError::BadRequest(format!(
+                "key '{name}' has expired or an invalid expiry and cannot be rotated. Revoke it, then create a replacement with a new expiry and the same owner if needed."
+            )));
+        }
+    }
+
+    // Delete old key entirely (not just revoke) so the name can be reused.
+    // This clears every row for the name, so `insert`'s active-name and
+    // owner checks see a free name: rotation is explicitly allowed to
+    // replace a live key, which is the whole point of it.
+    tx.execute("DELETE FROM api_keys WHERE name = ?1", params![name])?;
+
+    prepared.insert(
+        tx,
+        name,
+        previous_expires_at.as_deref(),
+        user_id.or(previous_user_id),
+    )
 }
 
 /// Check if any API keys exist.

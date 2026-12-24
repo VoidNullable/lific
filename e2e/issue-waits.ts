@@ -43,6 +43,7 @@ export async function checkIssueWaits(context: BrowserContext, base: string, use
     });
 
     await page.goto(`${base}/DEMO/issues/${identifier}`);
+    await page.getByRole("button", { name: "Show details" }).click();
     const field = page.getByTestId("issue-waits");
     const form = field.getByRole("form", { name: "Add blocker" });
 
@@ -92,6 +93,7 @@ export async function checkIssueWaits(context: BrowserContext, base: string, use
 
     // Clearing the person leaves only the date blocker.
     await page.goto(`${base}/DEMO/issues/${identifier}`);
+    await page.getByTestId("issue-hold-wait").filter({ hasText: username }).click();
     await field
       .getByRole("button", { name: new RegExp(`^Clear blocker: Waiting on .*@${username}`) })
       .click();

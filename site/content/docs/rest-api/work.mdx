@@ -49,7 +49,9 @@ curl -X POST "$LIFIC/api/issues" \
 
 ### GET `/api/issues/attention`
 
-What is waiting on you, across every project you can see: `{"assigned": [...], "human": [...], "waiting": [...]}`, each an `Issue` array of open issues (not `done` or `cancelled`), most recently updated first, at most 50. `assigned` names you, `human` is marked for any person, and `waiting` has a [wait](#waits) on you. An issue can be in `waiting` and one of the others. For an agent's key, "you" is the person who connected it. The web home page shows this.
+What is waiting on you, across every project you can see: `{"assigned": [...], "human": [...], "waiting": [...]}`, each an `Issue` array of open issues (not `done` or `cancelled`), highest priority first and then most recently updated, at most 50. `assigned` names you, `human` is marked for any person, and `waiting` has a [wait](#waits) on you. An issue can be in `waiting` and one of the others. For an agent's key, "you" is the person who connected it. The web home page shows this.
+
+`hide_blocked=true` leaves out of `assigned` and `human` the issues that another issue [blocks](/docs/concepts/issues#ready-and-blocked-work), before the limit of 50. Blockers in projects you can't see count, and so does a `cancelled` one. An issue with a wait on you always stays. Date waits and claims hide nothing. The response adds `hidden`, `{"assigned": [...], "human": [...]}`, listing every issue left out as `{id, updated_at}` with no limit.
 
 ### GET `/api/issues/{id}`
 
@@ -350,6 +352,145 @@ Returns `plan` (the plan with its tree). When the request set `done`, it also re
 
 Deletes a step and the steps under it. **Maintainer.** Returns the plan with its tree.
 
+## Features
+
+A feature is an optional record of a lasting capability, linking issues and plans of its own project without moving them. The [features and milestones concept page](/docs/concepts/features-and-milestones) covers the rules.
+
+A feature has `id`, `project_id`, `sequence`, `identifier` (`APP-FEAT-3`), `module_id` and `module_name` (its home module, when set), `title`, `emoji` (its icon, a literal emoji or a `lucide:Name` reference; left out when none is set), `description`, `status` (`active` or `archived`), `created_at`, `updated_at`, `issue_count`, `open_issue_count`, `plan_count`, `issues` and `plans`. Each issue has `id`, `identifier`, `title`, `status`, `priority`, `module_id`, `module_name` and `linked_at`. Each plan has `id`, `identifier`, `title`, `status`, `step_count`, `done_count` and `linked_at`, newest plan first.
+
+### GET `/api/features`
+
+Lists features with empty `issues` and `plans` (the counts are filled in), active ones first, then by title. **Viewer.** Query: `project_id`, `module_id`, `issue_id`, `plan_id`, `status`, `limit` and `offset`. Without `project_id`, only projects you can read are included.
+
+### POST `/api/features`
+
+Creates a feature. **Maintainer.** Body: `project_id`, `title`, and optionally `emoji`, `description`, `module_id`, `issue_ids` and `plan_ids`. An `emoji` over 128 bytes or with control characters is `400`. Honors `Idempotency-Key`. Returns the feature.
+
+### GET `/api/features/{id}`
+
+### GET `/api/features/resolve/{identifier}`
+
+One feature with its issues and plans, by id or by identifier. **Viewer.**
+
+### PUT `/api/features/{id}`
+
+Changes `title`, `emoji`, `description`, `status` or `module_id`. Null clears `emoji` or `module_id`. **Maintainer.** Returns the feature.
+
+### DELETE `/api/features/{id}`
+
+Deletes the feature and its links permanently. The issues and plans are not affected. **Maintainer.** Returns `{"deleted": true}`.
+
+### POST `/api/features/{id}/issues`
+
+### POST `/api/features/{id}/plans`
+
+Links an issue (`{"issue_id": 42}`) or a plan (`{"plan_id": 2}`) of the same project. **Maintainer.** Linking a plan links none of its issues. Linking again changes nothing. Returns the feature. A record from another project is `400`.
+
+### DELETE `/api/features/{id}/issues/{issue_id}`
+
+### DELETE `/api/features/{id}/plans/{plan_id}`
+
+Removes one link. **Maintainer.** Returns the feature. A link that does not exist is `404`.
+
+## Milestones
+
+A milestone is an optional, agreed delivery goal: an explicit set of issues from its own project, the scope it started with, and acceptance checks. The [features and milestones concept page](/docs/concepts/features-and-milestones) covers the rules.
+
+A milestone has `id`, `project_id`, `sequence`, `identifier` (`APP-MS-1`), `title`, `goal`, `status` (`planned`, `active`, `completed` or `cancelled`), `start_date` and `target_date` (`YYYY-MM-DD` or null), `activated_at`, `activated_by`, `closed_at`, `closed_by`, `created_at`, `updated_at`, and:
+
+| Field | What it holds |
+| --- | --- |
+| `figures` | `baseline` (null before activation), `scope`, `added`, `removed`, `delivered`, `baseline_delivered`, `cancelled`, `open` and `blocked`. Removed work is never counted as delivered. |
+| `figures_final` | `true` once completed or cancelled. The figures are then frozen. |
+| `check_summary` | `total`, `required`, `passed`, `failed`, `pending` and `blocking`, the required checks whose latest result is not `passed`. |
+| `can_complete` | `true` when the milestone is active and nothing blocks completion. |
+| `issues` | Each issue in scope: `id`, `identifier`, `title`, `status`, `priority`, `module_id`, `module_name`, `in_baseline`, `baseline_status`, `sources` (each path that brought it in: `kind` `direct`, `plan` or `feature`, with `id`, `identifier` and `added_at`), `blocked_by` and `added_at`. |
+| `plans`, `features` | The plans and features work was chosen through, with how many of their issues were chosen. |
+| `removed` | Issues in the starting scope that are no longer in scope, with their status then and now. |
+| `checks` | Each check: `id`, `number`, `identifier` (`APP-MS-1-C2`), `title`, `description`, `required`, `result` (the latest), and `history`, newest first. Each result has `result`, `note`, `url`, `attachment`, `verified_by`, `transport` and `recorded_at`. |
+
+Lists leave `issues`, `plans`, `features`, `removed` and `checks` empty. A blocker in a project you cannot read is left out of `blocked_by`, but still counted.
+
+### GET `/api/milestones`
+
+Lists milestones, active first, then planned, completed and cancelled, each group by target date with undated ones last. **Viewer.** Query: `project_id`, `status`, `issue_id`, `plan_id`, `feature_id`, `limit` and `offset`.
+
+### POST `/api/milestones`
+
+Creates a planned milestone. **Maintainer.** Body: `project_id`, `title`, and optionally `goal`, `start_date`, `target_date`, `issue_ids`, `plan_ids`, `feature_ids` and `checks` (each `title`, optional `description` and `required`, which defaults to `true`). Honors `Idempotency-Key`.
+
+```json
+{
+  "project_id": 1,
+  "title": "Refunds pilot",
+  "goal": "Ten pilot stores refund safely after a timeout.",
+  "plan_ids": [2],
+  "checks": [{ "title": "Replay each accepted refund 100 times; one credit each" }]
+}
+```
+
+### GET `/api/milestones/{id}`
+
+### GET `/api/milestones/resolve/{identifier}`
+
+One milestone in full, by id or by identifier. **Viewer.**
+
+### PUT `/api/milestones/{id}`
+
+Changes `title`, `goal`, `start_date` or `target_date` (null clears a date). **Maintainer.** A completed or cancelled milestone is `409`.
+
+### DELETE `/api/milestones/{id}`
+
+Deletes the milestone, its scope, starting scope and checks permanently, in any status. The issues, plans and features are not affected. **Maintainer.** Returns `{"deleted": true}`.
+
+### POST `/api/milestones/{id}/issues`
+
+### POST `/api/milestones/{id}/plans`
+
+### POST `/api/milestones/{id}/features`
+
+Adds work. **Maintainer.** Body: `{"issue_id": 42}`, `{"plan_id": 2}` or `{"feature_id": 3}`. A plan or feature also takes `issue_ids`, a subset of its issues. Without it, a plan brings every issue its steps point at now, and a feature brings none. Returns the milestone.
+
+### GET `/api/milestones/{id}/plans/{plan_id}/preview`
+
+The plan's issues in the milestone's project, in step order, each with whether it can be added (and why not), whether it is already in scope, and whether it would be chosen. **Viewer.** Not available anonymously.
+
+### DELETE `/api/milestones/{id}/issues/{issue_id}`
+
+### DELETE `/api/milestones/{id}/plans/{plan_id}`
+
+### DELETE `/api/milestones/{id}/features/{feature_id}`
+
+Removes work. Removing a plan or feature also removes the issues that came only through it. **Maintainer.** Returns the milestone.
+
+### POST `/api/milestones/{id}/activate`
+
+### POST `/api/milestones/{id}/complete`
+
+### POST `/api/milestones/{id}/cancel`
+
+Moves the status. **Maintainer.** No body. Activating records the starting scope and time. Completing is refused while a required check's latest result is `failed` or `pending`, and the message names those checks. A move the current status does not allow is `409`. All three honor `Idempotency-Key`, so a retried request gets the first answer.
+
+### POST `/api/milestones/{id}/checks`
+
+Adds a check. **Maintainer.** Body: `title`, and optionally `description` and `required`.
+
+### GET `/api/milestones/{id}/checks/{check_id}`
+
+One check with its history. **Viewer.**
+
+### PUT `/api/milestones/{id}/checks/{check_id}`
+
+Changes `title`, `description` or `required`. **Maintainer.** Once a check has results, changing its wording or making a required check optional returns `409`. Add a new check to verify a different criterion.
+
+### DELETE `/api/milestones/{id}/checks/{check_id}`
+
+Deletes a check that has no results. **Maintainer.**
+
+### POST `/api/milestones/{id}/checks/{check_id}/results`
+
+Records a result. **Maintainer.** Body: `result` (`passed`, `failed` or `pending`), and optionally `note`, `url` (`http` or `https`, at most 2,048 characters) and `attachment_id` (a file linked in the project, or your own upload). The caller is the verifier. Honors `Idempotency-Key`. Results are never edited or removed. A completed or cancelled milestone accepts no new checks or results.
+
 ## Modules, labels and folders
 
 Reading these needs **viewer**. Changing them needs **maintainer**.
@@ -414,4 +555,8 @@ Deletes the folder and the folders inside it. Their pages are kept and move to t
 
 ### GET `/api/plans/{id}/activity`
 
-One item's history, newest first. A plan's feed includes its steps. **Viewer**, or administrator for a workspace page. Query: `limit` (default 50, at most 200) and `offset`. Returns `items` and `has_more`, in the shape described under [project activity](/docs/rest-api/projects#get-apiprojectsidactivity).
+### GET `/api/features/{id}/activity`
+
+### GET `/api/milestones/{id}/activity`
+
+One item's history, newest first. A plan's feed includes its steps, and a milestone's includes its checks and results. **Viewer**, or administrator for a workspace page. Query: `limit` (default 50, at most 200) and `offset`. Returns `items` and `has_more`, in the shape described under [project activity](/docs/rest-api/projects#get-apiprojectsidactivity).

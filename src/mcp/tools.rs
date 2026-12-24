@@ -23,6 +23,9 @@ use super::schemas::*;
 use super::{LificMcp, current_issue_link_context, sanitize_error};
 use crate::db::queries::op_keys::Written;
 
+mod text_change;
+use text_change::TextInput;
+
 /// Self-onboarding nudge (LIF-257): shown by cold read tools when the DB has
 /// **zero** projects, so the first agent connecting to a fresh install learns
 /// the bootstrap sequence instead of staring at an empty list. Kept in one
@@ -31,13 +34,21 @@ use crate::db::queries::op_keys::Written;
 pub(crate) const NO_PROJECTS_NUDGE: &str = "No projects exist yet. Create one first: manage_resource(resource_type='project', action='create', name='My Project', identifier='PRO'). Then create issues with create_issue(project='PRO', ...).";
 
 impl LificMcp {
+    /// Every tool as its attributes declare it, before compaction.
+    pub(crate) fn declared_tools() -> ToolRouter<Self> {
+        Self::tool_router() + Self::planning_router()
+    }
+
     pub(crate) fn shared_tool_router() -> &'static ToolRouter<Self> {
         // Stateless HTTP creates a handler per request. Share immutable routes so
         // rmcp's thread-local schema cache doesn't retain a copy on each worker.
         // Calls still receive the current handler's database and session state.
         static ROUTER: LazyLock<ToolRouter<LificMcp>> = LazyLock::new(|| {
-            let mut router = LificMcp::tool_router();
+            let mut router = LificMcp::declared_tools();
             for route in router.map.values_mut() {
+                if let Some(annotations) = &mut route.attr.annotations {
+                    compact_annotations(annotations);
+                }
                 let mut schema = serde_json::Value::Object((*route.attr.input_schema).clone());
                 compact_schema(&mut schema, true);
                 if let serde_json::Value::Object(schema) = schema {
@@ -54,6 +65,18 @@ impl LificMcp {
             router
         });
         &ROUTER
+    }
+}
+
+/// Leave out the two hints whose `false` is what MCP already assumes when
+/// they are missing. `destructiveHint` and `openWorldHint` stay either way:
+/// clients disagree about what a missing one means.
+fn compact_annotations(annotations: &mut rmcp::model::ToolAnnotations) {
+    for hint in [
+        &mut annotations.read_only_hint,
+        &mut annotations.idempotent_hint,
+    ] {
+        hint.take_if(|value| !*value);
     }
 }
 
@@ -74,8 +97,18 @@ pub(crate) fn compact_schema(schema: &mut serde_json::Value, top: bool) {
     }
     map.remove("title");
     map.remove("format");
-    if map.get("default").is_some_and(serde_json::Value::is_null) {
+    map.remove("writeOnly");
+    if map
+        .get("default")
+        .is_some_and(|default| default.is_null() || default == "")
+    {
         map.remove("default");
+    }
+    if map.get("additionalProperties") == Some(&serde_json::Value::Bool(false)) {
+        map.remove("additionalProperties");
+    }
+    if let Some(serde_json::Value::Array(values)) = map.get_mut("enum") {
+        values.retain(|value| !value.is_null());
     }
     if let Some(serde_json::Value::Array(types)) = map.get("type") {
         let concrete: Vec<serde_json::Value> =
@@ -320,22 +353,33 @@ struct IssueLine<'a> {
     /// renders exactly as before.
     module: Option<&'a str>,
     context: Option<&'a IssueLinkContext>,
+    /// What the board column this line sits under is grouped by. The column
+    /// heading gives that value, so the line leaves it out.
+    grouped_by: Option<&'a str>,
+}
+
+/// The identifiers a list of issues prints, for its links note.
+fn identifiers(issues: &[models::Issue]) -> impl Iterator<Item = &str> {
+    issues.iter().map(|issue| issue.identifier.as_str())
 }
 
 impl Display for IssueLine<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let issue = self.issue;
-        write!(
-            formatter,
-            "{} | {} | {} | {}",
-            IssueReference {
+        Display::fmt(
+            &IssueReference {
                 context: self.context,
                 identifier: &issue.identifier,
             },
-            issue.status,
-            issue.priority,
-            issue.title
+            formatter,
         )?;
+        if self.grouped_by != Some("status") {
+            write!(formatter, " | {}", issue.status)?;
+        }
+        if self.grouped_by != Some("priority") {
+            write!(formatter, " | {}", issue.priority)?;
+        }
+        write!(formatter, " | {}", issue.title)?;
         issue.labels.split_first().map_or(Ok(()), |_| {
             write!(
                 formatter,
@@ -425,6 +469,9 @@ enum ReferenceKind<'a> {
     Page(&'a str, i64),
     Plan(&'a str, i64),
     Module(&'a str, i64, &'a str),
+    Feature(&'a str),
+    /// A Milestone, or one of its checks: identifier, check number, label.
+    Milestone(&'a str, Option<i64>, &'a str),
     IssueComment(&'a str, i64),
     PageComment(&'a str, i64, i64),
     IssueSearchComment(&'a str, i64),
@@ -481,6 +528,13 @@ impl ReferenceKind<'_> {
                 &context.module_markdown(project, module_id, label),
                 formatter,
             ),
+            Self::Feature(identifier) => {
+                Display::fmt(&context.feature_markdown(identifier), formatter)
+            }
+            Self::Milestone(identifier, check, label) => Display::fmt(
+                &context.milestone_markdown(identifier, check, label),
+                formatter,
+            ),
             Self::IssueComment(identifier, comment_id)
             | Self::IssueSearchComment(identifier, comment_id) => Display::fmt(
                 &context.issue_comment_markdown(identifier, comment_id),
@@ -496,7 +550,7 @@ impl ReferenceKind<'_> {
 
     fn fmt_plain(self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Module(_, _, label) => formatter.write_str(label),
+            Self::Module(_, _, label) | Self::Milestone(_, _, label) => formatter.write_str(label),
             Self::IssueSearchComment(_, _) | Self::PageSearchComment(_, _, _) => {
                 formatter.write_str("[comment]")
             }
@@ -506,7 +560,8 @@ impl ReferenceKind<'_> {
             Self::Issue(identifier)
             | Self::Project(identifier)
             | Self::Page(identifier, _)
-            | Self::Plan(identifier, _) => formatter.write_str(identifier),
+            | Self::Plan(identifier, _)
+            | Self::Feature(identifier) => formatter.write_str(identifier),
         }
     }
 }
@@ -529,14 +584,61 @@ fn conventions_label(page: &models::Page) -> &'static str {
     }
 }
 
-/// One `search` hit's structured row, linked as its text line links it.
+/// One `search` hit's structured row. `url` is for a hit whose link the
+/// reply's patterns can't give.
 fn search_hit(result: &models::SearchResult, url: Option<String>) -> outputs::SearchHit {
     outputs::SearchHit {
         kind: result.result_type.clone(),
-        id: result.id,
+        id: (result.result_type != "issue").then_some(result.id),
         identifier: result.identifier.clone(),
         title: result.title.clone(),
+        snippet: result.snippet.clone(),
         url,
+    }
+}
+
+/// Who must do an issue, as `update_issue` takes it: `["human"]` for any
+/// person, usernames, or empty when it is open to agents.
+fn assignee_names(issue: &models::Issue) -> Vec<String> {
+    match (issue.needs_human, issue.assignees.is_empty()) {
+        (false, _) => Vec::new(),
+        (true, true) => vec![queries::assignees::HUMAN.to_string()],
+        (true, false) => issue
+            .assignees
+            .iter()
+            .map(|person| person.username.clone())
+            .collect(),
+    }
+}
+
+/// `list_issues`' structured row: every fact [`IssueLine`] prints, and each
+/// wait's note, which the line leaves to `get_issue`.
+fn issue_row(
+    issue: &models::Issue,
+    module: Option<&str>,
+    checklist: Option<String>,
+) -> outputs::IssueRow {
+    outputs::IssueRow {
+        identifier: issue.identifier.clone(),
+        title: issue.title.clone(),
+        status: issue.status.to_string(),
+        priority: issue.priority.to_string(),
+        module: module.map(str::to_string),
+        labels: issue.labels.clone(),
+        due: issue
+            .target_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|date| !date.is_empty())
+            .map(str::to_string),
+        assignees: assignee_names(issue),
+        claimed_by: issue.claim.as_ref().map(models::IssueClaim::describe),
+        waits: super::waits::sentences(&issue.waits, |_| true),
+        blocked_by: issue.blocked_by.clone(),
+        blocks: issue.blocks.clone(),
+        duplicates: issue.duplicates.clone(),
+        duplicated_by: issue.duplicated_by.clone(),
+        checklist,
     }
 }
 
@@ -551,6 +653,10 @@ impl Reference<'_> {
             ReferenceKind::Page(identifier, page_id) => context.page_url(identifier, page_id),
             ReferenceKind::Plan(identifier, plan_id) => context.plan_url(identifier, plan_id),
             ReferenceKind::Module(project, module_id, _) => context.module_url(project, module_id),
+            ReferenceKind::Feature(identifier) => context.feature_url(identifier),
+            ReferenceKind::Milestone(identifier, check, _) => {
+                context.milestone_url(identifier, check)
+            }
             ReferenceKind::IssueComment(identifier, comment_id)
             | ReferenceKind::IssueSearchComment(identifier, comment_id) => {
                 context.issue_comment_url(identifier, comment_id)
@@ -802,22 +908,18 @@ impl Display for CommentLines<'_> {
             } else if comment.kind == models::CommentKind::Decision {
                 formatter.write_str("[decision] ")?;
             }
-            write!(
+            writeln!(
                 formatter,
-                "{} ({})",
-                comment.author, comment.author_display_name
-            )?;
-            self.context.map_or(Ok(()), |context| {
-                write!(
-                    formatter,
-                    " — {}",
-                    reference_with_context(
-                        Some(context),
-                        comment_reference_kind(self.parent_identifier, self.parent, comment.id),
-                    )
-                )
-            })?;
-            writeln!(formatter, ": {}", comment.content)
+                "{} ({}) | {} (seq: {}): {}",
+                comment.author,
+                comment.author_display_name,
+                reference_with_context(
+                    self.context,
+                    comment_reference_kind(self.parent_identifier, self.parent, comment.id),
+                ),
+                comment.seq,
+                comment.content
+            )
         })
     }
 }
@@ -1198,19 +1300,19 @@ struct AnnotatedRelations {
     duplicated_by: Vec<String>,
 }
 
-/// Surgical string replacement for `edit_issue` / `edit_page`.
+/// Exact text replacement for issues, pages and comments.
 ///
 /// Mirrors the semantics of the Edit tool that coding agents already know:
 /// fail loudly when `old_string` is missing or ambiguous so the agent gets a
 /// clear error and can self-correct, rather than silently mangling content.
 ///
-/// Returns the new content on success.
+/// Returns the new content and number of replacements.
 fn apply_edit(
     content: &str,
     old: &str,
     new: &str,
     replace_all: bool,
-) -> Result<String, crate::error::LificError> {
+) -> Result<(String, usize), crate::error::LificError> {
     if old.is_empty() {
         return Err(crate::error::LificError::BadRequest(
             "old_string cannot be empty".into(),
@@ -1228,65 +1330,11 @@ fn apply_edit(
             "old_string not found in the current content; read it fresh and copy the exact text"
                 .into(),
         )),
-        1 => Ok(content.replacen(old, new, 1)),
-        _ if replace_all => Ok(content.replace(old, new)),
+        1 => Ok((content.replacen(old, new, 1), 1)),
+        _ if replace_all => Ok((content.replace(old, new), count)),
         n => Err(crate::error::LificError::BadRequest(format!(
             "old_string matches {n} locations; provide more surrounding context to make it unique, or set replace_all=true"
         ))),
-    }
-}
-
-/// What an `edit_comment` call asks for, validated before any database work.
-///
-/// GitHub #64: the tool used to take only `content`, so an agent that assumed
-/// the `edit_issue` contract and sent a snippet overwrote the whole comment.
-/// Both modes now exist, and a call must pick exactly one of them.
-enum CommentEdit {
-    Replace(String),
-    Substitute {
-        old: String,
-        new: String,
-        replace_all: bool,
-    },
-}
-
-impl CommentEdit {
-    fn from_input(input: &EditCommentInput) -> Result<Self, crate::error::LificError> {
-        let bad = |msg: &str| Err(crate::error::LificError::BadRequest(msg.into()));
-        match (&input.content, &input.old_string, &input.new_string) {
-            (Some(_), Some(_), _) | (Some(_), _, Some(_)) => bad(
-                "pass either content (replaces the entire comment) or old_string/new_string (exact string replacement), not both",
-            ),
-            (Some(content), None, None) => {
-                if input.replace_all.is_some() {
-                    return bad("replace_all only applies with old_string/new_string");
-                }
-                Ok(Self::Replace(content.clone()))
-            }
-            // Same double-escape repair `edit_issue` applies to a description
-            // edit, so the needle matches what the comment write path stored.
-            (None, Some(old), Some(new)) => Ok(Self::Substitute {
-                old: queries::unescape_text(old),
-                new: queries::unescape_text(new),
-                replace_all: input.replace_all.unwrap_or(false),
-            }),
-            (None, Some(_), None) => bad("old_string requires new_string"),
-            (None, None, Some(_)) => bad("new_string requires old_string"),
-            (None, None, None) => bad(
-                "nothing to edit: pass old_string/new_string for exact string replacement, or content to replace the entire comment",
-            ),
-        }
-    }
-
-    fn apply(&self, current: &str) -> Result<String, crate::error::LificError> {
-        match self {
-            Self::Replace(content) => Ok(content.clone()),
-            Self::Substitute {
-                old,
-                new,
-                replace_all,
-            } => apply_edit(current, old, new, *replace_all),
-        }
     }
 }
 
@@ -1319,7 +1367,10 @@ impl LificMcp {
     /// | `get_board` | resolvable | omission is an error today |
     /// | `create_plan` | resolvable | omission is an error today |
     /// | `get_briefing` | resolvable | omission is an error without a binding |
-    /// | `list_resources` (issue, plan, module, label, folder) | resolvable | omission is an error today |
+    /// | `list_resources` (issue, plan, module, label, folder, feature, milestone) | resolvable | omission is an error today |
+    /// | `manage_feature` (create) | resolvable | omission is an error today |
+    /// | `manage_milestone` (create) | resolvable | omission is an error today |
+    /// | `manage_feature`, `manage_milestone` (any other action) | meaning-preserved | the identifier names the record; `project` may only repeat its project |
     /// | `list_resources` (page) | meaning-preserved | omission lists pages across every project |
     /// | `list_resources` (project) | meaning-preserved | `project` is ignored for this type |
     /// | `search` | meaning-preserved | omission searches ALL projects |
@@ -1341,21 +1392,40 @@ impl LificMcp {
 /// the binding's. `page` (omission lists every project's pages) and `project`
 /// (the argument is ignored) are absent because omitting `project` already
 /// means something for them.
-const FALLBACK_RESOURCE_TYPES: [&str; 5] = ["issue", "plan", "module", "label", "folder"];
+const FALLBACK_RESOURCE_TYPES: [&str; 7] = [
+    "issue",
+    "plan",
+    "module",
+    "label",
+    "folder",
+    "feature",
+    "milestone",
+];
 
 /// Whether an omitted `project` on `tool` may be filled in from a repository
 /// binding, per the classification table on [`LificMcp::project_or_bound`].
+/// `resource_type` and `action` are the call's arguments of those names, for
+/// the tools whose classification depends on them.
 ///
 /// That table is the policy; this function is its executable form, so the two
 /// consumers cannot drift. The server applies it per-tool through
 /// `project_or_bound`; the remote stdio proxy ([`crate::cli::mcp_proxy`])
 /// applies it to an outbound `tools/call` before the request leaves the
 /// machine, and has nothing but the tool name and arguments to go on.
-pub(crate) fn project_fallback_applies(tool: &str, resource_type: Option<&str>) -> bool {
+pub(crate) fn project_fallback_applies(
+    tool: &str,
+    resource_type: Option<&str>,
+    action: Option<&str>,
+) -> bool {
     match tool {
         "list_issues" | "create_issue" | "get_board" | "create_plan" | "get_briefing" => true,
         "list_resources" => {
             resource_type.is_some_and(|kind| FALLBACK_RESOURCE_TYPES.contains(&kind))
+        }
+        // Read the action the way the tools do (trimmed, any case), so a
+        // create the server accepts is never sent without its project.
+        "manage_feature" | "manage_milestone" => {
+            action.is_some_and(|action| action.trim().eq_ignore_ascii_case("create"))
         }
         _ => false,
     }
@@ -1373,6 +1443,9 @@ fn canonical_project_identifier(
 mod create_relations;
 mod export_pages;
 mod names;
+mod planning;
+mod resource_fields;
+mod resource_filters;
 mod roles;
 
 fn resolve_module(conn: &rusqlite::Connection, project_id: i64, name: &str) -> Result<i64, String> {
@@ -1693,6 +1766,15 @@ impl Display for ActivityFieldValue<'_> {
     }
 }
 
+/// What an attach or detach row added or removed: a label everywhere it
+/// already appeared, the linked record's kind for a feature or milestone.
+fn attached_kind(activity: &models::Activity) -> &str {
+    match activity.entity_type.as_str() {
+        "feature" | "milestone" => activity.field.as_deref().unwrap_or("link"),
+        _ => "label",
+    }
+}
+
 struct ActivityLine<'a> {
     conn: &'a rusqlite::Connection,
     activity: &'a models::Activity,
@@ -1762,16 +1844,20 @@ impl Display for ActivityLine<'_> {
                     activity.new_value.as_deref().unwrap_or("(none)")
                 )
             ),
+            // Labels on issues and pages; a feature or milestone attaches an
+            // issue, plan, feature or check and names which in `field`.
             "attach" => write!(
                 formatter,
-                "{} +label {}",
+                "{} +{} {}",
                 label,
+                attached_kind(activity),
                 activity.new_value.as_deref().unwrap_or("?")
             ),
             "detach" => write!(
                 formatter,
-                "{} -label {}",
+                "{} -{} {}",
                 label,
+                attached_kind(activity),
                 activity.old_value.as_deref().unwrap_or("?")
             ),
             "link" => write!(
@@ -1956,14 +2042,14 @@ impl LificMcp {
     }
 
     /// LIF-257: return the self-onboarding nudge iff the DB genuinely has
-    /// **zero** projects. Uses the unfiltered `list_projects` (not the
+    /// **zero** projects. Uses the unfiltered `any_project` (not the
     /// authz-filtered visible set) on purpose: "projects exist but none are
     /// visible to this user" is an authz state that must keep its current
     /// output — nudging there would both mislead a real user and leak that
     /// projects exist. Only a truly empty DB gets the nudge.
     fn no_projects_nudge(&self) -> Option<String> {
-        match self.read(queries::list_projects) {
-            Ok(ps) if ps.is_empty() => Some(NO_PROJECTS_NUDGE.to_string()),
+        match self.read(queries::any_project) {
+            Ok(false) => Some(NO_PROJECTS_NUDGE.to_string()),
             _ => None,
         }
     }
@@ -2050,7 +2136,7 @@ mod briefing;
 impl LificMcp {
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Search across all issues, pages, and comments by text",
+        description = "Find issues, pages, comments and attachments by text across projects.",
         output_schema = outputs::schema::<outputs::SearchResults>()
     )]
     fn search(&self, Parameters(input): Parameters<SearchInput>) -> StructuredReply {
@@ -2064,12 +2150,18 @@ impl LificMcp {
         input: SearchInput,
         log: &mut ReadLog,
     ) -> Result<(String, outputs::SearchResults), String> {
-        let empty = |text: String| (text, outputs::SearchResults::default());
+        let empty = |text: String| {
+            let structured = outputs::SearchResults {
+                note: Some(text.clone()),
+                ..Default::default()
+            };
+            (text, structured)
+        };
         let visible = readable_project_ids_mcp(&self.db)?;
         let project_id = match &input.project {
             Some(p) => {
-                let conn = self.read_conn()?;
-                match queries::resolve_project_identifier(&conn, p) {
+                let resolved = queries::resolve_project_identifier(&*self.read_conn()?, p);
+                match resolved {
                     Ok(project_id)
                         if visible.as_ref().is_none_or(|ids| ids.contains(&project_id)) =>
                     {
@@ -2125,20 +2217,30 @@ impl LificMcp {
             }
             return Ok(empty(self.empty_search_result()));
         }
-        let link_context = current_issue_link_context();
+        let link_context = current_issue_link_context().map(|links| links.for_issue_rows());
+        let partial = results[0]
+            .partial_match
+            .then(|| queries::partial_match_notice(input.sort.as_deref()));
         let mut structured = outputs::SearchResults {
             results: Vec::with_capacity(results.len()),
+            note: partial.map(str::to_string),
+            links: link_context.as_ref().map(|links| {
+                links.row_patterns(results.iter().map(|result| result.result_type.as_str()))
+            }),
             next_offset: has_more.then(|| offset.saturating_add(limit)),
         };
         let text = render_response(|output| {
-            if results[0].partial_match {
-                writeln!(
-                    output,
-                    "{}",
-                    queries::partial_match_notice(input.sort.as_deref())
-                )?;
+            if let Some(notice) = partial {
+                writeln!(output, "{notice}")?;
             }
             writeln!(output, "{} results:", results.len())?;
+            if let Some(links) = &link_context {
+                let issues = results
+                    .iter()
+                    .filter(|result| result.result_type != "comment")
+                    .filter_map(|result| result.identifier.as_deref());
+                output.write_str(&links.issue_links_note(issues))?;
+            }
             results.iter().try_for_each(|result| {
                 let identifier = result.identifier.as_deref().unwrap_or("");
                 // A comment hit has no title of its own; render it as a
@@ -2147,13 +2249,13 @@ impl LificMcp {
                 if result.result_type == "comment" {
                     let page_id = result.parent_page_id;
                     let parent = reference_with_context(
-                        link_context.as_deref(),
+                        link_context.as_ref(),
                         page_id.map_or(ReferenceKind::Issue(identifier), |page_id| {
                             ReferenceKind::Page(identifier, page_id)
                         }),
                     );
                     let comment = reference_with_context(
-                        link_context.as_deref(),
+                        link_context.as_ref(),
                         page_id.map_or(
                             ReferenceKind::IssueSearchComment(identifier, result.id),
                             |page_id| {
@@ -2169,7 +2271,7 @@ impl LificMcp {
                     // attached to, so the reader knows where to open it, and
                     // carries its numeric id for `/api/attachments/{id}`.
                     let parent = reference_with_context(
-                        link_context.as_deref(),
+                        link_context.as_ref(),
                         result
                             .parent_page_id
                             .map_or(ReferenceKind::Issue(identifier), |page_id| {
@@ -2188,8 +2290,8 @@ impl LificMcp {
                         "plan" => ReferenceKind::Plan(identifier, result.id),
                         _ => ReferenceKind::Issue(identifier),
                     };
-                    let reference = reference_with_context(link_context.as_deref(), kind);
-                    structured.results.push(search_hit(result, reference.url()));
+                    let reference = reference_with_context(link_context.as_ref(), kind);
+                    structured.results.push(search_hit(result, None));
                     writeln!(
                         output,
                         "- [{}] {} {} — {}",
@@ -2204,7 +2306,7 @@ impl LificMcp {
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Read who changed what and when, and through which interface, for an issue, page, or project. Newest first; since reads forward."
+        description = "Read who changed what and when on an issue, page or project. Newest first."
     )]
     fn get_activity(&self, Parameters(input): Parameters<GetActivityInput>) -> String {
         let mut log = ReadLog::new("get_activity");
@@ -2295,8 +2397,11 @@ impl LificMcp {
         let (entity_type, entity_id) = match scope {
             queries::activity::ActivityScope::Issue(id) => ("issue", id),
             queries::activity::ActivityScope::Page(id) => ("page", id),
-            queries::activity::ActivityScope::Project(id) => ("project", id),
+            queries::activity::ActivityScope::Project(id)
+            | queries::activity::ActivityScope::ProjectActor { project: id, .. } => ("project", id),
             queries::activity::ActivityScope::Plan(id) => ("plan", id),
+            queries::activity::ActivityScope::Feature(id) => ("feature", id),
+            queries::activity::ActivityScope::Milestone(id) => ("milestone", id),
         };
         log.entity(
             project_id,
@@ -2383,7 +2488,7 @@ impl LificMcp {
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Call first when resuming a project, with since='last': the human queue across projects, what changed since your previous briefing, plans and next steps, blocked, workable and active issues, key pages, idle plans and empty modules. About 6,000 characters.",
+        description = "Resume with since='last': conventions, changes, plans, milestones, available and blocked work, human queue, pages. Advances your briefing cursor.",
         output_schema = outputs::schema::<outputs::Briefing>()
     )]
     fn get_briefing(&self, Parameters(input): Parameters<GetBriefingInput>) -> StructuredReply {
@@ -2394,7 +2499,7 @@ impl LificMcp {
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List a project's issues, or with members, issues across projects. A row with for: needs a person; agents take rows without it.",
+        description = "List issues. Agent queue: status=todo, assignee=none, workable=true. Rows marked for: need a person. For bot keys, me means the owner.",
         output_schema = outputs::schema::<outputs::IssueList>()
     )]
     fn list_issues(&self, Parameters(input): Parameters<ListIssuesInput>) -> StructuredReply {
@@ -2408,7 +2513,13 @@ impl LificMcp {
         input: ListIssuesInput,
         log: &mut ReadLog,
     ) -> Result<(String, outputs::IssueList), String> {
-        let empty = |text: String| (text, outputs::IssueList::default());
+        let empty = |text: String| {
+            let structured = outputs::IssueList {
+                note: Some(text.clone()),
+                ..Default::default()
+            };
+            (text, structured)
+        };
         if let Some(nudge) = self.no_projects_nudge() {
             return Ok(empty(nudge));
         }
@@ -2450,14 +2561,16 @@ impl LificMcp {
         // cross-project list by nothing meaningful.
         if filter.is_some() && input.order.is_some() && input.order_by.is_none() {
             return Err(
-                "order needs order_by when members is used; without both, issues sort by priority, status, then most recently updated"
+                "order needs order_by when members is used; without both, issues sort by status, priority, then most recently updated"
                     .into(),
             );
         }
         let scope = match &filter {
             None => {
-                let conn = self.read_conn()?;
-                let pid = resolve_project(&conn, self.project_or_bound(input.project.as_deref())?)?;
+                let pid = resolve_project(
+                    &*self.read_conn()?,
+                    self.project_or_bound(input.project.as_deref())?,
+                )?;
                 require_read_mcp(&self.db, pid)?;
                 IssueScope {
                     project_id: Some(pid),
@@ -2541,6 +2654,7 @@ impl LificMcp {
                     assignee: input.assignee.clone(),
                     caller_user_id: crate::authz::effective_user(conn, &identity).map(|u| u.id),
                     touched_since: None,
+                    without_description: false,
                 },
             )
         })?;
@@ -2578,18 +2692,24 @@ No issues found."
             }
             Ok(names)
         })?;
-        let context = current_issue_link_context();
+        let context = current_issue_link_context().map(|links| links.for_issue_rows());
+        let module_of = |issue: &models::Issue| {
+            issue
+                .module_id
+                .and_then(|id| module_names.get(&id).map(String::as_str))
+        };
+        // LIF-487: only issues that carry a task list pay for this.
+        let checklist_of = |issue: &models::Issue| {
+            crate::checklist::checklist(&issue.description)
+                .map(|list| format!("{}/{}", list.done, list.total))
+        };
         let structured = outputs::IssueList {
             issues: issues
                 .iter()
-                .map(|issue| outputs::IssueRow {
-                    identifier: issue.identifier.clone(),
-                    title: issue.title.clone(),
-                    status: issue.status.to_string(),
-                    priority: issue.priority.to_string(),
-                    url: issue_reference(context.as_deref(), &issue.identifier).url(),
-                })
+                .map(|issue| issue_row(issue, module_of(issue), checklist_of(issue)))
                 .collect(),
+            note: header.clone(),
+            links: context.as_ref().map(|links| links.row_patterns(["issue"])),
             next_offset: has_more.then_some(offset + limit),
         };
         let text = render_response(|output| {
@@ -2597,22 +2717,21 @@ No issues found."
                 writeln!(output, "{header}")?;
             }
             writeln!(output, "{} issues:", issues.len())?;
+            if let Some(links) = &context {
+                output.write_str(&links.issue_links_note(identifiers(&issues)))?;
+            }
             issues.iter().try_for_each(|issue| {
                 write!(
                     output,
                     "- {}",
                     IssueLine {
                         issue,
-                        module: issue
-                            .module_id
-                            .and_then(|id| module_names.get(&id).map(String::as_str)),
-                        context: context.as_deref(),
+                        module: module_of(issue),
+                        context: context.as_ref(),
+                        grouped_by: None,
                     }
                 )?;
-                // LIF-487: only issues that carry a task list pay for this.
-                crate::checklist::checklist(&issue.description).map_or(Ok(()), |list| {
-                    write!(output, " checklist: {}/{}", list.done, list.total)
-                })?;
+                checklist_of(issue).map_or(Ok(()), |done| write!(output, " checklist: {done}"))?;
                 writeln!(output)
             })?;
             append_pagination_hint(output, has_more, offset + limit)
@@ -2690,7 +2809,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Get an issue with its details and last 3 comments, or up to 50 with identifiers."
+        description = "Get an issue with details and comments. Pass identifier or identifiers, not both."
     )]
     pub(super) fn get_issue(&self, Parameters(mut input): Parameters<GetIssueInput>) -> String {
         let mut log = ReadLog::new("get_issue");
@@ -2791,7 +2910,7 @@ No issues found."
         // silently defaulting.
         let comment_mode = get_issue_comment_mode(input.include_comments.as_deref())?;
         let visible = readable_project_ids_mcp(&self.db)?;
-        let (issue, module_name, rels, aliases) = self.read(|conn| {
+        let (issue, module_name, rels, aliases, tracking) = self.read(|conn| {
             let id = queries::resolve_identifier(conn, &input.identifier)?;
             let mut issue = queries::get_issue(conn, id)?;
             // LIF-488: before annotation, so no status of a hidden issue is read.
@@ -2832,7 +2951,11 @@ No issues found."
             };
             // LIF-487: identifiers it had before a move, which still resolve.
             let aliases = queries::issue_move::issue_aliases(conn, issue.id)?;
-            Ok((issue, module_name, rels, aliases))
+            // Features and milestones hold only their own project's issues,
+            // so the read gate below covers them. Most issues have neither,
+            // and their output is unchanged.
+            let tracking = planning::issue_tracking_line(conn, issue.id)?;
+            Ok((issue, module_name, rels, aliases, tracking))
         })?;
         require_read_mcp(&self.db, issue.project_id)?;
         let claimant = issue.claim.as_ref().and_then(|_| self.claimant(None));
@@ -2901,6 +3024,9 @@ No issues found."
                 };
                 writeln!(output, "Claimed by {}{yours}", claim.describe())
             })?;
+            tracking
+                .as_deref()
+                .map_or(Ok(()), |line| writeln!(output, "{line}"))?;
             [
                 ("Blocks: ", rels.blocks.as_slice()),
                 ("Blocked by: ", rels.blocked_by.as_slice()),
@@ -3066,7 +3192,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Export Markdown for an issue, a page, or a whole project. A project comes back in pages; continue with offset."
+        description = "Export an issue, page or project as Markdown. Projects come in batches by offset."
     )]
     async fn export(&self, Parameters(input): Parameters<ExportInput>) -> String {
         let mut log = ReadLog::new("export");
@@ -3116,18 +3242,35 @@ No issues found."
             .map_err(|error| error.to_string())?;
         let this = self.clone();
         let identifier = ident.to_string();
-        let (bundle, _slot) = tokio::task::spawn_blocking(move || {
+        let (offset, limit) = export_pages::window(input.offset, input.limit);
+        let (text, _slot) = tokio::task::spawn_blocking(move || {
             let visible = visible.as_ref();
-            let bundle = match kind {
-                Kind::Issue => {
-                    this.read(|conn| crate::export::export_issue(conn, &identifier, visible))
-                }
-                Kind::Page => this.read(|conn| crate::export::export_page(conn, &identifier)),
+            let first_file = |bundle: crate::export::ExportBundle| {
+                bundle.files.into_iter().next().map(|file| file.content)
+            };
+            let text = match kind {
+                Kind::Issue => this
+                    .read(|conn| crate::export::export_issue(conn, &identifier, visible))
+                    .map(first_file)?
+                    .unwrap_or_else(|| "Error: issue export produced no files".into()),
+                Kind::Page => this
+                    .read(|conn| crate::export::export_page(conn, &identifier))
+                    .map(first_file)?
+                    .unwrap_or_else(|| "Error: page export produced no files".into()),
                 Kind::Project => {
-                    this.read(|conn| crate::export::export_project(conn, &identifier, visible))
+                    let project = this.read(|conn| {
+                        crate::export::export_project_documents(
+                            conn,
+                            &identifier,
+                            visible,
+                            offset,
+                            limit,
+                        )
+                    })?;
+                    export_pages::render_project_page(&project, offset)
                 }
-            }?;
-            Ok::<_, String>((bundle, slot))
+            };
+            Ok::<_, String>((text, slot))
         })
         .await
         .map_err(|error| format!("export worker failed: {error}"))??;
@@ -3138,21 +3281,7 @@ No issues found."
             Kind::Project => "project",
         };
         log.entity(project_id, entity_type, entity_id, ident);
-        match kind {
-            Kind::Page => Ok(bundle.files.into_iter().next().map_or_else(
-                || "Error: page export produced no files".into(),
-                |file| file.content,
-            )),
-            Kind::Issue => Ok(bundle.files.into_iter().next().map_or_else(
-                || "Error: issue export produced no files".into(),
-                |file| file.content,
-            )),
-            Kind::Project => Ok(export_pages::render_project_page(
-                &bundle,
-                input.offset,
-                input.limit,
-            )),
-        }
+        Ok(text)
     }
 
     #[tool(
@@ -3162,7 +3291,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Create an issue, or up to 50 with issues."
+        description = "Create one issue (title required) or a batch via issues. Dates: YYYY-MM-DD. Relations use issue IDs."
     )]
     fn create_issue(&self, Parameters(input): Parameters<CreateIssueInput>) -> String {
         self.create_issue_inner(input)
@@ -3223,8 +3352,10 @@ No issues found."
         if input.title.trim().is_empty() {
             return Err("title is required (or pass issues to create several)".into());
         }
-        let conn = self.read_conn()?;
-        let pid = resolve_project(&conn, self.project_or_bound(input.project.as_deref())?)?;
+        let pid = resolve_project(
+            &*self.read_conn()?,
+            self.project_or_bound(input.project.as_deref())?,
+        )?;
         require_role_mcp(&self.db, pid, models::Role::Maintainer)?;
         // The project a binding supplied is not in `input`, so the resolved
         // one is part of the fingerprint: two sessions bound to different
@@ -3233,6 +3364,7 @@ No issues found."
         if let Some(replayed) = self.replay(op_key.as_ref())? {
             return Ok(replayed);
         }
+        let conn = self.read_conn()?;
         let module_id = match &input.module {
             Some(name) => Some(resolve_module(&conn, pid, name)?),
             None => None,
@@ -3551,7 +3683,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Update an issue. Only the fields you pass change."
+        description = "Edit issue text or fields, claim work or close with evidence. Dates: YYYY-MM-DD."
     )]
     fn update_issue(&self, Parameters(input): Parameters<UpdateIssueInput>) -> String {
         self.update_issue_inner(input)
@@ -3559,6 +3691,19 @@ No issues found."
     }
 
     fn update_issue_inner(&self, input: UpdateIssueInput) -> Result<String, String> {
+        let change = TextInput {
+            field: input.field,
+            old_string: input.old_string,
+            new_string: input.new_string,
+            replace_all: input.replace_all,
+            overwrite: input.overwrite,
+        }
+        .validate(
+            "description",
+            input.description,
+            input.title.is_some(),
+            input.expected_seq,
+        )?;
         // LIF-486: evidence documents a close, so it rides only on a
         // transition to done. Cancelled work has nothing to verify, and a
         // verification badge on abandoned work would mislead the reader.
@@ -3588,7 +3733,7 @@ No issues found."
             // Over HTTP nothing would remember the worker for the next call,
             // so a claim taken here would be hidden from its own holder's
             // reads. The header is the one place that names it.
-            if !self.has_own_worker() && self.session_worker().as_deref() != Some(worker) {
+            if !self.is_stdio() && self.session_worker().as_deref() != Some(worker) {
                 return Err(format!(
                     "over HTTP the worker is the X-Lific-Worker header: send 'X-Lific-Worker: {worker}' on every request to resume that claim, and leave worker out"
                 ));
@@ -3616,7 +3761,7 @@ No issues found."
         let caller = self.caller_username(input.assignees.as_deref())?;
         let mut claim_note = None;
         let mut previous_seq = None;
-        let (issue, cascade_action, cascaded_steps, cascaded_plans, verification) = self
+        let (issue, cascade_action, cascaded_steps, cascaded_plans, verification, replaced) = self
             .transaction(|conn| {
             // The plan cascades (migrations 020, 061, 062) key on an issue
             // entering or leaving done/cancelled. Keep an audit checkpoint
@@ -3657,6 +3802,8 @@ No issues found."
                 Some(previous_issue.project_id),
                 models::Role::Maintainer,
             )?;
+            let source = change.source();
+            let text = change.apply(input.title, &previous_issue.title, &previous_issue.description)?;
             let mut status = models::Status::parse_opt(input.status.as_deref())
                 .map_err(crate::error::LificError::BadRequest)?;
             // LIF-525: claim or release first, so a refused claim refuses the
@@ -3688,12 +3835,12 @@ No issues found."
                     claim_note = Some(ClaimNote::Released(released.is_some()));
                 }
             }
-            let issue = queries::update_issue(
+            let issue = queries::update_issue_with_source(
                 conn,
                 id,
                 &models::UpdateIssue {
-                    title: input.title.clone(),
-                    description: input.description.clone(),
+                    title: text.title,
+                    description: text.body,
                     status,
                     priority: models::Priority::parse_opt(input.priority.as_deref())
                         .map_err(crate::error::LificError::BadRequest)?,
@@ -3707,12 +3854,12 @@ No issues found."
                             names::stored_label_names(conn, previous_issue.project_id, labels)
                         })
                         .transpose()?,
-                    // LIF-441: omitted means last-writer-wins, unchanged.
                     expected_seq: input.expected_seq,
                     assignees: resolve_assignee_names(input.assignees.clone(), caller.as_deref())?,
                     attachments,
                     ..Default::default()
                 },
+                source,
             )?;
             // Mirrors migration 061: done and cancelled both resolve a step.
             let resolved = |status: &str| matches!(status, "done" | "cancelled");
@@ -3754,6 +3901,7 @@ No issues found."
                 cascaded_steps,
                 cascaded_plans,
                 verification,
+                text.replaced,
             ))
         })?;
         let event = crate::realtime::RealtimeEvent::IssueUpdated {
@@ -3780,17 +3928,23 @@ No issues found."
         Ok(render_response(|output| {
             write!(
                 output,
-                "Updated {}: {}",
-                IssueReference {
-                    context: context.as_deref(),
-                    identifier: &issue.identifier,
+                "{} {}",
+                if replaced.is_some() {
+                    "Edited"
+                } else {
+                    "Updated"
                 },
                 IssueLine {
                     issue: &issue,
                     module: None,
                     context: context.as_deref(),
-                }
+                    grouped_by: None,
+                },
             )?;
+            if let Some((field, count)) = replaced {
+                write!(output, " | {field}: {count} replaced")?;
+            }
+            write!(output, " | seq: {}", issue.seq)?;
             cascade_action.map_or(Ok(()), |action| {
                 write!(
                     output,
@@ -3849,7 +4003,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Move an issue to another project. It gets a new ID there; the old ID keeps resolving. Comments, relations, history and plan steps come along."
+        description = "Move an issue to another project. Old ID still resolves. Ends claims; keeps comments, relations, history and plan steps."
     )]
     fn move_issue(&self, Parameters(input): Parameters<MoveIssueInput>) -> String {
         self.move_issue_inner(input).unwrap_or_else(error_response)
@@ -3913,6 +4067,7 @@ No issues found."
                     issue,
                     module: None,
                     context: context.as_deref(),
+                    grouped_by: None,
                 },
                 moved.previous_identifier,
             )?;
@@ -3941,6 +4096,27 @@ No issues found."
                         separator: ", ",
                     }
                 )
+            })?;
+            // Features and milestones hold only their own project's issues.
+            moved.dropped_features.split_first().map_or(Ok(()), |_| {
+                write!(
+                    output,
+                    "\nUnlinked from features of the old project: {}",
+                    JoinedStrings {
+                        values: &moved.dropped_features,
+                        separator: ", ",
+                    }
+                )
+            })?;
+            moved.dropped_milestones.split_first().map_or(Ok(()), |_| {
+                write!(
+                    output,
+                    "\nRemoved from milestones of the old project: {}",
+                    JoinedStrings {
+                        values: &moved.dropped_milestones,
+                        separator: ", ",
+                    }
+                )
             })
         }))
     }
@@ -3952,17 +4128,17 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Change every matching issue in one call, at most 500; narrow the filters for more. Returns the count."
+        description = "Update the first 500 matching issues atomically. Without filters all issues match, including closed ones."
     )]
     fn bulk_update(&self, Parameters(input): Parameters<BulkUpdateInput>) -> String {
         self.bulk_update_inner(input).unwrap_or_else(error_response)
     }
 
     fn bulk_update_inner(&self, input: BulkUpdateInput) -> Result<String, String> {
-        let conn = self.read_conn()?;
-        let pid = resolve_project(&conn, &input.project)?;
+        let pid = resolve_project(&*self.read_conn()?, &input.project)?;
         // Authz: mirror update_issue — project-scoped Maintainer gate.
         require_role_mcp(&self.db, pid, models::Role::Maintainer)?;
+        let conn = self.read_conn()?;
         let filter_module_id = match &input.filter_module {
             Some(name) => Some(resolve_module(&conn, pid, name)?),
             None => None,
@@ -4037,103 +4213,8 @@ No issues found."
     }
 
     #[tool(
-        annotations(
-            read_only_hint = false,
-            destructive_hint = true,
-            idempotent_hint = false,
-            open_world_hint = false
-        ),
-        description = "Replace one exact string in an issue's description, or title with field='title'. Cheaper than update_issue for small edits."
-    )]
-    fn edit_issue(&self, Parameters(input): Parameters<EditIssueInput>) -> String {
-        self.edit_issue_inner(input).unwrap_or_else(error_response)
-    }
-
-    fn edit_issue_inner(&self, input: EditIssueInput) -> Result<String, String> {
-        let (id, project_id) = self.read(|conn| {
-            let id = queries::resolve_identifier(conn, &input.identifier)?;
-            let project_id = queries::get_issue(conn, id)?.project_id;
-            Ok((id, project_id))
-        })?;
-        require_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
-        let issue = self.transaction(|conn| {
-            let issue = queries::get_issue(conn, id)?;
-            // Read inside the transaction: the gate above ran on a read
-            // connection, and this is the project the write actually lands in.
-            let issue_project_id = issue.project_id;
-
-            let field = input.field.as_deref().unwrap_or("description");
-            // Normalize string-field inputs through the same proper-JSON
-            // heuristic that `update_issue` applies, so an edit sourced from
-            // a double-escaping client matches stored content.
-            let (current, old_norm, new_norm) = match field {
-                "description" => (
-                    issue.description,
-                    queries::unescape_text(&input.old_string),
-                    queries::unescape_text(&input.new_string),
-                ),
-                "title" => (
-                    issue.title,
-                    input.old_string.clone(),
-                    input.new_string.clone(),
-                ),
-                other => {
-                    return Err(crate::error::LificError::BadRequest(format!(
-                        "invalid field '{other}'; expected 'description' or 'title'"
-                    )));
-                }
-            };
-
-            let updated = apply_edit(
-                &current,
-                &old_norm,
-                &new_norm,
-                input.replace_all.unwrap_or(false),
-            )?;
-
-            let mut patch = models::UpdateIssue::default();
-            match field {
-                "title" => patch.title = Some(updated),
-                "description" => patch.description = Some(updated),
-                _ => unreachable!(),
-            }
-            // LIF-369: an edit can add or drop an attachment reference, and it
-            // does so with the editor's reach.
-            patch.attachments =
-                sync_link_actor_conn(conn, Some(issue_project_id), models::Role::Maintainer)?;
-
-            queries::update_issue(conn, id, &patch)
-        })?;
-        self.emit_with_seq(
-            crate::realtime::RealtimeEvent::IssueUpdated {
-                project_id: issue.project_id,
-                issue_id: issue.id,
-            },
-            issue.seq,
-        );
-        let mut issue = issue;
-        self.retain_visible_relations(std::slice::from_mut(&mut issue))?;
-        let context = current_issue_link_context();
-        Ok(render_response(|output| {
-            write!(
-                output,
-                "Edited {}: {}",
-                IssueReference {
-                    context: context.as_deref(),
-                    identifier: &issue.identifier,
-                },
-                IssueLine {
-                    issue: &issue,
-                    module: None,
-                    context: context.as_deref(),
-                }
-            )
-        }))
-    }
-
-    #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Issues grouped by status (default), priority, or module. Closed columns show only counts unless include_closed=true."
+        description = "Group up to 500 project issues into columns. Closed issues count only unless include_closed=true."
     )]
     fn get_board(&self, Parameters(input): Parameters<GetBoardInput>) -> String {
         let mut log = ReadLog::new("get_board");
@@ -4158,6 +4239,7 @@ No issues found."
                 &models::ListIssuesQuery {
                     project_id: Some(pid),
                     limit: Some(BOARD_CAP),
+                    without_description: true,
                     ..Default::default()
                 },
             )
@@ -4232,7 +4314,11 @@ No issues found."
         };
         let mut ordered: Vec<(&String, &Vec<&models::Issue>)> = groups.iter().collect();
         ordered.sort_by_key(|(key, _)| rank(key));
-        let context = current_issue_link_context();
+        let context = current_issue_link_context().map(|links| links.for_issue_rows());
+        let grouped_by = match group_by {
+            "priority" | "module" => group_by,
+            _ => "status",
+        };
         let max_per_column = input.max_per_column.filter(|n| *n >= 0);
         Ok(render_response(|output| {
             truncated
@@ -4243,6 +4329,9 @@ No issues found."
                     )
                 })
                 .transpose()?;
+            if let Some(links) = &context {
+                output.write_str(&links.issue_links_note(identifiers(&issues)))?;
+            }
             ordered.into_iter().try_for_each(|(group, items)| {
                 // Status grouping keeps closed groups as count-only stubs:
                 // header + stub on ONE line, replacing the item lines.
@@ -4270,7 +4359,8 @@ No issues found."
                         IssueLine {
                             issue,
                             module: None,
-                            context: context.as_deref(),
+                            context: context.as_ref(),
+                            grouped_by: Some(grouped_by),
                         }
                     )
                 })?;
@@ -4304,7 +4394,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Link two issues: blocks, relates_to, or duplicate. For blocks, source blocks target; pass user or from/until instead of source to make target wait on a person or dates."
+        description = "Link issues: source blocks or duplicates target. To wait on a person or date, replace source with user or from and optional until."
     )]
     fn link_issues(&self, Parameters(input): Parameters<LinkIssuesInput>) -> String {
         self.link_issues_inner(input).unwrap_or_else(error_response)
@@ -4357,7 +4447,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Remove a relation between two issues, or clear target's wait by user or from."
+        description = "Remove all relations between two issues in both directions, or clear target's wait by user or from."
     )]
     fn unlink_issues(&self, Parameters(input): Parameters<UnlinkIssuesInput>) -> String {
         self.unlink_issues_inner(input)
@@ -4403,7 +4493,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Get a page. Over 30,000 characters you get its outline and opening; read the rest by section."
+        description = "Get a page. Over 30,000 characters: outline and opening only. Read the rest by section or offset."
     )]
     pub(super) fn get_page(&self, Parameters(input): Parameters<GetPageInput>) -> String {
         let mut log = ReadLog::new("get_page");
@@ -4456,16 +4546,21 @@ No issues found."
         Ok(render_response(|output| {
             writeln!(
                 output,
-                "{}{} — {}\nStatus: {} | Folder: {} | seq: {}\nCreated: {} | Updated: {}",
+                "{}{} — {}\nStatus: {} | Folder: {} | seq: {}",
                 if page.pinned { "📌 " } else { "" },
                 page_reference(context.as_deref(), &page),
                 page.title,
                 page.status,
                 folder_name.as_deref().unwrap_or("none"),
-                page.seq,
-                page.created_at,
-                page.updated_at
+                page.seq
             )?;
+            if input.section.is_none() && !input.outline.unwrap_or(false) {
+                writeln!(
+                    output,
+                    "Created: {} | Updated: {}",
+                    page.created_at, page.updated_at
+                )?;
+            }
             if page.conventions {
                 writeln!(output, "{}", conventions_label(&page))?;
             }
@@ -4491,16 +4586,15 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Create a page in a project, or omit project for a workspace page"
+        description = "Create a page. Omit project for a workspace page, even when repo-bound."
     )]
     fn create_page(&self, Parameters(input): Parameters<CreatePageInput>) -> String {
         self.create_page_inner(input).unwrap_or_else(error_response)
     }
 
     fn create_page_inner(&self, input: CreatePageInput) -> Result<String, String> {
-        let conn = self.read_conn()?;
         let project_id = match &input.project {
-            Some(p) => Some(resolve_project(&conn, p)?),
+            Some(p) => Some(resolve_project(&*self.read_conn()?, p)?),
             None => None,
         };
         require_page_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
@@ -4513,11 +4607,10 @@ No issues found."
             return Ok(replayed);
         }
         let folder_id = match (&input.folder, project_id) {
-            (Some(name), Some(pid)) => Some(resolve_folder(&conn, pid, name)?),
+            (Some(name), Some(pid)) => Some(resolve_folder(&*self.read_conn()?, pid, name)?),
             (Some(_), None) => return Err("folder requires a project".into()),
             _ => None,
         };
-        drop(conn);
         let context = current_issue_link_context();
         let render = |page: &models::Page| {
             // LIF-481: warn the writer when readers will get an outline.
@@ -4587,27 +4680,45 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Update a page. Only the fields you pass change."
+        description = "Edit page text or fields."
     )]
     fn update_page(&self, Parameters(input): Parameters<UpdatePageInput>) -> String {
         self.update_page_inner(input).unwrap_or_else(error_response)
     }
 
     fn update_page_inner(&self, input: UpdatePageInput) -> Result<String, String> {
+        let change = TextInput {
+            field: input.field,
+            old_string: input.old_string,
+            new_string: input.new_string,
+            replace_all: input.replace_all,
+            overwrite: input.overwrite,
+        }
+        .validate(
+            "content",
+            input.content,
+            input.title.is_some(),
+            input.expected_seq,
+        )?;
         let (id, project_id) = self.read(|conn| {
             let id = queries::resolve_page_identifier(conn, &input.identifier)?;
             let project_id = queries::get_page(conn, id)?.project_id;
             Ok((id, project_id))
         })?;
         require_page_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
-        let page = self.transaction(|conn| {
+        let (page, replaced) = self.transaction(|conn| {
+            let current = queries::get_page(conn, id)?;
+            let page_project_id = current.project_id;
+            let attachments =
+                sync_link_actor_conn(conn, page_project_id, models::Role::Maintainer)?;
+            let source = change.source();
+            let text = change.apply(input.title, &current.title, &current.content)?;
             // LIF-145 sentinel: field omitted (None) = skip, empty string = clear
             // (move page to root), non-empty = resolve folder + set.
             let folder_id = match &input.folder {
                 Some(name) if name.is_empty() => Some(None),
                 Some(name) => {
-                    let page = queries::get_page(conn, id)?;
-                    let pid = page.project_id.ok_or_else(|| {
+                    let pid = page_project_id.ok_or_else(|| {
                         crate::error::LificError::BadRequest(
                             "page has no project for folder resolution".into(),
                         )
@@ -4616,17 +4727,12 @@ No issues found."
                 }
                 None => None,
             };
-            // LIF-369/LIF-409: resolved before the write it authorizes,
-            // against the page's project as it stands inside this transaction.
-            let page_project_id = queries::get_page(conn, id)?.project_id;
-            let attachments =
-                sync_link_actor_conn(conn, page_project_id, models::Role::Maintainer)?;
-            queries::update_page(
+            let page = queries::update_page_with_source(
                 conn,
                 id,
                 &models::UpdatePage {
-                    title: input.title.clone(),
-                    content: input.content.clone(),
+                    title: text.title,
+                    content: text.body,
                     folder_id,
                     status: input.status.clone(),
                     pinned: input.pinned,
@@ -4636,12 +4742,13 @@ No issues found."
                         }
                         (labels, _) => labels.map(<[String]>::to_vec),
                     },
-                    // LIF-441: omitted means last-writer-wins, unchanged.
                     expected_seq: input.expected_seq,
                     attachments,
                     ..Default::default()
                 },
-            )
+                source,
+            )?;
+            Ok((page, text.replaced))
         })?;
         if let Some(project_id) = page.project_id {
             self.emit(crate::realtime::RealtimeEvent::ProjectUpdated { project_id });
@@ -4650,97 +4757,14 @@ No issues found."
         // LIF-481: warn the writer when readers will get an outline.
         let warning = super::page_reads::oversize_warning(&page.content);
         Ok(render_response(|output| {
-            write!(
-                output,
-                "Updated {}: {}",
-                page_reference(context.as_deref(), &page),
-                page.title
-            )?;
-            output.push_str(warning.as_deref().unwrap_or_default());
-            Ok(())
-        }))
-    }
-
-    #[tool(
-        annotations(
-            read_only_hint = false,
-            destructive_hint = true,
-            idempotent_hint = false,
-            open_world_hint = false
-        ),
-        description = "Replace one exact string in a page's content, or title with field='title'."
-    )]
-    fn edit_page(&self, Parameters(input): Parameters<EditPageInput>) -> String {
-        self.edit_page_inner(input).unwrap_or_else(error_response)
-    }
-
-    fn edit_page_inner(&self, input: EditPageInput) -> Result<String, String> {
-        let (id, project_id) = self.read(|conn| {
-            let id = queries::resolve_page_identifier(conn, &input.identifier)?;
-            let project_id = queries::get_page(conn, id)?.project_id;
-            Ok((id, project_id))
-        })?;
-        require_page_role_mcp(&self.db, project_id, models::Role::Maintainer)?;
-        let page = self.transaction(|conn| {
-            let page = queries::get_page(conn, id)?;
-            // Read inside the transaction: this is the project the write
-            // actually lands in, not the one a read connection saw earlier.
-            let page_project_id = page.project_id;
-
-            let field = input.field.as_deref().unwrap_or("content");
-            // Mirror update_page's proper-JSON heuristic on content so an
-            // edit from a double-escaping client matches stored content.
-            let (current, old_norm, new_norm) = match field {
-                "content" => (
-                    page.content,
-                    queries::unescape_text(&input.old_string),
-                    queries::unescape_text(&input.new_string),
-                ),
-                "title" => (
-                    page.title,
-                    input.old_string.clone(),
-                    input.new_string.clone(),
-                ),
-                other => {
-                    return Err(crate::error::LificError::BadRequest(format!(
-                        "invalid field '{other}'; expected 'content' or 'title'"
-                    )));
-                }
-            };
-
-            let updated = apply_edit(
-                &current,
-                &old_norm,
-                &new_norm,
-                input.replace_all.unwrap_or(false),
-            )?;
-
-            let mut patch = models::UpdatePage::default();
-            match field {
-                "title" => patch.title = Some(updated),
-                "content" => patch.content = Some(updated),
-                _ => unreachable!(),
+            let reference = page_reference(context.as_deref(), &page);
+            if let Some((field, count)) = replaced {
+                let target = if field == "title" { &page.title } else { field };
+                write!(output, "Edited {reference}: {target} | {count} replaced")?;
+            } else {
+                write!(output, "Updated {reference}: {}", page.title)?;
             }
-            // LIF-369: an edit can add or drop an attachment reference, and it
-            // does so with the editor's reach.
-            patch.attachments =
-                sync_link_actor_conn(conn, page_project_id, models::Role::Maintainer)?;
-
-            queries::update_page(conn, id, &patch)
-        })?;
-        if let Some(project_id) = page.project_id {
-            self.emit(crate::realtime::RealtimeEvent::ProjectUpdated { project_id });
-        }
-        let context = current_issue_link_context();
-        // LIF-481: warn the writer when readers will get an outline.
-        let warning = super::page_reads::oversize_warning(&page.content);
-        Ok(render_response(|output| {
-            write!(
-                output,
-                "Edited {}: {}",
-                page_reference(context.as_deref(), &page),
-                page.title
-            )?;
+            write!(output, " | seq: {}", page.seq)?;
             output.push_str(warning.as_deref().unwrap_or_default());
             Ok(())
         }))
@@ -4753,13 +4777,14 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Delete an issue, page, plan, project, module, label, or folder."
+        description = "Delete a record. Deleting a project permanently removes its contents."
     )]
     fn delete(&self, Parameters(input): Parameters<DeleteInput>) -> String {
         self.delete_inner(input).unwrap_or_else(error_response)
     }
 
     fn delete_inner(&self, input: DeleteInput) -> Result<String, String> {
+        let input = resource_fields::delete_without_blanks(input);
         match input.resource_type.as_str() {
             "issue" => {
                 let issue = self.read(|conn| {
@@ -4767,6 +4792,11 @@ No issues found."
                     queries::get_issue(conn, id)
                 })?;
                 require_role_mcp(&self.db, issue.project_id, models::Role::Maintainer)?;
+                resource_fields::check_delete_project(
+                    &*self.read_conn()?,
+                    &input,
+                    Some(issue.project_id),
+                )?;
                 let seq = self.write(|conn| {
                     queries::delete_issue(conn, issue.id)?;
                     // The tombstone's seq, not the pre-delete one (LIF-440).
@@ -4787,6 +4817,11 @@ No issues found."
                     queries::plans::get_plan(conn, id)
                 })?;
                 require_role_mcp(&self.db, plan.project_id, models::Role::Maintainer)?;
+                resource_fields::check_delete_project(
+                    &*self.read_conn()?,
+                    &input,
+                    Some(plan.project_id),
+                )?;
                 self.write(|conn| queries::plans::delete_plan(conn, plan.id))?;
                 self.emit(crate::realtime::RealtimeEvent::ProjectUpdated {
                     project_id: plan.project_id,
@@ -4799,6 +4834,11 @@ No issues found."
                     queries::get_page(conn, id)
                 })?;
                 require_page_role_mcp(&self.db, page.project_id, models::Role::Maintainer)?;
+                resource_fields::check_delete_project(
+                    &*self.read_conn()?,
+                    &input,
+                    page.project_id,
+                )?;
                 self.write(|conn| queries::delete_page(conn, page.id))?;
                 if let Some(project_id) = page.project_id {
                     self.emit(crate::realtime::RealtimeEvent::ProjectUpdated { project_id });
@@ -4809,6 +4849,7 @@ No issues found."
                 let id =
                     self.read(|conn| queries::resolve_project_identifier(conn, &input.identifier))?;
                 require_project_delete_role_mcp(&self.db, id)?;
+                resource_fields::check_delete_project(&*self.read_conn()?, &input, Some(id))?;
                 let (project, audience) =
                     self.write(|conn| queries::delete_project_with_audience(conn, id))?;
                 let event = crate::realtime::RealtimeEvent::ProjectDeleted {
@@ -4848,15 +4889,16 @@ No issues found."
                 self.emit(crate::realtime::RealtimeEvent::ProjectUpdated { project_id: pid });
                 Ok(format!("Deleted {} {reference}", input.resource_type))
             }
-            other => Ok(format!(
-                "Unknown type '{other}'. Use issue, page, plan, project, module, label, or folder."
+            kind @ ("feature" | "milestone") => self.delete_feature_or_milestone(kind, &input),
+            other => Err(format!(
+                "Unknown type '{other}'. Use issue, page, plan, feature, milestone, project, module, label, or folder."
             )),
         }
     }
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List projects, modules, labels, folders, pages, issues, or plans. Most types need project. Project rows show a one-line description, members, your role, and counts per status.",
+        description = "List projects, modules, pages, plans or other records. Project rows include members, your role and issue counts.",
         output_schema = outputs::schema::<outputs::ResourceList>()
     )]
     fn list_resources(&self, Parameters(input): Parameters<ListResourcesInput>) -> StructuredReply {
@@ -4870,14 +4912,27 @@ No issues found."
         input: ListResourcesInput,
         log: &mut ReadLog,
     ) -> Result<(String, outputs::ResourceList), String> {
+        let input = resource_filters::checked(input)?;
         let context = current_issue_link_context();
         let listed =
             |items: Vec<outputs::ResourceRow>, next_offset: Option<i64>| outputs::ResourceList {
                 resource_type: input.resource_type.clone(),
+                links: context
+                    .as_ref()
+                    .filter(|_| !items.is_empty())
+                    .map(|links| links.row_patterns([input.resource_type.as_str()]))
+                    .filter(|links| !links.is_empty()),
                 items,
+                note: None,
                 next_offset,
             };
-        let empty = |text: String| (text, listed(Vec::new(), None));
+        let empty = |text: String| {
+            let structured = outputs::ResourceList {
+                note: Some(text.clone()),
+                ..listed(Vec::new(), None)
+            };
+            (text, structured)
+        };
         match input.resource_type.as_str() {
             "plan" => {
                 let proj = self.project_or_bound(input.project.as_deref())?;
@@ -4899,13 +4954,13 @@ No issues found."
                     )
                 })?;
                 let identity = super::current_identity(&self.db);
-                for plan in &mut plans {
-                    crate::authz::hide_unreadable_plan_issue_refs(&self.db, &identity, plan)
-                        .map_err(|e| e.to_string())?;
-                }
+                crate::authz::hide_unreadable_plans_issue_refs(&self.db, &identity, &mut plans)
+                    .map_err(|e| e.to_string())?;
                 if plans.is_empty() {
                     return Ok(empty("No plans found.".into()));
                 }
+                let progress =
+                    |plan: &models::Plan| format!("{}/{} done", plan.done_count, plan.step_count);
                 let items = plans
                     .iter()
                     .map(|plan| outputs::ResourceRow {
@@ -4913,7 +4968,10 @@ No issues found."
                         identifier: Some(plan.identifier.clone()),
                         title: Some(plan.title.clone()),
                         status: Some(plan.status.clone()),
-                        url: plan_reference(context.as_deref(), plan).url(),
+                        detail: Some(match &plan.anchor_identifier {
+                            Some(anchor) => format!("{}, anchor {anchor}", progress(plan)),
+                            None => progress(plan),
+                        }),
                         ..Default::default()
                     })
                     .collect();
@@ -4922,12 +4980,11 @@ No issues found."
                     plans.iter().try_for_each(|plan| {
                         write!(
                             output,
-                            "- {} | {} | {} ({}/{} done)",
+                            "- {} | {} | {} ({})",
                             plan_reference(context.as_deref(), plan),
                             plan.status,
                             plan.title,
-                            plan.done_count,
-                            plan.step_count
+                            progress(plan)
                         )?;
                         plan.anchor_identifier.as_deref().map_or(Ok(()), |anchor| {
                             write!(
@@ -4968,10 +5025,11 @@ No issues found."
                 let visible = visible_project_ids_mcp(&self.db)?;
                 let readable = readable_project_ids_mcp(&self.db)?;
                 let identity = super::current_identity(&self.db).map(|identity| identity.user);
+                let claimant = self.claimant(None);
                 let (ps, stats, mut rosters, caller, counts, team) = self.read(|conn| {
                     Ok((
                         queries::list_projects(conn)?,
-                        queries::project_agent_stats(conn)?,
+                        queries::project_agent_stats(conn, claimant.as_ref())?,
                         queries::members::rosters_by_project(conn)?,
                         // The gates' view of the caller: a bot answers as its
                         // owner, so "you" matches what the caller may see.
@@ -5017,54 +5075,62 @@ No issues found."
                 ps.sort_by(|left, right| cmp_projects_by_activity(left, right, &stats));
                 let verbose = input.verbose.unwrap_or(false);
                 let now = Utc::now();
+                let rows: Vec<(Option<String>, String)> = ps
+                    .iter()
+                    .map(|project| {
+                        let description = match project.description.trim() {
+                            "" => None,
+                            full if verbose => Some(full.to_string()),
+                            summary => Some(first_line_summary(summary).to_string()),
+                        };
+                        let mut detail = stats
+                            .get(&project.id)
+                            .map(|stats| ProjectAgentStats { stats, now }.to_string())
+                            .unwrap_or_default();
+                        if show_roster {
+                            detail += &roles::ProjectRoster {
+                                members: rosters.get(&project.id).map_or(&[], Vec::as_slice),
+                                caller: caller.as_ref(),
+                                show: show_members.as_deref(),
+                            }
+                            .to_string();
+                        }
+                        detail += &roles::ProjectStatusCounts {
+                            counts: counts.get(&project.id),
+                            statuses: &statuses,
+                        }
+                        .to_string();
+                        (description, detail)
+                    })
+                    .collect();
                 let items = ps
                     .iter()
-                    .map(|project| outputs::ResourceRow {
-                        id: Some(project.id),
+                    .zip(&rows)
+                    .map(|(project, (description, detail))| outputs::ResourceRow {
                         identifier: Some(project.identifier.clone()),
                         name: Some(project.name.clone()),
-                        url: project_reference(context.as_deref(), &project.identifier).url(),
+                        description: description.clone(),
+                        detail: Some(detail.trim_start_matches([' ', '|']).to_string())
+                            .filter(|detail| !detail.is_empty()),
                         ..Default::default()
                     })
                     .collect();
                 let text = render_response(|output| {
                     writeln!(output, "{} projects:", ps.len())?;
-                    ps.iter().try_for_each(|project| {
-                        write!(
-                            output,
-                            "- {} | {}",
-                            project_reference(context.as_deref(), &project.identifier,),
-                            project.name
-                        )?;
-                        match project.description.trim() {
-                            "" => Ok(()),
-                            full if verbose => write!(output, " — {full}"),
-                            summary => write!(output, " — {}", first_line_summary(summary)),
-                        }?;
-                        stats.get(&project.id).map_or(Ok(()), |stats| {
-                            write!(output, "{}", ProjectAgentStats { stats, now })
-                        })?;
-                        if show_roster {
+                    ps.iter()
+                        .zip(&rows)
+                        .try_for_each(|(project, (description, detail))| {
                             write!(
                                 output,
-                                "{}",
-                                roles::ProjectRoster {
-                                    members: rosters.get(&project.id).map_or(&[], Vec::as_slice),
-                                    caller: caller.as_ref(),
-                                    show: show_members.as_deref(),
-                                }
+                                "- {} | {}",
+                                project_reference(context.as_deref(), &project.identifier),
+                                project.name
                             )?;
-                        }
-                        write!(
-                            output,
-                            "{}",
-                            roles::ProjectStatusCounts {
-                                counts: counts.get(&project.id),
-                                statuses: &statuses,
+                            if let Some(description) = description {
+                                write!(output, " — {description}")?;
                             }
-                        )?;
-                        output.write_char('\n')
-                    })
+                            writeln!(output, "{detail}")
+                        })
                 });
                 Ok((text, listed(items, None)))
             }
@@ -5097,11 +5163,9 @@ No issues found."
                 let items = issues
                     .iter()
                     .map(|issue| outputs::ResourceRow {
-                        id: Some(issue.id),
                         identifier: Some(issue.identifier.clone()),
                         title: Some(issue.title.clone()),
                         status: Some(issue.status.to_string()),
-                        url: issue_reference(context.as_deref(), &issue.identifier).url(),
                         ..Default::default()
                     })
                     .collect();
@@ -5111,13 +5175,14 @@ No issues found."
                         "{} issues (use list_issues for filtering):",
                         issues.len()
                     )?;
+                    if let Some(links) = &context {
+                        output.write_str(&links.issue_links_note(identifiers(&issues)))?;
+                    }
                     issues.iter().try_for_each(|issue| {
                         writeln!(
                             output,
                             "- {} | {} | {}",
-                            issue_reference(context.as_deref(), &issue.identifier),
-                            issue.status,
-                            issue.title
+                            issue.identifier, issue.status, issue.title
                         )
                     })?;
                     append_pagination_hint(output, has_more, offset + limit)
@@ -5125,16 +5190,14 @@ No issues found."
                 Ok((text, listed(items, has_more.then_some(offset + limit))))
             }
             "page" => {
-                let resolver = self.read_conn()?;
                 let project_id = match &input.project {
-                    Some(p) => Some(resolve_project(&resolver, p)?),
+                    Some(p) => Some(resolve_project(&*self.read_conn()?, p)?),
                     None => None,
                 };
-                // Project-scoped: Viewer gate. Cross-project (no `project`
-                // filter): filter by visibility instead of denying (LIF-198
-                // scope item 2) — a workspace page (project_id None) is
-                // excluded for any non-admin.
-                let visible = if let Some(pid) = project_id {
+                // Project-scoped: Viewer gate. Without `project`: every page the
+                // caller may read (LIF-590), filtered in the query. Workspace
+                // pages are admin-only, and only an admin's filter is `None`.
+                let readable = if let Some(pid) = project_id {
                     require_read_mcp(&self.db, pid)?;
                     None
                 } else {
@@ -5142,19 +5205,12 @@ No issues found."
                 };
                 log.scope(project_id);
                 let folder_id = match (&input.folder, project_id) {
-                    (Some(name), Some(pid)) => Some(resolve_folder(&resolver, pid, name)?),
+                    (Some(name), Some(pid)) => {
+                        Some(resolve_folder(&*self.read_conn()?, pid, name)?)
+                    }
                     _ => None,
                 };
-                // Workspace pages carry no labels, so only a project listing
-                // has a stored label name to match.
-                let label = match (input.label.as_deref(), project_id) {
-                    (Some(name), Some(pid)) => Some(
-                        names::stored_label_name(&resolver, pid, name).map_err(sanitize_error)?,
-                    ),
-                    (name, _) => name.map(str::to_owned),
-                };
-                drop(resolver);
-                let label = label.as_deref();
+                let label = input.label.as_deref();
                 let status = input.status.as_deref();
                 let order_by = input.order_by.as_deref();
                 let order = input.order.as_deref();
@@ -5165,33 +5221,69 @@ No issues found."
                     queries::MAX_PAGE_LIMIT,
                 );
                 let (pages, folder_names) = self.read(|conn| {
-                    let pages = queries::list_pages_page(
-                        conn,
-                        project_id,
-                        folder_id,
-                        label,
-                        status,
-                        order_by,
-                        order,
-                        Some(limit),
-                        Some(offset),
-                    )?;
-                    // One folders round-trip for the whole listing — folders
-                    // are project-scoped, so workspace pages never have one.
-                    let folder_names: std::collections::HashMap<i64, String> = match project_id {
-                        Some(pid) => queries::list_folders(conn, pid)?
-                            .into_iter()
-                            .map(|f| (f.id, f.name))
-                            .collect(),
-                        None => std::collections::HashMap::new(),
+                    let pages = match project_id {
+                        Some(pid) => {
+                            let label = label
+                                .map(|name| names::stored_label_name(conn, pid, name))
+                                .transpose()?;
+                            queries::list_pages_page(
+                                conn,
+                                project_id,
+                                folder_id,
+                                label.as_deref(),
+                                status,
+                                order_by,
+                                order,
+                                Some(limit),
+                                Some(offset),
+                            )?
+                        }
+                        None => {
+                            let label_ids = label
+                                .map(|name| names::page_label_ids(conn, readable.as_ref(), name))
+                                .transpose()?;
+                            queries::list_readable_pages(
+                                conn,
+                                readable.as_ref(),
+                                label_ids.as_deref(),
+                                status,
+                                order_by,
+                                order,
+                                Some(limit),
+                                Some(offset),
+                            )?
+                        }
                     };
+                    // One folders round-trip per project listed; workspace
+                    // pages never have a folder.
+                    let mut folder_names = std::collections::HashMap::<i64, String>::new();
+                    let in_folders: std::collections::BTreeSet<i64> = pages
+                        .items
+                        .iter()
+                        .filter(|page| page.folder_id.is_some())
+                        .filter_map(|page| page.project_id)
+                        .collect();
+                    for pid in in_folders {
+                        let folders = queries::list_folders(conn, pid)?;
+                        folder_names.extend(folders.into_iter().map(|f| (f.id, f.name)));
+                    }
                     Ok((pages, folder_names))
                 })?;
                 let has_more = pages.has_more;
-                let pages = filter_visible(pages.items, &visible, |p| p.project_id);
+                let pages = pages.items;
                 if pages.is_empty() {
                     return Ok(empty("No pages found.".into()));
                 }
+                // Timestamps are "YYYY-MM-DD HH:MM:SS"; the date part keeps
+                // list lines scannable. Full stamps live on get_page.
+                let updated = |page: &models::Page| {
+                    let date = page.updated_at.split(' ').next();
+                    date.unwrap_or(&page.updated_at).to_string()
+                };
+                let folder = |page: &models::Page| {
+                    page.folder_id
+                        .and_then(|folder_id| folder_names.get(&folder_id))
+                };
                 let items = pages
                     .iter()
                     .map(|page| outputs::ResourceRow {
@@ -5199,22 +5291,19 @@ No issues found."
                         identifier: Some(page.identifier.clone()),
                         title: Some(page.title.clone()),
                         status: Some(page.status.clone()),
-                        url: page_reference(context.as_deref(), page).url(),
                         conventions: page.conventions.then_some(true),
+                        detail: (page.conventions && !page.conventions_enabled)
+                            .then(|| "conventions turned off".into()),
+                        pinned: page.pinned.then_some(true),
+                        labels: page.labels.clone(),
+                        folder: folder(page).cloned(),
+                        updated: Some(updated(page)),
                         ..Default::default()
                     })
                     .collect();
                 let text = render_response(|output| {
                     writeln!(output, "{} pages:", pages.len())?;
                     pages.iter().try_for_each(|page| {
-                        // Timestamps are "YYYY-MM-DD HH:MM:SS"; the date
-                        // part keeps list lines scannable. Full stamps
-                        // live on get_page.
-                        let updated = page
-                            .updated_at
-                            .split(' ')
-                            .next()
-                            .unwrap_or(&page.updated_at);
                         let pin = if page.pinned { "📌 " } else { "" };
                         write!(
                             output,
@@ -5240,10 +5329,9 @@ No issues found."
                                 }
                             )
                         })?;
-                        page.folder_id
-                            .and_then(|folder_id| folder_names.get(&folder_id))
+                        folder(page)
                             .map_or(Ok(()), |folder| write!(output, " (folder: {folder})"))?;
-                        writeln!(output, " — updated {updated}")
+                        writeln!(output, " — updated {}", updated(page))
                     })?;
                     append_pagination_hint(output, has_more, offset + limit)
                 });
@@ -5251,10 +5339,10 @@ No issues found."
             }
             "module" => {
                 let proj = self.project_or_bound(input.project.as_deref())?;
-                let resolver = self.read_conn()?;
-                let pid = resolve_project(&resolver, proj)?;
+                let pid = resolve_project(&*self.read_conn()?, proj)?;
                 require_read_mcp(&self.db, pid)?;
                 log.scope(Some(pid));
+                let resolver = self.read_conn()?;
                 let canonical_project = canonical_project_identifier(&resolver, pid)?;
                 let modules = queries::list_modules(&resolver, pid).map_err(|e| e.to_string())?;
                 let items = modules
@@ -5263,10 +5351,16 @@ No issues found."
                         id: Some(module.id),
                         name: Some(module.name.clone()),
                         status: Some(module.status.to_string()),
-                        url: module_reference(context.as_deref(), &canonical_project, module).url(),
+                        description: (!module.description.is_empty())
+                            .then(|| module.description.clone()),
                         ..Default::default()
                     })
                     .collect();
+                let mut structured = listed(items, None);
+                // A module row has no identifier to take the project from.
+                if let Some(links) = &mut structured.links {
+                    crate::links::name_project(links, &canonical_project);
+                }
                 let text = render_response(|output| {
                     writeln!(output, "{} modules:", modules.len())?;
                     modules.iter().try_for_each(|module| {
@@ -5282,7 +5376,7 @@ No issues found."
                         output.write_char('\n')
                     })
                 });
-                Ok((text, listed(items, None)))
+                Ok((text, structured))
             }
             "label" => {
                 let proj = self.project_or_bound(input.project.as_deref())?;
@@ -5295,6 +5389,7 @@ No issues found."
                     .map(|label| outputs::ResourceRow {
                         id: Some(label.id),
                         name: Some(label.name.clone()),
+                        color: Some(label.color.clone()),
                         ..Default::default()
                     })
                     .collect();
@@ -5328,9 +5423,14 @@ No issues found."
                 });
                 Ok((text, listed(items, None)))
             }
-            other => Ok(empty(format!(
-                "Unknown type '{other}'. Use project, module, label, folder, page, issue, or plan."
-            ))),
+            kind @ ("feature" | "milestone") => {
+                let (text, items) = self.list_features_or_milestones(kind, &input, log)?;
+                if items.is_empty() {
+                    return Ok(empty(text));
+                }
+                Ok((text, listed(items, None)))
+            }
+            other => Err(resource_filters::unknown_type(other)),
         }
     }
 
@@ -5341,7 +5441,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Create or update a project, module, label, or folder. Project: name and identifier to create, project to update; before creating one, ask the user how it will work with agents to choose conventions. Others: project, plus name to create or current_name to update."
+        description = "Create or update a project, module, label or folder. Before creating a project, ask the user how it will work with agents to choose conventions."
     )]
     fn manage_resource(&self, Parameters(input): Parameters<ManageResourceInput>) -> String {
         self.manage_resource_inner(input.normalize_quotes())
@@ -5349,6 +5449,8 @@ No issues found."
     }
 
     fn manage_resource_inner(&self, input: ManageResourceInput) -> Result<String, String> {
+        let input = resource_fields::without_blanks(input);
+        resource_fields::refuse_foreign(&input)?;
         let context = current_issue_link_context();
         match (input.resource_type.as_str(), input.action.as_str()) {
             ("project", "create") => {
@@ -5415,6 +5517,10 @@ No issues found."
                 };
                 let pid = resolve_project(&*self.read_conn()?, proj)?;
                 require_role_mcp(&self.db, pid, models::Role::Lead)?;
+                resource_fields::check_project_name(
+                    &self.read(|conn| queries::get_project(conn, pid))?,
+                    &input.current_name,
+                )?;
                 // LIF-524: `none` dismisses the briefing's suggestion; a
                 // template creates the conventions page a project lacks.
                 let conventions = match input.conventions.as_deref() {
@@ -5442,7 +5548,7 @@ No issues found."
                         Some(choice) => {
                             if let Some(existing) = queries::conventions_page(conn, pid)? {
                                 return Err(crate::error::LificError::Conflict(format!(
-                                    "{} is already this project's conventions page. Edit it with edit_page or update_page; empty or delete it to turn it off.",
+                                    "{} is already this project's conventions page. Edit it with update_page; empty or delete it to turn it off.",
                                     existing.identifier
                                 )));
                             }
@@ -5491,9 +5597,9 @@ No issues found."
                 let Some(ref proj) = input.project else {
                     return Err("project required".into());
                 };
-                let resolver = self.read_conn()?;
-                let pid = resolve_project(&resolver, proj)?;
+                let pid = resolve_project(&*self.read_conn()?, proj)?;
                 require_structure_role_mcp(&self.db, pid)?;
+                let resolver = self.read_conn()?;
                 let canonical_project = canonical_project_identifier(&resolver, pid)?;
                 drop(resolver);
                 let Some(ref name) = input.name else {
@@ -5524,9 +5630,9 @@ No issues found."
                 let Some(ref proj) = input.project else {
                     return Err("project required".into());
                 };
-                let resolver = self.read_conn()?;
-                let pid = resolve_project(&resolver, proj)?;
+                let pid = resolve_project(&*self.read_conn()?, proj)?;
                 require_structure_role_mcp(&self.db, pid)?;
+                let resolver = self.read_conn()?;
                 let canonical_project = canonical_project_identifier(&resolver, pid)?;
                 let Some(ref current) = input.current_name else {
                     return Err("current_name required to identify module".into());
@@ -5643,7 +5749,7 @@ No issues found."
                 self.emit(crate::realtime::RealtimeEvent::ProjectUpdated { project_id: pid });
                 Ok(format!("Updated folder: {}", f.name))
             }
-            (rt, act) => Ok(format!(
+            (rt, act) => Err(format!(
                 "Unsupported: {rt}/{act}. Types: project, module, label, folder. Actions: create, update."
             )),
         }
@@ -5656,7 +5762,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Add a comment to an issue or page. The author is the caller."
+        description = "Comment on an issue or page."
     )]
     fn add_comment(&self, Parameters(input): Parameters<AddCommentInput>) -> String {
         self.add_comment_inner(input).unwrap_or_else(error_response)
@@ -5677,7 +5783,7 @@ No issues found."
             Some(context) => render_response(|output| {
                 write!(
                     output,
-                    "{} added to {} by {} at {}",
+                    "{} added to {} by {} at {} | seq: {}",
                     reference_with_context(
                         Some(context.as_context()),
                         comment_reference_kind(parent_identifier, parent, comment.id),
@@ -5687,14 +5793,15 @@ No issues found."
                         comment_parent_reference_kind(parent_identifier, parent),
                     ),
                     comment.author,
-                    comment.created_at
+                    comment.created_at,
+                    comment.seq
                 )
             }),
             None => render_response(|output| {
                 write!(
                     output,
-                    "Comment #{} added to {} by {} at {}",
-                    comment.id, parent_identifier, comment.author, comment.created_at
+                    "Comment #{} added to {} by {} at {} | seq: {}",
+                    comment.id, parent_identifier, comment.author, comment.created_at, comment.seq
                 )
             }),
         };
@@ -5736,7 +5843,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List comments on an issue or page: the 50 newest by default. Page with offset, or order=asc for oldest first."
+        description = "List comments on an issue or page."
     )]
     fn list_comments(&self, Parameters(input): Parameters<ListCommentsInput>) -> String {
         let mut log = ReadLog::new("list_comments");
@@ -5902,7 +6009,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Edit a comment: old_string/new_string replaces one exact string, content replaces the body. Author or admin only."
+        description = "Edit a comment."
     )]
     fn edit_comment(&self, Parameters(input): Parameters<EditCommentInput>) -> String {
         self.edit_comment_inner(input)
@@ -5914,7 +6021,14 @@ No issues found."
         // itself is applied only after the authorization checks below, so a
         // "not found" or "matches N locations" error can never describe a
         // comment the caller is not allowed to read.
-        let edit = CommentEdit::from_input(&input).map_err(|e| e.to_string())?;
+        let change = TextInput {
+            field: None,
+            old_string: input.old_string,
+            new_string: input.new_string,
+            replace_all: input.replace_all,
+            overwrite: input.overwrite,
+        }
+        .validate("content", input.content, false, input.expected_seq)?;
         let (comment, context) = self.transaction(|conn| {
             let actor = resolve_comment_actor_conn(conn)?;
             let existing = queries::comments::get_comment(conn, input.comment_id)?;
@@ -5936,16 +6050,32 @@ No issues found."
                     "you can only edit your own comments".into(),
                 ));
             }
-            let body = edit.apply(&existing.content)?;
+            if let Some(expected) = input.expected_seq
+                && expected != existing.seq
+            {
+                return Err(crate::error::LificError::update_conflict(
+                    &format!("comment #{}", existing.id),
+                    expected,
+                    existing.seq,
+                    &existing,
+                ));
+            }
+            let source = change.source();
+            let body = change.apply(None, "", &existing.content)?.body.ok_or_else(|| {
+                crate::error::LificError::BadRequest(
+                    "Nothing to edit. Pass old_string and new_string, or content with overwrite=true and expected_seq.".into()
+                )
+            })?;
             // LIF-375: shared with the REST edit path; re-derives mentions
             // and attachment links from the new body (LIF-369).
-            let comment = queries::comments::update_comment_with_mentions(
+            let comment = queries::comments::update_comment_with_source(
                 conn,
                 input.comment_id,
                 context.project_id(),
                 // The editor's reach, not the original author's.
                 models::AttachmentActor::Authenticated(models::CommentActor::from(&actor.user)),
                 &body,
+                source,
             )?;
             Ok((comment, context))
         })?;
@@ -5960,19 +6090,20 @@ No issues found."
             Some(context) => render_response(|output| {
                 write!(
                     output,
-                    "{} edited at {}",
+                    "{} edited at {} | seq: {}",
                     reference_with_context(
                         Some(context.as_context()),
                         comment_reference_kind(parent_identifier, parent, comment.id),
                     ),
-                    comment.updated_at
+                    comment.updated_at,
+                    comment.seq
                 )
             }),
             None => render_response(|output| {
                 write!(
                     output,
-                    "Comment #{} edited at {}",
-                    comment.id, comment.updated_at
+                    "Comment #{} edited at {} | seq: {}",
+                    comment.id, comment.updated_at, comment.seq
                 )
             }),
         })
@@ -5985,7 +6116,7 @@ No issues found."
             idempotent_hint = true,
             open_world_hint = false
         ),
-        description = "Delete a comment by id. Author or admin only."
+        description = "Delete a comment."
     )]
     fn delete_comment(&self, Parameters(input): Parameters<DeleteCommentInput>) -> String {
         self.delete_comment_inner(input)
@@ -6043,7 +6174,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Create a nested step plan that outlives the session. A step with issue mirrors it: closing either closes both."
+        description = "Create a nested plan. Linked steps and issues mirror completion."
     )]
     fn create_plan(&self, Parameters(input): Parameters<CreatePlanInput>) -> String {
         self.create_plan_inner(input).unwrap_or_else(error_response)
@@ -6127,7 +6258,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Get a plan's full step tree. Each step shows its #id (the step_id), done state, and linked issue."
+        description = "Read a plan's full tree with step IDs."
     )]
     fn get_plan(&self, Parameters(input): Parameters<GetPlanInput>) -> String {
         let mut log = ReadLog::new("get_plan");
@@ -6163,7 +6294,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Replace one exact string in a plan step's description, or title with field='title'."
+        description = "Replace an exact string in a plan step's description or title."
     )]
     fn edit_plan_step(&self, Parameters(input): Parameters<EditPlanStepInput>) -> String {
         self.edit_plan_step_inner(input)
@@ -6171,13 +6302,14 @@ No issues found."
     }
 
     fn edit_plan_step_inner(&self, input: EditPlanStepInput) -> Result<String, String> {
-        let field = input.field.clone().unwrap_or_else(|| "description".into());
+        let field = input.field.as_deref().unwrap_or("description");
         let plan_project_id = self.read(|conn| {
             let plan_id = queries::plans::resolve_plan_identifier(conn, &input.plan)?;
-            Ok(queries::plans::get_plan(conn, plan_id)?.project_id)
+            Ok(queries::plans::read_plan_row(conn, plan_id)?.project_id)
         })?;
         require_role_mcp(&self.db, plan_project_id, models::Role::Maintainer)?;
-        let plan = self.write(|conn| {
+        // Keep the match and the write together across stdio processes too.
+        let (plan, count) = self.transaction(|conn| {
             let plan_id = queries::plans::resolve_plan_identifier(conn, &input.plan)?;
             queries::plans::assert_step_in_plan(conn, plan_id, input.step_id)?;
             let (find, replace) = if field == "description" {
@@ -6188,35 +6320,34 @@ No issues found."
             } else {
                 (input.old_string.clone(), input.new_string.clone())
             };
-            queries::plans::edit_step_text(
+            let count = queries::plans::edit_step_text(
                 conn,
                 input.step_id,
-                &field,
+                field,
                 &find,
                 &replace,
                 input.replace_all.unwrap_or(false),
             )?;
-            queries::plans::get_plan(conn, plan_id)
+            Ok((queries::plans::read_plan_row(conn, plan_id)?, count))
         })?;
         self.emit(crate::realtime::RealtimeEvent::ProjectUpdated {
             project_id: plan.project_id,
         });
         let context = current_issue_link_context();
         Ok(render_response(|output| {
-            writeln!(
-                output,
-                "Edited step #{} in {}",
-                input.step_id,
-                plan_reference(context.as_deref(), &plan)
-            )?;
             write!(
                 output,
-                "{}",
-                PlanView {
-                    plan: &plan,
-                    context: context.as_deref(),
-                    full_descriptions: false,
-                }
+                "Edited step #{} in {}: {} (matches: {count}) | {} | {}/{} done",
+                input.step_id,
+                plan_reference(context.as_deref(), &plan),
+                if field.is_empty() {
+                    "description"
+                } else {
+                    field
+                },
+                plan.status,
+                plan.done_count,
+                plan.step_count
             )
         }))
     }
@@ -6228,7 +6359,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Change one step (step_id): done, rename, attach or detach an issue, add a child, move, delete. Without step_id: change the plan or add a top-level step. Plan status never closes the anchor issue."
+        description = "Update, move or delete a step. Omit step_id to edit the plan. Plan status never closes its anchor issue."
     )]
     fn update_plan_step(&self, Parameters(input): Parameters<UpdatePlanStepInput>) -> String {
         self.update_plan_step_inner(input)
@@ -6522,7 +6653,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Upload a file (max 10 MiB) and get Markdown to embed. Over stdio pass a local path; over HTTP pass size for a one-time upload URL, or base64 for small files. Types: PNG, JPEG, GIF, WebP, SVG, PDF, plain text, ZIP, MP4, WebM, Ogg, MP3, SQLite, HWP. Optionally link it to an issue, page, or comment."
+        description = "Upload a file with path, size or content_base64. Returns Markdown. Max 10 MiB. PNG, JPEG, GIF, WebP, SVG, PDF, plain text, ZIP, MP4, WebM, Ogg, MP3, SQLite, HWP."
     )]
     fn upload_attachment(&self, Parameters(input): Parameters<UploadAttachmentInput>) -> String {
         self.upload_attachment_inner(input)
@@ -6664,7 +6795,7 @@ No issues found."
                 result
             })?
             .ok_or_else(|| {
-                "attachment storage is busy (a backup or restore is running); retry shortly"
+                "attachment storage is busy, for example with a project export; retry shortly"
                     .to_string()
             })?;
         event.into_iter().for_each(|event| self.emit(event));
@@ -6701,7 +6832,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "Read attachment text, images, or binary content; HTTP may return a download URL."
+        description = "Read attachment text, images or binary content."
     )]
     fn get_attachment(
         &self,
@@ -6939,7 +7070,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List attachments on an issue or page, or in a project."
+        description = "List attachments for an issue, page or project."
     )]
     fn list_attachments(&self, Parameters(input): Parameters<ListAttachmentsInput>) -> String {
         let mut log = ReadLog::new("list_attachments");
@@ -6953,14 +7084,12 @@ No issues found."
     fn attachment_read_project(&self, attachment_id: i64) -> Result<Option<i64>, String> {
         let visible = readable_project_ids_mcp(&self.db)?;
         self.read(|conn| {
-            for (entity, entity_id) in queries::attachments::links_for(conn, attachment_id)? {
-                if let Some((_, Some(project_id))) = attachment_link_label(conn, entity, entity_id)?
-                    && visible.as_ref().is_none_or(|ids| ids.contains(&project_id))
-                {
-                    return Ok(Some(project_id));
-                }
-            }
-            Ok(None)
+            Ok(queries::attachments::link_labels(conn, &[attachment_id])?
+                .remove(&attachment_id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|link| link.project_id)
+                .find(|id| visible.as_ref().is_none_or(|ids| ids.contains(id))))
         })
     }
 
@@ -7148,23 +7277,28 @@ No issues found."
             (Some(set), Some(id)) => set.contains(&id),
         };
         self.read(|conn| {
+            let ids: Vec<i64> = attachments.iter().map(|attachment| attachment.id).collect();
+            let mut labels = queries::attachments::link_labels(conn, &ids)?;
+            let mut usernames = std::collections::HashMap::<i64, Option<String>>::new();
             attachments
                 .iter()
                 .map(|attachment| {
-                    let uploader = attachment
-                        .uploader_id
-                        .and_then(|id| queries::users::get_user_by_id(conn, id).ok())
-                        .map(|user| user.username);
-                    let mut links = Vec::new();
-                    for (entity, entity_id) in queries::attachments::links_for(conn, attachment.id)?
-                    {
-                        if let Some(label) = attachment_link_label(conn, entity, entity_id)?
-                            .filter(|(_, project_id)| is_visible(*project_id))
-                            .map(|(label, _)| label)
-                        {
-                            links.push(label);
-                        }
-                    }
+                    let uploader = attachment.uploader_id.and_then(|id| {
+                        usernames
+                            .entry(id)
+                            .or_insert_with(|| {
+                                let user = queries::users::get_user_by_id(conn, id).ok()?;
+                                Some(user.username)
+                            })
+                            .clone()
+                    });
+                    let links = labels
+                        .remove(&attachment.id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|link| is_visible(link.project_id))
+                        .map(|link| link.label)
+                        .collect();
                     Ok(AttachmentRow {
                         id: attachment.id,
                         filename: attachment.filename.clone(),
@@ -7367,51 +7501,6 @@ impl Display for AttachmentLines<'_> {
     }
 }
 
-/// Render one attachment link as `(display label, owning project)`. The
-/// project comes back so the caller can drop links it has no role on;
-/// `None` means the linked entity is gone (a dangling link the GC has not
-/// swept yet) and the row simply omits it.
-fn optional_entity<T>(
-    result: Result<T, crate::error::LificError>,
-) -> Result<Option<T>, crate::error::LificError> {
-    match result {
-        Ok(entity) => Ok(Some(entity)),
-        Err(crate::error::LificError::NotFound(_)) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn attachment_link_label(
-    conn: &rusqlite::Connection,
-    entity: models::AttachmentEntity,
-    entity_id: i64,
-) -> Result<Option<(String, Option<i64>)>, crate::error::LificError> {
-    let label = match entity {
-        models::AttachmentEntity::Issue => optional_entity(queries::get_issue(conn, entity_id))?
-            .map(|issue| (issue.identifier, Some(issue.project_id))),
-        models::AttachmentEntity::Page => optional_entity(queries::get_page(conn, entity_id))?
-            .map(|page| (page.identifier, page.project_id)),
-        models::AttachmentEntity::Comment => {
-            match optional_entity(queries::comments::get_comment(conn, entity_id))? {
-                None => None,
-                Some(comment) => {
-                    let parent = match (comment.issue_id, comment.page_id) {
-                        (Some(issue_id), _) => optional_entity(queries::get_issue(conn, issue_id))?
-                            .map(|issue| (issue.identifier, Some(issue.project_id))),
-                        (None, Some(page_id)) => optional_entity(queries::get_page(conn, page_id))?
-                            .map(|page| (page.identifier, page.project_id)),
-                        (None, None) => None,
-                    };
-                    parent.map(|(identifier, project_id)| {
-                        (format!("{identifier}#c{entity_id}"), project_id)
-                    })
-                }
-            }
-        }
-    };
-    Ok(label)
-}
-
 // LIFIC-11: process-wide serialization lock for MCP tests. `MCP_REQUEST_USER`
 // is a static shared across every concurrently-running test; before `mcp_gate`'s
 // legacy short-circuit was removed, gated mutations never read it, so the
@@ -7439,6 +7528,9 @@ pub(crate) fn acquire_test_guard() -> McpTestGuard {
 }
 
 #[cfg(test)]
+mod author_tests;
+
+#[cfg(test)]
 mod input_hardening_tests;
 
 #[cfg(test)]
@@ -7448,7 +7540,19 @@ mod name_lookup_tests;
 mod relation_visibility_tests;
 
 #[cfg(test)]
+mod resource_fields_tests;
+
+#[cfg(test)]
 mod roles_tests;
+
+#[cfg(test)]
+mod tests_resource_filters;
+
+#[cfg(test)]
+mod tests_blank_values;
+
+#[cfg(test)]
+mod tests_page_scope;
 
 #[cfg(test)]
 mod tests_decisions;
@@ -7469,6 +7573,9 @@ mod tests_stale;
 
 #[cfg(test)]
 mod tests_structured;
+
+#[cfg(test)]
+mod tests_same_facts;
 
 #[cfg(test)]
 mod tests_agent_reads;
@@ -8206,7 +8313,11 @@ mod tests {
         }));
 
         assert_eq!(
-            result, "Updated PLN-1: PLN-1 | done | none | Standalone",
+            result,
+            format!(
+                "Updated PLN-1 | done | none | Standalone | seq: {}",
+                issue_seq_of(&m, "PLN-1")
+            ),
             "unlinked issue must not invent a cascade note"
         );
     }
@@ -8221,7 +8332,7 @@ mod tests {
         .expect("issue seq")
     }
 
-    fn page_seq_of(m: &LificMcp, identifier: &str) -> i64 {
+    pub(super) fn page_seq_of(m: &LificMcp, identifier: &str) -> i64 {
         m.read(|conn| {
             let id = queries::resolve_page_identifier(conn, identifier)?;
             Ok(queries::get_page(conn, id)?.seq)
@@ -8316,6 +8427,8 @@ mod tests {
         m.update_page(Parameters(UpdatePageInput {
             identifier: "OCP-DOC-1".into(),
             content: Some("someone else got here first".into()),
+            overwrite: Some(true),
+            expected_seq: Some(stale_seq),
             ..Default::default()
         }));
         let current_seq = page_seq_of(&m, "OCP-DOC-1");
@@ -8323,6 +8436,7 @@ mod tests {
         let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "OCP-DOC-1".into(),
             content: Some("clobber".into()),
+            overwrite: Some(true),
             expected_seq: Some(stale_seq),
             ..Default::default()
         }));
@@ -8437,6 +8551,7 @@ mod tests {
         let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "SQP-DOC-1".into(),
             content: Some("## One\nedited\n".into()),
+            overwrite: Some(true),
             expected_seq: Some(header_seq(&full)),
             ..Default::default()
         }));
@@ -9375,9 +9490,11 @@ mod tests {
             result.contains("… +2 more (use list_issues)"),
             "got: {result}"
         );
-        // Exactly two issue lines rendered.
-        let rendered = result.matches("| todo | ").count();
+        // Exactly two issue lines rendered. The heading gives the status, so
+        // the lines don't.
+        let rendered = result.matches(" | none | todo-").count();
         assert_eq!(rendered, 2, "got: {result}");
+        assert!(!result.contains("| todo |"), "got: {result}");
     }
 
     #[test]
@@ -9535,12 +9652,7 @@ mod tests {
         let updated = m.update_page(Parameters(UpdatePageInput {
             identifier: "PG-DOC-1".into(),
             title: Some("Updated Doc".into()),
-            content: None,
-            folder: None,
-            status: None,
-            pinned: None,
-            labels: None,
-            expected_seq: None,
+            ..Default::default()
         }));
         assert!(updated.contains("Updated Doc"), "got: {updated}");
     }
@@ -9674,13 +9786,15 @@ mod tests {
         })
         .await;
 
+        // The comment's own link already gives its issue's URL.
         assert!(
             result.contains(
-                "- [comment #1](https://tracker.example/SRC/issues/SRC-1#comment-1) on [SRC-1](https://tracker.example/SRC/issues/SRC-1)"
+                "- [comment #1](https://tracker.example/SRC/issues/SRC-1#comment-1) on SRC-1 "
             ),
             "got: {result}"
         );
         assert!(!result.contains("[[comment"), "got: {result}");
+        assert!(!result.contains("Issue links"), "got: {result}");
     }
 
     // LIF-304: literal mode surfaces punctuation-heavy needles FTS tokenizes
@@ -10317,6 +10431,7 @@ mod tests {
             labels: vec!["bug".into()],
             blocks: vec!["T-2".into()],
             blocked_by: vec![],
+            hidden_blocker: false,
             relates_to: vec![],
             duplicates: vec!["T-3".into()],
             duplicated_by: vec!["T-4".into()],
@@ -10335,6 +10450,7 @@ mod tests {
                     issue: &issue,
                     module: None,
                     context: context.as_deref(),
+                    grouped_by: None,
                 }
             )
         });
@@ -10591,6 +10707,8 @@ mod tests {
         let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "ATU-1".into(),
             description: Some(format!("/api/attachments/{new}")),
+            overwrite: Some(true),
+            expected_seq: Some(issue_seq_of(&m, "ATU-1")),
             ..Default::default()
         }));
         assert!(result.starts_with("Updated ATU-1"), "got: {result}");
@@ -10619,10 +10737,10 @@ mod tests {
             ..Default::default()
         }));
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "ATE-1".into(),
-            old_string: "placeholder".into(),
-            new_string: format!("/api/attachments/{att}"),
+            old_string: Some("placeholder".into()),
+            new_string: Some(format!("/api/attachments/{att}")),
             ..Default::default()
         }));
         assert!(result.starts_with("Edited ATE-1"), "got: {result}");
@@ -10687,6 +10805,8 @@ mod tests {
         let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "ATQ-DOC-1".into(),
             content: Some(format!("/api/attachments/{new}")),
+            overwrite: Some(true),
+            expected_seq: Some(page_seq_of(&m, "ATQ-DOC-1")),
             ..Default::default()
         }));
         assert!(result.starts_with("Updated ATQ-DOC-1"), "got: {result}");
@@ -10715,10 +10835,10 @@ mod tests {
             ..Default::default()
         }));
 
-        let result = m.edit_page(Parameters(EditPageInput {
+        let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "ATR-DOC-1".into(),
-            old_string: "placeholder".into(),
-            new_string: format!("/api/attachments/{att}"),
+            old_string: Some("placeholder".into()),
+            new_string: Some(format!("/api/attachments/{att}")),
             ..Default::default()
         }));
         assert!(result.starts_with("Edited ATR-DOC-1"), "got: {result}");
@@ -10774,6 +10894,8 @@ mod tests {
         let result = m.edit_comment(Parameters(EditCommentInput {
             comment_id,
             content: Some(format!("/api/attachments/{new}")),
+            overwrite: Some(true),
+            expected_seq: Some(comment_seq_of(&m, comment_id)),
             ..Default::default()
         }));
         assert!(result.starts_with("Comment #"), "got: {result}");
@@ -10783,6 +10905,51 @@ mod tests {
             links_for(&m, new),
             vec![("comment".to_string(), comment_id)]
         );
+    }
+
+    #[test]
+    fn unlinked_threads_identify_each_comment_and_its_own_revision() {
+        let (m, _guard) = mcp();
+        seed_project(&m, "Test", "REV");
+        seed_issue(&m, "REV", "Notes");
+        let _user = seed_user(&m);
+        m.create_page(Parameters(CreatePageInput {
+            project: Some("REV".into()),
+            title: "Page".into(),
+            ..Default::default()
+        }));
+        for parent in ["REV-1", "REV-DOC-1"] {
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                let added = m.add_comment(Parameters(AddCommentInput {
+                    identifier: parent.into(),
+                    content: "Same text".into(),
+                    ..Default::default()
+                }));
+                let id = comment_id_from(&added);
+                let seq = m
+                    .read(|conn| queries::comments::comment_seq(conn, id))
+                    .unwrap();
+                assert!(added.ends_with(&format!(" | seq: {seq}")), "{added}");
+                handles.push(format!("comment #{id} (seq: {seq}): Same text"));
+            }
+            let listing = m.list_comments(Parameters(ListCommentsInput {
+                identifier: parent.into(),
+                ..Default::default()
+            }));
+            for handle in &handles {
+                assert!(listing.contains(handle), "{listing}");
+            }
+            if parent == "REV-1" {
+                let detail = m.get_issue(Parameters(GetIssueInput {
+                    identifier: parent.into(),
+                    ..Default::default()
+                }));
+                for handle in &handles {
+                    assert!(detail.contains(handle), "{detail}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -10900,6 +11067,8 @@ mod tests {
         m.update_issue(Parameters(UpdateIssueInput {
             identifier: "PRJ-1".into(),
             description: Some("d".repeat(900 * 1024)),
+            overwrite: Some(true),
+            expected_seq: Some(issue_seq_of(&m, "PRJ-1")),
             ..Default::default()
         }));
         let heavy = m.get_issue(Parameters(GetIssueInput {
@@ -10945,6 +11114,8 @@ mod tests {
         m.update_issue(Parameters(UpdateIssueInput {
             identifier: "PRJ-1".into(),
             description: Some("d".repeat(3 * 1024 * 1024)),
+            overwrite: Some(true),
+            expected_seq: Some(issue_seq_of(&m, "PRJ-1")),
             ..Default::default()
         }));
 
@@ -11561,6 +11732,8 @@ mod tests {
         let edited = m.edit_comment(Parameters(EditCommentInput {
             comment_id,
             content: Some("revised".into()),
+            overwrite: Some(true),
+            expected_seq: Some(comment_seq_of(&m, comment_id)),
             ..Default::default()
         }));
         assert!(edited.starts_with("Comment #"), "got: {edited}");
@@ -11665,7 +11838,7 @@ mod tests {
         );
     }
 
-    // ── LIF-113: edit_issue / edit_page (surgical string replacement) ────
+    // ── LIF-113: exact string replacement ────
 
     // Pure-function tests of the apply_edit helper. Kept thin because the
     // tool-level tests below exercise the same paths through the real DB.
@@ -11673,7 +11846,7 @@ mod tests {
     #[test]
     fn apply_edit_replaces_single_match() {
         let result = apply_edit("hello world", "world", "there", false).unwrap();
-        assert_eq!(result, "hello there");
+        assert_eq!(result, ("hello there".into(), 1));
     }
 
     #[test]
@@ -11706,17 +11879,17 @@ mod tests {
     #[test]
     fn apply_edit_replace_all_substitutes_every_occurrence() {
         let result = apply_edit("foo foo foo", "foo", "bar", true).unwrap();
-        assert_eq!(result, "bar bar bar");
+        assert_eq!(result, ("bar bar bar".into(), 3));
     }
 
     #[test]
     fn apply_edit_handles_unicode() {
         // Make sure str::matches + str::replace are unicode-safe.
         let result = apply_edit("café ☕ shop", "café ☕", "tea 🍵", false).unwrap();
-        assert_eq!(result, "tea 🍵 shop");
+        assert_eq!(result, ("tea 🍵 shop".into(), 1));
     }
 
-    // ── edit_issue (MCP tool) ────
+    // ── Exact edits with update_issue ────
 
     fn seed_issue_with_description(
         mcp: &LificMcp,
@@ -11744,12 +11917,11 @@ mod tests {
         seed_project(&m, "Test", "EDI");
         seed_issue_with_description(&m, "EDI", "T", "The quick brown fox");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDI-1".into(),
-            old_string: "brown".into(),
-            new_string: "red".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("brown".into()),
+            new_string: Some("red".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Edited"), "got: {result}");
 
@@ -11859,12 +12031,11 @@ mod tests {
             "export mangled content: {exported}"
         );
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "ESC-1".into(),
-            old_string: "```c\nprintf(\"\\n\");\n```".into(),
-            new_string: "```c\nputs(\"hello\");\n```".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("```c\nprintf(\"\\n\");\n```".into()),
+            new_string: Some("```c\nputs(\"hello\");\n```".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Edited"), "got: {result}");
 
@@ -11888,12 +12059,11 @@ mod tests {
         let issue_id = issue_id_for(&m, "EDE-1");
         drain_realtime(&mut rx);
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDE-1".into(),
-            old_string: "world".into(),
-            new_string: "there".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("world".into()),
+            new_string: Some("there".into()),
+            ..Default::default()
         }));
 
         assert!(result.starts_with("Edited"), "got: {result}");
@@ -11912,12 +12082,11 @@ mod tests {
         seed_project(&m, "Test", "EDN");
         seed_issue_with_description(&m, "EDN", "T", "hello world");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDN-1".into(),
-            old_string: "missing".into(),
-            new_string: "x".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("missing".into()),
+            new_string: Some("x".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("not found"), "got: {result}");
@@ -11936,32 +12105,42 @@ mod tests {
         seed_project(&m, "Test", "EDM");
         seed_issue_with_description(&m, "EDM", "T", "foo foo foo");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDM-1".into(),
-            old_string: "foo".into(),
-            new_string: "bar".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("foo".into()),
+            new_string: Some("bar".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("3 locations"), "got: {result}");
         assert!(result.contains("replace_all"), "got: {result}");
     }
 
-    #[test]
-    fn edit_issue_replace_all_succeeds_when_set() {
+    #[tokio::test]
+    async fn edit_issue_replace_all_reports_one_link_count_and_committed_revision() {
         let (m, _guard) = mcp();
         seed_project(&m, "Test", "EDA");
         seed_issue_with_description(&m, "EDA", "T", "foo foo foo");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
-            identifier: "EDA-1".into(),
-            old_string: "foo".into(),
-            new_string: "bar".into(),
-            field: None,
-            replace_all: Some(true),
-        }));
-        assert!(result.starts_with("Edited"), "got: {result}");
+        let context = crate::links::IssueLinkContext::parse("https://tracker.example").unwrap();
+        let result = crate::mcp::with_request_context(None, Some(context), || async {
+            m.update_issue(Parameters(UpdateIssueInput {
+                identifier: "EDA-1".into(),
+                old_string: Some("foo".into()),
+                new_string: Some("bar".into()),
+                replace_all: Some(true),
+                ..Default::default()
+            }))
+        })
+        .await;
+        let link = "[EDA-1](https://tracker.example/EDA/issues/EDA-1)";
+        assert!(result.starts_with(&format!("Edited {link} | ")), "{result}");
+        assert_eq!(result.matches(link).count(), 1);
+        let seq = issue_seq_of(&m, "EDA-1");
+        assert!(
+            result.ends_with(&format!("description: 3 replaced | seq: {seq}")),
+            "{result}"
+        );
 
         let detail = m.get_issue(Parameters(GetIssueInput {
             identifier: "EDA-1".into(),
@@ -11976,12 +12155,11 @@ mod tests {
         seed_project(&m, "Test", "EDE");
         seed_issue_with_description(&m, "EDE", "T", "anything");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDE-1".into(),
-            old_string: "".into(),
-            new_string: "x".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("".into()),
+            new_string: Some("x".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("empty"), "got: {result}");
@@ -11993,12 +12171,11 @@ mod tests {
         seed_project(&m, "Test", "EDS");
         seed_issue_with_description(&m, "EDS", "T", "hello");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDS-1".into(),
-            old_string: "hello".into(),
-            new_string: "hello".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("hello".into()),
+            new_string: Some("hello".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("differ"), "got: {result}");
@@ -12010,12 +12187,12 @@ mod tests {
         seed_project(&m, "Test", "EDT");
         seed_issue_with_description(&m, "EDT", "Old name here", "body");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDT-1".into(),
-            old_string: "Old".into(),
-            new_string: "New".into(),
+            old_string: Some("Old".into()),
+            new_string: Some("New".into()),
             field: Some("title".into()),
-            replace_all: None,
+            ..Default::default()
         }));
         assert!(result.starts_with("Edited"), "got: {result}");
         assert!(result.contains("New name here"), "got: {result}");
@@ -12034,12 +12211,12 @@ mod tests {
         seed_project(&m, "Test", "EDX");
         seed_issue_with_description(&m, "EDX", "T", "body");
 
-        let result = m.edit_issue(Parameters(EditIssueInput {
+        let result = m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDX-1".into(),
-            old_string: "body".into(),
-            new_string: "x".into(),
+            old_string: Some("body".into()),
+            new_string: Some("x".into()),
             field: Some("status".into()),
-            replace_all: None,
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("invalid field"), "got: {result}");
@@ -12061,12 +12238,11 @@ mod tests {
             ..Default::default()
         }));
 
-        m.edit_issue(Parameters(EditIssueInput {
+        m.update_issue(Parameters(UpdateIssueInput {
             identifier: "EDP-1".into(),
-            old_string: "change".into(),
-            new_string: "kept".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("change".into()),
+            new_string: Some("kept".into()),
+            ..Default::default()
         }));
 
         let detail = m.get_issue(Parameters(GetIssueInput {
@@ -12082,7 +12258,7 @@ mod tests {
         );
     }
 
-    // ── edit_page (MCP tool) ────
+    // ── Exact edits with update_page ────
 
     #[test]
     fn edit_page_content_works() {
@@ -12100,12 +12276,11 @@ mod tests {
             op_key: None,
         }));
 
-        let result = m.edit_page(Parameters(EditPageInput {
+        let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "EPC-DOC-1".into(),
-            old_string: "old body".into(),
-            new_string: "new body".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("old body".into()),
+            new_string: Some("new body".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Edited"), "got: {result}");
 
@@ -12152,12 +12327,11 @@ mod tests {
             vec![crate::realtime::RealtimeEvent::ProjectUpdated { project_id }]
         );
 
-        let edited = m.edit_page(Parameters(EditPageInput {
+        let edited = m.update_page(Parameters(UpdatePageInput {
             identifier: "PGE-DOC-1".into(),
-            old_string: "draft".into(),
-            new_string: "published".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("draft".into()),
+            new_string: Some("published".into()),
+            ..Default::default()
         }));
         assert!(edited.starts_with("Edited"), "got: {edited}");
         assert_eq!(
@@ -12182,12 +12356,12 @@ mod tests {
             op_key: None,
         }));
 
-        let result = m.edit_page(Parameters(EditPageInput {
+        let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "EPT-DOC-1".into(),
-            old_string: "Draft".into(),
-            new_string: "Final".into(),
+            old_string: Some("Draft".into()),
+            new_string: Some("Final".into()),
             field: Some("title".into()),
-            replace_all: None,
+            ..Default::default()
         }));
         assert!(result.starts_with("Edited"), "got: {result}");
         assert!(result.contains("Final Spec"), "got: {result}");
@@ -12223,12 +12397,11 @@ mod tests {
             op_key: None,
         }));
 
-        m.edit_page(Parameters(EditPageInput {
+        m.update_page(Parameters(UpdatePageInput {
             identifier: "EPP-DOC-1".into(),
-            old_string: "change".into(),
-            new_string: "kept".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("change".into()),
+            new_string: Some("kept".into()),
+            ..Default::default()
         }));
 
         let detail = m.get_page(Parameters(GetPageInput {
@@ -12274,12 +12447,11 @@ mod tests {
             op_key: None,
         }));
 
-        let result = m.edit_page(Parameters(EditPageInput {
+        let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "EPN-DOC-1".into(),
-            old_string: "missing".into(),
-            new_string: "x".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("missing".into()),
+            new_string: Some("x".into()),
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("not found"), "got: {result}");
@@ -12301,12 +12473,12 @@ mod tests {
             op_key: None,
         }));
 
-        let result = m.edit_page(Parameters(EditPageInput {
+        let result = m.update_page(Parameters(UpdatePageInput {
             identifier: "EPX-DOC-1".into(),
-            old_string: "body".into(),
-            new_string: "x".into(),
+            old_string: Some("body".into()),
+            new_string: Some("x".into()),
             field: Some("folder".into()),
-            replace_all: None,
+            ..Default::default()
         }));
         assert!(result.starts_with("Error"), "got: {result}");
         assert!(result.contains("invalid field"), "got: {result}");
@@ -12378,13 +12550,8 @@ mod tests {
 
         m.update_page(Parameters(UpdatePageInput {
             identifier: "PUL-DOC-1".into(),
-            title: None,
-            content: None,
-            folder: None,
-            status: None,
-            pinned: None,
             labels: Some(vec!["draft".into()]),
-            expected_seq: None,
+            ..Default::default()
         }));
 
         let detail = m.get_page(Parameters(GetPageInput {
@@ -12491,13 +12658,8 @@ mod tests {
         // Move into folder.
         let moved = m.update_page(Parameters(UpdatePageInput {
             identifier: "CLF-DOC-1".into(),
-            title: None,
-            content: None,
             folder: Some("Docs".into()),
-            status: None,
-            pinned: None,
-            labels: None,
-            expected_seq: None,
+            ..Default::default()
         }));
         assert!(!moved.starts_with("Error"), "move failed: {moved}");
         {
@@ -12509,13 +12671,8 @@ mod tests {
         // Move back to root via empty-string sentinel.
         let rooted = m.update_page(Parameters(UpdatePageInput {
             identifier: "CLF-DOC-1".into(),
-            title: None,
-            content: None,
             folder: Some(String::new()),
-            status: None,
-            pinned: None,
-            labels: None,
-            expected_seq: None,
+            ..Default::default()
         }));
         assert!(!rooted.starts_with("Error"), "root failed: {rooted}");
         let conn = m.db.read().unwrap();
@@ -13154,6 +13311,11 @@ mod tests {
             .unwrap_or_else(|| panic!("no comment id in: {result}"))
     }
 
+    pub(super) fn comment_seq_of(m: &LificMcp, id: i64) -> i64 {
+        m.read(|conn| queries::comments::comment_seq(conn, id))
+            .unwrap()
+    }
+
     #[test]
     fn edit_comment_author_can_edit_own() {
         let (m, _guard) = mcp();
@@ -13173,6 +13335,8 @@ mod tests {
         let edited = m.edit_comment(Parameters(EditCommentInput {
             comment_id: cid,
             content: Some("revised".into()),
+            overwrite: Some(true),
+            expected_seq: Some(comment_seq_of(&m, cid)),
             ..Default::default()
         }));
         assert!(
@@ -13230,6 +13394,8 @@ mod tests {
         let rejected = m.edit_comment(Parameters(EditCommentInput {
             comment_id: cid,
             content: Some(oversized),
+            overwrite: Some(true),
+            expected_seq: Some(comment_seq_of(&m, cid)),
             ..Default::default()
         }));
         assert!(
@@ -13306,6 +13472,8 @@ mod tests {
                 let edited = m.edit_comment(Parameters(EditCommentInput {
                     comment_id,
                     content: Some("revised".into()),
+                    overwrite: Some(true),
+                    expected_seq: Some(comment_seq_of(&m, comment_id)),
                     ..Default::default()
                 }));
                 let deleted = m.delete_comment(Parameters(DeleteCommentInput { comment_id }));
@@ -13349,6 +13517,8 @@ mod tests {
         m.edit_comment(Parameters(EditCommentInput {
             comment_id,
             content: Some("revised".into()),
+            overwrite: Some(true),
+            expected_seq: Some(comment_seq_of(&m, comment_id)),
             ..Default::default()
         }));
         assert_eq!(
@@ -13394,6 +13564,8 @@ mod tests {
         let edit = m.edit_comment(Parameters(EditCommentInput {
             comment_id: cid,
             content: Some("hijacked".into()),
+            overwrite: Some(true),
+            expected_seq: Some(comment_seq_of(&m, cid)),
             ..Default::default()
         }));
         assert!(
@@ -13507,7 +13679,9 @@ mod tests {
                 content: Some("snippet".into()),
                 old_string: Some("keep".into()),
                 new_string: Some("full new body".into()),
-                replace_all: None,
+                overwrite: Some(true),
+                expected_seq: Some(comment_seq_of(&m, cid)),
+                ..Default::default()
             },
             EditCommentInput {
                 comment_id: cid,
@@ -13527,6 +13701,8 @@ mod tests {
                 comment_id: cid,
                 content: Some("whole".into()),
                 replace_all: Some(true),
+                overwrite: Some(true),
+                expected_seq: Some(comment_seq_of(&m, cid)),
                 ..Default::default()
             },
         ];
@@ -13610,6 +13786,8 @@ mod tests {
         let edit = m.edit_comment(Parameters(EditCommentInput {
             comment_id: 9999,
             content: Some("nope".into()),
+            overwrite: Some(true),
+            expected_seq: Some(1),
             ..Default::default()
         }));
         assert!(edit.contains("Error"), "unknown edit must error: {edit}");
@@ -13804,12 +13982,11 @@ mod tests {
             labels: None,
             op_key: None,
         }));
-        m.edit_page(Parameters(EditPageInput {
+        m.update_page(Parameters(UpdatePageInput {
             identifier: "TST-DOC-1".into(),
-            old_string: "old body".into(),
-            new_string: "new body\nmore".into(),
-            field: None,
-            replace_all: None,
+            old_string: Some("old body".into()),
+            new_string: Some("new body\nmore".into()),
+            ..Default::default()
         }));
 
         let out = m.get_activity(Parameters(GetActivityInput {
@@ -14345,7 +14522,12 @@ mod tests {
             new_string: "Finished".into(),
             ..Default::default()
         }));
-        assert!(edited.contains("Edited step"), "{edited}");
+        assert_eq!(
+            edited,
+            format!(
+                "Edited step #{target_id} in PLN-PLAN-2: title (matches: 1) | active | 1/2 done"
+            )
+        );
         let after = get("PLN-PLAN-2");
         assert!(
             after.contains(&format!("- [ ] #{keep_id} Keep\n")),
@@ -14383,10 +14565,18 @@ mod tests {
         fn walk(value: &serde_json::Value, path: &str, found: &mut Vec<String>) {
             match value {
                 serde_json::Value::Object(map) => {
-                    for key in ["$schema", "format"] {
+                    for key in ["$schema", "format", "writeOnly"] {
                         if map.contains_key(key) {
                             found.push(format!("{path}: {key}"));
                         }
+                    }
+                    // The server refuses unknown names and suggests the right
+                    // one, and "" is only how serde spells "not sent".
+                    if map.get("additionalProperties") == Some(&serde_json::json!(false)) {
+                        found.push(format!("{path}: additionalProperties"));
+                    }
+                    if map.get("default") == Some(&serde_json::json!("")) {
+                        found.push(format!("{path}: empty default"));
                     }
                     if map.get("type").is_some_and(serde_json::Value::is_array) {
                         found.push(format!("{path}: type array"));
@@ -14427,6 +14617,63 @@ mod tests {
                 .is_none_or(Vec::is_empty),
             "{create}"
         );
+    }
+
+    /// Gemini checks every declared tool before it answers, so one schema that
+    /// breaks this fails every request of the session. (GitHub issue #140)
+    #[test]
+    fn every_object_declares_the_properties_it_requires() {
+        fn walk(schema: &serde_json::Value, path: &str, found: &mut Vec<String>) {
+            if !schema.is_object() {
+                return;
+            }
+            let none = serde_json::Map::new();
+            let map = |key: &str| schema[key].as_object().unwrap_or(&none);
+            let list = |key: &str| schema[key].as_array().into_iter().flatten();
+            let declared = map("properties");
+            if schema["type"] == "object" && declared.is_empty() {
+                found.push(format!("{path}: an object without properties"));
+            }
+            if schema["type"] == "array" && schema["items"].is_null() {
+                found.push(format!("{path}: an array without items"));
+            }
+            for name in list("required").filter_map(|name| name.as_str()) {
+                if !declared.contains_key(name) {
+                    found.push(format!("{path}: requires {name} without declaring it"));
+                }
+            }
+            for (name, child) in declared.iter().chain(map("$defs")) {
+                walk(child, &format!("{path}.{name}"), found);
+            }
+            let choices = list("anyOf").chain(list("oneOf")).chain(list("allOf"));
+            for child in choices.chain([&schema["items"]]) {
+                walk(child, &format!("{path}[]"), found);
+            }
+        }
+        let (m, _guard) = mcp();
+        let schemas = m.list_tool_schemas();
+        let mut found = Vec::new();
+        for (name, schema) in &schemas {
+            walk(schema, name, &mut found);
+        }
+        assert!(found.is_empty(), "{found:#?}");
+
+        let (_, create) = schemas
+            .iter()
+            .find(|(name, _)| name == "create_issue")
+            .unwrap();
+        let item = &create["properties"]["issues"]["items"]["properties"];
+        let accepted = serde_json::to_value(CreateIssueItem::default()).unwrap();
+        assert!(
+            item.as_object()
+                .unwrap()
+                .keys()
+                .eq(accepted.as_object().unwrap().keys()),
+            "a batch item declares every field it accepts, and no other: {item}"
+        );
+        for (name, schema) in item.as_object().unwrap() {
+            assert_eq!(schema["type"], create["properties"][name]["type"], "{name}");
+        }
     }
 
     #[test]
@@ -14801,7 +15048,7 @@ mod tests {
             anchor_issue: None,
             steps: Some(vec![PlanStepInput {
                 title: "step".into(),
-                description: Some("old text".into()),
+                description: Some("old text, old text".into()),
                 ..Default::default()
             }]),
             op_key: None,
@@ -14819,13 +15066,21 @@ mod tests {
             old_string: "old text".into(),
             new_string: "new text".into(),
             field: None,
-            replace_all: None,
+            replace_all: Some(true),
         }));
-        assert!(out.contains("Edited step"), "got: {out}");
+        assert_eq!(
+            out,
+            format!(
+                "Edited step #{step_id} in PLN-PLAN-1: description (matches: 2) | active | 0/1 done"
+            )
+        );
         let got = m.get_plan(Parameters(GetPlanInput {
             plan: "PLN-PLAN-1".into(),
         }));
-        assert!(got.contains("new text"), "edit should persist: {got}");
+        assert!(
+            got.contains("new text, new text"),
+            "edit should persist: {got}"
+        );
     }
 
     #[test]
@@ -15039,7 +15294,11 @@ mod tests {
         }));
 
         assert_eq!(
-            updated, "Updated ARC-1: ARC-1 | done | none | Mirrored work",
+            updated,
+            format!(
+                "Updated ARC-1 | done | none | Mirrored work | seq: {}",
+                issue_seq_of(&m, "ARC-1")
+            ),
             "archived-plan steps are frozen and must not produce a note"
         );
         let plan = m.get_plan(Parameters(GetPlanInput {
@@ -15272,24 +15531,6 @@ mod tests {
             .filter_map(|content| content.as_text().map(|text| text.text.clone()))
             .collect::<Vec<_>>()
             .join("\n")
-    }
-
-    #[test]
-    fn attachment_link_label_ignores_missing_entities_but_propagates_database_errors() {
-        let db = crate::db::open_memory().expect("test db");
-        let conn = db.write().unwrap();
-
-        assert!(
-            attachment_link_label(&conn, models::AttachmentEntity::Issue, 1)
-                .unwrap()
-                .is_none()
-        );
-
-        conn.execute("DROP TABLE issues", []).unwrap();
-        assert!(matches!(
-            attachment_link_label(&conn, models::AttachmentEntity::Issue, 1),
-            Err(crate::error::LificError::Database(_))
-        ));
     }
 
     #[test]
@@ -16188,50 +16429,68 @@ mod tests {
 
     #[test]
     fn the_fallback_classification_matches_the_documented_table() {
-        // Every row of the table on `project_or_bound`, in order.
-        let resolvable: [(&str, Option<&str>); 10] = [
-            ("list_issues", None),
-            ("create_issue", None),
-            ("get_board", None),
-            ("create_plan", None),
-            ("get_briefing", None),
-            ("list_resources", Some("issue")),
-            ("list_resources", Some("plan")),
-            ("list_resources", Some("module")),
-            ("list_resources", Some("label")),
-            ("list_resources", Some("folder")),
+        // Every row of the table on `project_or_bound`, in order:
+        // (tool, resource_type, action).
+        let resolvable: [(&str, Option<&str>, Option<&str>); 16] = [
+            ("list_issues", None, None),
+            ("create_issue", None, None),
+            ("get_board", None, None),
+            ("create_plan", None, None),
+            ("get_briefing", None, None),
+            ("list_resources", Some("issue"), None),
+            ("list_resources", Some("plan"), None),
+            ("list_resources", Some("module"), None),
+            ("list_resources", Some("label"), None),
+            ("list_resources", Some("folder"), None),
+            ("list_resources", Some("feature"), None),
+            ("list_resources", Some("milestone"), None),
+            ("manage_feature", None, Some("create")),
+            ("manage_milestone", None, Some("create")),
+            ("manage_feature", None, Some(" Create ")),
+            ("manage_milestone", None, Some("CREATE")),
         ];
-        for (tool, resource_type) in resolvable {
+        for (tool, resource_type, action) in resolvable {
             assert!(
-                project_fallback_applies(tool, resource_type),
-                "{tool}({resource_type:?}) is resolvable"
+                project_fallback_applies(tool, resource_type, action),
+                "{tool}({resource_type:?}, {action:?}) is resolvable"
             );
         }
 
-        let excluded: [(&str, Option<&str>); 9] = [
-            ("list_resources", Some("page")),
-            ("list_resources", Some("project")),
-            ("list_resources", None),
-            ("search", None),
-            ("create_page", None),
-            ("manage_resource", Some("issue")),
-            ("bulk_update", None),
-            ("delete", Some("issue")),
-            ("get_activity", None),
+        let excluded: [(&str, Option<&str>, Option<&str>); 15] = [
+            ("list_resources", Some("page"), None),
+            ("list_resources", Some("project"), None),
+            ("list_resources", None, None),
+            ("search", None, None),
+            ("create_page", None, None),
+            ("manage_resource", Some("issue"), Some("create")),
+            ("bulk_update", None, None),
+            ("delete", Some("issue"), None),
+            ("get_activity", None, None),
+            ("manage_feature", None, None),
+            ("manage_feature", None, Some("update")),
+            ("manage_feature", None, Some("link")),
+            ("manage_milestone", None, None),
+            ("manage_milestone", None, Some("add_check")),
+            ("manage_milestone", None, Some("activate")),
         ];
-        for (tool, resource_type) in excluded {
+        for (tool, resource_type, action) in excluded {
             assert!(
-                !project_fallback_applies(tool, resource_type),
-                "{tool}({resource_type:?}) must never take the binding"
+                !project_fallback_applies(tool, resource_type, action),
+                "{tool}({resource_type:?}, {action:?}) must never take the binding"
             );
         }
     }
 
     #[test]
     fn an_unknown_tool_never_takes_the_binding() {
-        assert!(!project_fallback_applies("", None));
-        assert!(!project_fallback_applies("list_issues_v2", None));
-        assert!(!project_fallback_applies("LIST_ISSUES", None));
+        assert!(!project_fallback_applies("", None, None));
+        assert!(!project_fallback_applies("list_issues_v2", None, None));
+        assert!(!project_fallback_applies("LIST_ISSUES", None, None));
+        assert!(!project_fallback_applies(
+            "MANAGE_MILESTONE",
+            None,
+            Some("create")
+        ));
     }
 
     #[test]
@@ -16695,6 +16954,8 @@ mod authz_gating_tests {
             m.edit_comment(Parameters(EditCommentInput {
                 comment_id,
                 content: Some("still mine".into()),
+                overwrite: Some(true),
+                expected_seq: Some(super::tests::comment_seq_of(&m, comment_id)),
                 ..Default::default()
             }))
         });
@@ -16710,6 +16971,8 @@ mod authz_gating_tests {
             m.edit_comment(Parameters(EditCommentInput {
                 comment_id,
                 content: Some("sneaking back in".into()),
+                overwrite: Some(true),
+                expected_seq: Some(super::tests::comment_seq_of(&m, comment_id)),
                 ..Default::default()
             }))
         });
@@ -17228,6 +17491,8 @@ mod authz_gating_tests {
             m.edit_comment(Parameters(EditCommentInput {
                 comment_id: edit_comment_id,
                 content: Some("tampered".into()),
+                overwrite: Some(true),
+                expected_seq: Some(1),
                 ..Default::default()
             }))
         });
@@ -17244,6 +17509,8 @@ mod authz_gating_tests {
             m.edit_comment(Parameters(EditCommentInput {
                 comment_id: foreign_edit_id,
                 content: Some("tampered".into()),
+                overwrite: Some(true),
+                expected_seq: Some(1),
                 ..Default::default()
             }))
         });

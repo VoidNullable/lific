@@ -96,7 +96,7 @@ pub struct ClientOutcome {
     pub notes: Vec<String>,
     pub error: Option<String>,
     pub manual_snippet: Option<String>,
-    /// The full file body, for `--dry-run` display.
+    /// The proposed Lific entry alone, with a placeholder credential.
     pub dry_run_contents: Option<String>,
     /// The API key written into THIS client's config (LIF-259 per-tool keys).
     /// `None` for stdio, `--oauth`, and skipped clients.
@@ -127,6 +127,8 @@ pub struct ConnectResult {
     pub key_origin: Option<KeyOrigin>,
     pub agents_md: Option<AgentsMdOutcome>,
     pub dry_run: bool,
+    pub scope: Scope,
+    pub preview_identity: Option<PreviewIdentity>,
     pub stdio: bool,
     /// True when this run wrote header-less OAuth configs (`--oauth`).
     pub oauth: bool,
@@ -134,6 +136,19 @@ pub struct ConnectResult {
     /// The resolved transport (LIFIC-19), so interactive and flag runs report
     /// the same choice.
     pub transport: TransportMode,
+    /// Installed clients the menu didn't offer, because the chosen transport
+    /// can't set them up.
+    pub left_out: Vec<DetectedClient>,
+}
+
+/// The intended identity. A preview must not open the database to resolve it.
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PreviewIdentity {
+    Oauth,
+    ProvidedKey,
+    Owner { username: String },
+    Automatic,
 }
 
 #[derive(Debug)]
@@ -153,10 +168,18 @@ pub fn target_url(args: &ConnectArgs, cfg: &Config) -> Result<String, String> {
         if is_path_token_url(&url) {
             return Err(PATH_TOKEN_GUIDANCE.into());
         }
-        if !reqwest::Url::parse(url.trim()).is_ok_and(|parsed| {
-            matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
-        }) {
-            return Err("MCP URL must be an absolute http:// or https:// endpoint URL".into());
+        let invalid = "MCP URL must be an absolute http:// or https:// endpoint URL";
+        let mut parsed = reqwest::Url::parse(url.trim()).map_err(|_| invalid)?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(invalid.into());
+        }
+        if args.dry_run {
+            // URLs can carry credentials too, including signed query strings.
+            parsed.set_password(None).map_err(|_| invalid)?;
+            parsed.set_username("").map_err(|_| invalid)?;
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            return Ok(parsed.into());
         }
         Ok(url)
     }
@@ -326,20 +349,43 @@ pub fn detect_clients(base: &PathBase, scope: Scope) -> Vec<DetectedClient> {
         .collect()
 }
 
+/// Whether local stdio can set this client up. Its entry has to carry the
+/// agent's token, or the agent would run as the operator.
+fn takes_stdio(id: &str) -> bool {
+    clients::find_client(id).is_some_and(|spec| spec.stdio_env_key.is_some())
+}
+
+/// The clients to list for this transport, and the installed ones it leaves
+/// out. A menu that preselected a client only for the run to refuse it would
+/// stop the others from connecting, too.
+fn clients_to_offer(
+    found: &[DetectedClient],
+    stdio: bool,
+) -> (Vec<DetectedClient>, Vec<DetectedClient>) {
+    let (offered, mut rest): (Vec<_>, Vec<_>) = found
+        .iter()
+        .cloned()
+        .partition(|c| !stdio || takes_stdio(&c.id));
+    rest.retain(|c| c.detected);
+    (offered, rest)
+}
+
 /// The default interactive picker: a real arrow-key multiselect (space to
 /// toggle, enter to confirm). Detected clients are listed first and
 /// preselected; the rest follow so an undetected client can still be chosen.
 /// The prompt names the target instance so it's impossible to wire clients to
 /// the wrong one without noticing.
-fn interactive_picker(detected: &[DetectedClient], target: &str) -> Result<Vec<String>, String> {
-    let any_installed = detected.iter().any(|c| c.detected);
-    let mut ordered: Vec<&DetectedClient> = detected.iter().filter(|c| c.detected).collect();
-    ordered.extend(detected.iter().filter(|c| !c.detected));
+fn interactive_picker(offered: &[DetectedClient], target: &str) -> Result<Vec<String>, String> {
+    let any_installed = offered.iter().any(|c| c.detected);
+    let mut ordered: Vec<&DetectedClient> = offered.iter().filter(|c| c.detected).collect();
+    ordered.extend(offered.iter().filter(|c| !c.detected));
 
     let mut prompt = cliclack::multiselect(if any_installed {
         format!("Which clients should connect to {target}?")
     } else {
-        format!("No installed clients detected in this scope — pick any to configure for {target}:")
+        format!(
+            "None of these clients was detected in this scope. Pick any to configure for {target}:"
+        )
     })
     .required(true);
     for c in &ordered {
@@ -370,8 +416,8 @@ fn interactive_picker(detected: &[DetectedClient], target: &str) -> Result<Vec<S
 
 /// Resolve the transport for a run. The flags win when present (non-interactive
 /// path, unchanged). With neither `--stdio` nor `--oauth`, an interactive TTY
-/// gets a visible transport menu with stdio preselected; a non-TTY falls back
-/// to the remote default (the historical behavior).
+/// gets a visible transport menu; a non-TTY falls back to the remote default
+/// (the historical behavior).
 ///
 /// Factored to take an injected `stdin_tty` and a picker closure so the
 /// flag/NON-tty branches are unit-testable (mirrors `resolve_clients_inner`).
@@ -395,28 +441,50 @@ pub fn resolve_transport_inner(
     }
 }
 
-/// The interactive transport menu: stdio preselected, with remote and OAuth
-/// available. Does not prompt for a URL — the target URL is a server-config
-/// fact derived upstream (LIFIC-19 AC: never a connect-time prompt).
-fn interactive_transport_picker() -> Result<TransportMode, String> {
+/// Where the transport menu starts: on stdio, unless it can't set up what this
+/// run is for. That is every client named with `--client`, or else at least one
+/// of the installed ones.
+fn starting_transport(requested: &[String], found: &[DetectedClient]) -> TransportMode {
+    let stdio = if requested.is_empty() {
+        let installed: Vec<_> = found.iter().filter(|c| c.detected).collect();
+        installed.is_empty() || installed.iter().any(|c| takes_stdio(&c.id))
+    } else {
+        requested.iter().all(|id| takes_stdio(id))
+    };
+    if stdio {
+        TransportMode::Stdio
+    } else {
+        TransportMode::Remote
+    }
+}
+
+/// The interactive transport menu. Does not prompt for a URL — the target URL
+/// is a server-config fact derived upstream (LIFIC-19 AC: never a connect-time
+/// prompt).
+fn interactive_transport_picker(start: TransportMode) -> Result<TransportMode, String> {
+    let on_stdio: Vec<_> = clients::all_clients()
+        .iter()
+        .filter(|c| takes_stdio(c.id))
+        .map(|c| c.display)
+        .collect();
     let mut prompt = cliclack::Select::new("How should clients connect to this Lific instance?");
     prompt = prompt
         .item(
             TransportMode::Stdio,
             "Local stdio",
-            "spawn lific --db <path> mcp; the agent carries its own token",
+            format!("{}; no running server needed", listed(&on_stdio)),
         )
         .item(
             TransportMode::Remote,
             "Remote (API key)",
-            "reach the running server over HTTP with a bearer key",
+            "any client, over HTTP to the running server",
         )
         .item(
             TransportMode::Oauth,
             "OAuth",
-            "header-less config; the client authenticates via its native MCP OAuth flow",
+            "you approve the client in your browser; no key is written",
         )
-        .initial_value(TransportMode::Stdio);
+        .initial_value(start);
     prompt.interact().map_err(|e| {
         if e.kind() == std::io::ErrorKind::Interrupted {
             "cancelled".to_string()
@@ -424,6 +492,15 @@ fn interactive_transport_picker() -> Result<TransportMode, String> {
             format!("transport selection failed: {e}")
         }
     })
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 /// The CLI-shown label for a resolved transport (used in the run announcement
@@ -475,68 +552,76 @@ fn resolve_key_source(args: &ConnectArgs, pool: &DbPool) -> Result<KeySource, St
     }
 }
 
-/// Mint (or rotate) the key for one specific tool under `source`.
+/// Claim this tool's identity and store `prepared` as its key, on the
+/// caller's transaction.
 ///
 /// - **Bot:** find-or-create the bot `{tool}-{owner}` (web-UI convention), with
 ///   the tool's display name, mint-or-rotate a key named after the bot, and
 ///   assign the key to the bot. The bot's `owner_id` points at the human, so
 ///   authz resolves bot → owner (src/authz.rs).
 /// - **FreshInstall:** mint-or-rotate a plain unassigned key named just `{tool}`.
-/// - **Provided:** the verbatim `--key` (no DB writes).
 ///
-/// Returns the plaintext key for that tool.
-fn mint_for_tool(source: &KeySource, spec: &ClientSpec, pool: &DbPool) -> Result<String, String> {
+/// Every write lands in `tx`, so a bot created for a first install and the
+/// rotation of an existing key both disappear if the config carrying the key
+/// cannot be published. `Provided` never reaches here: it writes no rows.
+fn mint_for_tool_in(
+    tx: &rusqlite::Transaction<'_>,
+    source: &KeySource,
+    spec: &ClientSpec,
+    prepared: crate::auth::PreparedApiKey,
+) -> Result<String, String> {
     match source {
-        KeySource::Provided(k) => Ok(k.clone()),
+        KeySource::Provided(_) => unreachable!("a supplied key is never minted"),
         KeySource::Bot { owner_id } => {
             // Bot username = `{tool}-{owner.username}`, matching the web UI's
             // Connected Tools (src/api/auth.rs create_bot) so a CLI-connected
             // bot is indistinguishable from a web-connected one.
-            let owner_username = {
-                let conn = pool.read().map_err(|e| e.to_string())?;
-                crate::db::queries::users::get_user_by_id(&conn, *owner_id)
+            let owner = crate::db::queries::users::get_user_by_id(tx, *owner_id)
+                .map_err(|e| e.to_string())?;
+            if owner.is_bot || !owner.is_active {
+                return Err("the selected owner is no longer an active human account".into());
+            }
+            let bot_username = format!("{}-{}", spec.id, owner.username);
+            let bot_id =
+                crate::db::queries::users::ensure_bot(tx, *owner_id, spec.id, spec.display)
                     .map_err(|e| e.to_string())?
-                    .username
-            };
-            let bot_username = format!("{}-{}", spec.id, owner_username);
-            let bot_id = {
-                let conn = pool.write().map_err(|e| e.to_string())?;
-                crate::db::queries::users::ensure_bot(&conn, *owner_id, spec.id, spec.display)
-                    .map_err(|e| e.to_string())?
-                    .id
-            };
+                    .id;
             // LIF-391: the key is bound to the bot as it is minted, never
             // created unbound and patched afterwards.
-            mint_or_rotate(pool, &bot_username, Some(bot_id))
+            mint_or_rotate_in(tx, prepared, &bot_username, Some(bot_id))
         }
         KeySource::FreshInstall => {
+            if crate::db::queries::users::has_human_users(tx).map_err(|e| e.to_string())? {
+                return Err(
+                    "a user was added during setup; reconnect with --user <username>".into(),
+                );
+            }
             // Zero human users: enforcement can't be on (needs an admin to
             // enable), so a plain unassigned key behaves like `lific start`'s
             // first-run default key. Named just `{tool}` — per-tool attribution
             // in the key name even without a human owner.
-            mint_or_rotate(pool, spec.id, None)
+            mint_or_rotate_in(tx, prepared, spec.id, None)
         }
     }
 }
 
-/// Create a key named `name`, or — if an active key with that name already
-/// exists (a previous `connect` run) — rotate it instead so re-running
-/// `connect` (e.g. to add another client later) always succeeds with a fresh
-/// plaintext. `user_id` is the owner the key is bound to; `None` mints an
-/// unbound key and, on the rotate path, preserves any existing binding.
-fn mint_or_rotate(pool: &DbPool, name: &str, user_id: Option<i64>) -> Result<String, String> {
-    let existing_key = {
-        let conn = pool.read().map_err(|e| e.to_string())?;
-        conn.query_row(
+/// Keep the old binding and expiry until the replacement config is live.
+fn mint_or_rotate_in(
+    tx: &rusqlite::Transaction<'_>,
+    prepared: crate::auth::PreparedApiKey,
+    name: &str,
+    user_id: Option<i64>,
+) -> Result<String, String> {
+    let existing_key = tx
+        .query_row(
             "SELECT revoked, expires_at IS NOT NULL
                  AND (datetime(expires_at) IS NULL OR datetime(expires_at) <= datetime('now'))
-             FROM api_keys WHERE name = ?1",
+             FROM api_keys WHERE name = ?1 ORDER BY revoked ASC, id DESC LIMIT 1",
             rusqlite::params![name],
             |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
         )
         .optional()
-        .map_err(|e| format!("failed to inspect API key '{name}': {e}"))?
-    };
+        .map_err(|e| format!("failed to inspect API key '{name}': {e}"))?;
 
     match existing_key {
         Some((false, true)) => Err(format!(
@@ -545,11 +630,73 @@ fn mint_or_rotate(pool: &DbPool, name: &str, user_id: Option<i64>) -> Result<Str
              issue a replacement."
         )),
         Some((false, false)) => {
-            crate::auth::rotate_api_key_bound(pool, name, user_id).map_err(|e| e.to_string())
+            crate::auth::rotate_api_key_in(tx, prepared, name, user_id).map_err(|e| e.to_string())
         }
-        Some((true, _)) | None => {
-            crate::auth::create_api_key(pool, name, user_id).map_err(|e| e.to_string())
+        Some((true, _)) | None => prepared
+            .insert(tx, name, None, user_id)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+/// LIF-539: stage before taking the SQLite writer lock. Keep the old key
+/// valid until the file swap and directory sync succeed. Keep the old file
+/// available for rollback until the database commit succeeds, too.
+fn mint_and_publish(
+    source: &KeySource,
+    spec: &ClientSpec,
+    prepared: crate::auth::PreparedApiKey,
+    staged: writer::Staged,
+    pool: &DbPool,
+) -> Result<writer::Action, String> {
+    let key_id = prepared.key_id().to_string();
+    let mut published = None;
+    let committed = pool.transaction(|tx| {
+        mint_for_tool_in(tx, source, spec, prepared)
+            .map_err(|e| crate::error::LificError::Internal(format!("key minting failed: {e}")))?;
+        #[cfg(test)]
+        tests::faults::before_publish(tx);
+        published = Some(
+            staged
+                .publish()
+                .map_err(|e| crate::error::LificError::Internal(e.message))?,
+        );
+        #[cfg(test)]
+        tests::faults::before_commit(tx);
+        Ok(())
+    });
+
+    match (committed, published) {
+        (Ok(()), Some(file)) => Ok(file.keep()),
+        (Ok(()), None) => unreachable!("a committed connect always published its file"),
+        (Err(e), Some(file)) => {
+            // The file is live but the commit reported failure. SQLite rolls
+            // back a failed COMMIT, but check rather than assume: if the new
+            // key is stored, keeping the file is what leaves the tool working.
+            let stored = pool.read().ok().and_then(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM api_keys WHERE key_id = ?1 AND revoked = 0)",
+                    rusqlite::params![key_id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .ok()
+            });
+            if stored == Some(true) {
+                return Ok(file.keep());
+            }
+            let recovery = match (file.rollback(), stored) {
+                (Ok(()), Some(false)) => "the config and keys were left as they were".to_string(),
+                (Err(restore), Some(false)) => format!("{restore}. The existing key still works"),
+                (Ok(()), _) => {
+                    "restored the config but could not verify the key. Run connect again"
+                        .to_string()
+                }
+                (Err(restore), _) => {
+                    format!("{restore}. Could not verify the key. Run connect again")
+                }
+            };
+            Err(format!("could not save the new key ({e}); {recovery}"))
         }
+        (Err(e), None) => Err(e.to_string()),
     }
 }
 
@@ -562,33 +709,34 @@ fn choose_owner(pool: &DbPool, requested_user: Option<&str>) -> Result<OwnerChoi
     let conn = pool.read().map_err(|e| e.to_string())?;
 
     if let Some(username) = requested_user {
-        let u = crate::db::queries::users::get_user_by_username(&conn, username)
-            .map_err(|_| format!("user '{username}' not found"))?;
-        return Ok(OwnerChoice::User(u.id));
+        let user = crate::db::queries::users::get_user_by_username(&conn, username)
+            .map_err(|_| "could not resolve --user; choose an existing human account")?;
+        if user.is_bot || !user.is_active {
+            return Err("pass --user <username> for an active human account".into());
+        }
+        return Ok(OwnerChoice::User(user.id));
     }
 
     let users = crate::db::queries::users::list_users(&conn).map_err(|e| e.to_string())?;
     let humans: Vec<_> = users.iter().filter(|u| !u.is_bot).collect();
 
-    match humans.len() {
-        0 => Ok(OwnerChoice::FreshInstall),
-        1 => Ok(OwnerChoice::User(humans[0].id)),
+    // A deactivated account does not turn an existing instance into a fresh
+    // install. Never issue an unbound credential on its behalf.
+    let owner = match humans.as_slice() {
+        [] => return Ok(OwnerChoice::FreshInstall),
+        [only] => *only,
         _ => {
-            // Prefer a single admin if there's exactly one; otherwise require
-            // an explicit choice rather than guessing (and risk a key that sees
-            // nothing under enforcement, or is owned by the wrong person).
-            let admins: Vec<_> = humans.iter().filter(|u| u.is_admin).collect();
-            if admins.len() == 1 {
-                Ok(OwnerChoice::User(admins[0].id))
-            } else {
-                Err(
-                    "multiple users exist — pass --user <username> to choose which user owns the \
-                     connection's API key (it inherits that user's project access)."
-                        .into(),
-                )
+            let mut admins = humans.iter().copied().filter(|u| u.is_admin);
+            match (admins.next(), admins.next()) {
+                (Some(only), None) => only,
+                _ => return Err("multiple users exist; pass --user <username> to choose the owner of the connection".into()),
             }
         }
+    };
+    if !owner.is_active {
+        return Err("pass --user <username> for an active human account".into());
     }
+    Ok(OwnerChoice::User(owner.id))
 }
 
 // ── The run ──────────────────────────────────────────────────
@@ -599,7 +747,7 @@ fn choose_owner(pool: &DbPool, requested_user: Option<&str>) -> Result<OwnerChoi
 pub fn run(
     args: &ConnectArgs,
     cfg: &Config,
-    pool: &DbPool,
+    pool: Option<&DbPool>,
     base: &PathBase,
 ) -> Result<ConnectResult, String> {
     // Flag conflicts: --oauth mints nothing and writes header-less config, so a
@@ -619,15 +767,21 @@ pub fn run(
                 .into(),
         );
     }
+    if args.key.as_ref().is_some_and(|key| key.trim().is_empty()) {
+        return Err("--key cannot be empty".into());
+    }
 
     let stdin_tty = std::io::stdin().is_terminal();
 
     // LIFIC-19: resolve the transport — flags win (non-interactive path, the
     // scripted equivalent); an interactive TTY with neither flag gets a visible
-    // menu with stdio preselected. Resolving into the same `ConnectArgs` the
-    // flag path would have produced guarantees the two can never diverge.
+    // menu. Resolving into the same `ConnectArgs` the flag path would have
+    // produced guarantees the two can never diverge.
     let transport = resolve_transport_inner(args.stdio, args.oauth, stdin_tty, || {
-        interactive_transport_picker()
+        interactive_transport_picker(starting_transport(
+            &args.clients,
+            &detect_clients(base, args.scope),
+        ))
     })?;
     let mut args = args.clone();
     match transport {
@@ -645,65 +799,78 @@ pub fn run(
         }
     }
 
+    if args.user.is_some() && (args.key.is_some() || args.oauth) {
+        return Err("--user chooses the owner of a new key; omit --key and --oauth".into());
+    }
     let target = target_url(&args, cfg)?;
-    let selected = resolve_clients_inner(&args.clients, stdin_tty, base, args.scope, |d| {
-        interactive_picker(d, &target)
+    if args.dry_run && !args.stdio {
+        args.url = Some(target.clone());
+    }
+    let mut left_out = Vec::new();
+    let selected = resolve_clients_inner(&args.clients, stdin_tty, base, args.scope, |found| {
+        let (offered, rest) = clients_to_offer(found, args.stdio);
+        left_out = rest;
+        interactive_picker(&offered, &target)
     })?;
 
-    // Resolve how per-tool credentials are minted (once — owner selection is
-    // run-wide). Both remote and stdio (LIFIC-18) mint a bot + key per tool;
-    // for stdio the key becomes the `LIFIC_TOKEN` written into the client's
-    // env field. `--oauth` mints nothing, and dry-run is skipped so a preview
-    // never touches the DB.
-    let needs_minting = !args.oauth && !args.dry_run;
-    let key_source = if needs_minting {
-        // For stdio (LIFIC-18), a bot+key is optional: if the owner can't be
-        // resolved unambiguously (no --user on a multi-user box), degrade to a
-        // plain operator stdio config rather than aborting the run — a stdio
-        // session with no token already runs as the operator. Remote still
-        // hard-fails: a remote config without a key is genuinely misconfigured.
-        match resolve_key_source(&args, pool) {
-            Ok(src) => Some(src),
-            Err(e) if args.stdio => {
-                eprintln!(
-                    "warning: skipping agent identity for stdio config ({e}); \
-                     it will run as the operator until you reconnect with --user <name>."
-                );
-                None
-            }
-            Err(e) => return Err(e),
-        }
-    } else if args.dry_run && !args.oauth {
-        // Dry-run still reports an origin so output matches a real run's shape.
-        Some(KeySource::Provided(
-            "lific_sk-live-DRYRUN000000000000000000000000".to_string(),
-        ))
+    // A client that drops LIFIC_TOKEN would run as the operator even with a
+    // valid owner. Refuse the selection before changing any registration.
+    if args.stdio
+        && let Some(client) = selected
+            .iter()
+            .filter_map(|id| clients::find_client(id))
+            .find(|spec| spec.stdio_env_key.is_none())
+    {
+        return Err(format!(
+            "cannot configure {} with --stdio: its Lific adapter cannot pass LIFIC_TOKEN. \
+             Use the remote HTTP transport for this client.",
+            client.display
+        ));
+    }
+
+    // Only a real, keyed write gets a database handle. Choose the owner
+    // once for the whole run, before the first client is written.
+    let credentials = if args.dry_run || args.oauth {
+        None
+    } else {
+        let pool = pool.ok_or("connect requires a database to issue credentials")?;
+        Some((pool, resolve_key_source(&args, pool)?))
+    };
+    let key_origin = credentials.as_ref().map(|(_, source)| source.origin());
+
+    let outcomes = write_all_clients(&selected, &args, cfg, base, credentials);
+
+    // AGENTS.md (LIF-251).
+    let agents_md = if outcomes.iter().any(|o| o.action.is_some()) {
+        maybe_write_agents_md(&args, base, stdin_tty)?
     } else {
         None
     };
-    let key_origin = key_source.as_ref().map(|s| s.origin());
 
-    let outcomes = write_all_clients(&selected, &args, cfg, pool, base, key_source.as_ref());
-
-    // AGENTS.md (LIF-251).
-    let agents_md = maybe_write_agents_md(&args, base, stdin_tty)?;
-
-    // A representative URL/db-path for the run-level summary.
-    let url = if args.stdio {
-        absolute_db_path(cfg)
-    } else {
-        args.url.clone().unwrap_or_else(|| default_url(cfg))
-    };
+    let preview_identity = args.dry_run.then(|| {
+        if args.oauth {
+            PreviewIdentity::Oauth
+        } else if args.key.is_some() {
+            PreviewIdentity::ProvidedKey
+        } else if let Some(username) = args.user {
+            PreviewIdentity::Owner { username }
+        } else {
+            PreviewIdentity::Automatic
+        }
+    });
 
     Ok(ConnectResult {
         outcomes,
         key_origin,
         agents_md,
         dry_run: args.dry_run,
+        scope: args.scope,
+        preview_identity,
         stdio: args.stdio,
         oauth: args.oauth,
-        url,
+        url: target,
         transport,
+        left_out,
     })
 }
 
@@ -714,9 +881,8 @@ fn write_all_clients(
     selected: &[String],
     args: &ConnectArgs,
     cfg: &Config,
-    pool: &DbPool,
     base: &PathBase,
-    key_source: Option<&KeySource>,
+    credentials: Option<(&DbPool, KeySource)>,
 ) -> Vec<ClientOutcome> {
     let mut outcomes = Vec::new();
     for id in selected {
@@ -758,95 +924,69 @@ fn write_all_clients(
             continue;
         };
 
-        // Mint this client's own key (per-tool). Only when a real remote write
-        // with minting is happening; stdio/oauth/dry-run supply their own.
-        let this_key = match key_source {
-            Some(source) => match mint_for_tool(source, &spec, pool) {
-                Ok(k) => Some(k),
+        let mut outcome = ClientOutcome {
+            id: id.clone(),
+            display: spec.display.to_string(),
+            format: spec.format.as_str().to_string(),
+            path: Some(path.clone()),
+            ..Default::default()
+        };
+        let mut mint = None;
+        let key = match &credentials {
+            Some((_, KeySource::Provided(key))) => key.clone(),
+            Some((pool, source)) => match crate::auth::PreparedApiKey::generate() {
+                Ok(prepared) => {
+                    let key = prepared.plaintext().to_string();
+                    mint = Some((*pool, source, prepared));
+                    key
+                }
                 Err(e) => {
-                    // Minting failed for this tool — record and keep going.
-                    outcomes.push(ClientOutcome {
-                        id: id.clone(),
-                        display: spec.display.to_string(),
-                        format: spec.format.as_str().to_string(),
-                        path: Some(path),
-                        error: Some(format!("key minting failed: {e}")),
-                        ..Default::default()
-                    });
+                    outcome.error = Some(format!("key minting failed: {e}"));
+                    outcomes.push(outcome);
                     continue;
                 }
             },
-            None => None,
+            None => "<LIFIC_API_KEY>".into(), // Placeholder for previews; ignored for OAuth.
         };
 
-        let server = build_server_config(args, cfg, this_key.as_deref().unwrap_or(""));
-        let entry = spec.compile(&server);
-
-        // The per-client key we surface: none for stdio/oauth (no header key).
-        let out_key = if args.stdio || args.oauth {
-            None
+        let entry = spec.compile(&build_server_config(args, cfg, &key));
+        let edit = if args.dry_run {
+            writer::preview(&path, spec.format, &entry).map(|rendered| {
+                outcome.dry_run_contents = Some(rendered.contents);
+                rendered.action
+            })
+        } else if let Some((pool, source, prepared)) = mint {
+            writer::stage(&path, spec.format, &entry).and_then(|staged| {
+                mint_and_publish(source, &spec, prepared, staged, pool)
+                    .map_err(writer::WriteError::new)
+            })
         } else {
-            this_key
+            writer::write(&path, spec.format, &entry)
         };
-        let auth_hint = if args.oauth {
-            match spec.oauth {
-                OauthSupport::Capable { hint } => Some(hint.to_string()),
-                OauthSupport::Unsupported { .. } => None,
+        outcome.notes = entry.notes;
+        match edit {
+            Ok(action) => {
+                outcome.action = Some(action.as_str().to_string());
+                if !args.dry_run && !args.stdio && !args.oauth {
+                    outcome.key = Some(key);
+                }
+                if args.oauth
+                    && let OauthSupport::Capable { hint } = spec.oauth
+                {
+                    outcome.auth_hint = Some(hint.to_string());
+                }
             }
-        } else {
-            None
-        };
-
-        if args.dry_run {
-            match writer::render(&path, spec.format, &entry) {
-                Ok(rendered) => outcomes.push(ClientOutcome {
-                    id: id.clone(),
-                    display: spec.display.to_string(),
-                    format: spec.format.as_str().to_string(),
-                    path: Some(path),
-                    action: Some(rendered.action.as_str().to_string()),
-                    notes: entry.notes.clone(),
-                    dry_run_contents: Some(rendered.contents),
-                    key: out_key,
-                    auth_hint,
-                    ..Default::default()
-                }),
-                Err(e) => outcomes.push(ClientOutcome {
-                    id: id.clone(),
-                    display: spec.display.to_string(),
-                    format: spec.format.as_str().to_string(),
-                    path: Some(path),
-                    notes: entry.notes.clone(),
-                    error: Some(e.message.clone()),
-                    manual_snippet: e.manual_snippet,
-                    ..Default::default()
-                }),
-            }
-        } else {
-            match writer::write(&path, spec.format, &entry) {
-                Ok(action) => outcomes.push(ClientOutcome {
-                    id: id.clone(),
-                    display: spec.display.to_string(),
-                    format: spec.format.as_str().to_string(),
-                    path: Some(path),
-                    action: Some(action.as_str().to_string()),
-                    notes: entry.notes.clone(),
-                    key: out_key,
-                    auth_hint,
-                    ..Default::default()
-                }),
-                Err(e) => outcomes.push(ClientOutcome {
-                    id: id.clone(),
-                    display: spec.display.to_string(),
-                    format: spec.format.as_str().to_string(),
-                    path: Some(path),
-                    notes: entry.notes.clone(),
-                    error: Some(e.message.clone()),
-                    manual_snippet: e.manual_snippet,
-                    ..Default::default()
-                }),
+            Err(e) => {
+                outcome.error = Some(e.message);
+                // A prepared credential that was never committed must not be
+                // suggested for manual setup. Do not echo supplied keys either.
+                outcome.manual_snippet = e.manual_snippet.map(|_| {
+                    let masked = spec.compile(&build_server_config(args, cfg, "<LIFIC_API_KEY>"));
+                    writer::manual_snippet(spec.format, &masked)
+                });
             }
         }
+        outcomes.push(outcome);
     }
     outcomes
 }
@@ -933,7 +1073,7 @@ fn print_json(result: &ConnectResult) {
             })
         })
         .collect();
-    let out = serde_json::json!({
+    let mut out = serde_json::json!({
         "clients": clients,
         // Top-level key is always null now — keys live per-client above.
         "key": serde_json::Value::Null,
@@ -947,14 +1087,47 @@ fn print_json(result: &ConnectResult) {
             "action": a.action,
         })),
     });
+    if let Some(identity) = &result.preview_identity {
+        out["scope"] = result.scope.as_str().into();
+        out["identity"] = serde_json::json!(identity);
+    }
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
+}
+
+/// The clients the menu left out, and the command that connects them.
+fn connect_the_rest(left_out: &[DetectedClient], scope: Scope) -> Option<(String, String)> {
+    if left_out.is_empty() {
+        return None;
+    }
+    let names: Vec<_> = left_out.iter().map(|c| c.display.as_str()).collect();
+    let mut command = "lific connect".to_string();
+    if scope == Scope::Project {
+        command.push_str(" --scope project");
+    }
+    for client in left_out {
+        command.push_str(&format!(" --client {}", client.id));
+    }
+    Some((listed(&names), command))
 }
 
 fn print_human(result: &ConnectResult) {
     use crate::cli::ui;
 
-    if result.dry_run {
-        ui::info("Dry run — no files were written.");
+    if let Some(identity) = &result.preview_identity {
+        let who = match identity {
+            PreviewIdentity::Oauth => "client OAuth sign-in".into(),
+            PreviewIdentity::ProvidedKey => "supplied key (hidden)".into(),
+            PreviewIdentity::Owner { username } => {
+                format!("bot owned by {username} (not verified)")
+            }
+            PreviewIdentity::Automatic => "automatic owner selection at setup".into(),
+        };
+        ui::info(format!(
+            "Preview: {} scope, target {}",
+            result.scope.as_str(),
+            result.url
+        ));
+        ui::info(format!("Identity: {who}"));
     }
     // LIFIC-19: surface the resolved transport so an interactive pick is never
     // silent — the same choice a matching flag would have produced.
@@ -1006,6 +1179,13 @@ fn print_human(result: &ConnectResult) {
         }
     }
 
+    if let Some((names, command)) = connect_the_rest(&result.left_out, result.scope) {
+        ui::info(format!(
+            "{names} can't use local stdio. To connect over HTTP, run {}",
+            ui::command(command)
+        ));
+    }
+
     if let Some(a) = &result.agents_md {
         ui::step(format!(
             "AGENTS.md {} {}",
@@ -1031,13 +1211,26 @@ fn print_human(result: &ConnectResult) {
         }
     }
 
-    ui::outro("Restart your client(s) to pick up the new MCP server.");
+    if result.dry_run {
+        ui::outro("Preview only. No files or credentials changed.");
+    } else {
+        ui::outro("Restart your client(s) to pick up the new MCP server.");
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db;
+
+    fn run(
+        args: &ConnectArgs,
+        cfg: &Config,
+        pool: &DbPool,
+        base: &PathBase,
+    ) -> Result<ConnectResult, String> {
+        super::run(args, cfg, (!args.dry_run).then_some(pool), base)
+    }
 
     fn cfg_with_port(port: u16) -> Config {
         let mut c = Config::default();
@@ -1306,6 +1499,63 @@ mod tests {
         assert_eq!(got, TransportMode::Remote);
         let got = resolve_transport_inner(false, false, true, || Ok(TransportMode::Oauth)).unwrap();
         assert_eq!(got, TransportMode::Oauth);
+    }
+
+    fn found(installed: &[&str]) -> Vec<DetectedClient> {
+        clients::all_clients()
+            .iter()
+            .map(|c| DetectedClient {
+                id: c.id.into(),
+                display: c.display.into(),
+                detected: installed.contains(&c.id),
+            })
+            .collect()
+    }
+
+    fn ids(clients: &[DetectedClient]) -> Vec<&str> {
+        clients.iter().map(|c| c.id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_stdio_menu_lists_only_clients_the_run_would_accept() {
+        let found = found(&["claude-code", "cursor", "vscode", "codex"]);
+        let (offered, left_out) = clients_to_offer(&found, true);
+        assert_eq!(ids(&offered), ["opencode", "claude-code", "codex"]);
+        assert_eq!(ids(&left_out), ["cursor", "vscode"]);
+        assert_eq!(
+            connect_the_rest(&left_out, Scope::Global).unwrap(),
+            (
+                "Cursor and VS Code".into(),
+                "lific connect --client cursor --client vscode".into()
+            )
+        );
+        assert_eq!(
+            connect_the_rest(&left_out[..1], Scope::Project).unwrap().1,
+            "lific connect --scope project --client cursor"
+        );
+    }
+
+    #[test]
+    fn other_transports_offer_every_client() {
+        let found = found(&["cursor"]);
+        let (offered, left_out) = clients_to_offer(&found, false);
+        assert_eq!(offered.len(), found.len());
+        assert!(left_out.is_empty());
+        assert!(connect_the_rest(&left_out, Scope::Global).is_none());
+    }
+
+    #[test]
+    fn the_transport_menu_starts_where_the_clients_can_connect() {
+        let start = |requested: &[&str], installed: &[&str]| {
+            let requested: Vec<String> = requested.iter().map(|s| s.to_string()).collect();
+            starting_transport(&requested, &found(installed))
+        };
+        assert_eq!(start(&[], &[]), TransportMode::Stdio);
+        assert_eq!(start(&[], &["cursor", "codex"]), TransportMode::Stdio);
+        assert_eq!(start(&[], &["cursor", "vscode"]), TransportMode::Remote);
+        assert_eq!(start(&["codex"], &["cursor"]), TransportMode::Stdio);
+        // Named clients are refused together, so one is enough to need HTTP.
+        assert_eq!(start(&["codex", "cursor"], &[]), TransportMode::Remote);
     }
 
     #[test]
@@ -2205,47 +2455,57 @@ mod tests {
     }
 
     #[test]
-    fn run_stdio_with_ambiguity_degrades_to_plain_config_not_error() {
-        // LIFIC-19 review fix: a non-interactive `--stdio` on a multi-user box
-        // (no --user) must NOT hard-fail just because the agent owner can't be
-        // resolved. A stdio config with no token runs as the operator, which is
-        // the documented LIFIC-18 fallback — so the run succeeds and writes a
-        // plain (token-less) stdio config.
+    fn stdio_owner_failures_preserve_the_registration_and_bound_token() {
         let guard = tmp();
         let dir = guard.path();
         let b = base(dir);
         let pool = db::open_memory().unwrap();
-        seed_user(&pool, "a", false);
-        seed_user(&pool, "b", false); // two humans, no single owner, no --user
+        seed_user(&pool, "alice", false);
+        seed_user(&pool, "bob", false);
         let mut cfg = Config::default();
         cfg.database.path = dir.join("mydb.db");
         let mut a = args(&["opencode"], Scope::Project);
         a.stdio = true;
         a.key = None;
 
-        let result = run(&a, &cfg, &pool, &b).unwrap();
-        // The run succeeds and the config is written.
-        let oc = result.outcomes.iter().find(|o| o.id == "opencode").unwrap();
-        assert_eq!(oc.action.as_deref(), Some("created"));
+        a.user = Some("alice".into());
+        run(&a, &cfg, &pool, &b).unwrap();
+        let path = b.project.join("opencode.json");
+        let before = std::fs::read(&path).unwrap();
+        let config: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        let token = config["mcp"]["lific"]["environment"]["LIFIC_TOKEN"]
+            .as_str()
+            .unwrap();
+        a.skip_agents = false;
+        for owner in [Some("alcie"), None, Some("opencode-alice")] {
+            a.user = owner.map(String::from);
+            let error = run(&a, &cfg, &pool, &b).unwrap_err();
+            assert!(error.contains("--user"), "{error}");
+            assert!(std::fs::read(&path).unwrap() == before);
+            assert!(!b.project.join("AGENTS.md").exists());
+            let agent = crate::auth::resolve_api_key_user(&pool, token)
+                .unwrap()
+                .unwrap();
+            assert_eq!(agent.username, "opencode-alice");
+        }
+    }
 
-        // Plain stdio config: command present, but NO token (no env field,
-        // because no owner resolved → no LIFIC_TOKEN to bind).
-        let written = std::fs::read_to_string(b.project.join("opencode.json")).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&written).unwrap();
-        assert_eq!(v["mcp"]["lific"]["type"], "local");
-        assert_eq!(
-            v["mcp"]["lific"]["command"],
-            serde_json::json!([
-                "lific",
-                "--db",
-                dir.join("mydb.db").display().to_string(),
-                "mcp"
-            ])
-        );
-        assert!(
-            v["mcp"]["lific"].get("environment").is_none(),
-            "ambiguous-owner stdio must write no token env field"
-        );
+    #[test]
+    fn stdio_rejects_a_missing_token_carrier_or_blank_key_before_any_write() {
+        let guard = tmp();
+        let b = base(guard.path());
+        let pool = db::open_memory().unwrap();
+        seed_user(&pool, "alice", true);
+        let mut a = args(&["opencode", "cursor"], Scope::Project);
+        a.stdio = true;
+        a.key = None;
+        let error = run(&a, &Config::default(), &pool, &b).unwrap_err();
+        assert!(error.contains("LIFIC_TOKEN"), "{error}");
+        a.clients.pop();
+        a.key = Some("  ".into());
+        assert!(run(&a, &Config::default(), &pool, &b).is_err());
+        assert!(!b.project.join("opencode.json").exists());
+        assert!(!crate::auth::has_any_keys(&pool));
     }
 
     // ── --oauth mode (LIF-259) ───────────────────────────────
@@ -2408,5 +2668,398 @@ mod tests {
         let result = run(&a, &cfg, &pool, &b).unwrap();
         assert!(result.agents_md.is_none());
         assert!(!b.project.join("AGENTS.md").exists());
+    }
+
+    // ── failed reconnects keep the working connection (LIF-539) ─────────
+
+    /// Test hooks inside `mint_and_publish`'s transaction: one runs just
+    /// before the staged config is published, one just before the commit.
+    pub(crate) mod faults {
+        use std::cell::RefCell;
+
+        type Hook = Box<dyn FnOnce(&rusqlite::Transaction<'_>)>;
+
+        thread_local! {
+            static BEFORE_PUBLISH: RefCell<Option<Hook>> = RefCell::new(None);
+            static BEFORE_COMMIT: RefCell<Option<Hook>> = RefCell::new(None);
+        }
+
+        pub(crate) fn on_publish(hook: impl FnOnce(&rusqlite::Transaction<'_>) + 'static) {
+            BEFORE_PUBLISH.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        }
+
+        pub(crate) fn on_commit(hook: impl FnOnce(&rusqlite::Transaction<'_>) + 'static) {
+            BEFORE_COMMIT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        }
+
+        /// Make this transaction's COMMIT fail: a deferred foreign key that
+        /// is violated is only checked at commit, which then refuses and
+        /// leaves SQLite to roll the whole transaction back.
+        pub(crate) fn fail_commit() {
+            on_commit(|tx| {
+                tx.execute_batch(
+                    "CREATE TEMP TABLE IF NOT EXISTS fault_parent (id INTEGER PRIMARY KEY);
+                     CREATE TEMP TABLE IF NOT EXISTS fault_child (
+                         parent INTEGER REFERENCES fault_parent(id) DEFERRABLE INITIALLY DEFERRED
+                     );
+                     INSERT INTO fault_child (parent) VALUES (42);",
+                )
+                .unwrap();
+            });
+        }
+
+        pub(crate) fn before_publish(tx: &rusqlite::Transaction<'_>) {
+            if let Some(hook) = BEFORE_PUBLISH.with(|slot| slot.borrow_mut().take()) {
+                hook(tx);
+            }
+        }
+
+        pub(crate) fn before_commit(tx: &rusqlite::Transaction<'_>) {
+            if let Some(hook) = BEFORE_COMMIT.with(|slot| slot.borrow_mut().take()) {
+                hook(tx);
+            }
+        }
+
+        pub(crate) fn clear() {
+            BEFORE_PUBLISH.with(|slot| slot.borrow_mut().take());
+            BEFORE_COMMIT.with(|slot| slot.borrow_mut().take());
+            crate::cli::connect::writer::faults::clear();
+        }
+    }
+
+    /// (id, key_hash, key_id, user_id, expires_at, revoked).
+    type KeyRow = (i64, String, String, Option<i64>, Option<String>, bool);
+
+    /// Everything a failed reconnect must leave exactly as it was.
+    #[derive(Debug, PartialEq)]
+    struct ConnState {
+        config: Option<Vec<u8>>,
+        #[cfg(unix)]
+        config_mode: Option<u32>,
+        /// (id, key_hash, key_id, user_id, expires_at, revoked) per key row.
+        keys: Vec<KeyRow>,
+        bots: Vec<(i64, String)>,
+    }
+
+    fn snapshot(pool: &DbPool, config: &std::path::Path) -> ConnState {
+        let conn = pool.read().unwrap();
+        let mut keys = conn
+            .prepare(
+                "SELECT id, key_hash, key_id, user_id, expires_at, revoked FROM api_keys
+                 ORDER BY id",
+            )
+            .unwrap();
+        let keys = keys
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let mut bots = conn
+            .prepare("SELECT id, username FROM users WHERE is_bot = 1 ORDER BY id")
+            .unwrap();
+        let bots = bots
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        ConnState {
+            config: std::fs::read(config).ok(),
+            #[cfg(unix)]
+            config_mode: std::fs::metadata(config).ok().map(|m| {
+                use std::os::unix::fs::PermissionsExt;
+                m.permissions().mode() & 0o777
+            }),
+            keys,
+            bots,
+        }
+    }
+
+    /// A tool already connected through a bot, with a key that expires in
+    /// the future, and the config `connect` wrote for it.
+    struct Connected {
+        _guard: tempfile::TempDir,
+        base: PathBase,
+        pool: DbPool,
+        cfg: Config,
+        args: ConnectArgs,
+        config: PathBuf,
+        key: String,
+        bot_id: i64,
+    }
+
+    const FUTURE_EXPIRY: &str = "2999-12-31T23:59:59Z";
+
+    fn connected() -> Connected {
+        faults::clear();
+        let guard = tmp();
+        let base = base(guard.path());
+        let pool = db::open_memory().unwrap();
+        seed_user(&pool, "solo", true);
+        let cfg = Config::default();
+        let mut args = args(&["opencode"], Scope::Global);
+        args.key = None;
+        let first = run(&args, &cfg, &pool, &base).unwrap();
+        let key = first.outcomes[0]
+            .key
+            .clone()
+            .expect("first connect mints a key");
+        // A bounded key: the expiry is one of the properties a failed
+        // reconnect must not lose.
+        pool.write()
+            .unwrap()
+            .execute(
+                "UPDATE api_keys SET expires_at = ?1 WHERE name = 'opencode-solo'",
+                [FUTURE_EXPIRY],
+            )
+            .unwrap();
+        let bot_id = pool
+            .read()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM users WHERE username = 'opencode-solo'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        Connected {
+            config: base.home.join(".config/opencode/opencode.json"),
+            _guard: guard,
+            base,
+            pool,
+            cfg,
+            args,
+            key,
+            bot_id,
+        }
+    }
+
+    fn key_user(pool: &DbPool, key: &str) -> Option<i64> {
+        crate::auth::resolve_api_key_user(pool, key)
+            .ok()
+            .flatten()
+            .map(|user| user.id)
+    }
+
+    fn no_staging_left(dir: &std::path::Path) {
+        let leftovers: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".lific-config-"))
+            .collect();
+        assert!(leftovers.is_empty(), "staging left behind: {leftovers:?}");
+    }
+
+    /// Run a reconnect expected to fail, and check that the tool's existing
+    /// connection survived it untouched: same config bytes and mode, same key
+    /// row (credential, binding, expiry), the old key still authenticates as
+    /// the bot, and no second key exists.
+    fn assert_failed_reconnect_keeps_connection(c: &Connected) -> ClientOutcome {
+        let before = snapshot(&c.pool, &c.config);
+        let mut result = run(&c.args, &c.cfg, &c.pool, &c.base).unwrap();
+        faults::clear();
+        let outcome = result.outcomes.remove(0);
+        assert!(outcome.action.is_none(), "reconnect must fail: {outcome:?}");
+        assert!(outcome.key.is_none(), "a failed reconnect surfaces no key");
+        assert_eq!(snapshot(&c.pool, &c.config), before);
+        assert_eq!(key_user(&c.pool, &c.key), Some(c.bot_id));
+        assert_eq!(active_key_count(&c.pool, "opencode-solo"), 1);
+        no_staging_left(c.config.parent().unwrap());
+        outcome
+    }
+
+    #[test]
+    fn failed_reconnect_on_unparseable_config_keeps_connection() {
+        let c = connected();
+        let original = std::fs::read_to_string(&c.config).unwrap();
+        std::fs::write(&c.config, format!("// edited by hand\n{original}")).unwrap();
+        let outcome = assert_failed_reconnect_keeps_connection(&c);
+        assert!(
+            outcome.error.as_deref().unwrap().contains("not valid JSON"),
+            "{outcome:?}"
+        );
+        let snippet = outcome.manual_snippet.unwrap();
+        assert!(snippet.contains("<LIFIC_API_KEY>"));
+        assert!(!snippet.contains("lific_sk-"));
+    }
+
+    #[test]
+    fn failed_reconnect_on_staging_write_keeps_connection() {
+        let c = connected();
+        writer::faults::arm(writer::Fault::StageWrite);
+        let outcome = assert_failed_reconnect_keeps_connection(&c);
+        assert!(outcome.error.as_deref().unwrap().contains("injected"));
+    }
+
+    #[test]
+    fn failed_reconnect_on_rename_keeps_connection() {
+        let c = connected();
+        writer::faults::arm(writer::Fault::Rename);
+        let outcome = assert_failed_reconnect_keeps_connection(&c);
+        assert!(
+            outcome
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("failed to finalize"),
+            "{outcome:?}"
+        );
+    }
+
+    /// The rename already happened when the directory sync fails: the
+    /// original file has to be put back and the rotation rolled back.
+    #[test]
+    fn failed_reconnect_on_late_directory_sync_keeps_connection() {
+        let c = connected();
+        writer::faults::arm(writer::Fault::SyncParent);
+        let outcome = assert_failed_reconnect_keeps_connection(&c);
+        assert!(
+            outcome.error.as_deref().unwrap().contains("failed to sync"),
+            "{outcome:?}"
+        );
+    }
+
+    /// The new config is live and the key rotated in the transaction when
+    /// the commit fails: SQLite rolls the rotation back and the original
+    /// config is restored.
+    #[test]
+    fn failed_reconnect_on_commit_keeps_connection() {
+        let c = connected();
+        faults::fail_commit();
+        let outcome = assert_failed_reconnect_keeps_connection(&c);
+        let error = outcome.error.as_deref().unwrap();
+        assert!(error.contains("could not save the new key"), "{error}");
+        assert!(error.contains("left as they were"), "{error}");
+    }
+
+    /// If even putting the original back fails, the original is not thrown
+    /// away: the error names where it was kept, and the key is untouched.
+    #[test]
+    fn failed_restore_after_failed_commit_keeps_the_original_on_disk() {
+        let c = connected();
+        let before = snapshot(&c.pool, &c.config);
+        faults::fail_commit();
+        writer::faults::arm(writer::Fault::Restore);
+        let result = run(&c.args, &c.cfg, &c.pool, &c.base).unwrap();
+        faults::clear();
+        let error = result.outcomes[0].error.clone().unwrap();
+        assert!(error.contains("could not restore"), "{error}");
+        assert!(error.contains("The existing key still works"), "{error}");
+        let saved = error
+            .split("the previous file is saved at ")
+            .nth(1)
+            .and_then(|rest| rest.split(". The existing key").next())
+            .expect("error names the saved original");
+        assert_eq!(std::fs::read(saved).ok(), before.config);
+        assert_eq!(snapshot(&c.pool, &c.config).keys, before.keys);
+        assert_eq!(key_user(&c.pool, &c.key), Some(c.bot_id));
+    }
+
+    /// Another writer edits the config while this reconnect holds the key
+    /// rotation open: the reconnect refuses instead of overwriting the edit,
+    /// and its rotation rolls back.
+    #[test]
+    fn reconnect_refuses_a_config_changed_under_it() {
+        let c = connected();
+        let keys_before = snapshot(&c.pool, &c.config).keys;
+        let config = c.config.clone();
+        let edited = r#"{ "mcp": { "other": { "type": "remote", "url": "http://other" } } }"#;
+        faults::on_publish(move |_| std::fs::write(&config, edited).unwrap());
+        let result = run(&c.args, &c.cfg, &c.pool, &c.base).unwrap();
+        faults::clear();
+        let error = result.outcomes[0].error.clone().unwrap();
+        assert!(error.contains("changed while connecting"), "{error}");
+        assert_eq!(std::fs::read_to_string(&c.config).unwrap(), edited);
+        assert_eq!(snapshot(&c.pool, &c.config).keys, keys_before);
+        assert_eq!(key_user(&c.pool, &c.key), Some(c.bot_id));
+        no_staging_left(c.config.parent().unwrap());
+    }
+
+    /// A first install that fails late leaves nothing behind: no bot, no
+    /// key, no config file and none of the directories it created.
+    #[test]
+    fn failed_first_install_leaves_no_orphans() {
+        enum Late {
+            Sync,
+            Commit,
+        }
+        for (late, fresh) in [
+            (Late::Sync, false),
+            (Late::Commit, false),
+            (Late::Sync, true),
+            (Late::Commit, true),
+        ] {
+            faults::clear();
+            let guard = tmp();
+            let b = base(guard.path());
+            let pool = db::open_memory().unwrap();
+            if !fresh {
+                seed_user(&pool, "solo", true);
+            }
+            let cfg = Config::default();
+            let mut a = args(&["opencode"], Scope::Global);
+            a.key = None;
+            match late {
+                Late::Sync => writer::faults::arm(writer::Fault::SyncParent),
+                Late::Commit => faults::fail_commit(),
+            }
+            let result = run(&a, &cfg, &pool, &b).unwrap();
+            faults::clear();
+            assert!(result.outcomes[0].action.is_none());
+            assert!(result.outcomes[0].error.is_some());
+            let after = snapshot(&pool, &b.home.join(".config/opencode/opencode.json"));
+            assert!(after.keys.is_empty(), "no key may survive: {after:?}");
+            assert!(after.bots.is_empty(), "no bot may survive: {after:?}");
+            assert!(!b.home.exists(), "created directories must be removed");
+        }
+    }
+
+    #[test]
+    fn successful_reconnect_replaces_the_key_and_keeps_its_properties() {
+        let c = connected();
+        let result = run(&c.args, &c.cfg, &c.pool, &c.base).unwrap();
+        let outcome = &result.outcomes[0];
+        assert_eq!(outcome.action.as_deref(), Some("updated"), "{outcome:?}");
+        let new_key = outcome.key.clone().unwrap();
+        assert_ne!(new_key, c.key);
+        // Exactly one working key: the new one, still the bot's, still bounded.
+        assert_eq!(key_user(&c.pool, &new_key), Some(c.bot_id));
+        assert_eq!(key_user(&c.pool, &c.key), None, "old key stops working");
+        assert_eq!(active_key_count(&c.pool, "opencode-solo"), 1);
+        let after = snapshot(&c.pool, &c.config);
+        assert_eq!(after.keys.len(), 1);
+        assert_eq!(after.keys[0].3, Some(c.bot_id));
+        assert_eq!(after.keys[0].4.as_deref(), Some(FUTURE_EXPIRY));
+        let written: serde_json::Value =
+            serde_json::from_slice(after.config.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            written["mcp"]["lific"]["headers"]["Authorization"],
+            format!("Bearer {new_key}")
+        );
+        #[cfg(unix)]
+        assert_eq!(after.config_mode, Some(0o600));
+        no_staging_left(c.config.parent().unwrap());
+    }
+
+    /// `lific key rotate` (the intentional rotation path) shares the
+    /// transactional body connect now uses and keeps binding and expiry.
+    #[test]
+    fn intentional_rotation_keeps_binding_and_expiry() {
+        let c = connected();
+        let rotated = crate::auth::rotate_api_key(&c.pool, "opencode-solo").unwrap();
+        assert_eq!(key_user(&c.pool, &rotated), Some(c.bot_id));
+        assert_eq!(key_user(&c.pool, &c.key), None);
+        let after = snapshot(&c.pool, &c.config);
+        assert_eq!(after.keys.len(), 1);
+        assert_eq!(after.keys[0].4.as_deref(), Some(FUTURE_EXPIRY));
     }
 }

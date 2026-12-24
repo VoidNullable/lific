@@ -39,22 +39,15 @@ impl LificMcp {
             .take(ISSUE_LINES)
             .map(|item| {
                 let reference = issue_reference(context, &item.identifier);
-                let mut line = format!(
-                    "{} | {} | {} | {} | for {}",
-                    reference,
-                    item.status,
-                    item.priority,
-                    title(&item.title),
-                    item.assignees
-                );
+                let mut tail = String::new();
                 if item.blocks > 0 {
-                    let _ = write!(line, " | blocks {}", item.blocks);
+                    let _ = write!(tail, " | blocks {}", item.blocks);
                 }
                 if let Some(due) = &item.target_date {
-                    let _ = write!(line, " | due {due}");
+                    let _ = write!(tail, " | due {due}");
                 }
                 let opened = item.created_at.get(..10).unwrap_or(&item.created_at);
-                let _ = write!(line, " | opened {opened}");
+                let _ = write!(tail, " | opened {opened}");
                 if !item.duplicates.is_empty() {
                     let others = item
                         .duplicates
@@ -62,16 +55,33 @@ impl LificMcp {
                         .map(|other| issue_reference(context, other).to_string())
                         .collect::<Vec<_>>()
                         .join(", ");
-                    let _ = write!(line, " | possible duplicate of {others}");
+                    let _ = write!(tail, " | possible duplicate of {others}");
                 }
-                let structured = super::item(
-                    "issue",
-                    Some(reference),
-                    &item.identifier,
-                    Some(&item.title),
-                    Some(&item.status.to_string()),
-                );
-                (line, structured)
+                (
+                    format!(
+                        "{reference} | {} | {} | {} | for {}{tail}",
+                        item.status,
+                        item.priority,
+                        title(&item.title),
+                        item.assignees
+                    ),
+                    outputs::BriefingItem {
+                        priority: Some(item.priority.clone()),
+                        assignees: item
+                            .assignees
+                            .split(", ")
+                            .map(|name| name.trim_start_matches('@').to_string())
+                            .collect(),
+                        detail: detail_text(&tail),
+                        ..super::item(
+                            "issue",
+                            Some(reference),
+                            &item.identifier,
+                            Some(&item.title),
+                            Some(&item.status),
+                        )
+                    },
+                )
             })
             .unzip();
 

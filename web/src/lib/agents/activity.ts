@@ -96,9 +96,7 @@ export function bucketRange(
 }
 
 /** Y-axis gridlines for integer counts: 0 up to the first multiple of a
- *  1/2/5 x 10^n step at or above `max`, about `target` intervals. Unlike
- *  insights/curve.ts niceTicks, every tick is a whole, round number
- *  (niceTicks turns a max of 50 into 0, 13, 25, 38, 50). */
+ *  1/2/5 x 10^n step at or above `max`, about `target` intervals. */
 export function countTicks(max: number, target = 4): number[] {
   if (max <= 0) return [0, 1, 2, 3, 4];
   const raw = max / target;

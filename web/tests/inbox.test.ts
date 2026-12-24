@@ -3,10 +3,12 @@ import type { Attention, Issue, IssueWait } from "../src/lib/api";
 import {
   addDays,
   applyBaseFilter,
+  badgeCounts,
   buildEntries,
   chipWaits,
   emptyReadState,
   hasOverdueWait,
+  hiddenCount,
   LATER_NOTE,
   groupEntries,
   inTab,
@@ -78,6 +80,37 @@ describe("buildEntries", () => {
   });
 });
 
+describe("hidden blocked issues", () => {
+  const att: Attention = {
+    assigned: [issue(1), issue(2, { waits: [dateWait("2026-11-25")] })],
+    human: [],
+    waiting: [issue(1)],
+    hidden: { assigned: [issue(3)], human: [issue(4), issue(5)] },
+  };
+
+  test("each tab counts only what it is known to be missing", () => {
+    expect(hiddenCount(att, "unread")).toBe(0);
+    expect(hiddenCount(att, "later")).toBe(0);
+    expect(hiddenCount(att, "all")).toBe(3);
+    expect(hiddenCount(att, "assigned")).toBe(1);
+    expect(hiddenCount(att, "human")).toBe(2);
+    expect(hiddenCount(att, "waiting")).toBe(0);
+    expect(hiddenCount({ ...att, hidden: undefined }, "all")).toBe(0);
+  });
+
+  test("the Inbox badge leaves them out and the Assigned badge does not", () => {
+    expect(badgeCounts(att, "2026-11-22")).toEqual({ inbox: 1, assigned: 3 });
+    expect(badgeCounts({ ...att, hidden: undefined }, "2026-11-22")).toEqual({ inbox: 1, assigned: 2 });
+  });
+
+  test("they keep their read state for when they come back", () => {
+    const before = markUnread(reconcileRead(emptyReadState(), [issue(1), issue(3), issue(4)]), [issue(4)]);
+    const after = reconcileRead(before, [issue(1), ...att.hidden!.assigned, ...att.hidden!.human]);
+    expect(isUnread(after, issue(3))).toBe(false);
+    expect(isUnread(after, issue(4))).toBe(true);
+  });
+});
+
 describe("read state", () => {
   test("a first load seeds everything as read, so nothing is unread", () => {
     const issues = [issue(1), issue(2)];
@@ -121,6 +154,24 @@ describe("filter, sort, group", () => {
   test("priority sort puts urgent first", () => {
     expect(sortEntries(entries, "priority").map((e) => e.issue.id)).toEqual([2, 3, 1]);
     expect(sortEntries(entries, "oldest").map((e) => e.issue.id)).toEqual([1, 2, 3]);
+  });
+
+  test("every sort ignores the order the server sent, also for issues updated together", () => {
+    const same = "2026-11-20 10:00:00";
+    const list = [
+      issue(1, { priority: "high", updated_at: same }),
+      issue(2, { priority: "high", updated_at: same }),
+      issue(3, { priority: "urgent" }),
+      issue(4, { updated_at: same }),
+    ];
+    const ids = (assigned: Issue[], sort: "priority" | "newest" | "oldest") =>
+      sortEntries(buildEntries({ assigned, human: [], waiting: [] }, null), sort).map((e) => e.issue.id);
+    const orders = [list, [...list].reverse(), [list[2], list[0], list[3], list[1]]];
+    for (const order of orders) {
+      expect(ids(order, "priority")).toEqual([3, 2, 1, 4]);
+      expect(ids(order, "newest")).toEqual([4, 2, 1, 3]);
+      expect(ids(order, "oldest")).toEqual([3, 4, 2, 1]);
+    }
   });
 
   test("project groups lead with the project holding the most pressing work", () => {

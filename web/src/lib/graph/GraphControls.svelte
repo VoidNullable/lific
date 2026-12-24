@@ -3,11 +3,17 @@
   // <Controls> plugin, but it carries its own visual language; this panel
   // reuses the app's button styling instead. Must render as a child of
   // <SvelteFlow> so useSvelteFlow() finds the store context.
-  import { Panel, useSvelteFlow, useUpdateNodeInternals, useNodes, type Node } from "@xyflow/svelte";
+  import { Panel, useSvelteFlow, useUpdateNodeInternals, useNodes, type Node, type Viewport } from "@xyflow/svelte";
   import { Plus, Minus, Maximize } from "lucide-svelte";
+  import { motionReduced } from "../theme";
 
-  const { zoomIn, zoomOut, fitView } = useSvelteFlow();
-  const FIT = { padding: 0.15, duration: 200 };
+  let { view }: {
+    /** The view that shows the whole graph, lines included. */
+    view: () => Viewport;
+  } = $props();
+
+  const { zoomIn, zoomOut, setViewport } = useSvelteFlow();
+  const over = (duration: number) => ({ duration: motionReduced() ? 0 : duration });
 
   // Belt-and-suspenders re-measure after mount: edge anchor points need each
   // node's handle bounds, which normally arrive via a ResizeObserver pass.
@@ -33,7 +39,7 @@
         class="size-9 grid place-items-center text-[var(--text-muted)]
                hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
         aria-label="Zoom out"
-        onclick={() => zoomOut({ duration: 150 })}
+        onclick={() => zoomOut(over(150))}
       >
         <Minus size={15} />
       </button>
@@ -41,7 +47,7 @@
         class="size-9 grid place-items-center text-[var(--text-muted)]
                hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
         aria-label="Zoom in"
-        onclick={() => zoomIn({ duration: 150 })}
+        onclick={() => zoomIn(over(150))}
       >
         <Plus size={15} />
       </button>
@@ -52,7 +58,7 @@
              text-[var(--text-muted)] hover:text-[var(--text)]
              hover:bg-[var(--bg-subtle)] transition-colors"
       aria-label="Fit graph to view"
-      onclick={() => fitView(FIT)}
+      onclick={() => setViewport(view(), over(200))}
     >
       <Maximize size={15} />
     </button>

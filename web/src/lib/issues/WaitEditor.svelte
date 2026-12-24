@@ -110,7 +110,7 @@
 <div class="issue-meta-field" data-testid="issue-waits">
   <p class="issue-meta-field-label">Waiting on</p>
   {#if waits.length > 0}
-    <ul class="flex flex-col gap-1.5 m-0 p-0 list-none">
+    <ul class="flex flex-col gap-1.5 min-w-0 m-0 p-0 list-none">
       {#each waits as wait (wait.id)}
         {@const described = describeWait(wait, today)}
         <li
@@ -130,11 +130,11 @@
             {/if}
           </span>
           <div class="flex-1 min-w-0">
-            <p class="m-0 text-caption leading-snug break-words {HEADLINE_TONE[described.state]}">
+            <p class="m-0 text-caption leading-snug [overflow-wrap:anywhere] {HEADLINE_TONE[described.state]}">
               {described.headline}
             </p>
             {#if wait.note}
-              <p class="m-0 mt-0.5 text-caption text-[var(--text-muted)] leading-snug break-words">
+              <p class="m-0 mt-0.5 text-caption text-[var(--text-muted)] leading-snug [overflow-wrap:anywhere]">
                 {wait.note}
               </p>
             {/if}

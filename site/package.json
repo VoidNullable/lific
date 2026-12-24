@@ -4,9 +4,10 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build && bun scripts/export-markdown.mjs && bun run check:exports",
+    "check:exports": "bun scripts/check-exports.mjs",
     "start": "next start",
-    "deploy": "next build && wrangler deploy",
+    "deploy": "bun run build && wrangler deploy",
     "postinstall": "fumadocs-mdx"
   },
   "dependencies": {

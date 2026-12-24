@@ -33,12 +33,9 @@ pub(super) async fn list_issues(
     }
     // Cross-project list: filter instead of denying (LIF-197 scope item 2).
     let visible = authz::readable_project_ids(&db, &identity)?;
-    let mut issues = with_read(&db, |conn| {
-        let mut issues = crate::db::queries::list_issues(conn, &q)?;
-        crate::db::queries::retain_visible_relations(conn, &mut issues, visible.as_ref());
-        Ok(issues)
-    })?;
-    issues = filter_visible(issues, &visible, |i| Some(i.project_id));
+    let issues = with_read(&db, |conn| crate::db::queries::list_issues(conn, &q))?;
+    let mut issues = filter_visible(issues, &visible, |i| Some(i.project_id));
+    retain_visible_relations(&db, &identity, &mut issues)?;
     Ok(Json(issues))
 }
 
@@ -68,19 +65,33 @@ fn resolve_me(
     crate::db::queries::assignees::resolve_me(names, caller.as_deref())
 }
 
+#[derive(Debug, serde::Deserialize)]
+pub(super) struct AttentionQuery {
+    /// Leave out issues held by another issue, except those with a wait on
+    /// the caller.
+    #[serde(default)]
+    hide_blocked: bool,
+}
+
 /// LIF-147/LIF-506: what is waiting on the caller across every project they
-/// can see. Open issues only (not done or cancelled), newest activity first,
-/// at most [`ATTENTION_LIMIT`] per group.
+/// can see. Open issues only (not done or cancelled), by priority and then
+/// newest activity, at most [`ATTENTION_LIMIT`] per group.
 pub(super) async fn my_attention(
     State(db): State<DbPool>,
     Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
+    Query(query): Query<AttentionQuery>,
 ) -> Result<Json<crate::db::queries::assignees::Attention>, LificError> {
     super::require_user(&identity)?;
     let user_id = caller_id(&db, &identity)?
         .ok_or_else(|| LificError::Forbidden("authentication required".into()))?;
     let visible = authz::visible_project_ids(&db, &identity)?;
     let mut attention = with_read(&db, |conn| {
-        crate::db::queries::assignees::attention(conn, user_id, visible.as_ref())
+        crate::db::queries::assignees::attention(
+            conn,
+            user_id,
+            visible.as_ref(),
+            query.hide_blocked,
+        )
     })?;
     for group in [
         &mut attention.assigned,
@@ -1641,7 +1652,8 @@ mod tests {
             }
         };
 
-        let scoped = reads(identity_of(viewer)).await;
+        let scoped_identity = identity_of(viewer);
+        let scoped = reads(scoped_identity.clone()).await;
         let visible = scoped.last().unwrap().1.clone();
         for (surface, body) in &scoped[..scoped.len() - 1] {
             assert!(!body.contains(&hidden), "{surface} leaked {hidden}: {body}");
@@ -1652,6 +1664,52 @@ mod tests {
             scoped[0].1
         );
 
+        // The reader learns that something hidden holds the issue, until it
+        // is done. Cancelling it does not clear the block.
+        let hidden_id = {
+            let conn = db.read().unwrap();
+            crate::db::queries::resolve_identifier(&conn, &hidden).unwrap()
+        };
+        for (status, holds) in [("cancelled", true), ("done", false), ("todo", true)] {
+            db.write()
+                .unwrap()
+                .execute(
+                    "UPDATE issues SET status = ?1 WHERE id = ?2",
+                    rusqlite::params![status, hidden_id],
+                )
+                .unwrap();
+            let body = reads(scoped_identity.clone()).await[1].1.clone();
+            assert_eq!(
+                body.contains("\"hidden_blocker\":true"),
+                holds,
+                "{status}: {body}"
+            );
+            assert!(!body.contains(&hidden), "{status} leaked {hidden}: {body}");
+        }
+        assert!(
+            !scoped[0].1.contains("hidden_blocker"),
+            "a hidden issue this one blocks does not hold it: {}",
+            scoped[0].1
+        );
+
+        // Publishing the project doesn't tell strangers about the private one.
+        db.write()
+            .unwrap()
+            .execute(
+                "UPDATE projects SET is_public = 1 WHERE id = (SELECT project_id FROM issues WHERE id = ?1)",
+                rusqlite::params![{
+                    let conn = db.read().unwrap();
+                    crate::db::queries::resolve_identifier(&conn, &visible).unwrap()
+                }],
+            )
+            .unwrap();
+        for (surface, body) in reads(None).await {
+            assert!(
+                !body.contains("hidden_blocker") && !body.contains(&hidden),
+                "{surface} told a signed-out reader: {body}"
+            );
+        }
+
         let full = reads(identity_of(admin)).await;
         assert!(
             full[0].1.contains(&hidden),
@@ -1659,7 +1717,7 @@ mod tests {
             full[0].1
         );
         assert!(
-            full[1].1.contains(&hidden),
+            full[1].1.contains(&hidden) && !full[1].1.contains("hidden_blocker"),
             "admin sees blocked_by: {}",
             full[1].1
         );

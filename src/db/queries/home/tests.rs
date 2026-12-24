@@ -73,12 +73,196 @@ fn set_status(conn: &Connection, id: i64, status: &str) {
 }
 
 #[test]
+fn an_old_idle_urgent_todo_outranks_a_fresh_one() {
+    let pool = crate::db::open_memory().unwrap();
+    let conn = pool.write().unwrap();
+    let pid = project(&conn, "AGE");
+    let fresh = issue(&conn, pid, "Fresh", Priority::Urgent, 0);
+    let old = issue(&conn, pid, "Older", Priority::Urgent, 40);
+    conn.execute(
+        "UPDATE issues SET status = 'todo', updated_at = datetime('now', CASE WHEN id = ?1 THEN '-30 days' ELSE '0 days' END)",
+        [old],
+    ).unwrap();
+    let queue = overview(&conn, &input(now())).unwrap().agent_queue;
+    assert_eq!((queue[0].id, queue[1].id), (old, fresh));
+    assert!(queue[0].score > queue[1].score);
+}
+
+#[test]
+fn queue_ranks_the_entire_visible_ready_pool_on_the_bucket_clock() {
+    let pool = crate::db::open_memory().unwrap();
+    let conn = pool.write().unwrap();
+    let pid = project(&conn, "POOL");
+    let hidden = project(&conn, "HIDE");
+    let me = user(&conn, "reader", None);
+    let at = "2026-12-18 12:00:00";
+    conn.execute(
+        // LIF-579: 507 and 508 are open Backlog. 507 would outrank
+        // everything if uncommitted work still counted.
+        "WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n < 508)
+         INSERT INTO issues(project_id, sequence, title, priority, status, created_at, updated_at)
+         SELECT ?1, n, 'Item ' || n,
+                CASE WHEN n <= 500 OR n = 508 THEN 'high' WHEN n = 501 THEN 'medium' ELSE 'urgent' END,
+                CASE WHEN n = 502 THEN 'active' WHEN n >= 507 THEN 'backlog' ELSE 'todo' END,
+                CASE WHEN n IN (501, 507) THEN datetime(?2, '-30 days') ELSE ?2 END,
+                CASE WHEN n IN (501, 507) THEN datetime(?2, '-30 days') ELSE ?2 END FROM nums",
+        params![pid, at],
+    )
+    .unwrap();
+    let external = issue(&conn, hidden, "Private", Priority::Urgent, 50);
+    conn.execute(
+        "INSERT INTO issue_waits(issue_id, kind, user_id)
+         SELECT id, 'user', ?2 FROM issues WHERE project_id = ?1 AND sequence = 503",
+        params![pid, me],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO issue_claims(issue_id, user_id, claimed_at, renewed_at, expires_at)
+         SELECT id, ?2, ?3, ?3, datetime(?3, '+10 minutes') FROM issues
+         WHERE project_id = ?1 AND sequence = 504",
+        params![pid, me, at],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO issue_relations SELECT ?2, id, 'blocks' FROM issues
+         WHERE project_id = ?1 AND sequence = 505",
+        params![pid, external],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO issue_assignees(issue_id) SELECT id FROM issues
+         WHERE project_id = ?1 AND sequence = 506",
+        [pid],
+    )
+    .unwrap();
+    let visible = HashSet::from([pid]);
+    let out = overview(
+        &conn,
+        &OverviewInput {
+            visible: Some(&visible),
+            user_id: Some(me),
+            ..input(parse_ts(at).unwrap())
+        },
+    )
+    .unwrap();
+    assert_eq!(out.open_total, 508);
+    assert_eq!(
+        out.age_buckets.iter().map(|b| b.agent_ready).sum::<i64>(),
+        501
+    );
+    assert_eq!(
+        out.age_buckets.iter().map(|b| b.needs_human).sum::<i64>(),
+        1
+    );
+    assert_eq!(
+        (out.age_buckets[0].total, out.age_buckets[0].agent_ready),
+        (506, 500)
+    );
+    assert_eq!(
+        (out.age_buckets[2].total, out.age_buckets[2].agent_ready),
+        (2, 1)
+    );
+    let ids: Vec<_> = out
+        .agent_queue
+        .iter()
+        .map(|q| q.identifier.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "POOL-501", "POOL-1", "POOL-2", "POOL-3", "POOL-4", "POOL-5", "POOL-6"
+        ]
+    );
+    assert_eq!(out.agent_queue[0].score, 72.5);
+    assert_eq!(out.agent_queue[1].score, 68.75);
+}
+
+/// LIF-579: Home and Project Overview share one readiness rule. Only To Do
+/// with no assignee, blocker or live claim is ready; Backlog stays open and
+/// keeps its human count.
+#[test]
+fn only_committed_unheld_work_is_ready_on_home_and_project_overview() {
+    let pool = crate::db::open_memory().unwrap();
+    let conn = pool.write().unwrap();
+    let pid = project(&conn, "MIX");
+    let person = user(&conn, "person", None);
+    let at = "2026-12-18 12:00:00";
+    let _clock = queries::claims::pin_now(at);
+    // (sequence, status, priority, days old and idle)
+    for (n, status, priority, days) in [
+        (1, "backlog", "urgent", 60),
+        (2, "todo", "medium", 0),
+        (3, "todo", "high", 0),
+        (4, "active", "urgent", 0),
+        (5, "done", "urgent", 0),
+        (6, "todo", "urgent", 0),
+        (7, "todo", "urgent", 0),
+        (8, "todo", "urgent", 0),
+        (9, "todo", "urgent", 0),
+        (10, "backlog", "high", 0),
+        (11, "todo", "low", 60),
+        (12, "cancelled", "urgent", 0),
+    ] {
+        conn.execute(
+            "INSERT INTO issues(project_id, sequence, title, status, priority, created_at, updated_at)
+             VALUES (?1, ?2, 'Item ' || ?2, ?3, ?4, datetime(?5, ?6), datetime(?5, ?6))",
+            params![pid, n, status, priority, at, format!("-{days} days")],
+        )
+        .unwrap();
+    }
+    let id = |n: i64| queries::resolve_identifier(&conn, &format!("MIX-{n}")).unwrap();
+    conn.execute(
+        "INSERT INTO issue_assignees(issue_id, user_id) VALUES (?1, NULL), (?2, ?3), (?4, NULL)",
+        params![id(6), id(7), person, id(10)],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO issue_relations VALUES (?1, ?2, 'blocks')",
+        params![id(3), id(8)],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO issue_claims(issue_id, user_id, claimed_at, renewed_at, expires_at)
+         VALUES (?1, ?2, ?3, ?3, datetime(?3, '+10 minutes'))",
+        params![id(9), person, at],
+    )
+    .unwrap();
+
+    let out = overview(&conn, &input(parse_ts(at).unwrap())).unwrap();
+    assert_eq!(out.open_total, 10);
+    let sum = |f: fn(&AgeBucket) -> i64| out.age_buckets.iter().map(f).sum::<i64>();
+    assert_eq!(sum(|b| b.agent_ready), 3);
+    assert_eq!(sum(|b| b.needs_human), 3);
+    assert_eq!(sum(|b| b.urgent), 6);
+    let queue: Vec<_> = out
+        .agent_queue
+        .iter()
+        .map(|q| (q.identifier.as_str(), q.score))
+        .collect();
+    assert_eq!(queue, [("MIX-11", 95.), ("MIX-3", 68.75), ("MIX-2", 31.25)]);
+
+    let work = project_work(&conn, pid).unwrap();
+    assert_eq!(work.len(), 10);
+    let mut ready: Vec<_> = work
+        .iter()
+        .filter(|(_, w)| w.ready)
+        .map(|(&issue, w)| (issue, w.score))
+        .collect();
+    ready.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    assert_eq!(ready, [(id(11), 95.), (id(3), 68.75), (id(2), 31.25)]);
+    // Backlog keeps its place in the attention ranking.
+    assert_eq!(work[&id(1)].score, (100. + 30. + 36.));
+    assert!(!work[&id(1)].ready && !work[&id(10)].ready);
+}
+
+#[test]
 fn age_buckets_split_by_priority_and_who_can_pick_the_work_up() {
     let pool = crate::db::open_memory().unwrap();
     let conn = pool.write().unwrap();
     let pid = project(&conn, "HOM");
 
     let blocker = issue(&conn, pid, "Fresh urgent", Priority::Urgent, 1);
+    set_status(&conn, blocker, "todo");
     let person = issue(&conn, pid, "Needs a person", Priority::High, 40);
     conn.execute(
         "INSERT INTO issue_assignees (issue_id, user_id) VALUES (?1, NULL)",
@@ -286,6 +470,13 @@ fn project_freshness_reads_the_latest_timestamp_not_the_latest_row() {
     .unwrap();
     // An imported row lands later in the table with an older timestamp.
     conn.execute(
+        "INSERT INTO project_archive_provenance
+             (project_id, format_version, source_project_id, exported_at, external_references)
+         VALUES (?1, 1, 1, '2025-01-01 00:00:00', '[]')",
+        params![pid],
+    )
+    .unwrap();
+    conn.execute(
         "INSERT INTO audit_log (ts, transport, entity_type, entity_id, project_id, action)
          VALUES ('2025-01-01 00:00:00', 'system', 'issue', 999, ?1, 'create')",
         params![pid],
@@ -297,6 +488,338 @@ fn project_freshness_reads_the_latest_timestamp_not_the_latest_row() {
         out.projects[0].last_activity.as_deref(),
         Some("2026-09-01 10:00:00")
     );
+}
+
+#[test]
+fn freshness_names_every_project_with_history_even_a_removed_one() {
+    let pool = crate::db::open_memory().unwrap();
+    let conn = pool.write().unwrap();
+    let [first, removed, last] = ["ONE", "TWO", "THR"].map(|ident| project(&conn, ident));
+    issue(&conn, last, "Open", Priority::None, 0);
+    queries::delete_project(&conn, removed).unwrap();
+    let newest = |pid: i64| -> Option<String> {
+        conn.query_row(
+            "SELECT MAX(ts) FROM audit_log WHERE project_id = ?1",
+            [pid],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let expected = [(first, 0), (removed, 0), (last, 1)].map(|(project_id, open)| ProjectPulse {
+        project_id,
+        open,
+        last_activity: newest(project_id),
+    });
+    assert!(expected.iter().all(|p| p.last_activity.is_some()));
+    assert_eq!(
+        overview(&conn, &input(now())).unwrap().projects,
+        expected,
+        "the history outlives the project"
+    );
+
+    conn.execute("DELETE FROM audit_log", []).unwrap();
+    assert_eq!(
+        overview(&conn, &input(now())).unwrap().projects,
+        [ProjectPulse {
+            project_id: last,
+            open: 1,
+            last_activity: None,
+        }]
+    );
+}
+
+/// The trend and the heatmap read straight from their definitions: every
+/// issue's whole status history, however old.
+fn trend_and_done_by_definition(
+    conn: &Connection,
+    now: NaiveDateTime,
+    tz: i32,
+    me: i64,
+) -> (Vec<i64>, HashMap<String, i64>) {
+    let spans: Vec<(NaiveDateTime, Option<NaiveDateTime>)> = conn
+        .prepare(
+            "SELECT i.created_at,
+                    CASE WHEN i.status IN ('done', 'cancelled') THEN
+                        COALESCE((SELECT MAX(a.ts) FROM audit_log a
+                                   WHERE a.entity_type = 'issue' AND a.entity_id = i.id
+                                     AND a.field = 'status'),
+                                 i.updated_at)
+                    END
+               FROM issues i WHERE i.deleted_at IS NULL",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            let at = |ts: String| NaiveDateTime::parse_from_str(&ts, "%Y-%m-%d %H:%M:%S").unwrap();
+            Ok((at(row.get(0)?), row.get::<_, Option<String>>(1)?.map(at)))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let offset = Duration::minutes(tz as i64);
+    let today = (now + offset).date();
+    let trend = (0..=TREND_DAYS)
+        .rev()
+        .map(|back| {
+            let midnight = (today - Duration::days(back - 1)).and_time(NaiveTime::MIN) - offset;
+            let end = midnight.min(now);
+            let open = |(created, closed): &&(NaiveDateTime, Option<NaiveDateTime>)| {
+                *created <= end && closed.is_none_or(|closed| closed > end)
+            };
+            spans.iter().filter(open).count() as i64
+        })
+        .collect();
+    let done = conn
+        .prepare(
+            "SELECT date(a.ts, ?2) AS day, COUNT(*) FROM audit_log a
+              WHERE a.entity_type = 'issue' AND a.field = 'status' AND a.new_value = 'done'
+                AND a.actor_user_id = ?1 GROUP BY day",
+        )
+        .unwrap()
+        .query_map(params![me, format!("{tz:+} minutes")], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    (trend, done)
+}
+
+#[test]
+fn closes_land_on_their_local_day_however_the_history_looks() {
+    let pool = crate::db::open_memory().unwrap();
+    let conn = pool.write().unwrap();
+    let pid = project(&conn, "DAY");
+    let me = user(&conn, "me", None);
+    let now = parse_ts("2026-12-18 12:00:00").unwrap();
+    // Each issue on its own: status, created, updated, status changes, and
+    // the local days (at UTC-5) it is open on the chart, first and last.
+    type Case = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        Option<(&'static str, &'static str)>,
+    );
+    let cases: &[Case] = &[
+        // Closed, then reopened: open all along.
+        (
+            "todo",
+            "2026-12-01 12:00:00",
+            "2026-12-14 12:00:00",
+            &[
+                ("2026-12-10 12:00:00", "done"),
+                ("2026-12-14 12:00:00", "todo"),
+            ],
+            Some(("2026-12-01", "2026-12-18")),
+        ),
+        // Closed twice: the second time counts.
+        (
+            "done",
+            "2026-12-01 12:00:00",
+            "2026-12-12 12:00:00",
+            &[
+                ("2026-12-05 12:00:00", "done"),
+                ("2026-12-06 12:00:00", "todo"),
+                ("2026-12-12 12:00:00", "done"),
+            ],
+            Some(("2026-12-01", "2026-12-11")),
+        ),
+        // Closed without any history: its last update stands in.
+        (
+            "cancelled",
+            "2026-01-01 12:00:00",
+            "2026-12-08 12:00:00",
+            &[],
+            Some(("2026-09-19", "2026-12-07")),
+        ),
+        (
+            "done",
+            "2025-01-01 12:00:00",
+            "2025-02-01 12:00:00",
+            &[],
+            None,
+        ),
+        // Closed long ago, edited yesterday.
+        (
+            "done",
+            "2025-01-01 12:00:00",
+            "2026-12-17 12:00:00",
+            &[("2025-02-01 12:00:00", "done")],
+            None,
+        ),
+        // Imported with old dates by a later write.
+        (
+            "done",
+            "2026-11-01 12:00:00",
+            "2026-11-20 12:00:00",
+            &[
+                ("2026-11-20 12:00:00", "done"),
+                ("2026-11-10 12:00:00", "active"),
+            ],
+            Some(("2026-11-01", "2026-11-19")),
+        ),
+        // One second before local midnight, at it and after it.
+        (
+            "done",
+            "2026-12-01 12:00:00",
+            "2026-12-11 04:59:59",
+            &[("2026-12-11 04:59:59", "done")],
+            Some(("2026-12-01", "2026-12-09")),
+        ),
+        (
+            "done",
+            "2026-12-01 12:00:00",
+            "2026-12-11 05:00:00",
+            &[("2026-12-11 05:00:00", "done")],
+            Some(("2026-12-01", "2026-12-09")),
+        ),
+        (
+            "done",
+            "2026-12-01 12:00:00",
+            "2026-12-11 05:00:01",
+            &[("2026-12-11 05:00:01", "done")],
+            Some(("2026-12-01", "2026-12-10")),
+        ),
+        // Around the end of the chart's first day.
+        (
+            "done",
+            "2026-01-01 12:00:00",
+            "2026-12-17 12:00:00",
+            &[("2026-09-20 05:00:00", "done")],
+            None,
+        ),
+        (
+            "done",
+            "2026-01-01 12:00:00",
+            "2026-12-17 12:00:00",
+            &[("2026-09-20 05:00:01", "done")],
+            Some(("2026-09-19", "2026-09-19")),
+        ),
+        // Created and closed within one day.
+        (
+            "done",
+            "2026-12-03 12:00:00",
+            "2026-12-03 13:00:00",
+            &[("2026-12-03 13:00:00", "done")],
+            None,
+        ),
+    ];
+    let insert = |sequence: usize, (status, created, updated, changes, _): &Case| {
+        conn.execute(
+            "INSERT INTO issues(project_id, sequence, title, status, created_at, updated_at)
+             VALUES (?1, ?2, 'Item', ?3, ?4, ?5)",
+            params![pid, sequence as i64, status, created, updated],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        for (ts, status) in *changes {
+            conn.execute(
+                "INSERT INTO audit_log(ts, actor_user_id, transport, entity_type, entity_id,
+                                       project_id, action, field, new_value)
+                 VALUES (?1, ?2, 'web', 'issue', ?3, ?4, 'update', 'status', ?5)",
+                params![ts, me, id, pid, status],
+            )
+            .unwrap();
+        }
+    };
+    let read = |tz| {
+        let input = OverviewInput {
+            user_id: Some(me),
+            tz_minutes: tz,
+            ..input(now)
+        };
+        overview(&conn, &input).unwrap()
+    };
+
+    for (n, case) in cases.iter().enumerate() {
+        conn.execute("DELETE FROM issues", []).unwrap();
+        insert(n + 1, case);
+        let trend = read(-300).open_trend;
+        let open: Vec<_> = trend.iter().filter(|day| day.count == 1).collect();
+        let span = open
+            .first()
+            .map(|first| (first.date.as_str(), open.last().unwrap().date.as_str()));
+        assert_eq!(span, case.4, "case {n}");
+        assert!(trend.iter().all(|day| (0..=1).contains(&day.count)));
+    }
+
+    // All of them together, in every kind of time zone.
+    conn.execute("DELETE FROM issues", []).unwrap();
+    for (n, case) in cases.iter().enumerate() {
+        insert(n + 1, case);
+    }
+    for tz in [-840, -720, -300, -1, 0, 1, 330, 345, 765, 840] {
+        let out = read(tz);
+        let (trend, done) = trend_and_done_by_definition(&conn, now, tz, me);
+        let counts: Vec<i64> = out.open_trend.iter().map(|day| day.count).collect();
+        assert_eq!(counts, trend, "trend at {tz}");
+        for day in &out.my_done {
+            let expected = done.get(&day.date).copied().unwrap_or(0);
+            assert_eq!(day.count, expected, "done on {} at {tz}", day.date);
+        }
+    }
+}
+
+/// Counted in SQLite's own steps, which don't depend on the machine.
+#[test]
+fn home_does_not_read_history_that_is_not_about_status() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let steps = |edits: i64| {
+        let pool = crate::db::open_memory().unwrap();
+        let conn = pool.write().unwrap();
+        let pid = project(&conn, "BIG");
+        let id = issue(&conn, pid, "Edited", Priority::None, 5);
+        set_status(&conn, id, "done");
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?3)
+             INSERT INTO audit_log(transport, entity_type, entity_id, project_id, action, field)
+             SELECT 'web', 'issue', ?1, ?2, 'update', 'description' FROM n",
+            params![id, pid, edits],
+        )
+        .unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        conn.progress_handler(
+            1,
+            Some(move || {
+                seen.fetch_add(1, Ordering::Relaxed);
+                false
+            }),
+        )
+        .unwrap();
+        overview(&conn, &input(now())).unwrap();
+        conn.progress_handler(0, None::<fn() -> bool>).unwrap();
+        count.load(Ordering::Relaxed)
+    };
+    let (few, many) = (steps(20), steps(3_000));
+    assert!(
+        many < few * 2,
+        "{few} steps with 20 edits, {many} with 3,000"
+    );
+}
+
+#[test]
+fn timestamps_parse_the_same_with_and_without_the_short_path() {
+    for ts in [
+        "2026-12-18 12:34:56",
+        "2026-12-18T12:34:56.789Z",
+        "2024-02-29 00:00:00",
+        "2026-02-29 00:00:00",
+        "2026-12-18 24:00:00",
+        "2026-12-18 12:34:60",
+        "2026-12-18 1:34:56",
+        "2026-12-1x 12:34:56",
+        "+026-12-18 12:34:56",
+        "2026-12-18",
+        "",
+    ] {
+        let head = ts.get(..19).unwrap_or(ts).replace('T', " ");
+        let slow = NaiveDateTime::parse_from_str(&head, "%Y-%m-%d %H:%M:%S").ok();
+        assert_eq!(parse_ts(ts), slow, "{ts:?}");
+    }
 }
 
 #[test]

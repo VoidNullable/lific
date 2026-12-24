@@ -29,6 +29,9 @@ const fixture = `<script>
   let layout = $state({ root: [{ kind: 'folder', id: 1 }, { kind: 'folder', id: 2 }], max_depth: 4,
     groups: [folder(1, 'Work', [{ kind: 'project', id: 1 }, { kind: 'project', id: 2 }]), folder(2, 'Other', [])] });
   let tree = $derived(buildTree(projects, layout));
+  let shortcuts = $derived(projects);
+  let activeProject = $derived(projects.find(p => route.startsWith('/' + p.identifier + '/')) ?? null);
+  const projectHref = (p) => p.identifier === 'ONE' ? '/ONE/issues/ONE-7' : '/' + p.identifier + '/overview';
   const navigate = (path) => { window.navCalls.push(path); location.hash = path; route = path; };
   window.navCalls = [];
   window.moves = [];
@@ -51,10 +54,10 @@ const fixture = `<script>
   }
 </script>
 <svelte:window onhashchange={() => route = location.hash.slice(1) || '/'} />
-<main id="background"><button id="trigger" aria-label="Open navigation" onclick={() => nav.openAt(null)}>Open navigation</button><button id="direct" onclick={() => nav.openAt(projects[0])}>Open One directly</button><a href="#/outside">Outside</a><p>{route}</p></main>
+<main id="background"><button id="trigger" data-open-navigation aria-label="Open navigation" onclick={() => nav.openAt(null)}>Open navigation</button><button id="direct" onclick={() => nav.openAt(projects[0])}>Open One directly</button><a href="#/outside">Outside</a><p>{route}</p></main>
 {#if ready}
 <MobileNav bind:this={nav} bind:open {route} {navigate} user={{username:'test',display_name:'Test'}}
- {projects} {tree}
+ {projects} {tree} {shortcuts} {projectHref} {activeProject}
  collapsedGroups={new Set()} onToggleGroup={() => {}} onOpenPalette={() => window.paletteOpened = true}
  onOpenCreateMenu={(e) => menu(e, [{label:'New project', action:() => nav.navigateTo('/projects/new')}])}
  onProjectMenu={(e, p) => menu(e, [{label:'Inspect', action:() => {}},
@@ -70,7 +73,8 @@ const fixture = `<script>
 
 const server = await createServer({
   root,
-  server: { host: "127.0.0.1", port: 0, strictPort: false },
+  // No HMR: an edit elsewhere in web/src would reload the page mid-test.
+  server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false },
   plugins: [{
     name: "mobile-nav-fixture", enforce: "pre",
     resolveId(id) { if (id === "/src/MobileNavFixture.svelte") return fixtureId; },
@@ -121,7 +125,16 @@ try {
   await page.keyboard.press("Shift+Tab");
   assert.equal(await active(), "Lific home");
   await page.keyboard.press("Shift+Tab");
+  assert.equal(await active(), "Two (TWO)");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await active(), "One (ONE)");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await active(), "Back");
+  await page.keyboard.press("Shift+Tab");
   assert.match((await active())!, /Choose theme/);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   assert.equal(await active(), "Lific home");
   await page.keyboard.press("Tab");
@@ -145,14 +158,14 @@ try {
   assert.equal(await projectPane.getAttribute("inert"), null);
   const popupReady = page.context().waitForEvent("page");
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
-  await projectPane.getByRole("link", { name: "Issues", exact: true }).click({ modifiers: [modifier] });
+  await projectPane.getByRole("link", { name: "List", exact: true }).click({ modifiers: [modifier] });
   const popup = await popupReady;
   await popup.waitForLoadState();
   assert.equal(new URL(popup.url()).hash, "#/ONE/issues");
   await popup.close();
   await depth(2);
   assert.equal(await panel.getAttribute("inert"), null);
-  await projectPane.getByRole("link", { name: "Issues", exact: true }).click();
+  await projectPane.getByRole("link", { name: "List", exact: true }).click();
   await page.waitForFunction(() => location.hash === "#/ONE/issues");
   await closed();
   await page.goBack(); await depth(0);
@@ -229,6 +242,76 @@ try {
   await page.waitForFunction(() => location.hash === '#/projects/new');
   await closed();
   await page.goBack(); await depth(0);
+
+  // Projects root: the pinned thumb row marks the current project, sits in
+  // the dock's place, and switches to a project's last record in one tap.
+  await page.evaluate(() => (window as any).externalRoute('/TWO/board'));
+  await openRoot();
+  const pins = rootPane.getByRole('navigation', { name: 'Pinned projects', exact: true });
+  const pinTwo = pins.getByRole('link', { name: 'Two (TWO)', exact: true });
+  const pinOne = pins.getByRole('link', { name: 'One (ONE)', exact: true });
+  assert.equal(await pinTwo.getAttribute('aria-current'), 'true');
+  assert.equal(await pinOne.getAttribute('aria-current'), null);
+  assert.equal(await rootPane.locator('[data-current-project] [data-mobile-project-trigger]').getAttribute('data-mobile-project-trigger'), 'TWO');
+  const pinBox = (await pins.boundingBox())!;
+  assert.ok(pinBox.height >= 66 && Math.abs(pinBox.y + pinBox.height - 844) < 1, JSON.stringify(pinBox));
+  await pinOne.click();
+  await page.waitForFunction(() => location.hash === '#/ONE/issues/ONE-7');
+  await closed();
+  await openRoot();
+  assert.equal(await pinOne.getAttribute('aria-current'), 'true');
+  await pins.getByRole('button', { name: 'Back', exact: true }).click();
+  await depth(0); await closed();
+  assert.equal(await active(), 'Open navigation');
+  assert.equal(new URL(page.url()).hash, '#/ONE/issues/ONE-7');
+
+  // Find a project: matches drop folders and workspace rows, Escape clears
+  // before it closes, an empty result teaches the way out, Enter goes.
+  await openRoot();
+  const find = rootPane.getByRole('searchbox', { name: 'Find a project', exact: true });
+  const triggers = rootPane.locator('[data-mobile-project-trigger]');
+  await find.fill('two');
+  assert.deepEqual(await triggers.evaluateAll(els => els.map(el => (el as HTMLElement).dataset.mobileProjectTrigger)), ['TWO']);
+  assert.equal(await rootPane.getByRole('button', { name: 'Actions for folder Work', exact: true }).count(), 0);
+  assert.equal(await rootPane.getByRole('link', { name: 'Home', exact: true }).count(), 0);
+  await find.press('Escape');
+  assert.equal(await find.inputValue(), '');
+  await depth(1);
+  assert.equal(await panel.getAttribute('inert'), null);
+  assert.equal(await triggers.count(), 2);
+  await find.fill('zzz');
+  await rootPane.getByText('No project matches “zzz”.').waitFor();
+  await rootPane.getByRole('button', { name: 'Clear search', exact: true }).click();
+  assert.equal(await active(), 'Find a project');
+  assert.equal(await triggers.count(), 2);
+  await find.fill('tw');
+  await find.press('Enter');
+  await page.waitForFunction(() => location.hash === '#/TWO/overview');
+  await closed();
+  await openRoot();
+  assert.equal(await find.inputValue(), '');
+
+  // A project's name goes to the project; its chevron opens its views.
+  await rootPane.getByRole('link', { name: 'One ONE', exact: true }).click();
+  await page.waitForFunction(() => location.hash === '#/ONE/issues/ONE-7');
+  await closed();
+
+  // The switcher offers the same groups as the main dock. Features and
+  // Milestones have not yet been used in this fixture.
+  await page.locator('#direct').click(); await depth(2);
+  for (const name of ['Issues', 'Planning', 'Library']) {
+    await projectPane.getByRole('heading', { name, exact: true }).waitFor();
+  }
+  assert.equal(await projectPane.getByRole('link', { name: 'Overview', exact: true }).getAttribute('href'), '#/ONE/overview');
+  assert.deepEqual(await projectPane.getByRole('region', { name: 'Issues', exact: true }).getByRole('link').allInnerTexts(), ['List', 'Board', 'Graph']);
+  assert.deepEqual(await projectPane.getByRole('region', { name: 'Planning', exact: true }).getByRole('link').allInnerTexts(), ['Plans', 'Modules']);
+  assert.deepEqual(await projectPane.getByRole('region', { name: 'Library', exact: true }).getByRole('link').allInnerTexts(), ['Pages', 'Files', 'Activity']);
+  assert.equal(await projectPane.locator('a[href]').count(), 9);
+  await projectPane.getByRole('button', { name: 'Projects', exact: true }).click(); await depth(1);
+  assert.equal(await active(), 'Open One navigation');
+  await pins.getByRole('button', { name: 'Back', exact: true }).click();
+  await depth(0); await closed();
+  assert.equal(await active(), 'direct');
   await openRoot();
   await page.setViewportSize({ width: 1024, height: 768 });
   await depth(0); await closed();
@@ -384,7 +467,7 @@ try {
     await lan.close();
   }
   assert.deepEqual(errors, []);
-  console.log("Mobile navigation passed: modal/focus, Back/Forward and rapid traversals, reload/async mount, LAN HTTP UUID fallback, missing projects, malformed history, route unwind/cancellation, links, menus/theme, move errors, group edit, breakpoint.");
+  console.log("Mobile navigation passed: modal/focus, pinned projects, project search, grouped project views, Back/Forward and rapid traversals, reload/async mount, LAN HTTP UUID fallback, missing projects, malformed history, route unwind/cancellation, links, menus/theme, move errors, group edit, breakpoint.");
 } finally {
   await browser?.close();
   await server.close();

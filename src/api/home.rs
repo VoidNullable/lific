@@ -66,12 +66,14 @@ mod tests {
     async fn overview_returns_every_section() {
         let app = test_app();
         let (project_id, _) = seed_project(&app).await;
-        json_post(
-            &app,
-            "/api/issues",
-            serde_json::json!({ "project_id": project_id, "title": "Open", "priority": "urgent" }),
-        )
-        .await;
+        // LIF-579: a new issue lands in Backlog, which is open but not ready.
+        for (title, status) in [("Open", Some("todo")), ("Later", None)] {
+            let mut issue = serde_json::json!({ "project_id": project_id, "title": title, "priority": "urgent" });
+            if let Some(status) = status {
+                issue["status"] = status.into();
+            }
+            json_post(&app, "/api/issues", issue).await;
+        }
 
         let resp = json_get(
             &app,
@@ -80,13 +82,16 @@ mod tests {
         .await;
         assert_eq!(resp.status(), StatusCode::OK);
         let body = parse_json(resp).await;
-        assert_eq!(body["open_total"], 1);
+        assert_eq!(body["open_total"], 2);
         assert_eq!(body["age_buckets"].as_array().unwrap().len(), 5);
-        assert_eq!(body["age_buckets"][0]["urgent"], 1);
+        assert_eq!(body["age_buckets"][0]["urgent"], 2);
         assert_eq!(body["age_buckets"][0]["agent_ready"], 1);
+        assert_eq!(body["agent_queue"].as_array().unwrap().len(), 1);
+        assert_eq!(body["agent_queue"][0]["title"], "Open");
+        assert!(body["agent_queue"][0].get("description").is_none());
         assert_eq!(body["open_trend"].as_array().unwrap().len(), 91);
         assert_eq!(body["projects"][0]["project_id"], project_id);
-        assert_eq!(body["since"]["people_opened"], 1);
+        assert_eq!(body["since"]["people_opened"], 2);
         assert_eq!(body["my_done"].as_array().unwrap().len(), 84);
     }
 

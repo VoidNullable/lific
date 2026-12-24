@@ -17,9 +17,10 @@
   import StatusIcon, { statusCssColor } from "../lib/StatusIcon.svelte";
   import ProjectIcon from "../lib/ProjectIcon.svelte";
   import Mascot from "../lib/Mascot.svelte";
-  import ErrorState from "../lib/ErrorState.svelte";
+  import ProjectLoadError from "../lib/ProjectLoadError.svelte";
+  import { PROJECT_NOT_FOUND, projectFailure } from "../lib/sync/failure";
   import Skeleton from "../lib/Skeleton.svelte";
-  import { dndzone, type DndEvent } from "svelte-dnd-action";
+  import { dndzone, SHADOW_ITEM_MARKER_PROPERTY_NAME, SOURCES, TRIGGERS, type DndEvent } from "svelte-dnd-action";
   import { flip } from "svelte/animate";
   import { slide } from "svelte/transition";
   import { motionReduced } from "../lib/theme";
@@ -44,6 +45,7 @@
     buildLanes, laneKeyForIssue,
   } from "../lib/issues/grouping";
   import { applyIssueFilters, statusFilterSet } from "../lib/issues/filters";
+  import { scopeAdmitsStatus, scopeIssues } from "../lib/issues/scope";
   import { saveListState, saveLayout } from "../lib/issues/persistence";
   import {
     loadSeen,
@@ -56,14 +58,16 @@
     type SeenIssue,
   } from "../lib/seenStore"; // LIF-153
   import IssueCard from "../lib/issues/IssueCard.svelte";
+  import BoardColumnTabs from "../lib/issues/BoardColumnTabs.svelte";
+  import { ColumnPager } from "../lib/issues/columnPager.svelte";
   import BulkActionBar, {
     type BulkMenu,
   } from "../lib/issues/BulkActionBar.svelte";
-  import RightSidebar from "../lib/issues/RightSidebar.svelte";
   import IssueRow from "../lib/issues/IssueRow.svelte";
   import { idColumnWidth } from "../lib/issues/idColumn";
   import Topbar from "../lib/issues/Topbar.svelte";
-  import { openPeek, registerPeekSync } from "../lib/issues/peek.svelte"; // LIF-244 / LIF-248
+  import { openPeek, peekState, registerPeekSync, registerPeekSelect } from "../lib/issues/peek.svelte"; // LIF-244 / LIF-248
+  import { MediaQuery } from "svelte/reactivity";
   import {
     IssueListState,
     updateIssueWithUndo,
@@ -81,6 +85,7 @@
   import { shortcutsSuppressed } from "../lib/shortcuts"; // LIF-245
   import { selectedIssueExport } from "../lib/issues/export";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
+  import { fetchFoldersAhead } from "../lib/pages/folders";
 
   const topbarCtx = getContext<{
     set: (s: import("svelte").Snippet | undefined) => void;
@@ -109,10 +114,8 @@
   /** LIF-442: this project's read model. Warm from the first frame on a
    *  revisit; bootstrapped from `/index` on a genuine cold start. */
   let model = $state<ProjectReadModel | null>(null);
-  // `issues` is the FULL, unfiltered project set. Status / priority / label
-  // / module filters are applied client-side downstream (LIF-222 perf), so
-  // this array always reflects the whole project — which is exactly what the
-  // right sidebar's project-wide breakdowns (LIF-186) need.
+  // `issues` holds the full project set. The list and board apply filters
+  // locally so changing a filter never needs another fetch.
   //
   // It stays a local `$state` array rather than a `$derived` of the model
   // because every mutation path in this component stamps its result onto it
@@ -158,6 +161,7 @@
    *  returning from an issue) renders instantly instead of flashing a
    *  skeleton over rows we already have. */
   let loading = $derived(model === null ? projectLoading : model.coldStart);
+  let failure = $derived(projectFailure(error, model));
 
   // LIF-161 / LIF-442: per-status tallies. Derived from the replica, which
   // holds every live issue in the project, so they stay authoritative
@@ -362,6 +366,9 @@
     if (cached) {
       project = cached;
       attachModel(cached);
+      // Resolve the scope now too, so a view reached from the Graph never
+      // flashes All before the project list answers.
+      untrack(() => view.hydrateIssueSubTab(String(cached.id), { account: $currentUser?.id }));
     } else {
       project = null;
       model = null;
@@ -381,7 +388,7 @@
         (p: Project) => p.identifier.toLowerCase() === identifier.toLowerCase()
       );
       if (!found) {
-        error = `Project ${identifier} not found`;
+        error = PROJECT_NOT_FOUND;
         projectLoading = false;
         return;
       }
@@ -398,7 +405,8 @@
       return;
     }
     loadProjectRole(resolved.id); // LIF-234: prime role gating for this project
-    view.hydrateIssueSubTab(String(resolved.id));
+    fetchFoldersAhead(resolved.id);
+    view.hydrateIssueSubTab(String(resolved.id), { account: $currentUser?.id });
 
     // Modules and labels feed the filter/group dropdowns and are not part of
     // the sync stream, so they stay ordinary fetches — one per navigation,
@@ -473,6 +481,19 @@
   // refresh cycle.
   let mutationsInFlight = $state(0);
   let dragActive = $state(false);
+  // True while a drag is active so every board column shows the dashed
+  // drop-target outline. svelte-dnd-action's own dropTargetStyle also
+  // outlines every zone at drag start, but its zone box is the visible
+  // scroller rather than the column, so those outlines clip and jump while
+  // scrolling. Drawing the highlight on the column wrapper keeps the
+  // original all-zones behavior with stable bounds.
+  let dropTargetsVisible = $state(false);
+  /** The cell the card lands in if it is let go now. Its outline is the
+   *  strong one, so this must follow every move the library reports. */
+  let dropCell = $state<string | null>(null);
+  /** A pointer is holding a card. Replacing the cells now would throw away
+   *  the library's placeholder and with it the drop. */
+  let pointerDrag = $state(false);
 
   async function trackMutation<T>(p: Promise<T>): Promise<T> {
     mutationsInFlight++;
@@ -537,31 +558,12 @@
     ),
   );
 
-  // LIF-308: sub-tabs are client-side slices layered after the established
-  // filter/search/sort pipeline. The source fetch is capped at 1000 rows, so
-  // Recent is the newest 20 in that loaded window for exceptionally large
-  // projects; server status tallies remain the authoritative tab counts.
-  // This slice is list-only: Recent intentionally overrides only its rendered
-  // order/grouping, never the user's persisted sort or group preferences.
-  let subTabIssues = $derived.by(() => {
-    switch (view.issueSubTab) {
-      case "recent":
-        return [...sortedIssues]
-          .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-          .slice(0, 20);
-      case "open":
-        return sortedIssues.filter(
-          (issue) =>
-            issue.status === "backlog" || issue.status === "todo" || issue.status === "active",
-        );
-      case "closed":
-        return sortedIssues.filter(
-          (issue) => issue.status === "done" || issue.status === "cancelled",
-        );
-      default:
-        return sortedIssues;
-    }
-  });
+  // LIF-308: the scope (All / Recent / Open / Closed) is a client-side slice
+  // layered after the filter/search/sort pipeline, over the complete read
+  // model. List, Board and Graph share it (lib/issues/scope.ts), so one set
+  // follows the user between them. Recent overrides only the rendered order,
+  // never the persisted sort or group preferences.
+  let subTabIssues = $derived(scopeIssues(sortedIssues, view.issueSubTab));
 
   // Every list row shares one identifier width: the longest identifier the
   // list can show, collapsed groups included, so expanding one never shifts
@@ -599,16 +601,11 @@
   // is narrowed (filters or search) it becomes "shown of total" so the two
   // numbers can't be mistaken for each other.
   let countLabel = $derived.by(() => {
-    // The tab strip is list-only, so board's existing count semantics ignore
-    // a saved list sub-tab while the user is on the board.
-    const shown = layout === "list" ? subTabIssues.length : filteredIssues.length;
+    // List and Board show the same scoped set, so they count it the same way.
+    const shown = subTabIssues.length;
     if (!issueCounts) return loading ? "" : String(shown);
     const total = issueCounts.total;
-    const narrowed =
-      view.hasActiveFilters() ||
-      !!view.searchQuery.trim() ||
-      (layout === "list" && view.issueSubTab !== "all");
-    return narrowed && shown !== total
+    return view.isNarrowed() && shown !== total
       ? `${shown} of ${total}`
       : String(total);
   });
@@ -617,8 +614,6 @@
   // Filters, sort, group/density, and the popover flags now live on `view`.
   // searchInputEl stays here — it's a DOM-element ref the component owns.
   let searchInputEl = $state<HTMLInputElement | null>(null);
-  // hintsOpen / displayOpen / sortOpen / newMenuOpen and hiddenStatuses now
-  // live on `view`. view.hydrate() also loads hiddenStatuses per project.
 
   // ── Board view: drag-and-drop state ──────────────────
   // svelte-dnd-action needs each zone to own a writable items array
@@ -634,22 +629,69 @@
     return `${laneKey}::${status}`;
   }
 
+  // The board shows the same scoped set as the list (Open means open on
+  // both), so lanes and cells are built from `subTabIssues`.
   let boardLanes = $derived(
-    buildLanes({ sortedIssues, modules, laneBy: view.laneBy }),
+    buildLanes({ sortedIssues: subTabIssues, modules, laneBy: view.laneBy }),
   );
 
   // Statuses that render as columns: respects the status filter and the
   // "Columns" visibility pills. Shared by every lane's column row (and the
-  // single implicit lane when swimlanes are off).
+  // single implicit lane when swimlanes are off). Columns outside the scope
+  // (Done under Open, say) stay as slim drop rails: see `outOfScope`.
   let visibleStatuses = $derived.by(() => {
     const allowed = statusFilterSet(view.filterStatus);
     return STATUSES.filter((s) => (!allowed || allowed.has(s)) && !view.hiddenStatuses.has(s));
   });
 
+  /** A column the scope excludes. It renders as a collapsed rail that still
+   *  takes drops, so closing an issue from the Open board stays one drag. */
+  function outOfScope(status: string): boolean {
+    return !scopeAdmitsStatus(view.issueSubTab, status);
+  }
+
+  // ── Phone board: jump between columns ────────────────
+  // The same breakpoint as the columns' snap panels.
+  const phone = new MediaQuery("(width < 48rem)");
+  const pager = new ColumnPager(untrack(() => projectIdentifier), () => phone.current);
+  $effect(() => pager.open(projectIdentifier));
+  /** The columns a phone can jump to. Hidden, filtered and out-of-scope
+   *  ones have nothing to show; View brings a hidden column back. */
+  let jumpColumns = $derived(
+    visibleStatuses
+      .filter((s) => !outOfScope(s))
+      .map((status) => ({ status, count: subTabIssues.filter((i) => i.status === status).length })),
+  );
+
+  function jumpToColumn(status: string) {
+    // The label promises the column, so a collapsed one opens.
+    if (view.isColumnCollapsed(status)) view.toggleColumnCollapsed(projectIdentifier, status);
+    pager.jump(status);
+  }
+
+  $effect(() => {
+    void [phone.current, visibleStatuses, view.issueSubTab, view.collapsedColumns];
+    tick().then(() => pager.settle());
+  });
+
+  function showHiddenColumns() {
+    for (const status of view.hiddenStatuses) view.toggleStatusVisibility(projectIdentifier, status);
+  }
+
   let boardItems = $state<Record<string, Issue[]>>({});
+
+  // Set when the issues change under a held card, to catch up on the drop.
+  let cellsStale = false;
+  let cellsVersion = $state(0);
 
   $effect(() => {
     if (layout !== "board") return;
+    void cellsVersion;
+    void [subTabIssues, boardLanes];
+    if (untrack(() => pointerDrag)) {
+      cellsStale = true;
+      return;
+    }
     const next: Record<string, Issue[]> = {};
     if (boardLanes) {
       for (const lane of boardLanes) {
@@ -659,7 +701,7 @@
       }
     } else {
       for (const s of STATUSES) {
-        next[cellKey(NO_LANE, s)] = sortedIssues.filter((i) => i.status === s);
+        next[cellKey(NO_LANE, s)] = subTabIssues.filter((i) => i.status === s);
       }
     }
     boardItems = next;
@@ -671,8 +713,36 @@
     e: CustomEvent<DndEvent<Issue>>,
   ) {
     // A drag is in progress — veto auto-refresh until finalize.
-    dragActive = true;
-    boardItems[cellKey(laneKey, status)] = e.detail.items as Issue[];
+    // DRAG_STOPPED ends a keyboard drag, whose last finalize came earlier.
+    const trigger = e.detail.info.trigger;
+    dragActive = trigger !== TRIGGERS.DRAG_STOPPED;
+    const cell = cellKey(laneKey, status);
+    const items = e.detail.items as (Issue & { [SHADOW_ITEM_MARKER_PROPERTY_NAME]?: boolean })[];
+    if (trigger === TRIGGERS.DRAG_STARTED) {
+      dropTargetsVisible = true;
+      dropCell = cell;
+      pointerDrag = e.detail.info.source === SOURCES.POINTER;
+      dragCancelled = false;
+    } else if (!dragActive) dropTargetsVisible = false;
+    if (items.some((i) => i[SHADOW_ITEM_MARKER_PROPERTY_NAME])) dropCell = cell;
+    boardItems[cell] = items;
+  }
+
+  // The system can take a touch away mid-drag (a call, a gesture, a lost
+  // window). The library only ends a drag on mouseup or touchend, so tell it
+  // the card left every column, which puts its placeholder back where it
+  // started, and then let go. Nothing is stored either way.
+  let dragCancelled = false;
+  async function cancelDrag() {
+    if (!pointerDrag || dragCancelled) return;
+    dragCancelled = true;
+    document
+      .querySelector("[data-drop-target]")
+      ?.closest("[data-board-column]")
+      ?.querySelector("[data-board-zone]")
+      ?.dispatchEvent(new CustomEvent("draggedLeft", { detail: { type: "outsideOfAny" } }));
+    await tick();
+    window.dispatchEvent(new MouseEvent("mouseup"));
   }
 
   async function handleFinalize(
@@ -682,6 +752,22 @@
   ) {
     const newItems = e.detail.items as Issue[];
     boardItems[cellKey(laneKey, status)] = newItems;
+    // A keyboard drag finalizes on every step and stays picked up.
+    if (e.detail.info.source === SOURCES.POINTER) {
+      dropTargetsVisible = false;
+      pointerDrag = false;
+      if (cellsStale || dragCancelled) {
+        cellsStale = false;
+        cellsVersion++;
+      }
+    } else if (e.detail.info.trigger === TRIGGERS.DROPPED_INTO_ZONE) {
+      dropCell = cellKey(laneKey, status);
+    }
+
+    if (dragCancelled) {
+      dragActive = false;
+      return;
+    }
 
     // Find the issue that landed in this cell with a stale status and/or
     // lane value — that's a cross-column and/or cross-lane drop. The
@@ -690,6 +776,7 @@
     // "what changed" trick for both dimensions at once. There can only
     // ever be one such item per finalize (a single drag op).
     const moved = newItems.find((i) => {
+      if (String(i.id) !== String(e.detail.info.id)) return false;
       if (i.status !== status) return true;
       if (view.laneBy !== "none" && laneKeyForIssue(i, view.laneBy) !== laneKey) return true;
       return false;
@@ -745,14 +832,16 @@
         patch: update,
         prevPatch,
         modules,
-        onApplied: (patch) => {
+        onApplied: (patch, updated) => {
+          model?.acknowledge(updated);
           issues = issues.map((i) =>
             i.id === movedId ? { ...i, ...(patch as Partial<Issue>) } : i,
           );
         },
       }),
     );
-    dragActive = false;
+    // Another card may have been picked up while this one was saving.
+    if (!pointerDrag) dragActive = false;
     if (!ok) {
       // Rollback by re-fetching. Simpler than trying to undo the local
       // mutation surgically — drop failures should be rare. This also
@@ -766,10 +855,6 @@
   function openSearch() {
     view.searchExpanded = true;
     requestAnimationFrame(() => searchInputEl?.focus());
-  }
-  function maybeCollapseSearch() {
-    // Collapse back to icon if user blurred an empty input.
-    if (!view.searchQuery) view.searchExpanded = false;
   }
 
   // ── Keyboard navigation ──────────────────────────────
@@ -795,6 +880,11 @@
   // selection mutators live here because they read the `flatIssues` derived.
   // Which action-bar menu is open (popovers open upward from the bar).
   let bulkMenu = $state<BulkMenu>(null);
+  /** The floating bulk bar's own height, so the list can reserve room for it
+   *  at the bottom: the last row scrolls clear of the bar, and keyboard focus
+   *  stops above it instead of beneath it. */
+  let bulkBarHeight = $state(0);
+  let bulkReserve = $derived(view.selectedIds.size > 0 && canEdit ? bulkBarHeight + 24 : 0);
   /** LIF-147: the selection's shared assignment, or null when it differs
    *  between selected issues. Seeds the bulk assign picker. */
   let selectedAssignment = $derived.by((): string[] | null => {
@@ -809,6 +899,28 @@
   });
   let bulkBusy = $state(false);
   let bulkError = $state("");
+
+  /** Touch has no modifier keys and no hover, so a selection there always
+   *  means selection mode: taps toggle rows until the person exits. */
+  const coarsePointer = new MediaQuery("(pointer: coarse)");
+  let selecting = $derived(
+    canEdit && layout === "list" && (view.selectMode || (coarsePointer.current && view.selectedIds.size > 0)),
+  );
+
+  // The preview's Select starts selection mode with that issue picked.
+  $effect(() => {
+    if (!canEdit || layout !== "list") return;
+    return registerPeekSelect((id) => {
+      const idx = flatIssues.findIndex((i) => i.id === id);
+      if (idx < 0) return;
+      return () => {
+        view.selectMode = true;
+        view.selectedIds = new Set([...view.selectedIds, id]);
+        view.lastSelectedIdx = idx;
+        view.focusedIndex = idx;
+      };
+    });
+  });
 
   function selectAll() {
     if (!canEdit || bulkBusy) return;
@@ -1085,7 +1197,7 @@
       }
       return flat;
     }
-    return layout === "list" ? subTabIssues : sortedIssues;
+    return subTabIssues;
   });
 
   // ── LIF-245: keyboard focus survives a list refetch ──────────────────
@@ -1147,7 +1259,7 @@
       const headerHeight = stickyHeader ? stickyHeader.offsetHeight : 0;
 
       const visibleTop = listRect.top + headerHeight;
-      const visibleBottom = listRect.bottom;
+      const visibleBottom = listRect.bottom - bulkReserve;
       const pad = 4;
 
       if (rowRect.top < visibleTop + pad) {
@@ -1179,16 +1291,30 @@
     flatIssues.reduce((n, issue) => n + (changedIds.has(issue.id) ? 1 : 0), 0),
   );
 
+  /** The list renders status, priority or module groups (not a search,
+   *  Recent or a flat list). Each group's heading then carries its own
+   *  "N updated" action, so the toolbar chip stands down. */
+  let listGrouped = $derived(
+    layout === "list" && !!groups && !view.searchQuery.trim() && view.issueSubTab !== "recent",
+  );
+
+  /** Status shows on rows only where no status heading already says it. */
+  let rowShowsStatus = $derived(!(listGrouped && view.groupBy === "status"));
+
   /** Chip click: move keyboard focus to the next changed row after the
    *  cursor (wrapping at the end) and mark it seen. Marking removes it from
    *  `changedIds`, so successive clicks walk forward through what's left and
    *  the count ticks down to zero as the user works through the list. */
-  function focusNextChanged() {
-    const n = flatIssues.length;
+  function focusNextChanged(range?: { from: number; count: number }) {
+    const from = range?.from ?? 0;
+    const n = range?.count ?? flatIssues.length;
     if (n === 0 || changedIds.size === 0) return;
-    const start = view.focusedIndex; // -1 before any focus, so step 1 lands on row 0
+    // -1 before any focus (or focus outside the range), so step 1 lands on
+    // the range's first row.
+    const at = view.focusedIndex - from;
+    const start = at >= 0 && at < n ? at : -1;
     for (let step = 1; step <= n; step++) {
-      const idx = (((start + step) % n) + n) % n;
+      const idx = from + (((start + step) % n) + n) % n;
       const candidate = flatIssues[idx];
       if (!changedIds.has(candidate.id)) continue;
       markKeyboardActive();
@@ -1208,6 +1334,11 @@
     // check further down — both folded into one predicate in
     // lib/shortcuts.ts so every handler in the app agrees on the rule.
     if (shortcutsSuppressed()) return;
+    // Enter, Space and arrows inside a toolbar menu belong to that menu.
+    // In particular, Enter must not open a previously hovered issue.
+    if (e.key !== "Escape" && (view.scopeOpen || view.overflowOpen || view.filterOpen || view.newMenuOpen || bulkMenu)) return;
+    if ((e.key === "Enter" || e.key === " ") && e.target instanceof Element &&
+      e.target.closest("[data-issue-toolbar] button, [data-bulk-bar] button")) return;
 
     // Row picker keyboard navigation: status / priority / module dropdown,
     // or the literal inline-create status picker. Only one can ever be
@@ -1495,20 +1626,8 @@
         }
         break;
       case "Escape":
-        if (view.newMenuOpen) {
-          view.newMenuOpen = false;
-        } else if (view.displayOpen) {
-          view.displayOpen = false;
-        } else if (view.lanesOpen) {
-          view.lanesOpen = false;
-        } else if (view.sortOpen) {
-          view.sortOpen = false;
-        } else if (view.filterOpen) {
-          view.filterOpen = false;
-        } else if (view.overflowOpen) {
-          // LIF-350: last of the topbar popovers, since the sub-`sm`
-          // overflow menu is the container the three above it open from.
-          view.overflowOpen = false;
+        if (view.newMenuOpen || view.filterOpen || view.overflowOpen || view.scopeOpen) {
+          view.closePopovers();
         } else if (bulkMenu !== null) {
           bulkMenu = null;
         } else if (view.moduleDropdownId !== null) {
@@ -1517,7 +1636,7 @@
           view.priorityDropdownId = null;
         } else if (view.statusDropdownId !== null) {
           view.statusDropdownId = null;
-        } else if (view.selectedIds.size > 0) {
+        } else if (view.selectedIds.size > 0 || view.selectMode) {
           clearSelection();
         } else if (inlineCreateActive) {
           inlineCreateActive = false;
@@ -1627,9 +1746,33 @@
   // LIF-244: peek panel. openPeek() is the module-level singleton entry
   // point (lib/issues/peek.svelte.ts) — PeekPanel itself is mounted once
   // below and reads that same store.
+  function boardCard(identifier: string) {
+    return document.querySelector<HTMLElement>(`[data-board-card="${CSS.escape(identifier)}"]`);
+  }
   function peekIssue(issue: Issue) {
+    if (layout === "board") {
+      // The panel returns focus to whatever had it, and a press or a click
+      // doesn't give it to the card: the drag library cancels that.
+      peekedCard = issue.identifier;
+      const card = boardCard(issue.identifier);
+      if (!card?.contains(document.activeElement)) card?.focus({ preventScroll: true });
+    }
     openPeek(issue.identifier);
   }
+
+  // An edit in the preview can move the card to another column, where it is
+  // a new element, so look it up again.
+  let peekedCard: string | null = null;
+  $effect(() => {
+    if (peekState.open || !peekedCard) return;
+    const id = peekedCard;
+    peekedCard = null;
+    tick().then(() => {
+      const now = document.activeElement;
+      if (now && now !== document.body && !now.closest('[role="dialog"]')) return;
+      boardCard(id)?.focus({ preventScroll: true });
+    });
+  });
   // Mirrors every other row/keyboard/board handler's onApplied: stamp the
   // patch onto the master `issues` array so sortedIssues/groups/boardLanes
   // (and thus the row/card behind the peek's scrim) reflect a mutation
@@ -1746,24 +1889,18 @@
 <svelte:window
   onkeydown={handleKeydown}
   onmousemove={handleMouseMove}
+  ontouchcancel={cancelDrag}
   onclick={() => {
     view.statusDropdownId = null;
     view.priorityDropdownId = null;
     view.moduleDropdownId = null;
     inlineCreateStatusOpen = false;
-    view.displayOpen = false;
-    view.sortOpen = false;
-    view.newMenuOpen = false;
-    view.filterOpen = false;
-    view.lanesOpen = false;
-    view.overflowOpen = false;
+    view.closePopovers();
     bulkMenu = null;
   }}
 />
 
-<!-- Register topbar with Layout (chrome area above the inset panel).
-     Layout: left zone (scope: breadcrumb + view switcher) — filter cluster —
-     right zone (display / search / keyboard help / primary action). -->
+<!-- Register the shared issue toolbar with Layout. -->
 {#snippet topbarContent()}
   <Topbar
     {view}
@@ -1774,73 +1911,87 @@
     {statusCounts}
     countsLoading={issueCounts === null}
     {countLabel}
-    {changedCount}
-    onCycleChanged={focusNextChanged}
+    changedCount={listGrouped ? 0 : changedCount}
+    onCycleChanged={() => focusNextChanged()}
     {labels}
     {modules}
     assignees={projectAssignees}
     {priorityCssColor}
     bind:searchInputEl
     onOpenSearch={openSearch}
-    onMaybeCollapseSearch={maybeCollapseSearch}
     onQuickCreate={startInlineCreateFromEmpty}
     selectableCount={loading || error ? 0 : flatIssues.length}
     selectedCount={view.selectedIds.size}
     selectionBusy={bulkBusy}
     onSelectAll={selectAll}
     onClearSelection={clearSelection}
-    boardLeading={layout === "board" ? boardColumns : undefined}
+    boardLeading={layout !== "board" ? undefined : !phone.current ? boardColumns : jumpColumns.length > 1 ? columnTabs : undefined}
+  />
+{/snippet}
+
+<!-- Phones show one column at a time, so the strip jumps between them. -->
+{#snippet columnTabs()}
+  <BoardColumnTabs
+    columns={jumpColumns}
+    current={pager.current ?? jumpColumns[0].status}
+    onJump={jumpToColumn}
   />
 {/snippet}
 
 <!-- Board column visibility, rendered by the Topbar's toolbar tier. Visible
      columns sit raised; hidden ones sit recessed in the track. -->
 {#snippet boardColumns()}
-  <div
-    class="flex items-center gap-0.5 p-0.5 rounded-lg
-           bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]"
-    role="group"
-    aria-label="Visible columns"
-  >
-    {#each STATUSES as status (status)}
-      {@const visible = !view.hiddenStatuses.has(status)}
-      {@const count = sortedIssues.filter((i) => i.status === status).length}
-      <Tooltip
-        content={`${visible ? "Hide" : "Show"} the ${status} column`}
-        placement="bottom"
-      >
-        <button
-          class="flex items-center gap-1.5 h-7 px-2 rounded-md
-                 text-caption font-medium transition-[background,color,box-shadow]
-                 {visible
-            ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
-            : 'text-[var(--text-faint)] hover:text-[var(--text-muted)]'}"
-          aria-pressed={visible}
-          onclick={() => view.toggleStatusVisibility(projectIdentifier, status)}
+  <div class="flex items-center gap-2">
+    <span class="text-caption text-[var(--text-muted)]" aria-hidden="true">Columns</span>
+    <div
+      class="flex items-center gap-0.5 p-0.5 rounded-lg
+             bg-[var(--bg)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]"
+      role="group"
+      aria-label="Visible columns"
+    >
+      {#each STATUSES as status (status)}
+        {@const visible = !view.hiddenStatuses.has(status)}
+        {@const count = subTabIssues.filter((i) => i.status === status).length}
+        <Tooltip
+          content={`${visible ? "Hide" : "Show"} the ${status} column`}
+          placement="bottom"
         >
-          <span class={visible ? "" : "opacity-50"}><StatusIcon {status} size={12} /></span>
-          <span class="capitalize hidden sm:inline">{status}</span>
-          <span class="tabular-nums text-micro {visible ? 'text-[var(--text-muted)]' : 'text-[var(--text-faint)]'}">
-            {count}
-          </span>
-        </button>
-      </Tooltip>
-    {/each}
+          <button
+            class="flex items-center gap-1.5 h-7 px-2 pointer-coarse:h-9 pointer-coarse:min-w-11
+                   pointer-coarse:justify-center rounded-md
+                   text-caption font-medium transition-[background,color,box-shadow]
+                   {visible
+              ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
+              : 'text-[var(--text-faint)] hover:text-[var(--text-muted)]'}"
+            aria-pressed={visible}
+            onclick={() => view.toggleStatusVisibility(projectIdentifier, status)}
+          >
+            <span class={visible ? "" : "opacity-50"}><StatusIcon {status} size={12} /></span>
+            <span class="capitalize hidden @4xl:inline">{status}</span>
+            <span class="sr-only @4xl:hidden">{status}</span>
+            <span class="tabular-nums text-micro {visible ? 'text-[var(--text-muted)]' : 'text-[var(--text-faint)]'}">
+              {count}
+            </span>
+          </button>
+        </Tooltip>
+      {/each}
+    </div>
   </div>
 {/snippet}
 
-<div class="h-full flex">
- <div class="flex-1 min-w-0">
+<!-- Position the bulk bar over the rows, above the mobile dock. -->
+<div class="@container relative h-full min-w-0">
 {#if layout === "board"}
   <!-- ── BOARD LAYOUT ──────────────────────────────────────────
        Horizontally-scrolling kanban. Columns are statuses (filterable
        to one via the Status filter, or toggled in/out via the visibility
-       pills below). Within a column, cards honor the active sort.
+       pills above, or View on a phone). Within a column, cards honor the
+       active sort.
        v1 = click-card-to-open; drag-and-drop tracked in LIF-100. -->
   <div class="h-full flex flex-col">
     <!-- Board body. Column visibility lives in the Topbar's toolbar tier
          (the boardColumns snippet below). -->
-    {#if loading}
+    {#if loading && !failure}
       <!-- LIF-281: board skeleton with shape+position parity to the loaded
            flat board. Column widths now match the loaded snap panels
            (w-[85vw] md:w-[300px]) instead of a fixed w-[300px] that
@@ -1889,22 +2040,9 @@
           {/each}
         </div>
       </div>
-    {:else if error}
-      <div class="flex-1 flex items-center justify-center">
-        <ErrorState title="Couldn't load this board" message={error}>
-          <button
-            class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-            onclick={() => loadProject(projectIdentifier)}
-          >
-            Try again
-          </button>
-          <button
-            class="text-body-sm text-[var(--text-muted)] border border-[var(--border)] px-3 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
-            onclick={() => navigate(`/${projectIdentifier}/overview`)}
-          >
-            Project overview
-          </button>
-        </ErrorState>
+    {:else if failure}
+      <div class="flex-1 min-h-0 overflow-y-auto">
+        <ProjectLoadError {failure} title="Couldn't load this board" project={projectIdentifier} {navigate} onretry={() => loadProject(projectIdentifier)} />
       </div>
     {:else}
       <!-- One column: a status cell within a given lane (or NO_LANE when
@@ -1914,33 +2052,34 @@
            with a subtle edge-fade hint on the scroller; at sm+ they're a
            fixed 300px in a plain horizontally-scrolling row. -->
       {#snippet column(laneKey: string, status: string)}
-        {@const colIssues = boardItems[cellKey(laneKey, status)] ?? []}
-        {@const collapsed = view.isColumnCollapsed(status)}
+        {@const cell = cellKey(laneKey, status)}
+        {@const colIssues = boardItems[cell] ?? []}
+        {@const excluded = outOfScope(status)}
+        {@const collapsed = excluded || view.isColumnCollapsed(status)}
         <div
-          class="relative shrink-0 snap-start flex flex-col
+          class="relative shrink-0 snap-start snap-always flex flex-col
                  border-r border-[var(--border)] last:border-r-0
                  {collapsed ? 'w-10' : 'w-[85vw] md:w-[300px]'}
                  {boardLanes ? 'h-[380px]' : 'h-full'}"
+          data-board-column={cell}
+          data-board-rail={collapsed || undefined}
         >
           {#if collapsed}
             <!-- Collapsed rail: slim drop target. The dndzone IS the
-                 visible-sized element (so svelte-dnd-action's dashed-outline
-                 drop-target style shows on the real rail the user sees, not
-                 an invisible helper); its items render at ~0 size so they
+                 visible-sized element; its items render at ~0 size so they
                  don't visually leak, while the chrome overlay on top is
-                 pointer-events-none so drags pass through to the zone. -->
+                 pointer-events-none so drags pass through to the zone. The
+                 drop highlight is drawn on the column wrapper below, the
+                 same way as an expanded column. -->
             <div
               class="h-full w-full overflow-hidden"
+              data-board-zone
               use:dndzone={{
                 items: colIssues,
                 flipDurationMs: flipMs(),
                 type: "lific-issues",
                 dragDisabled: !canEdit,
-                dropTargetStyle: {
-                  outline: "2px dashed var(--accent)",
-                  outlineOffset: "-4px",
-                  borderRadius: "8px",
-                },
+                dropTargetStyle: {},
               }}
               onconsider={(e) => handleConsider(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
               onfinalize={(e) => handleFinalize(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
@@ -1949,10 +2088,44 @@
                 <div animate:flip={{ duration: flipMs() }} class="h-px opacity-0"></div>
               {/each}
             </div>
-            <div class="pointer-events-none absolute inset-0 flex flex-col items-center pt-2.5 pb-3 gap-2">
+            {#if dropTargetsVisible}
+              <div
+                class="pointer-events-none absolute inset-1 z-[1] rounded-md border-2 border-dashed border-[var(--accent)]
+                       {dropCell === cell ? '' : 'opacity-35'}"
+                data-board-drop-indicator
+                data-drop-target={dropCell === cell || undefined}
+                aria-hidden="true"
+              ></div>
+            {/if}
+            <div
+              class="pointer-events-none absolute inset-0 flex flex-col items-center pt-2.5 pb-3 gap-2"
+              data-scope-rail={excluded ? status : undefined}
+            >
+              {#if excluded}
+                <!-- Outside the scope: the column's issues are not part of
+                     this set. Dropping here still moves a card; the button
+                     widens the scope to All so the column opens. -->
+                <Tooltip content="Not in {view.issueSubTab} issues. Show all issues" placement="right">
+                  <button
+                    aria-label="Show all issues to open the {status} column"
+                    class="touch-target pointer-events-auto size-5 flex items-center justify-center rounded
+                           text-[var(--text-faint)] hover:text-[var(--text)]
+                           hover:bg-[var(--bg-subtle)] transition-colors"
+                    onclick={() => {
+                      view.selectIssueSubTab("all");
+                      // The promise is an open column: undo a collapse the
+                      // user made earlier, or All would still show a rail.
+                      if (view.isColumnCollapsed(status)) view.toggleColumnCollapsed(projectIdentifier, status);
+                    }}
+                  >
+                    <PanelLeftOpen size={12} />
+                  </button>
+                </Tooltip>
+              {:else}
               <Tooltip content="Expand {status} column" placement="right">
                 <button
-                  class="pointer-events-auto size-5 flex items-center justify-center rounded
+                  aria-label="Expand {status} column"
+                  class="touch-target pointer-events-auto size-5 flex items-center justify-center rounded
                          text-[var(--text-faint)] hover:text-[var(--text)]
                          hover:bg-[var(--bg-subtle)] transition-colors"
                   onclick={() => view.toggleColumnCollapsed(projectIdentifier, status)}
@@ -1960,6 +2133,7 @@
                   <PanelLeftOpen size={12} />
                 </button>
               </Tooltip>
+              {/if}
               <StatusIcon {status} size={13} />
               <span
                 class="flex-1 text-caption font-semibold uppercase tracking-widest text-[var(--text-muted)]"
@@ -1967,7 +2141,9 @@
               >
                 {status}
               </span>
-              <span class="text-micro text-[var(--text-faint)] tabular-nums">{colIssues.length}</span>
+              {#if !excluded}
+                <span class="text-micro text-[var(--text-faint)] tabular-nums">{colIssues.length}</span>
+              {/if}
             </div>
           {:else}
             <!-- Column header. Sticky-like: not scrollable with cards. -->
@@ -1988,7 +2164,8 @@
               <div class="flex-1"></div>
               <Tooltip content="Collapse column" placement="bottom">
                 <button
-                  class="size-5 flex items-center justify-center rounded
+                  aria-label="Collapse {status} column"
+                  class="size-5 pointer-coarse:size-8 flex items-center justify-center rounded
                          text-[var(--text-faint)] hover:text-[var(--text)]
                          hover:bg-[var(--bg-subtle)] transition-colors"
                   onclick={() => view.toggleColumnCollapsed(projectIdentifier, status)}
@@ -1996,10 +2173,11 @@
                   <PanelLeftClose size={12} />
                 </button>
               </Tooltip>
-              {#if canEdit}
+                {#if canEdit}
                 <Tooltip content="New {status} issue" placement="bottom">
                   <button
-                    class="touch-target size-5 flex items-center justify-center rounded
+                    aria-label="New {status} issue"
+                    class="size-5 pointer-coarse:size-8 flex items-center justify-center rounded
                            text-[var(--text-faint)] hover:text-[var(--accent)]
                            hover:bg-[var(--bg-subtle)] transition-colors"
                     onclick={() =>
@@ -2014,65 +2192,97 @@
             <!-- Cards container wraps the dndzone so we can render the
                  empty-state placeholder as a sibling (svelte-dnd-action
                  treats every direct child of a dndzone as an item, so
-                 non-item children would break drag accounting). -->
-            <div class="flex-1 overflow-y-auto p-2 min-h-0 flex flex-col">
-              {#if colIssues.length === 0}
-                <!-- Visual-only empty placeholder, pinned to the top of the
-                     column. pointer-events-none so it never intercepts drop
-                     hits on the zone below. Kept as a sibling of the dndzone
-                     (svelte-dnd-action treats every direct child of a zone
-                     as an item). -->
+                 non-item children would break drag accounting). The drop
+                 highlight sits on this non-scrolling wrapper, above the
+                 cards, so it keeps the same bounds as the column body while
+                 the list scrolls and whether or not the column is empty. -->
+            <div class="relative flex-1 min-h-0">
+              {#if dropTargetsVisible}
+                <!-- Dashed outline marks every column as a drop target while
+                     a drag is active. Drawn on this non-scrolling wrapper
+                     above the cards, outline only, so it keeps the column
+                     body's bounds while the list scrolls. It stays below
+                     the swimlanes' sticky headers (z-10). -->
                 <div
-                  class="pointer-events-none flex flex-col items-center
-                         gap-1.5 pt-4 pb-2"
-                >
-                  <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.1} />
-                  <span class="text-caption text-[var(--text-faint)]">
-                    All quiet
-                  </span>
-                </div>
+                  class="pointer-events-none absolute inset-1 z-[1] rounded-lg border-2 border-dashed border-[var(--accent)]
+                         {dropCell === cell ? '' : 'opacity-35'}"
+                  data-board-drop-indicator
+                  data-drop-target={dropCell === cell || undefined}
+                  aria-hidden="true"
+                ></div>
               {/if}
-              <!-- Drop zone. All zones share `type: "lific-issues"` so an
-                   item dragged from any (lane, status) cell drops into any
-                   other — cross-column, cross-lane, or both at once. -->
-              <div
-                class="flex flex-col gap-2 flex-1 min-h-[40px]"
-                data-board-cell={cellKey(laneKey, status)}
-                use:dndzone={{
-                  items: colIssues,
-                  flipDurationMs: flipMs(),
-                  type: "lific-issues",
-                  dragDisabled: !canEdit,
-                  dropTargetStyle: {
-                    outline: "2px dashed var(--accent)",
-                    outlineOffset: "-4px",
-                    borderRadius: "8px",
-                  },
-                }}
-                onconsider={(e) => handleConsider(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
-                onfinalize={(e) => handleFinalize(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
-              >
-              {#each colIssues as issue (issue.id)}
-                <!-- Wrapper carries animate:flip (svelte-dnd-action animates
-                     each direct zone child) and is the draggable item; the
-                     visual card lives in IssueCard. -->
-                <div animate:flip={{ duration: flipMs() }}>
-                  <IssueCard
-                    {issue}
-                    {labels}
-                    onOpen={(i) =>
-                      navigate(`/${projectIdentifier}/issues/${i.identifier}`)}
-                    onPeek={peekIssue}
-                  />
+              <div class="h-full overflow-y-auto p-2 min-h-0 flex flex-col">
+                {#if colIssues.length === 0}
+                  <!-- Visual-only empty placeholder at the top of the column.
+                       It lies over the drop zone and takes no space, so a card
+                       let go on it lands in the column. Kept as a sibling of
+                       the dndzone (svelte-dnd-action treats every direct child
+                       of a zone as an item). -->
+                  <div
+                    class="pointer-events-none absolute inset-x-2 top-2 flex flex-col items-center
+                           gap-1.5 pt-4 pb-2"
+                  >
+                    <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.1} />
+                    <span class="text-caption text-[var(--text-faint)]">
+                      All quiet
+                    </span>
+                  </div>
+                {/if}
+                <!-- Drop zone. All zones share `type: "lific-issues"` so an
+                     item dragged from any (lane, status) cell drops into any
+                     other: cross-column, cross-lane, or both at once.
+                     dropTargetStyle is emptied because the library draws its
+                     outline on the scroller-sized zone; the all-columns
+                     highlight is drawn on the column wrappers instead. -->
+                <div
+                  class="flex flex-col gap-2 flex-1 min-h-[40px]"
+                  data-board-cell={cell}
+                  data-board-zone
+                  use:dndzone={{
+                    items: colIssues,
+                    flipDurationMs: flipMs(),
+                    type: "lific-issues",
+                    dragDisabled: !canEdit,
+                    dropTargetStyle: {},
+                  }}
+                  onconsider={(e) => handleConsider(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
+                  onfinalize={(e) => handleFinalize(laneKey, status, e as CustomEvent<DndEvent<Issue>>)}
+                >
+                  {#each colIssues as issue (issue.id)}
+                    <!-- Wrapper carries animate:flip (svelte-dnd-action animates
+                         each direct zone child) and is the draggable item; the
+                         visual card lives in IssueCard. -->
+                    <div animate:flip={{ duration: flipMs() }}>
+                      <IssueCard
+                        {issue}
+                        {labels}
+                        draggable={canEdit}
+                        onOpen={(i) =>
+                          navigate(`/${projectIdentifier}/issues/${i.identifier}`)}
+                        onPeek={peekIssue}
+                      />
+                    </div>
+                  {/each}
                 </div>
-              {/each}
               </div>
             </div>
           {/if}
         </div>
       {/snippet}
 
-      {#if boardLanes}
+      {#if visibleStatuses.length === 0}
+        <!-- Every column the filter allows is hidden, which would leave a
+             blank board with no way to tell why. -->
+        <div class="flex-1 flex flex-col items-center justify-center gap-3 px-6 text-center">
+          <p class="text-[var(--text)] text-heading font-medium">All columns are hidden</p>
+          <button
+            class="touch-target text-body-sm font-medium text-[var(--accent)] hover:underline underline-offset-2"
+            onclick={showHiddenColumns}
+          >
+            Show hidden columns
+          </button>
+        </div>
+      {:else if boardLanes}
         <!-- Swimlanes on: vertically-stacked bands, each its own
              horizontally-scrolling column row (mobile: each lane gets its
              own snap-scroll row, stacked one after another — no nested
@@ -2112,6 +2322,7 @@
                     class="flex overflow-x-auto pb-3
                            max-md:snap-x max-md:snap-mandatory max-md:scroll-smooth
                            max-md:[mask-image:linear-gradient(to_right,transparent,black_16px,black_calc(100%-16px),transparent)]"
+                    use:pager.row
                   >
                     {#each visibleStatuses as status (status)}
                       {@render column(lane.key, status)}
@@ -2129,6 +2340,7 @@
             class="h-full flex overflow-x-auto overflow-y-hidden
                    max-md:snap-x max-md:snap-mandatory max-md:scroll-smooth
                    max-md:[mask-image:linear-gradient(to_right,transparent,black_16px,black_calc(100%-16px),transparent)]"
+            use:pager.row
           >
             {#each visibleStatuses as status (status)}
               {@render column(NO_LANE, status)}
@@ -2147,7 +2359,7 @@
        the next one. -->
   {#if inlineCreateActive}
     {@const presetModule = inlineCreateModuleId == null ? null : modules.find((m) => m.id === inlineCreateModuleId)}
-    <div class="composer-in shrink-0 px-3 sm:px-6 pt-3 pb-2 border-b border-[var(--border)] bg-[var(--bg)]">
+    <div class="composer-in shrink-0 px-3 @lg:px-6 pt-3 pb-2 border-b border-[var(--border)] bg-[var(--bg)]">
       <div
         class="rounded-xl border border-[var(--accent)] bg-[var(--surface)]
                shadow-[0_0_0_3px_var(--accent-subtle),0_4px_14px_rgba(0,0,0,0.08)]"
@@ -2246,25 +2458,30 @@
             <span class="text-[var(--success)] font-medium">{inlineCreateMade} created</span>
           {/if}
           <span class="flex-1"></span>
-          <span class="hidden sm:inline"><kbd class="composer-kbd">Enter</kbd> create &amp; next</span>
-          <span class="hidden sm:inline"><kbd class="composer-kbd">Ctrl Enter</kbd> create &amp; open</span>
+          <span class="hidden @lg:inline"><kbd class="composer-kbd">Enter</kbd> create &amp; next</span>
+          <span class="hidden @lg:inline"><kbd class="composer-kbd">Ctrl Enter</kbd> create &amp; open</span>
           <span><kbd class="composer-kbd">Esc</kbd> done</span>
         </div>
       </div>
     </div>
   {/if}
 
-  <!-- Issue list. The select-all toggle lives in the Topbar's sub-tab
-       strip (right edge) rather than on its own row here. -->
-  <div class="@container relative flex-1 overflow-y-auto" bind:this={listEl}>
-    {#if loading}
+  <!-- Scroll the rows independently of the toolbar and bulk actions. -->
+  <div
+    class="@container relative flex-1 overflow-y-auto"
+    bind:this={listEl}
+    data-issue-scroller
+    data-bottom-reserve={bulkReserve}
+    style:scroll-padding-bottom={bulkReserve ? `${bulkReserve}px` : null}
+  >
+    {#if loading && !failure}
       <!-- LIF-281: grouped-list skeleton with shape+position parity to the
            loaded state. The default view (groupBy="status", density=
            "compact") renders status group headers with rows beneath them,
            so the skeleton mirrors BOTH: sticky group-header bars (matching
            the real header's px-6 py-2 / border-b markup) interleaved with
            row skeletons whose container metrics are copied verbatim from
-           IssueRow.svelte at compact density (gap-2 sm:gap-3, px-3 sm:px-6,
+           IssueRow.svelte at compact density (gap-2 @lg:gap-3, px-3 @lg:px-6,
            py-2.5, border-b border-l-2) — leading size-4 checkbox slot,
            size-4 status circle, the sm+-only identifier (rows size it to
            the list's longest id; the bar holds a typical 8ch, like
@@ -2277,54 +2494,36 @@
             <!-- Group header — mirrors the real button at IssueList's
                  grouped view: sticky, px-6 py-2, border-b. -->
             <div
-              class="w-full sticky top-0 z-10 flex items-center gap-2 px-3 sm:px-6 h-10
+              class="w-full sticky top-0 z-10 flex items-center gap-2 pl-3.5 @lg:pl-6 pr-3 h-11
                      group-head border-b border-[var(--border)]"
             >
               <Skeleton variant="bar" class="size-3.5 shrink-0" />
-              <Skeleton variant="circle" class="size-3.5 shrink-0" />
               <Skeleton variant="bar" class="h-2.5 w-16" />
               <Skeleton variant="bar" class="h-2.5 w-4 shrink-0" />
             </div>
             {#each Array(rowCount) as _, i (i)}
-              <!-- Row — container classes copied from IssueRow.svelte
-                   (compact: py-2.5) so height/padding match exactly. The
-                   transparent left border keeps the row's horizontal
-                   metrics identical to the loaded border-l-2 rows. -->
+              <!-- Row: IssueRow's compact metrics. Narrow lists stack the
+                   title over its metadata line; wide ones run identifier,
+                   title and the metadata columns across. -->
               <div
-                class="w-full flex items-center gap-2 sm:gap-3 px-3 sm:px-6 min-h-[2.875rem] py-1.5
-                       border-b border-[color-mix(in_srgb,var(--border)_65%,transparent)] last:border-b-0
-                       border-l-2 border-l-transparent"
+                class="w-full flex items-center gap-1 @lg:gap-3 pl-4 pr-0.5 @lg:px-6
+                       min-h-[3.625rem] py-[0.4375rem] @lg:min-h-[3.0625rem] @lg:py-2"
               >
-                <!-- Selection checkbox slot (size-4, always reserved). -->
-                <Skeleton variant="bar" class="size-4 shrink-0 rounded" />
-                <!-- Status icon. -->
-                <Skeleton variant="circle" class="size-4 shrink-0" />
-                <!-- Identifier. -->
-                <Skeleton variant="bar" class="hidden sm:block h-3 w-[8ch] shrink-0 font-mono text-caption" />
-                <!-- Title (flexes like the loaded title column). -->
-                <Skeleton variant="bar" class="h-3.5 flex-1 min-w-0 max-w-[420px]" />
-                <!-- Updated time — hidden below sm, w-[60px], like the row. -->
-                <Skeleton variant="bar" class="hidden sm:block h-3 w-[64px] shrink-0" />
+                <Skeleton variant="bar" class="hidden @lg:block h-3 w-[8ch] shrink-0" />
+                <div class="flex-1 min-w-0 flex flex-col gap-1.5">
+                  <Skeleton variant="bar" class="h-3.5 w-full max-w-[420px]" />
+                  <Skeleton variant="bar" class="@lg:hidden h-2.5 w-28" />
+                </div>
+                <Skeleton variant="bar" class="hidden @lg:block h-3 w-[5.5rem] @2xl:w-[7.75rem] shrink-0" />
+                <Skeleton variant="bar" class="hidden @2xl:block h-3 w-9 shrink-0" />
+                <span class="@lg:hidden size-11 shrink-0"></span>
               </div>
             {/each}
           </div>
         {/each}
       </div>
-    {:else if error}
-      <ErrorState title="Couldn't load issues" message={error}>
-        <button
-          class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-          onclick={() => loadProject(projectIdentifier)}
-        >
-          Try again
-        </button>
-        <button
-          class="text-body-sm text-[var(--text-muted)] border border-[var(--border)] px-3 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
-          onclick={() => navigate(`/${projectIdentifier}/overview`)}
-        >
-          Project overview
-        </button>
-      </ErrorState>
+    {:else if failure}
+      <ProjectLoadError {failure} title="Couldn't load issues" project={projectIdentifier} {navigate} onretry={() => loadProject(projectIdentifier)} />
     {:else if subTabIssues.length === 0}
       {#if view.hasActiveFilters() || view.searchQuery || view.issueSubTab !== "all"}
         <!-- Filtered-empty: the work exists, something is hiding it. Say
@@ -2364,7 +2563,7 @@
               All quiet here
             </p>
             <p class="text-[var(--text-muted)] text-body">
-              No work on the board. Time for a nap… or a fresh idea.
+              No issues yet. Time for a nap… or a fresh idea.
             </p>
           </div>
           {#if canEdit}
@@ -2402,46 +2601,59 @@
         {@const collapsed = view.isGroupCollapsed(g.key)}
         {@const groupOffset = groups.slice(0, _gi).reduce((n, gg) => n + (view.isGroupCollapsed(gg.key) ? 0 : gg.issues.length), 0)}
         {@const mix = g.kind === "status" ? null : STATUSES.map((s) => [s, g.issues.filter((i) => i.status === s).length] as const).filter(([, n]) => n > 0)}
+        {@const groupName = g.kind === "priority" && g.key === "none" ? "No priority" : g.label}
+        {@const groupChanged = collapsed ? 0 : g.issues.reduce((n, i) => n + (changedIds.has(i.id) ? 1 : 0), 0)}
         <div class="border-b border-[var(--border)] last:border-b-0" data-group-key={g.key}>
-          <!-- Header: the toggle is its own button so the quick-add "+" can
-               sit beside it (buttons can't nest). -->
+          <!-- Header: the toggle is its own button so the "N updated" action
+               and the quick-add "+" can sit beside it (buttons can't nest). -->
           <div
-            class="group/gh sticky top-0 z-10 flex items-center pr-3 sm:pr-5
+            class="group/gh sticky top-0 z-10 flex items-center pr-2 @lg:pr-5
                    group-head border-b border-[var(--border)]"
           >
             <button
-              class="flex-1 min-w-0 flex items-center gap-2.5 pl-3 sm:pl-6 h-10 text-left"
+              class="flex-1 min-w-0 flex items-center gap-2 pl-3.5 @lg:pl-6 h-11 text-left"
               aria-expanded={!collapsed}
               onclick={() => view.toggleGroupCollapsed(projectIdentifier, g.key)}
             >
               <ChevronRight
-                size={14}
+                size={15}
                 class="shrink-0 text-[var(--text-faint)] group-hover/gh:text-[var(--text)]
                        motion-safe:transition-transform motion-safe:duration-200 {collapsed ? '' : 'rotate-90'}"
               />
-              {#if g.kind === "status"}
-                <StatusIcon status={g.key} size={15} />
-              {:else if g.kind === "priority"}
+              {#if g.kind === "priority"}
                 <span class="w-[15px] flex justify-center"><PriorityIcon priority={g.key} size={15} /></span>
-              {:else if g.kind === "module"}
-                {#if g.module?.emoji}
-                  <ProjectIcon value={g.module.emoji} size={15} class="text-[var(--text-muted)]" />
-                {:else}
-                  <Layers size={15} class="text-[var(--text-faint)]" />
-                {/if}
+              {:else if g.kind === "module" && g.module?.emoji}
+                <ProjectIcon value={g.module.emoji} size={15} class="text-[var(--text-muted)]" />
               {/if}
-              <span class="text-body-sm font-semibold text-[var(--text)] truncate {g.kind === 'module' ? '' : 'capitalize'}">
-                {g.kind === "priority" && g.key === "none" ? "No priority" : g.label}
-              </span>
               <span
-                class="min-w-[1.4rem] h-5 px-1.5 grid place-items-center rounded-full
-                       bg-[var(--bg-subtle)] text-micro font-medium tabular-nums text-[var(--text-muted)]"
-              >{g.issues.length}</span>
+                class="text-[0.84375rem] @lg:text-body font-semibold truncate {g.kind === 'module' ? '' : 'capitalize'}
+                       {collapsed ? 'text-[var(--text-muted)]' : 'text-[var(--text)]'}"
+              >
+                {groupName}
+              </span>
+              <span class="text-caption @lg:text-body-sm tabular-nums text-[var(--text-muted)]">{g.issues.length}</span>
             </button>
+            {#if groupChanged > 0}
+              <!-- LIF-153: one action for the group's changes. When every row
+                   changed it replaces their dots; otherwise the changed rows
+                   keep theirs. Steps through them like the toolbar chip. -->
+              <button
+                class="shrink-0 h-8 px-2 -mr-1 rounded-md text-caption font-medium tabular-nums
+                       text-[var(--accent)] hover:bg-[var(--accent-subtle)] transition-colors"
+                aria-label="{groupChanged} updated in {groupName} since you last looked. Focus the next one."
+                data-group-updated
+                onclick={(e) => {
+                  e.stopPropagation();
+                  focusNextChanged({ from: groupOffset, count: g.issues.length });
+                }}
+              >
+                {groupChanged} updated
+              </button>
+            {/if}
             {#if mix && mix.length > 0}
               <!-- Status mix of a priority or module group, at a glance. -->
               <span
-                class="hidden sm:flex w-20 h-1.5 rounded-full overflow-hidden gap-px mr-2 bg-[var(--border)]"
+                class="hidden @lg:flex w-20 h-1.5 rounded-full overflow-hidden gap-px mr-2 bg-[var(--border)]"
                 title={mix.map(([s, n]) => `${n} ${s}`).join(" · ")}
               >
                 {#each mix as [s, n] (s)}
@@ -2450,12 +2662,13 @@
               </span>
             {/if}
             {#if canEdit}
-              <Tooltip content="New issue in {g.kind === 'priority' && g.key === 'none' ? 'No priority' : g.label}" placement="left">
+              <!-- Pointer only: on touch, New and its menu cover this. -->
+              <Tooltip content="New issue in {groupName}" placement="left">
                 <button
                   class="size-7 grid place-items-center rounded-md text-[var(--text-faint)]
                          hover:text-[var(--accent)] hover:bg-[var(--bg-subtle)]
                          opacity-0 group-hover/gh:opacity-100 focus-visible:opacity-100
-                         pointer-coarse:opacity-100 transition-[opacity,color,background]"
+                         pointer-coarse:hidden transition-[opacity,color,background]"
                   aria-label="New issue in {g.label}"
                   onclick={(e) => { e.stopPropagation(); quickAddToGroup(g.kind, g.key); }}
                 >
@@ -2468,7 +2681,7 @@
             <div transition:slide={slideParams()}>
               {#each g.issues as issue, si (issue.id)}
                 <div animate:flip={{ duration: flipMs() }}>
-                  {@render issueRow(issue, groupOffset + si, si === g.issues.length - 1)}
+                  {@render issueRow(issue, groupOffset + si, si === g.issues.length - 1, groupChanged === g.issues.length)}
                 </div>
               {/each}
             </div>
@@ -2484,45 +2697,11 @@
         </div>
       {/each}
     {/if}
+    {#if bulkReserve}
+      <!-- Room under the last row for the floating bulk bar. -->
+      <div aria-hidden="true" style:height="{bulkReserve}px"></div>
+    {/if}
   </div>
-
-  <!-- Keyboard hint bar: what the keys do right now, for whoever is on a
-       keyboard (hover-capable, md and up). Gives way to the bulk bar. -->
-  {#if !loading && !error && view.selectedIds.size === 0}
-    {@const focused = view.focusedIndex >= 0 && view.focusedIndex < flatIssues.length}
-    <div
-      class="hint-bar hidden md:[@media(hover:hover)]:flex shrink-0 items-center gap-4 px-6 h-8
-             overflow-hidden whitespace-nowrap
-             border-t border-[var(--border)] bg-[var(--bg)] text-micro text-[var(--text-faint)]"
-      aria-hidden="true"
-    >
-      {#if inlineCreateActive}
-        <span><kbd class="hint-kbd">Enter</kbd> create &amp; next</span>
-        <span><kbd class="hint-kbd">Ctrl Enter</kbd> create &amp; open</span>
-        <span><kbd class="hint-kbd">Esc</kbd> close the composer</span>
-      {:else if focused}
-        <span><kbd class="hint-kbd">Enter</kbd> open</span>
-        <span><kbd class="hint-kbd">Space</kbd> peek</span>
-        {#if canEdit}
-          <span><kbd class="hint-kbd">S</kbd> status</span>
-          <span><kbd class="hint-kbd">P</kbd> priority</span>
-          <span><kbd class="hint-kbd">M</kbd> module</span>
-          <span><kbd class="hint-kbd">X</kbd> select</span>
-        {/if}
-        <span><kbd class="hint-kbd">Esc</kbd> unfocus</span>
-      {:else}
-        <span><kbd class="hint-kbd">J</kbd><kbd class="hint-kbd">K</kbd> move</span>
-        {#if canEdit}<span><kbd class="hint-kbd">C</kbd> new issue</span>{/if}
-        <span><kbd class="hint-kbd">F</kbd> filter</span>
-        <span><kbd class="hint-kbd">/</kbd> search</span>
-        <span><kbd class="hint-kbd">?</kbd> all shortcuts</span>
-      {/if}
-      <span class="ml-auto pl-4 tabular-nums hidden lg:inline">
-        {flatIssues.length} shown
-        · {view.searchQuery.trim() ? "by relevance" : view.issueSubTab === "recent" ? "most recent first" : `by ${view.sortField === "number" ? "issue number" : view.sortField}`}
-      </span>
-    </div>
-  {/if}
 
   <!-- LIF-149: floating bulk-action bar (component in lib/issues). Appears
        while anything is selected. bulkMenu is bound so the parent's Escape
@@ -2533,6 +2712,7 @@
       {bulkBusy}
       error={bulkError}
       bind:bulkMenu
+      bind:height={bulkBarHeight}
       {modules}
       {labels}
       projectId={project?.id ?? null}
@@ -2542,35 +2722,27 @@
       onAddLabel={bulkAddLabel}
       onDelete={bulkDelete}
       onExport={bulkExport}
-      onClear={clearSelection}
     />
   {/if}
 </div>
 {/if}
- </div>
-
- <!-- LIF-186: the project pulse sidebar. Shown from xl up (below that the
-      rows need the width more) and collapsible to an edge tab. Breakdowns
-      come from the unfiltered `issues`; every row is a filter toggle. -->
- {#if layout !== "board" && !loading && !error}
-   <RightSidebar {issues} {modules} {labels} {view} onPeek={peekIssue} />
- {/if}
 </div>
 
-{#snippet issueRow(issue: Issue, idx: number, isLast: boolean = false)}
+{#snippet issueRow(issue: Issue, idx: number, isLast: boolean = false, groupAllChanged: boolean = false)}
   <IssueRow
     {issue}
     {idx}
     {isLast}
     editable={canEdit}
     {idWidth}
-    {labels}
     {modules}
     density={view.density}
-    groupBy={view.groupBy}
+    showStatus={rowShowsStatus}
     isFocused={idx === view.focusedIndex}
     isSelected={view.selectedIds.has(issue.id)}
-    isChanged={changedIds.has(issue.id)}
+    isChanged={changedIds.has(issue.id) && !groupAllChanged}
+    {selecting}
+    selectionActive={view.selectedIds.size > 0}
     isFlashing={flashIds.has(issue.id)}
     hitSnippet={issueSearchScores.get(issue.id)?.snippet ?? null}
     statusOpen={view.statusDropdownId === issue.id}
@@ -2597,6 +2769,13 @@
 {/snippet}
 
 <style>
+  /* svelte-dnd-action focuses its cloned dragged element, so the browser
+     paints its default focus ring around the card while it is dragged.
+     Suppress that outline on the clone only. */
+  :global(#dnd-action-dragged-el) {
+    outline: none;
+  }
+
   /* Sticky group headers: opaque (rows scroll under them) but a step off
      the list floor, so they read as dividers rather than as rows. */
   .group-head {
@@ -2613,8 +2792,7 @@
     animation: composer-in 180ms var(--ease-out-expo);
   }
 
-  .composer-kbd,
-  .hint-kbd {
+  .composer-kbd {
     display: inline-grid;
     place-items: center;
     min-width: 1.15rem;
@@ -2628,11 +2806,5 @@
     font-family: var(--font-mono);
     font-size: 0.625rem;
     line-height: 1;
-  }
-  .hint-kbd + .hint-kbd {
-    margin-left: -0.15rem;
-  }
-  .hint-bar > span {
-    flex-shrink: 0;
   }
 </style>

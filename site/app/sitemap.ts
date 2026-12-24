@@ -1,4 +1,5 @@
 import type { MetadataRoute } from "next";
+import { guidePath, guideSlugs } from "@/lib/guides";
 import { source } from "@/lib/source";
 
 // Static export: generated once at build time, served as /sitemap.xml.
@@ -16,6 +17,9 @@ export default function sitemap(): MetadataRoute.Sitemap {
       url: "https://lific.dev/compare",
       changeFrequency: "monthly",
     },
+    { url: "https://lific.dev/guides" },
+    { url: "https://lific.dev/benchmarks" },
+    ...guideSlugs.map((slug) => ({ url: `https://lific.dev${guidePath(slug)}` })),
     ...source.getPages().map((page) => ({
       url: `https://lific.dev${page.url}`,
       changeFrequency: "weekly" as const,

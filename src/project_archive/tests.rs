@@ -50,6 +50,23 @@ pub(super) fn seed(pool: &DbPool, store: &AttachmentStore) {
         UPDATE comments SET content='[note](/api/attachments/80)' WHERE id=70;",
     )
     .unwrap();
+    // One row in every Feature and Milestone table, so the generic checks
+    // below cover their columns too. delivery_tests covers their behavior.
+    conn.execute_batch(
+        "INSERT INTO features(id,project_id,sequence,module_id,title,description) VALUES(100,10,3,3,'Refunds','[note](/api/attachments/80)');
+        INSERT INTO feature_issues(feature_id,issue_id) VALUES(100,30);
+        INSERT INTO feature_plans(feature_id,plan_id) VALUES(100,50);
+        INSERT INTO feature_attachments(feature_id,attachment_id) VALUES(100,80);
+        INSERT INTO milestones(id,project_id,sequence,title,goal,start_date,target_date) VALUES(110,10,2,'Pilot','Ship refunds','2026-01-01','2026-02-01');
+        INSERT INTO milestone_issues(milestone_id,issue_id,source,source_id,source_label) VALUES(110,30,'direct',30,'LIF-42'),(110,30,'plan',50,'LIF-PLAN-9');
+        INSERT INTO milestone_plans(milestone_id,plan_id) VALUES(110,50);
+        INSERT INTO milestone_features(milestone_id,feature_id) VALUES(110,100);
+        INSERT INTO milestone_baseline(milestone_id,issue_id,identifier,title,status) VALUES(110,30,'LIF-42','Portable issue','todo');
+        UPDATE milestones SET status='active',activated_at='2026-01-02 00:00:00',activated_by=2 WHERE id=110;
+        INSERT INTO milestone_checks(id,milestone_id,number,title) VALUES(120,110,1,'Retry charges once');
+        INSERT INTO milestone_check_results(id,check_id,result,note,url,attachment_id,verified_by,verifier,transport) VALUES(130,120,'failed','two credits','https://ci.example.test/1',80,2,'author','api');",
+    )
+    .unwrap();
     // Store historical timestamps without replaying timestamp triggers.
     let tx = conn.unchecked_transaction().unwrap();
     let triggers = db::migrate::suspend_triggers(&tx).unwrap();

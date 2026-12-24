@@ -9,8 +9,8 @@ use axum::{
 };
 
 use crate::authz;
-use crate::db::queries::insights::{clamp_weeks, get_insights};
-use crate::db::{DbPool, models::InsightsPayload};
+use crate::db::DbPool;
+use crate::db::queries::insights::{InsightsReport, clamp_weeks, get_insights};
 use crate::error::LificError;
 
 use super::with_read;
@@ -20,6 +20,9 @@ pub(super) struct InsightsQuery {
     /// Trend-line window in weeks. Clamped to 1..=52, defaults to 12 —
     /// see `queries::insights::clamp_weeks`.
     pub weeks: Option<i64>,
+    /// Include the current work and history behind the numbers.
+    #[serde(default)]
+    pub details: bool,
 }
 
 /// GET /api/projects/{id}/insights?weeks=N
@@ -28,10 +31,15 @@ pub(super) async fn project_insights(
     Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
     Path(id): Path<i64>,
     Query(q): Query<InsightsQuery>,
-) -> Result<Json<InsightsPayload>, LificError> {
+) -> Result<Json<InsightsReport>, LificError> {
     authz::require_read(&db, &identity, id)?;
     let weeks = clamp_weeks(q.weeks);
-    with_read(&db, |conn| get_insights(conn, id, weeks)).map(Json)
+    with_read(&db, |conn| {
+        // A status change cannot land between a count and the rows it opens.
+        let tx = conn.unchecked_transaction()?;
+        get_insights(&tx, id, weeks, q.details)
+    })
+    .map(Json)
 }
 
 #[cfg(test)]
@@ -84,6 +92,25 @@ mod tests {
         assert_eq!(body["priority_counts"]["high"], 1);
         assert!(!body["module_counts"].as_array().unwrap().is_empty());
         assert!(body["top_actors"].is_array());
+        assert!(body.get("details").is_none());
+
+        let report = parse_json(
+            json_get(
+                &app,
+                &format!("/api/projects/{project_id}/insights?weeks=6&details=true"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(body["closed_per_week"], report["closed_per_week"]);
+        let details = &report["details"];
+        assert_eq!(details["issues"].as_array().unwrap().len(), 2);
+        assert_eq!(details["work"].as_object().unwrap().len(), 1);
+        assert_eq!(details["weeks"].as_array().unwrap().len(), 6);
+        assert_eq!(details["weeks"][5]["done"], 1);
+        assert_eq!(details["weeks"][5]["cancelled"], 0);
+        assert_eq!(details["outcomes"][0]["issue_id"], issue_id);
+        assert!(details["outcomes"][0]["elapsed_seconds"].is_null());
 
         // Trend-line dense buckets: every point has both keys.
         let first_point = &body["created_per_week"][0];
@@ -136,7 +163,7 @@ mod authz_gating_tests {
         assert_eq!(
             json_get(
                 &non_member_app,
-                &format!("/api/projects/{project_id}/insights")
+                &format!("/api/projects/{project_id}/insights?details=true")
             )
             .await
             .status(),
@@ -144,9 +171,14 @@ mod authz_gating_tests {
         );
 
         let viewer_app = app_as_user(db, &viewer);
-        let resp = json_get(&viewer_app, &format!("/api/projects/{project_id}/insights")).await;
+        let resp = json_get(
+            &viewer_app,
+            &format!("/api/projects/{project_id}/insights?details=true"),
+        )
+        .await;
         assert_eq!(resp.status(), StatusCode::OK);
         let body = parse_json(resp).await;
         assert_eq!(body["status_counts"]["total"], 1);
+        assert_eq!(body["details"]["issues"].as_array().unwrap().len(), 1);
     }
 }

@@ -450,6 +450,76 @@ fn hidden_projects_and_other_owners_workspace_rows_stay_hidden() {
     assert_eq!(out.agents.len(), 2);
 }
 
+/// The rows stay with the project they were recorded in. What the issue is
+/// called now belongs to the project it is in now.
+#[test]
+fn a_moved_issue_shows_its_new_name_only_to_people_who_can_open_it() {
+    let pool = db();
+    let conn = pool.write().unwrap();
+    let bot = user(&conn, "worker", Some(user(&conn, "operator", None)));
+    let shared = project(&conn, "PAY");
+    let private = project(&conn, "SEC");
+    let id = issue(&conn, shared, "Pick a provider");
+    for (minutes, entity, action, field, value) in [
+        (5, ("issue", id), "create", None, Some("Pick a provider")),
+        (4, ("comment", 9), "create", None, Some("Looks good")),
+        (3, ("issue", id), "update", Some("priority"), Some("high")),
+    ] {
+        audit(
+            &conn,
+            bot,
+            &ago(minutes, 0),
+            entity,
+            Some(shared),
+            Some(id),
+            action,
+            field,
+            value,
+        );
+    }
+    let read = Some(("issue", id, "PAY-1"));
+    read_row(&conn, bot, &ago(2, 0), Some(shared), read);
+
+    queries::issue_move::move_issue(&conn, id, private, &Default::default()).unwrap();
+    conn.execute(
+        "UPDATE issues SET title = 'Buy Initech' WHERE id = ?1",
+        params![id],
+    )
+    .unwrap();
+    let seen = |visible: Option<&HashSet<i64>>| {
+        let input = ActivityInput {
+            visible,
+            ..input(Window::Hour)
+        };
+        let recent = activity(&conn, &input).unwrap().recent;
+        assert_eq!(recent.len(), 4);
+        recent
+    };
+
+    let member = seen(Some(&HashSet::from([shared])));
+    let identifiers: Vec<_> = member.iter().map(|r| r.identifier.as_deref()).collect();
+    assert_eq!(
+        identifiers,
+        [
+            Some("PAY-1"),
+            Some("SNAP-1"),
+            Some("SNAP-1"),
+            Some("SNAP-1")
+        ]
+    );
+    assert_eq!(member[3].title.as_deref(), Some("Pick a provider"));
+    assert!(member[..3].iter().all(|r| r.title.is_none()));
+    assert!(member.iter().all(|r| r.route.is_none()));
+
+    for recent in [seen(Some(&HashSet::from([shared, private]))), seen(None)] {
+        for row in recent {
+            assert_eq!(row.identifier.as_deref(), Some("SEC-1"));
+            assert_eq!(row.title.as_deref(), Some("Buy Initech"));
+            assert_eq!(row.route.as_deref(), Some("/SEC/issues/SEC-1"));
+        }
+    }
+}
+
 #[test]
 fn people_are_not_agents() {
     let pool = db();
@@ -559,4 +629,135 @@ fn recent_actions_name_the_agents_owner() {
         agents,
         [("Claude Code", Some("bob")), ("Claude Code", Some("alice"))]
     );
+}
+
+/// Last action and counts per kind, read from their definitions with every
+/// row grouped at once.
+fn by_definition(
+    conn: &Connection,
+    visible: Option<&HashSet<i64>>,
+    start: &str,
+) -> (HashMap<i64, String>, HashMap<i64, Counts>) {
+    let shown = |project: i64| visible.is_none_or(|set| set.contains(&project));
+    let sql = format!(
+        "SELECT DISTINCT a.actor_user_id, a.project_id, a.ts, {KIND_SQL}, a.entity_type, a.entity_id
+           FROM audit_log a JOIN users u ON u.id = a.actor_user_id AND u.is_bot = 1
+         UNION ALL
+         SELECT r.user_id, r.project_id, r.ts, 'read', '', 0
+           FROM agent_reads r JOIN users u ON u.id = r.user_id AND u.is_bot = 1"
+    );
+    let (mut last, mut counted) = (HashMap::new(), HashMap::new());
+    let mut stmt = conn.prepare(&sql).unwrap();
+    let mut rows = stmt.query([]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        let (bot, project, ts): (i64, i64, String) = (
+            row.get(0).unwrap(),
+            row.get(1).unwrap(),
+            row.get(2).unwrap(),
+        );
+        if !shown(project) || ts < ago(60 * 24 * ROSTER_DAYS, 0) || ts > ago(0, 0) {
+            continue;
+        }
+        if ts.as_str() >= start {
+            let counts: &mut Counts = counted.entry(bot).or_default();
+            counts.add(Kind::parse(&row.get::<_, String>(3).unwrap()), 1);
+        }
+        let seen: &mut String = last.entry(bot).or_default();
+        *seen = ts.max(std::mem::take(seen));
+    }
+    (last, counted)
+}
+
+#[test]
+fn last_actions_and_counts_match_a_full_reading_for_any_mix_of_bots() {
+    let pool = db();
+    let conn = pool.write().unwrap();
+    let owner = user(&conn, "owner", None);
+    let projects = [project(&conn, "AAA"), project(&conn, "BBB")];
+    // What each bot does: reads, writes, how long ago its latest is at
+    // least, in minutes, and the one project it is limited to.
+    let bots = [
+        (40, 40, 0, None),
+        (0, 30, 0, None),
+        (30, 0, 0, None),
+        (5, 60, 20, Some(1)),
+        (60, 5, 60 * 24 * 3, None),
+        (3, 3, 60 * 24 * 29, None),
+        (4, 4, 60 * 24 * 31, None),
+        (0, 0, 0, None),
+    ];
+    let mut state = 7u64;
+    let mut random = |below: u32| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as u32 % below
+    };
+    for (n, (reads, writes, minutes, only)) in bots.into_iter().enumerate() {
+        let bot = user(&conn, &format!("bot-{n}"), Some(owner));
+        for k in 0..reads + writes {
+            // Coarse on purpose, so bots share seconds with each other.
+            let ts = ago(minutes + i64::from(random(40) * random(40) * 5), 0);
+            let pid = projects[only.unwrap_or_else(|| random(2) as usize)];
+            if k < reads {
+                read_row(&conn, bot, &ts, Some(pid), None);
+                continue;
+            }
+            let (action, field, value) = [
+                ("create", None, None),
+                ("update", Some("status"), Some("done")),
+                ("update", Some("status"), Some("active")),
+                ("update", Some("title"), Some("New")),
+            ][random(4) as usize];
+            let entity = (
+                ["issue", "page"][random(2) as usize],
+                100 + i64::from(random(3)),
+            );
+            audit(
+                &conn,
+                bot,
+                &ts,
+                entity,
+                Some(pid),
+                None,
+                action,
+                field,
+                value,
+            );
+        }
+    }
+
+    let limited = [HashSet::from([projects[0]]), HashSet::from([projects[1]])];
+    for visible in [None, Some(&limited[0]), Some(&limited[1])] {
+        for window in [Window::Hour, Window::Day, Window::Week] {
+            let input = ActivityInput {
+                visible,
+                ..input(window)
+            };
+            let out = activity(&conn, &input).unwrap();
+            let start = parse_ts(&out.buckets[0].start).unwrap();
+            let (last, counted) =
+                by_definition(&conn, visible, &start.format(TS_FORMAT).to_string());
+            let listed: HashMap<_, _> = out
+                .agents
+                .iter()
+                .map(|a| (a.user_id, a.last_seen.clone().unwrap()))
+                .collect();
+            let last: HashMap<_, _> = last
+                .iter()
+                .map(|(bot, ts)| (*bot, stored_to_rfc3339(ts)))
+                .collect();
+            assert_eq!(listed, last, "{window:?} {visible:?}");
+            for agent in &out.agents {
+                let expected = counted.get(&agent.user_id).copied().unwrap_or_default();
+                assert_eq!(
+                    agent.counts, expected,
+                    "{window:?} {visible:?} {}",
+                    agent.username
+                );
+                let total = expected.read + expected.edit + expected.create + expected.close;
+                assert_eq!(agent.series.iter().sum::<i64>(), total);
+            }
+        }
+    }
 }

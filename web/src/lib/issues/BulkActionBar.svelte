@@ -8,12 +8,18 @@
     | "label"
     | "assign"
     | "delete"
+    | "more"
     | null;
 </script>
 
 <script lang="ts">
-  // LIF-149 floating bulk-action bar. Extracted from IssueList.svelte
-  // (LIF-99). Appears while issues are selected; menus open upward.
+  // LIF-149 bulk-action bar. Appears while issues are selected; menus open
+  // upward. The toolbar above the list carries the count, Select all and
+  // the way out, so this bar holds only the actions: Status, Priority and
+  // Module, then More for labels, assignment, export and delete.
+  //
+  // A wide list floats it centred above the rows. A narrow one (a phone)
+  // docks it full width at the bottom of the list, just above the dock.
   //
   // `bulkMenu` is bindable because the parent also mutates it (Escape key,
   // outside-click on window), so the open menu must stay in sync both ways.
@@ -21,9 +27,10 @@
   import type { Module, Label } from "../api";
   import { safeLabelColor } from "../labelColors";
   import { fly } from "svelte/transition";
-  import { Trash2, X } from "lucide-svelte";
+  import { CircleDashed, Download, Ellipsis, Flag, Layers, Tag, Trash2, UserPlus } from "lucide-svelte";
   import StatusIcon from "../StatusIcon.svelte";
   import PriorityIcon from "../PriorityIcon.svelte";
+  import ProjectIcon from "../ProjectIcon.svelte";
   import { STATUSES, PRIORITIES } from "./grouping";
   import AssigneePicker from "./AssigneePicker.svelte";
   import type { Person } from "./assignees";
@@ -40,9 +47,9 @@
     onUpdate,
     onAddLabel,
     onDelete,
-    onClear,
     onExport,
     error = "",
+    height = $bindable(0),
   }: {
     selectedCount: number;
     bulkBusy: boolean;
@@ -61,77 +68,64 @@
     onAddLabel: (name: string) => void;
     /** Delete every selected issue. */
     onDelete: () => void;
-    /** Clear the selection. */
-    onClear: () => void;
     onExport: () => void;
     error?: string;
+    /** The bar's rendered height, so the list can keep room for it. */
+    height?: number;
   } = $props();
+
+  const issuesWord = $derived(`${selectedCount} issue${selectedCount === 1 ? "" : "s"}`);
+
+  function toggle(menu: Exclude<BulkMenu, null>) {
+    bulkMenu = bulkMenu === menu ? null : menu;
+  }
+
+  const trigger = (on: boolean) =>
+    `h-9 pointer-coarse:h-11 flex items-center justify-center gap-1.5 px-2 @xl:px-2.5 rounded-md text-body-sm font-medium
+     transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+       on ? "text-[var(--text)] bg-[var(--bg-subtle)]" : "text-[var(--text)] hover:bg-[var(--bg-subtle)]"
+     }`;
+  /** Menus open upward: across the bar on a phone, from the trigger on a
+   *  wide list. */
+  const menu =
+    "absolute bottom-full mb-1.5 left-2 right-2 @xl:left-auto @xl:right-auto z-10 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-lg p-1";
+  const item =
+    "w-full flex items-center gap-2.5 px-2.5 h-9 pointer-coarse:h-11 rounded-md text-left text-body-sm text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors";
 </script>
 
-<!-- The outer div owns viewport centering; the inner div owns the entrance
-     fly so the two transforms don't fight.
-     LIF-276: below sm the bar pins to both edges (inset-x-3) instead of
-     centering a min-content row — six inline controls exceed a 360px
-     viewport. The row wraps if it still can't fit, and bottom offset
-     respects the home-indicator safe area. -->
+<!-- Positioned in the list column (the parent's `relative @container`), not
+     the viewport, so it sits above whatever the shell puts below the
+     content, a phone's bottom navigation included. -->
 <div
-  class="fixed z-40 inset-x-3 bottom-[max(1rem,env(safe-area-inset-bottom))]
-         sm:inset-x-auto sm:bottom-6 sm:left-1/2 sm:-translate-x-1/2"
+  class="bulk-bar absolute z-40 inset-x-0 bottom-0
+         @xl:inset-x-auto @xl:left-1/2 @xl:-translate-x-1/2"
+  bind:clientHeight={height}
+  data-bulk-bar
 >
-  <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
   <div
-    class="flex flex-wrap items-center justify-center gap-0.5 gap-y-1 pl-3 pr-1.5 py-1.5
-           bg-[var(--surface)] border border-[var(--border)]
-           rounded-xl shadow-[0_8px_28px_rgba(0,0,0,0.18)]"
-    in:fly={{ y: 8, duration: 180 }}
+    class="relative flex flex-wrap items-center justify-around @xl:justify-center gap-0.5 px-1.5 py-1
+           bg-[var(--surface)] border-t border-[var(--border)]
+           @xl:border @xl:rounded-xl @xl:px-2 @xl:py-1.5 @xl:gap-1 @xl:shadow-[0_8px_28px_rgba(0,0,0,0.18)]"
+    in:fly={{ y: 8, duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180 }}
     onclick={(e) => e.stopPropagation()}
+    role="group"
+    aria-label="Change {issuesWord}"
   >
-    <span class="text-body-sm font-medium text-[var(--text)] tabular-nums pr-1">
-      {selectedCount} selected
-    </span>
     {#if bulkBusy}
-      <span class="text-caption text-[var(--text-faint)] animate-pulse pr-1">
-        Working...
-      </span>
+      <span class="sr-only" role="status">Working</span>
     {/if}
-    <div class="w-px h-4 bg-[var(--border)] mx-1"></div>
-
-    <button class="text-body-sm px-2 py-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] disabled:opacity-50"
-      disabled={bulkBusy} onclick={onExport}>Export</button>
-
-    {#snippet bulkTrigger(menu: "status" | "priority" | "module" | "label" | "assign", label: string)}
-      <button
-        class="text-body-sm px-2 py-1 rounded-md transition-colors
-               disabled:opacity-50 disabled:cursor-not-allowed
-               {bulkMenu === menu
-          ? 'text-[var(--text)] bg-[var(--bg-subtle)]'
-          : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
-        disabled={bulkBusy}
-        onclick={(e) => {
-          e.stopPropagation();
-          bulkMenu = bulkMenu === menu ? null : menu;
-        }}
-      >
-        {label}
-      </button>
-    {/snippet}
 
     <!-- Status -->
-    <div class="relative">
-      {@render bulkTrigger("status", "Status")}
+    <div class="@xl:relative">
+      <button class={trigger(bulkMenu === "status")} disabled={bulkBusy} aria-expanded={bulkMenu === "status"} onclick={() => toggle("status")}>
+        <CircleDashed size={16} class="hidden @[22rem]:block shrink-0 text-[var(--text-muted)]" />
+        Status
+      </button>
       {#if bulkMenu === "status"}
-        <div
-          class="absolute bottom-full mb-1.5 left-0 w-[160px]
-                 bg-[var(--surface)] border border-[var(--border)]
-                 rounded-lg shadow-lg py-1.5"
-        >
-          {#each STATUSES as s}
-            <button
-              class="w-full flex items-center gap-2 px-3 py-1.5 text-left
-                     text-body-sm text-[var(--text)] capitalize
-                     hover:bg-[var(--bg-subtle)] transition-colors"
-              onclick={() => onUpdate({ status: s })}
-            >
+        <div class="{menu} @xl:left-0 @xl:w-[170px]" role="menu" aria-label="Set status">
+          {#each STATUSES as s (s)}
+            <button role="menuitem" class="{item} capitalize" onclick={() => onUpdate({ status: s })}>
               <StatusIcon status={s} size={14} />
               {s}
             </button>
@@ -141,23 +135,17 @@
     </div>
 
     <!-- Priority -->
-    <div class="relative">
-      {@render bulkTrigger("priority", "Priority")}
+    <div class="@xl:relative">
+      <button class={trigger(bulkMenu === "priority")} disabled={bulkBusy} aria-expanded={bulkMenu === "priority"} onclick={() => toggle("priority")}>
+        <Flag size={16} class="hidden @[22rem]:block shrink-0 text-[var(--text-muted)]" />
+        Priority
+      </button>
       {#if bulkMenu === "priority"}
-        <div
-          class="absolute bottom-full mb-1.5 left-0 w-[160px]
-                 bg-[var(--surface)] border border-[var(--border)]
-                 rounded-lg shadow-lg py-1.5"
-        >
-          {#each PRIORITIES as p}
-            <button
-              class="w-full flex items-center gap-2 px-3 py-1.5 text-left
-                     text-body-sm text-[var(--text)] capitalize
-                     hover:bg-[var(--bg-subtle)] transition-colors"
-              onclick={() => onUpdate({ priority: p })}
-            >
-              <PriorityIcon priority={p} size={14} />
-              {p}
+        <div class="{menu} @xl:left-0 @xl:w-[170px]" role="menu" aria-label="Set priority">
+          {#each PRIORITIES as p (p)}
+            <button role="menuitem" class="{item} capitalize" onclick={() => onUpdate({ priority: p })}>
+              <span class="w-4 flex justify-center"><PriorityIcon priority={p} size={14} /></span>
+              {p === "none" ? "No priority" : p}
             </button>
           {/each}
         </div>
@@ -166,30 +154,21 @@
 
     <!-- Module (only when the project has modules) -->
     {#if modules.length > 0}
-      <div class="relative">
-        {@render bulkTrigger("module", "Module")}
+      <div class="@xl:relative">
+        <button class={trigger(bulkMenu === "module")} disabled={bulkBusy} aria-expanded={bulkMenu === "module"} onclick={() => toggle("module")}>
+          <Layers size={16} class="hidden @[22rem]:block shrink-0 text-[var(--text-muted)]" />
+          Module
+        </button>
         {#if bulkMenu === "module"}
-          <div
-            class="absolute bottom-full mb-1.5 left-0 w-[180px]
-                   bg-[var(--surface)] border border-[var(--border)]
-                   rounded-lg shadow-lg py-1.5 max-h-[40vh] overflow-y-auto"
-          >
-            <button
-              class="w-full px-3 py-1.5 text-left text-body-sm
-                     text-[var(--text-faint)] hover:bg-[var(--bg-subtle)]
-                     transition-colors"
-              onclick={() => onUpdate({ module_id: null })}
-            >
-              None
+          <div class="{menu} @xl:left-0 @xl:w-[200px] max-h-[40vh] overflow-y-auto" role="menu" aria-label="Set module">
+            <button role="menuitem" class="{item} text-[var(--text-muted)]" onclick={() => onUpdate({ module_id: null })}>
+              <Layers size={14} class="text-[var(--text-faint)]" />
+              No module
             </button>
             {#each modules as mod (mod.id)}
-              <button
-                class="w-full px-3 py-1.5 text-left text-body-sm
-                       text-[var(--text)] hover:bg-[var(--bg-subtle)]
-                       transition-colors truncate"
-                onclick={() => onUpdate({ module_id: mod.id })}
-              >
-                {mod.name}
+              <button role="menuitem" class={item} onclick={() => onUpdate({ module_id: mod.id })}>
+                {#if mod.emoji}<ProjectIcon value={mod.emoji} size={14} class="shrink-0" />{:else}<Layers size={14} class="shrink-0 text-[var(--text-faint)]" />{/if}
+                <span class="truncate">{mod.name}</span>
               </button>
             {/each}
           </div>
@@ -197,83 +176,69 @@
       </div>
     {/if}
 
-    <!-- Add label (only when the project has labels) -->
-    {#if labels.length > 0}
-      <div class="relative">
-        {@render bulkTrigger("label", "Label")}
-        {#if bulkMenu === "label"}
-          <div
-            class="absolute bottom-full mb-1.5 left-0 w-[180px]
-                   bg-[var(--surface)] border border-[var(--border)]
-                   rounded-lg shadow-lg py-1.5 max-h-[40vh] overflow-y-auto"
-          >
-            {#each labels as lbl (lbl.id)}
-              <button
-                class="w-full flex items-center gap-2 px-3 py-1.5 text-left
-                       text-body-sm text-[var(--text)]
-                       hover:bg-[var(--bg-subtle)] transition-colors"
-                onclick={() => onAddLabel(lbl.name)}
-              >
-                <span
-                  class="size-2.5 rounded-full shrink-0"
-                  style="background: {safeLabelColor(lbl.color)}"
-                ></span>
-                <span class="truncate">{lbl.name}</span>
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </div>
-    {/if}
-
-    <!-- Assign (LIF-147). Opens the same picker as the issue view. -->
-    {#if projectId !== null && onAssign}
-      {@render bulkTrigger("assign", "Assign")}
-    {/if}
-
-    <div class="w-px h-4 bg-[var(--border)] mx-1"></div>
-
-    <!-- Delete (confirm popover) -->
-    <div class="relative">
+    <!-- More: labels, assignment, export, delete. Label and Delete open
+         their own menus from here. -->
+    <div class="@xl:relative">
       <button
-        class="size-7 flex items-center justify-center rounded-md
-               text-[var(--error)] hover:bg-[var(--error-bg)]
-               transition-colors disabled:opacity-50"
-        title="Delete selected"
+        class="{trigger(bulkMenu === 'more' || bulkMenu === 'label' || bulkMenu === 'delete')} w-11 @xl:w-9 px-0"
         disabled={bulkBusy}
-        onclick={(e) => {
-          e.stopPropagation();
-          bulkMenu = bulkMenu === "delete" ? null : "delete";
-        }}
+        aria-label="More actions for {issuesWord}"
+        aria-haspopup="menu"
+        aria-expanded={bulkMenu === "more"}
+        onclick={() => toggle("more")}
       >
-        <Trash2 size={14} />
+        <Ellipsis size={18} />
       </button>
+      {#if bulkMenu === "more"}
+        <div class="{menu} @xl:right-0 @xl:w-[210px]" role="menu" aria-label="More actions">
+          {#if labels.length > 0}
+            <button role="menuitem" class={item} onclick={() => (bulkMenu = "label")}>
+              <Tag size={14} class="text-[var(--text-muted)]" />
+              Add label
+            </button>
+          {/if}
+          {#if projectId !== null && onAssign}
+            <button role="menuitem" class={item} onclick={() => (bulkMenu = "assign")}>
+              <UserPlus size={14} class="text-[var(--text-muted)]" />
+              Assign
+            </button>
+          {/if}
+          <button role="menuitem" class={item} onclick={onExport}>
+            <Download size={14} class="text-[var(--text-muted)]" />
+            Export
+          </button>
+          <div class="my-1 mx-1 h-px bg-[var(--border)]"></div>
+          <button role="menuitem" class="{item} text-[var(--error)] hover:bg-[var(--error-bg)]" onclick={() => (bulkMenu = "delete")}>
+            <Trash2 size={14} />
+            Delete
+          </button>
+        </div>
+      {/if}
+      {#if bulkMenu === "label"}
+        <div class="{menu} @xl:right-0 @xl:w-[200px] max-h-[40vh] overflow-y-auto" role="menu" aria-label="Add label">
+          {#each labels as lbl (lbl.id)}
+            <button role="menuitem" class={item} onclick={() => onAddLabel(lbl.name)}>
+              <span class="size-2.5 rounded-full shrink-0" style="background: {safeLabelColor(lbl.color)}"></span>
+              <span class="truncate">{lbl.name}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
       {#if bulkMenu === "delete"}
-        <div
-          class="absolute bottom-full mb-1.5 right-0 w-[240px]
-                 bg-[var(--surface)] border border-[var(--border)]
-                 rounded-lg shadow-lg p-3"
-        >
-          <p class="text-body-sm font-medium text-[var(--text)] mb-1">
-            Delete {selectedCount} issue{selectedCount === 1 ? "" : "s"}?
-          </p>
-          <p class="text-caption text-[var(--text-muted)] mb-3">
-            This can't be undone.
-          </p>
+        <div class="{menu} @xl:right-0 @xl:w-[250px] p-3" role="alertdialog" aria-label="Delete {issuesWord}">
+          <p class="text-body-sm font-medium text-[var(--text)] mb-1">Delete {issuesWord}?</p>
+          <p class="text-caption text-[var(--text-muted)] mb-3">This can't be undone.</p>
           <div class="flex items-center gap-2">
             <button
-              class="text-body-sm font-medium text-[var(--error-text)]
-                     bg-[var(--error)] px-3 py-1.5 rounded-md
-                     hover:opacity-90 transition-opacity
-                     disabled:opacity-50 disabled:cursor-not-allowed"
+              class="text-body-sm font-medium text-[var(--error-text)] bg-[var(--error)] px-3 h-9 rounded-md
+                     hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
               disabled={bulkBusy}
               onclick={onDelete}
             >
               {bulkBusy ? "Deleting..." : "Delete"}
             </button>
             <button
-              class="text-body-sm text-[var(--text-muted)] px-3 py-1.5
-                     rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
+              class="text-body-sm text-[var(--text-muted)] px-3 h-9 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
               onclick={() => { bulkMenu = null; }}
             >
               Cancel
@@ -283,19 +248,8 @@
       {/if}
     </div>
 
-    <!-- Clear -->
-    <button
-      class="size-7 flex items-center justify-center rounded-md
-             text-[var(--text-muted)] hover:text-[var(--text)]
-             hover:bg-[var(--bg-subtle)] transition-colors"
-      title="Clear selection  ·  Esc"
-      disabled={bulkBusy}
-      onclick={onClear}
-    >
-      <X size={14} />
-    </button>
     {#if error}
-      <p role="alert" class="w-full max-w-lg px-2 text-caption text-[var(--error)]">{error}</p>
+      <p role="alert" class="w-full max-w-lg px-2 pb-1 text-caption text-[var(--error)]">{error}</p>
     {/if}
   </div>
 </div>
@@ -304,8 +258,22 @@
   <AssigneePicker
     bind:open={() => bulkMenu === "assign", (next) => (bulkMenu = next ? "assign" : null)}
     {projectId}
-    subject="{selectedCount} issue{selectedCount === 1 ? '' : 's'}"
+    subject={issuesWord}
     current={selectedAssignment}
     onApply={onAssign}
   />
 {/if}
+
+<style>
+  /* Phones: flush with the bottom of the list column (above the dock). The
+     safe-area inset counts only when nothing below already covers it. */
+  .bulk-bar {
+    padding-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--dock-bottom, 0px)));
+  }
+  @container (min-width: 36rem) {
+    .bulk-bar {
+      padding-bottom: 0;
+      bottom: max(1.5rem, calc(env(safe-area-inset-bottom, 0px) - var(--dock-bottom, 0px) + 1rem));
+    }
+  }
+</style>

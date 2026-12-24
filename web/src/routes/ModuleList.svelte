@@ -32,10 +32,14 @@
   import IconPicker from "../lib/IconPicker.svelte";
   import ProgressRing from "../lib/ProgressRing.svelte";
   import Mascot from "../lib/Mascot.svelte";
-  import ErrorState from "../lib/ErrorState.svelte";
+  import ProjectLoadError from "../lib/ProjectLoadError.svelte";
+  import { PROJECT_NOT_FOUND, failureOf, projectFailure, type LoadFailure } from "../lib/sync/failure";
   import Skeleton from "../lib/Skeleton.svelte";
   import SubTabs from "../lib/SubTabs.svelte";
+  import { EMPTY_TALLY, progressOf, summaryLine, tallyByModule } from "../lib/modules/progress";
   import { loadSubTab, saveSubTab } from "../lib/subtab";
+  import SignInButton from "../lib/SignInButton.svelte";
+  import { isSignedOut } from "../lib/signedOut";
   import { getContext } from "svelte";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
 
@@ -67,9 +71,15 @@
    *  which the sync wire shape carries, so no adaptation is needed. */
   let issues = $derived(model?.issueList ?? []);
   let projectLoading = $state(true);
+  /** The project `modules` belongs to. */
+  let loadedFor = $state<string | null>(null);
   /** Cold start only — a warm project shows its counts immediately. */
-  let loading = $derived(model === null ? projectLoading : model.coldStart);
+  let loading = $derived(
+    model === null ? projectLoading : model.coldStart || loadedFor !== projectIdentifier,
+  );
   let error = $state("");
+  let modulesFailure = $state<LoadFailure | null>(null);
+  let failure = $derived(projectFailure(error, model) ?? modulesFailure);
 
   // Inline create. Live alongside the existing modules in the list —
   // pressing the toolbar "+ Module" button opens a row at the top of
@@ -119,6 +129,7 @@
   async function loadData(ident: string, applyTabFallback = false) {
     projectLoading = true;
     error = "";
+    modulesFailure = null;
     creating = false;
 
     // LIF-442: attach to the read model synchronously on a revisit so the
@@ -139,7 +150,7 @@
     } else {
       cacheProjects(projRes.data);
       const found = projRes.data.find((p) => p.identifier === ident);
-      if (!found) { error = `Project ${ident} not found`; projectLoading = false; return; }
+      if (!found) { error = PROJECT_NOT_FOUND; projectLoading = false; return; }
       if (ident !== projectIdentifier) return;
       project = found;
       model = ensureProjectModel(found.id);
@@ -154,8 +165,11 @@
     // stay an ordinary per-navigation fetch. The issue rows behind the
     // per-module counts come from the read model.
     const modRes = await listModules(resolved.id);
+    // A slower answer for the project we just left must not replace this one.
+    if (ident !== projectIdentifier) return;
     if (modRes.ok) {
       modules = modRes.data;
+      loadedFor = ident;
       if (
         applyTabFallback
         && modRes.data.length > 0
@@ -163,6 +177,8 @@
       ) {
         activeTab = "all";
       }
+    } else {
+      modulesFailure = failureOf(modRes);
     }
 
     projectLoading = false;
@@ -222,35 +238,7 @@
     return groups;
   });
 
-  function issueCount(moduleId: number): number {
-    return issues.filter((i) => i.module_id === moduleId).length;
-  }
-
-  // Completion for a single module. Numerator = done-status issues only;
-  // denominator = every issue assigned to the module (cancelled counts in
-  // the total, per the chosen metric). frac is 0..1, guarded against /0.
-  function moduleProgress(moduleId: number): { done: number; total: number; frac: number } {
-    const mine = issues.filter((i) => i.module_id === moduleId);
-    const done = mine.filter((i) => i.status === "done").length;
-    const total = mine.length;
-    return { done, total, frac: total > 0 ? done / total : 0 };
-  }
-
-  // Portfolio rollup across every module-assigned issue — drives the hero
-  // gauge. "In flight" = modules whose lifecycle status is active.
-  let portfolio = $derived.by(() => {
-    const assigned = issues.filter((i) => i.module_id != null);
-    const total = assigned.length;
-    const done = assigned.filter((i) => i.status === "done").length;
-    const inFlight = modules.filter((m) => m.status === "active").length;
-    return {
-      total,
-      done,
-      frac: total > 0 ? done / total : 0,
-      inFlight,
-      moduleCount: modules.length,
-    };
-  });
+  let tallies = $derived(tallyByModule(issues));
 
   // Cheap markdown stripper: takes the first non-empty non-heading line
   // and clears the obvious inline markers. Same heuristic as PageList's
@@ -288,7 +276,9 @@
   }
 
   async function commitCreate() {
-    if (!project) return;
+    // A second Enter or tap while the first create is in flight would
+    // otherwise make a duplicate module.
+    if (!project || createSaving) return;
     const name = createName.trim();
     if (!name) { cancelCreate(); return; }
     createSaving = true;
@@ -313,17 +303,17 @@
 </script>
 
 {#snippet topbarContent()}
-  <div class="flex items-center gap-3 px-6 py-2 w-full">
+  <div class="flex items-center gap-3 px-3 sm:px-6 py-2 w-full">
     <!-- Breadcrumb: Project > Modules -->
-    <div class="flex items-center gap-1.5 shrink-0">
+    <div class="flex min-w-0 items-center gap-1.5">
       <button
-        class="text-body-sm font-mono font-medium text-[var(--text-muted)]
+        class="hidden sm:block truncate text-body-sm font-mono font-medium text-[var(--text-muted)]
                hover:text-[var(--text)] transition-colors"
         onclick={() => navigate(`/${projectIdentifier}/overview`)}
       >
         {projectIdentifier}
       </button>
-      <ChevronRight size={12} class="text-[var(--text-faint)]" />
+      <ChevronRight size={12} class="hidden sm:block text-[var(--text-faint)]" />
       <span class="text-body-sm font-medium text-[var(--text)]">
         Modules
       </span>
@@ -339,53 +329,47 @@
 
     <!-- Right zone: action -->
     <div class="ml-auto flex items-center gap-1.5 shrink-0">
-      {#if canEdit}
+      {#if canEdit && !failure}
         <button
           class="flex items-center gap-1 text-body-sm font-medium
                  text-[var(--btn-success-text)] bg-[var(--btn-success)]
                  px-2.5 py-1 rounded-md hover:bg-[var(--btn-success-hover)]
-                 transition-colors focus:outline-none
-                 motion-safe:active:scale-[0.97]"
+                 transition-[background-color,transform] duration-150
+                 focus-visible:outline-2 focus-visible:outline-offset-2
+                 focus-visible:outline-[var(--accent)]
+                 motion-safe:active:scale-[0.97] touch-target"
           onclick={startCreate}
+          aria-label="New module"
         >
-          <Plus size={14} />
+          <Plus size={14} aria-hidden="true" />
           Module
         </button>
+      {:else if isSignedOut()}
+        <SignInButton />
       {/if}
     </div>
   </div>
 {/snippet}
 
+<!-- Layout follows the space this route actually gets, not the viewport:
+     the outer scroller and the centred column are both size containers,
+     so an open or collapsed sidebar reflows the tile grid. -->
 <div class="h-full flex flex-col">
-  <div class="flex-1 overflow-y-auto">
-    {#if loading}
+  <div class="flex-1 min-h-0 overflow-y-auto @container">
+    {#if loading && !failure}
       <!-- LIF-281: structural skeleton mirroring the loaded layout — the
-           max-w-[1100px] px-6 py-6 wrapper, sub tabs, portfolio hero card
-           (ring + four stat blocks), then an Active status group of bento tiles.
-           Replaces a bare centered spinner so the frame doesn't shift when
-           data arrives. -->
-      <div class="max-w-[1100px] mx-auto px-6 py-6">
-        <div class="mb-6 flex items-center gap-5 border-b border-[var(--border)] pb-2">
+           centred column, sub tabs, the one-line summary, then an Active
+           status group of bento tiles. Replaces a bare centered
+           spinner so the frame doesn't shift when data arrives. -->
+      <div class="max-w-[1100px] mx-auto px-4 py-4 @2xl:px-6 @2xl:py-6 @container">
+        <div class="mb-4 flex items-center gap-5 border-b border-[var(--border)] pb-2">
           {#each Array(4) as _, i (i)}
             <Skeleton variant="bar" class="h-3 w-14" />
           {/each}
         </div>
 
-        <!-- Portfolio hero: ring + 4 stat blocks (mirrors the p-5 card). -->
-        <div
-          class="mb-7 rounded-xl bg-[var(--surface)] p-5
-                 shadow-[0_1px_2px_rgba(0,0,0,0.06)]
-                 flex items-center gap-6 flex-wrap"
-        >
-          <Skeleton variant="circle" class="size-[116px]" />
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-x-8 gap-y-3 flex-1 min-w-[240px]">
-            {#each Array(4) as _, i (i)}
-              <div class="flex flex-col gap-1.5">
-                <Skeleton variant="bar" class="h-6 w-12" />
-                <Skeleton variant="bar" class="h-2.5 w-16" />
-              </div>
-            {/each}
-          </div>
+        <div class="mb-6 px-1 text-body-sm flex h-[1lh] items-center">
+          <Skeleton variant="bar" class="h-3 w-48" />
         </div>
 
         <!-- One status group (Active): header + two-up tile grid. -->
@@ -394,7 +378,7 @@
             <Skeleton variant="circle" class="size-3" />
             <Skeleton variant="bar" class="h-2.5 w-16" />
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 @xl:grid-cols-2 gap-3">
             {#each Array(4) as _, i (i)}
               <div class="rounded-xl bg-[var(--surface)] p-4 shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
                 <div class="flex items-start gap-3.5">
@@ -410,29 +394,16 @@
           </div>
         </section>
       </div>
-    {:else if error}
-      <ErrorState title="Couldn't load modules" message={error}>
-        <button
-          class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-          onclick={() => loadData(projectIdentifier)}
-        >
-          Try again
-        </button>
-        <button
-          class="text-body-sm text-[var(--text-muted)] border border-[var(--border)] px-3 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
-          onclick={() => navigate(`/${projectIdentifier}/overview`)}
-        >
-          Project overview
-        </button>
-      </ErrorState>
+    {:else if failure}
+      <ProjectLoadError {failure} title="Couldn't load modules" project={projectIdentifier} {navigate} onretry={() => loadData(projectIdentifier, loadSubTab("modules", projectIdentifier, MODULE_TAB_IDS) === null)} />
     {:else if modules.length === 0 && !creating}
       <!-- Empty state — mascot + charming copy + green CTA, matching the
            issue-list empty state vocabulary. -->
-      <div class="max-w-[1100px] mx-auto px-6 py-6">
+      <div class="max-w-[1100px] mx-auto px-4 py-4 @2xl:px-6 @2xl:py-6">
         <div class="mb-6">
           <SubTabs tabs={moduleTabs} active={activeTab} onselect={selectTab} />
         </div>
-        <div class="flex flex-col items-center py-20 gap-4 px-6 max-w-[480px] mx-auto text-center">
+        <div class="flex flex-col items-center py-12 @lg:py-20 gap-4 px-2 @lg:px-6 max-w-[480px] mx-auto text-center">
           <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.25} />
           <div class="flex flex-col items-center gap-1.5">
             <p class="text-heading font-medium text-[var(--text)]">No moving parts yet</p>
@@ -456,38 +427,26 @@
         </div>
       </div>
     {:else}
-      <div class="max-w-[1100px] mx-auto px-6 py-6">
-        <div class="mb-6">
+      <div class="max-w-[1100px] mx-auto px-4 py-4 @2xl:px-6 @2xl:py-6 @container">
+        <div class="mb-4">
           <SubTabs tabs={moduleTabs} active={activeTab} onselect={selectTab} />
         </div>
 
-        <!-- Portfolio hero: aggregate completion gauge + headline tallies.
-             The dashboard "moment" unique to the Modules surface. -->
-        <div
-          class="mb-7 rounded-xl bg-[var(--surface)] p-5
-                 shadow-[0_1px_2px_rgba(0,0,0,0.06)]
-                 flex items-center gap-6 flex-wrap"
-        >
-          <ProgressRing
-            value={portfolio.frac}
-            size={116}
-            stroke={9}
-            color="var(--success)"
-          />
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-x-8 gap-y-3 flex-1 min-w-[240px]">
-            {@render heroStat(portfolio.moduleCount, "Modules")}
-            {@render heroStat(portfolio.inFlight, "In flight")}
-            {@render heroStat(portfolio.total, "Issues")}
-            {@render heroStat(portfolio.done, "Completed")}
-          </div>
-        </div>
+        {#if visibleModules.length > 0}
+          <p class="mb-6 px-1 text-body-sm text-[var(--text-muted)] tabular-nums" data-testid="modules-summary">
+            {summaryLine(visibleModules, tallies)}
+          </p>
+        {/if}
 
         <!-- Inline-create row. Lives outside any status group because the
              user hasn't picked a status yet — defaults to Active on commit. -->
         {#if creating}
+          <!-- Explicit Create and Cancel buttons sit beside the keyboard
+               path so a touch keyboard without a reliable Enter can still
+               finish. They wrap under the field when the column is narrow. -->
           <div
             bind:this={createRowEl}
-            class="mb-6 flex items-center gap-3 p-3 rounded-xl
+            class="mb-6 flex flex-wrap items-center gap-x-3 gap-y-2 p-3 rounded-xl
                    border-l-2 border-l-[var(--btn-success)]
                    bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
           >
@@ -495,7 +454,7 @@
               value={createEmoji}
               onchange={(v) => { createEmoji = v; }}
             />
-            <div class="flex-1 min-w-0">
+            <div class="flex-1 basis-48 min-w-0">
               <!-- svelte-ignore a11y_autofocus -->
               <input
                 type="text"
@@ -504,28 +463,53 @@
                        border-none outline-none text-[var(--text)]
                        placeholder:text-[var(--text-faint)]"
                 placeholder="Module name (e.g. Q1 Launch, Auth, Search rework)"
+                aria-label="Module name"
+                enterkeyhint="done"
                 autofocus
                 onkeydown={(e) => {
-                  if (e.key === "Enter") commitCreate();
+                  if (e.isComposing) return;
+                  if (e.key === "Enter") { e.preventDefault(); commitCreate(); }
                   if (e.key === "Escape") cancelCreate();
                 }}
                 onblur={handleCreateBlur}
               />
               {#if createError}
-                <p class="text-caption text-[var(--error)] mt-1">{createError}</p>
+                <p class="text-caption text-[var(--error)] mt-1" role="alert">{createError}</p>
               {/if}
               <p class="text-micro text-[var(--text-faint)] mt-1">
-                Enter to create · Esc to cancel · status defaults to Active
+                <span class="pointer-coarse:hidden">Enter to create · Esc to cancel · </span>Starts as Active
               </p>
             </div>
-            {#if createSaving}
-              <div class="text-caption text-[var(--text-faint)] mt-1">Saving...</div>
-            {/if}
+            <div class="ml-auto flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                class="text-body-sm text-[var(--text-muted)] px-2.5 py-1 rounded-md
+                       hover:bg-[var(--bg-subtle)] hover:text-[var(--text)]
+                       transition-colors touch-target"
+                onclick={cancelCreate}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="text-body-sm font-medium text-[var(--btn-success-text)]
+                       bg-[var(--btn-success)] px-2.5 py-1 rounded-md
+                       hover:bg-[var(--btn-success-hover)] transition-colors
+                       disabled:opacity-50 disabled:cursor-default touch-target"
+                disabled={createSaving || !createName.trim()}
+                onclick={commitCreate}
+              >
+                {createSaving ? "Saving…" : "Create"}
+              </button>
+            </div>
           </div>
         {/if}
 
-        {#if grouped.length === 0}
-          <div class="flex flex-col items-center py-14 gap-4 px-6 max-w-[480px] mx-auto text-center">
+        {#if grouped.length === 0 && creating}
+          <!-- The create row above is the next action; no empty-state
+               prompt to make the same thing twice. -->
+        {:else if grouped.length === 0}
+          <div class="flex flex-col items-center py-10 @lg:py-14 gap-4 px-2 @lg:px-6 max-w-[480px] mx-auto text-center">
             <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.25} />
             <div class="flex flex-col items-center gap-1.5">
               <p class="text-heading font-medium text-[var(--text)]">No {emptyTabLabel} modules</p>
@@ -570,35 +554,39 @@
                    focal lane: larger rings, two-up at most so each tile has
                    room; other lifecycle groups pack three-up. -->
               <div
-                class="grid grid-cols-1 sm:grid-cols-2 gap-3
-                       {isActive ? '' : 'lg:grid-cols-3'}"
+                class="grid grid-cols-1 @xl:grid-cols-2 gap-3
+                       {isActive ? '' : '@4xl:grid-cols-3'}"
               >
                 {#each group.mods as mod (mod.id)}
-                  {@const prog = moduleProgress(mod.id)}
+                  {@const tally = tallies.get(mod.id) ?? EMPTY_TALLY}
+                  {@const frac = progressOf(tally)}
                   {@const preview = descriptionPreview(mod.description)}
                   {@const ringSize = isActive ? 60 : 48}
                   <button
-                    class="group text-left rounded-xl bg-[var(--surface)] p-4
+                    class="group flex flex-col min-w-0 text-left rounded-xl bg-[var(--surface)] p-4
                            shadow-[0_1px_2px_rgba(0,0,0,0.06)]
                            hover:shadow-[0_6px_16px_rgba(0,0,0,0.10)]
-                           transition motion-safe:hover:-translate-y-0.5"
+                           transition-[transform,box-shadow] duration-150 ease-[var(--ease-out-expo)]
+                           motion-safe:hover:-translate-y-0.5 motion-safe:active:translate-y-0
+                           focus-visible:outline-2 focus-visible:outline-offset-2
+                           focus-visible:outline-[var(--accent)]"
                     onclick={() =>
                       navigate(`/${projectIdentifier}/modules/${mod.id}`)}
                   >
                     <div class="flex items-start gap-3.5">
                       <ProgressRing
-                        value={prog.frac}
+                        value={frac}
                         size={ringSize}
                         stroke={isActive ? 5 : 4}
                         color="var(--success)"
                       >
                         {#snippet label()}
-                          {#if prog.total > 0}
+                          {#if tally.total > 0}
                             <span
                               class="font-semibold tabular-nums text-[var(--text)] leading-none"
                               style="font-size: {Math.round(ringSize * 0.26)}px;"
                             >
-                              {Math.round(prog.frac * 100)}<span class="text-[0.7em] text-[var(--text-muted)]">%</span>
+                              {Math.round(frac * 100)}<span class="text-[0.7em] text-[var(--text-muted)]">%</span>
                             </span>
                           {:else if mod.emoji}
                             <ProjectIcon value={mod.emoji} size={isActive ? 22 : 18} class="text-[var(--text-faint)]" />
@@ -609,25 +597,31 @@
                       </ProgressRing>
 
                       <div class="flex-1 min-w-0">
-                        <div class="flex items-center gap-1.5">
+                        <!-- Long names get two lines, then an ellipsis
+                             with the full name on hover; unbroken strings
+                             break instead of widening the tile. -->
+                        <div class="flex items-start gap-1.5 text-body-lg">
                           {#if mod.emoji}
-                            <span class="shrink-0 text-[var(--text-muted)]">
+                            <span class="shrink-0 flex h-[1lh] items-center text-[var(--text-muted)]">
                               <ProjectIcon value={mod.emoji} size={15} />
                             </span>
                           {/if}
-                          <span class="text-body-lg font-medium text-[var(--text)] truncate">
+                          <span
+                            class="min-w-0 font-medium text-[var(--text)] line-clamp-2 [overflow-wrap:anywhere]"
+                            title={mod.name}
+                          >
                             {mod.name}
                           </span>
                         </div>
                         <p class="text-caption text-[var(--text-muted)] tabular-nums mt-1">
-                          {#if prog.total > 0}
-                            {prog.done}/{prog.total} done
+                          {#if tally.total > 0}
+                            {tally.done}/{tally.total} done{#if tally.active > 0}{" · "}<span class="text-[var(--accent)]">{tally.active} active</span>{/if}{#if tally.cancelled > 0}{" · "}{tally.cancelled} cancelled{/if}
                           {:else}
                             No issues yet
                           {/if}
                         </p>
                         {#if preview}
-                          <p class="text-body-sm text-[var(--text-faint)] line-clamp-2 mt-1.5 leading-snug">
+                          <p class="text-body-sm text-[var(--text-faint)] line-clamp-2 mt-1.5 leading-snug [overflow-wrap:anywhere]">
                             {preview}
                           </p>
                         {/if}
@@ -650,18 +644,6 @@
   so modules and issues read as part of the same lifecycle language,
   with planned/paused added for module-specific states.
 -->
-<!-- Portfolio hero stat: big number over an uppercase label. -->
-{#snippet heroStat(value: number, label: string)}
-  <div>
-    <p class="text-title font-display tracking-tight tabular-nums text-[var(--text)] leading-none">
-      {value}
-    </p>
-    <p class="text-micro font-semibold uppercase tracking-widest text-[var(--text-faint)] mt-1">
-      {label}
-    </p>
-  </div>
-{/snippet}
-
 {#snippet statusIcon(status: string, size: number)}
   {#if status === "active"}
     <CircleDot {size} class="text-[var(--accent)]" />

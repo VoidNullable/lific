@@ -413,15 +413,12 @@ pub enum RealtimeEvent {
     ProjectDeleted { project_id: i64 },
     #[serde(rename = "projects.reordered")]
     ProjectsReordered,
-    /// Addressed to the owning user through `send_to_users` rather than
-    /// broadcast, since groups are per-user and every other client would only
-    /// be told that someone reorganized their own sidebar.
+    /// A folder or dock pin changed. Tell the owner's clients to refresh
+    /// their sidebar layout through `send_to_users`.
     ///
-    /// That is an audience, not a secret: `visible_to` lets any admin see
-    /// every `Users(..)`-addressed event, the same superuser rule
-    /// `can_view_project` and `visible_project_ids` follow. The payload
-    /// carries no group data, and an admin's client refetches only its own
-    /// groups, so what leaks is the bare fact that a user changed theirs.
+    /// `visible_to` lets admins see every `Users(..)` event. The payload
+    /// carries no folder or pin data, and an admin's client refetches
+    /// only its own layout.
     #[serde(rename = "project_groups.changed")]
     ProjectGroupsChanged,
     #[serde(rename = "issue.created")]

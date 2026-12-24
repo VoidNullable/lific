@@ -10,7 +10,9 @@
 //   - images render in place and reveal their Markdown under the caret;
 //   - task checkboxes toggle the marker; the slash menu inserts blocks;
 //   - the selection toolbar formats text;
+//   - selected text stays visible in inline code, references and attachments;
 //   - each code block copies its literal contents without editing the body;
+//   - an empty body's prompt wraps without overlapping and typing starts in place;
 //   - a phone-width viewport does not overflow.
 //
 // Run:  cd e2e && bun body-editor.ts   (SHOTS=dir saves screenshots)
@@ -138,6 +140,8 @@ try {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route("**/api/**", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/issues/resolve/LIF-12", (route) =>
+    route.fulfill({ json: { id: 12, identifier: "LIF-12", title: "Ship editor", status: "todo" } }));
   await page.route(/\/api\/.*attachments\/\d+/, (route) => {
     const thumb = new URL(route.request().url()).pathname.endsWith("/thumbnail");
     return route.fulfill({ contentType: "image/png", body: thumb ? png(480, 270) : png(1600, 900) });
@@ -313,6 +317,35 @@ try {
   assert.ok(widths.table <= widths.column + 1, `the table fits the column: ${JSON.stringify(widths)}`);
   assert.ok(widths.tableScrolls, "the table scrolls sideways in its own box");
 
+  // ── an empty body's prompt wraps legibly ───────────────
+  const blankHeight = await page.evaluate(() => {
+    const blank = document.querySelector(".cm-line.cm-md-blank")!;
+    return parseFloat(getComputedStyle(blank).lineHeight) / parseFloat(getComputedStyle(blank).fontSize);
+  });
+  assert.ok(Math.abs(blankHeight - 0.75) < 0.01, `blank lines keep their short height: ${blankHeight}`);
+  await page.setViewportSize({ width: 320, height: 900 });
+  await page.locator(".cm-content").blur();
+  await page.evaluate(() => (window as unknown as { __remote(t: string, s: number): void }).__remote("", 501));
+  await page.locator(".cm-placeholder").waitFor();
+  const promptRows = () =>
+    page.evaluate(() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector(".cm-placeholder") ?? document.querySelector(".cm-line")!);
+      return [...range.getClientRects()].map((r) => ({ top: r.top, bottom: r.bottom }));
+    });
+  const resting = await promptRows();
+  await shot(page, "8-empty-prompt");
+  assert.ok(resting.length > 1, `the prompt wraps at 320px: ${JSON.stringify(resting)}`);
+  for (let i = 1; i < resting.length; i++) {
+    assert.ok(resting[i].top >= resting[i - 1].bottom - 1, `prompt lines do not overlap: ${JSON.stringify(resting)}`);
+  }
+  await page.locator(".cm-content").focus();
+  assert.deepEqual(await promptRows(), resting, "focus does not move the prompt");
+  await page.keyboard.type("R");
+  assert.equal((await promptRows())[0].top, resting[0].top, "the first character stands where the prompt did");
+  await page.evaluate(() => (window as unknown as { __ref(): { flush(): Promise<void> } }).__ref().flush());
+  await page.setViewportSize({ width: 1000, height: 1400 });
+
   // ── copy fenced code ───────────────────────────────────
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const text = "  one line  ";
@@ -331,7 +364,7 @@ try {
   await page.evaluate((t) => {
     // The mounted fixture exposes remote updates on window.
     const fixture = window as Window & { __remote(text: string, seq: number): void };
-    fixture.__remote(t, 501);
+    fixture.__remote(t, 600);
   }, fences);
   const copy = page.getByRole("button", { name: "Copy code", exact: true });
   await copy.last().waitFor();
@@ -354,6 +387,91 @@ try {
   });
   assert.equal(await doc(page), fences);
   assert.equal((await saves(page)).length, saveCount, "copying does not save");
+
+  // ── selection shows inside inline fills ────────────────
+  // CodeMirror draws the selection behind the text, so an opaque background on
+  // an inline element hides it. Compare pixels with and without a selection.
+  const inline = "Before\n\nRun `cargo test` for LIF-12, see [notes.txt](/api/attachments/2).";
+  await page.evaluate((t) => (window as unknown as { __remote(t: string, s: number): void }).__remote(t, 601), inline);
+  await page.locator(".cm-md-attachment").waitFor();
+  await page.addStyleTag({ content: ".cm-cursorLayer, .fmt { display: none !important }" });
+  // The share of pixels that differ: a hidden selection still leaks a few
+  // around the rounded corners, so "any difference" is not enough.
+  const changedShare = (a: Buffer, b: Buffer) =>
+    page.evaluate(
+      async (shots) => {
+        const [before, after] = await Promise.all(
+          shots.map(async (data) => {
+            const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+            const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+            context.drawImage(bitmap, 0, 0);
+            return context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+          }),
+        );
+        let changed = 0;
+        for (let i = 0; i < before.length; i += 4) {
+          if ([0, 1, 2].some((c) => before[i + c] !== after[i + c])) changed++;
+        }
+        return changed / (before.length / 4);
+      },
+      [a.toString("base64"), b.toString("base64")],
+    );
+  for (const [selector, word] of [
+    [".cm-md-code", "cargo test"],
+    [".cm-md-ref", "LIF-12"],
+    [".cm-md-attachment", "notes.txt"],
+  ]) {
+    const from = inline.indexOf(word);
+    const target = page.locator(selector).first();
+    await caretAt(page, from);
+    await page.locator(".cm-selectionBackground").waitFor({ state: "detached" });
+    const unselected = await target.screenshot();
+    await page.evaluate(
+      ([anchor, head]) => {
+        const view = (window as unknown as { __view(): { dispatch(t: unknown): void } }).__view();
+        view.dispatch({ selection: { anchor, head } });
+      },
+      [from, from + word.length],
+    );
+    await page.locator(".cm-selectionBackground").first().waitFor({ state: "attached" });
+    const share = await changedShare(unselected, await target.screenshot());
+    assert.ok(share > 0.4, `the selection shows in ${selector}: ${share.toFixed(2)} of its pixels changed`);
+  }
+
+  // Unselected, a reference stays readable on its fill in every accent.
+  await caretAt(page, 0);
+  await page.locator(".cm-selectionBackground").waitFor({ state: "detached" });
+  for (const theme of ["light", "dark"]) {
+    for (const accent of ["indigo", "teal", "rose", "amber", "green", "violet"]) {
+      await page.evaluate(
+        ([theme, accent]) => {
+          document.documentElement.classList.toggle("dark", theme === "dark");
+          document.documentElement.dataset.accent = accent;
+        },
+        [theme, accent],
+      );
+      const chip = page.locator(".cm-md-ref").first();
+      const contrast = await chip.evaluate(async (el, data) => {
+        const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+        const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+        context.drawImage(bitmap, 0, 0);
+        const fill = context.getImageData(3, Math.floor(bitmap.height / 2), 1, 1).data;
+        context.fillStyle = getComputedStyle(el).color;
+        context.fillRect(0, 0, 1, 1);
+        const ink = context.getImageData(0, 0, 1, 1).data;
+        const luminance = (c: Uint8ClampedArray) => {
+          const [r, g, b] = [c[0], c[1], c[2]].map((v) => {
+            const s = v / 255;
+            return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const [a, b] = [luminance(fill), luminance(ink)];
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      }, (await chip.screenshot({ animations: "disabled" })).toString("base64"));
+      assert.ok(contrast >= 4.5, `${accent} ${theme}: reference contrast ${contrast.toFixed(2)}`);
+    }
+  }
 
   assert.deepEqual(errors, []);
   console.log("body editor: ok");

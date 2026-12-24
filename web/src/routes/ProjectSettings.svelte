@@ -1,12 +1,12 @@
 <script lang="ts">
   // Project settings: everything that changes a project rather than
   // describing it, moved off the overview so neither page buries the
-  // other. A section index on the left follows the scroll; each section
+  // other. A section index follows the scroll; each section
   // keeps the panel it always had (labels, members, publishing, archive,
   // import), and the irreversible actions sit together at the end.
   import {
     listProjects,
-    listIssues,
+    getIssueCounts,
     listUsers,
     me,
     getInstance,
@@ -18,7 +18,6 @@
     assignProjectGroup,
     type Project,
     type ProjectGroup,
-    type Issue,
     type UserSummary,
   } from "../lib/api";
   import {
@@ -34,6 +33,7 @@
   import ImportPanel from "../lib/ImportPanel.svelte";
   import PublishPanel from "../lib/PublishPanel.svelte"; // LIF-465
   import ArchiveTransferPanel from "../lib/ArchiveTransferPanel.svelte";
+  import SectionNav from "../lib/settings/SectionNav.svelte";
   import WebhookSettings from "../lib/WebhookSettings.svelte";
   import ProjectTopbar from "../lib/overview/ProjectTopbar.svelte";
   import { loadListState, saveListState } from "../lib/issues/persistence";
@@ -49,6 +49,7 @@
   import { projectRole, loadProjectRole, deriveCanPublish } from "../lib/projectRole.svelte";
   import { toast } from "../lib/toast/toast.svelte";
   import { folderPaths } from "../lib/sidebarTree";
+  import { cleanIdentifier, identifierProblem, IDENTIFIER_MAX } from "../lib/projectIdentifier";
 
   const topbarCtx = getContext<{
     set: (s: import("svelte").Snippet | undefined) => void;
@@ -74,7 +75,6 @@
   let project = $state<Project | null>(null);
   let loading = $state(true);
   let error = $state("");
-  let issues = $state<Issue[]>([]);
   let users = $state<UserSummary[]>([]);
 
   let draftName = $state("");
@@ -85,13 +85,17 @@
   let newIdent = $state("");
   let identError = $state("");
   let renaming = $state(false);
+  let identAsk = $state<{ from: string; to: string } | null>(null);
+  let identInput = $state<HTMLInputElement | null>(null);
+  let identCancel = $state<HTMLButtonElement | null>(null);
   let leadValue = $state("");
   let lastLead = $state<number | null>(null);
-  let showDeleteSection = $state(false);
+  let deleteTotal = $state<number | null>(null);
   let deleteConfirmText = $state("");
   let deleting = $state(false);
   let deleteError = $state("");
-  let showArchiveSection = $state(false);
+  let archiveTotal = $state<number | null>(null);
+  let counting = $state<"archive" | "delete" | null>(null);
   let archiving = $state(false);
   let archiveError = $state("");
   let exportError = $state("");
@@ -105,7 +109,13 @@
   async function loadAll(ident: string) {
     loading = true;
     error = "";
+    // Neither a rename draft nor an open confirmation can follow a switch.
+    newIdent = identError = "";
+    identAsk = null;
+    archiveTotal = deleteTotal = counting = null;
+    archiveError = deleteError = deleteConfirmText = "";
     const projRes = await listProjects();
+    if (ident !== projectIdentifier) return;
     if (!projRes.ok) { error = projRes.error; loading = false; return; }
     const found = projRes.data.find((p: Project) => p.identifier === ident);
     if (!found) { error = `Project ${ident} not found`; loading = false; return; }
@@ -118,8 +128,7 @@
     leadValue = found.lead_user_id == null ? "" : String(found.lead_user_id);
     lastLead = found.lead_user_id;
 
-    const [issuesRes, usersRes, meRes, instanceRes] = await Promise.all([
-      listIssues({ project_id: found.id, limit: 1000 }),
+    const [usersRes, meRes, instanceRes] = await Promise.all([
       listUsers(),
       // Who is signed in, and whether this instance signs in without a
       // password: both decide how a refused lead assignment recovers.
@@ -128,23 +137,13 @@
     ]);
     if (meRes.ok) currentUserId = meRes.data.id;
     if (instanceRes.ok) webAutoLogin = instanceRes.data.web_auto_login;
-    if (issuesRes.ok) issues = issuesRes.data;
     if (usersRes.ok) users = usersRes.data;
     await loadGroups();
     loading = false;
     if (section) {
       await tick();
-      document.getElementById(`settings-${section}`)?.scrollIntoView({ block: "start" });
+      void sectionNav?.jump(section, true);
     }
-  }
-
-  // LIF-357: LabelManager only needs usage counts refreshed, and those come
-  // from `issues` alone. Reloading everything would flash the skeleton
-  // under an open label editor.
-  async function refreshLabelUsage() {
-    if (!project) return;
-    const res = await listIssues({ project_id: project.id, limit: 1000 });
-    if (res.ok) issues = res.data;
   }
 
   function markSaved() {
@@ -373,28 +372,69 @@
     ...users.map((u) => ({ value: String(u.id), label: u.display_name || u.username })),
   ]);
 
-  async function renameIdentifier() {
-    if (!project) return;
-    const nid = newIdent.trim().toUpperCase();
-    if (!nid || nid === project.identifier) return;
-    renaming = true; identError = "";
-    const res = await updateProject(project.id, { identifier: nid });
-    if (res.ok) {
-      project = res.data;
-      onProjectChange?.();
-      newIdent = "";
-      renaming = false;
-      navigate(`/${res.data.identifier}/settings`);
-    } else {
-      identError = res.error;
-      renaming = false;
-    }
+  // Changing the identifier asks first, naming both. The question keeps the
+  // answer it was asked about, so nothing typed meanwhile can change it.
+  async function askIdentifier() {
+    if (!project || renaming) return;
+    const to = newIdent.trim();
+    if (!to || to === project.identifier) return;
+    identError = identifierProblem(to) ?? "";
+    if (identError) return;
+    identAsk = { from: project.identifier, to };
+    await tick();
+    identCancel?.focus();
   }
 
-  const total = $derived(issues.length);
+  async function cancelIdentifier() {
+    if (renaming) return;
+    identAsk = null;
+    identError = "";
+    await tick();
+    identInput?.focus();
+  }
+
+  async function renameIdentifier() {
+    if (!project || !identAsk || renaming) return;
+    const { from, to } = identAsk;
+    renaming = true; identError = "";
+    const res = await updateProject(project.id, { identifier: to });
+    renaming = false;
+    if (!res.ok) {
+      identError = res.error;
+      return;
+    }
+    project = res.data;
+    onProjectChange?.();
+    newIdent = "";
+    identAsk = null;
+    toast(`${from} is now ${res.data.identifier}`, { kind: "success" });
+    navigate(`/${res.data.identifier}/settings`);
+  }
+
+  // Count when the warning opens. A failed read must leave the action
+  // closed, with its original button available to retry.
+  async function openWarning(action: "archive" | "delete") {
+    if (!project || counting) return;
+    const id = project.id;
+    counting = action;
+    if (action === "archive") archiveError = "";
+    else deleteError = "";
+    const res = await getIssueCounts(id);
+    if (project?.id !== id || counting !== action) return;
+    counting = null;
+    if (!res.ok || !Number.isSafeInteger(res.data.total) || res.data.total < 0) {
+      const message = `Couldn't count this project's issues. ${res.ok ? "Try again." : res.error}`;
+      if (action === "archive") archiveError = message;
+      else deleteError = message;
+      return;
+    }
+    if (action === "archive") archiveTotal = res.data.total;
+    else deleteTotal = res.data.total;
+  }
+
   let deleteReady = $derived(project != null && deleteConfirmText === project.identifier);
   async function handleDelete() {
-    if (!project || !deleteReady) return;
+    if (!project || deleteTotal === null || !deleteReady) return;
     deleting = true; deleteError = "";
     const res = await deleteProject(project.id);
     if (res.ok) navigate("/");
@@ -402,7 +442,7 @@
   }
 
   async function handleArchive() {
-    if (!project || archiving) return;
+    if (!project || archiveTotal === null || archiving) return;
     archiving = true; archiveError = "";
     const res = await archiveProject(project.id);
     if (res.ok) {
@@ -422,7 +462,7 @@
     exporting = false;
   }
 
-  // ── Section index with scroll-spy ────────────────────────
+  // ── Section index ────────────────────────
   const sections = $derived(
     [
       { id: "general", label: "General", show: true },
@@ -433,40 +473,11 @@
       // while the role is still unknown.
       { id: "webhooks", label: "Webhooks", show: canPublish },
       { id: "data", label: "Import and export", show: true },
-      { id: "danger", label: "Danger zone", show: canManage },
+      { id: "danger", label: "Danger zone", danger: true, show: canManage },
     ].filter((s) => s.show),
   );
-  let activeSection = $state("general");
   let scroller = $state<HTMLElement | null>(null);
-
-  $effect(() => {
-    if (loading || !scroller) return;
-    void sections;
-    const root = scroller;
-    const update = () => {
-      // The last section whose top has passed a line a little below the
-      // top of the scroller is the one being read. At the very bottom, the
-      // last section wins even when it is too short to reach that line.
-      const line = root.getBoundingClientRect().top + 96;
-      let current = sections[0]?.id ?? "general";
-      for (const s of sections) {
-        const el = document.getElementById(`settings-${s.id}`);
-        if (el && el.getBoundingClientRect().top <= line) current = s.id;
-      }
-      if (root.scrollTop + root.clientHeight >= root.scrollHeight - 4) {
-        current = sections[sections.length - 1]?.id ?? current;
-      }
-      activeSection = current;
-    };
-    update();
-    root.addEventListener("scroll", update, { passive: true });
-    return () => root.removeEventListener("scroll", update);
-  });
-
-  function jump(id: string) {
-    activeSection = id;
-    document.getElementById(`settings-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
+  let sectionNav = $state<SectionNav | null>(null);
 
   const inputClass =
     "w-full text-body-sm rounded-md border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] " +
@@ -487,8 +498,8 @@
 {/snippet}
 
 {#snippet row(label: string, help: string, control: import("svelte").Snippet, forId?: string)}
-  <div class="flex flex-col sm:flex-row sm:items-start gap-2 sm:gap-8 px-4 py-4 border-t border-[var(--border)] first:border-t-0">
-    <div class="sm:w-52 shrink-0">
+  <div class="flex flex-col @xl:flex-row @xl:items-start gap-2 @xl:gap-8 px-4 py-4 border-t border-[var(--border)] first:border-t-0">
+    <div class="@xl:w-52 shrink-0">
       {#if forId}
         <label for={forId} class="block text-body-sm font-medium text-[var(--text)]">{label}</label>
       {:else}
@@ -508,9 +519,9 @@
 {/snippet}
 
 {#if loading}
-  <div class="h-full overflow-y-auto">
-    <div class="max-w-[1100px] mx-auto px-4 md:px-10 py-8 flex gap-10">
-      <div class="hidden lg:flex w-44 shrink-0 flex-col gap-3 pt-1">
+  <div class="@container h-full overflow-y-auto">
+    <div class="max-w-[1100px] mx-auto px-4 @3xl:px-10 py-8 flex gap-10">
+      <div class="hidden @4xl:flex w-44 shrink-0 flex-col gap-3 pt-1">
         {#each [0, 1, 2, 3, 4] as i (i)}<Skeleton variant="bar" class="h-3.5 w-24" />{/each}
       </div>
       <div class="flex-1 min-w-0 flex flex-col gap-3">
@@ -535,30 +546,11 @@
     </button>
   </ErrorState>
 {:else}
-  <div class="relative h-full overflow-y-auto" bind:this={scroller}>
-    <div class="max-w-[1100px] mx-auto px-4 md:px-10 pt-8 pb-24 lg:flex lg:gap-12">
-      <!-- Section index: a sticky column on wide screens, a scrolling row
-           of chips above the content on narrow ones. -->
-      <nav aria-label="Settings sections" class="settings-nav lg:w-44 lg:shrink-0">
-        <ul class="flex lg:flex-col gap-1 overflow-x-auto lg:overflow-visible pb-3 lg:pb-0 -mx-1 px-1
-                   [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {#each sections as s (s.id)}
-            <li class="shrink-0">
-              <button
-                class="w-full text-left whitespace-nowrap px-2.5 py-1.5 rounded-md text-body-sm transition-colors
-                       {activeSection === s.id
-                  ? 'bg-[var(--bg-subtle)] text-[var(--text)] font-medium'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]'}
-                       {s.id === 'danger' ? 'lg:mt-3' : ''}"
-                aria-current={activeSection === s.id ? "true" : undefined}
-                onclick={() => jump(s.id)}
-              >
-                <span class={s.id === "danger" ? "text-[var(--error)]" : ""}>{s.label}</span>
-              </button>
-            </li>
-          {/each}
-        </ul>
-      </nav>
+  <!-- The page is its own size container, so the rail and the rows follow
+       the width left beside the dock rather than the viewport's. -->
+  <div class="@container relative h-full overflow-y-auto" bind:this={scroller}>
+    <div class="max-w-[1100px] mx-auto px-4 @3xl:px-10 pt-6 @3xl:pt-8 pb-24 @4xl:flex @4xl:gap-12">
+      <SectionNav bind:this={sectionNav} {sections} {scroller} />
 
       <div class="flex-1 min-w-0 max-w-[780px] flex flex-col gap-12">
         {#if !canManage}
@@ -569,9 +561,9 @@
         {/if}
 
         <!-- ── GENERAL ─────────────────────────────────────── -->
-        <section id="settings-general" class="scroll-mt-6" aria-labelledby="settings-general-heading">
+        <section id="settings-general" class="outline-none" aria-labelledby="settings-general-heading">
           {@render sectionHead("general", "General", "How the project shows up everywhere in Lific.")}
-          <div class="rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
+          <div class="@container rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
             {#snippet iconControl()}
               {#if canManage}
                 <IconPicker value={project!.emoji ?? ""} onchange={(v) => saveField("emoji", v || null)} />
@@ -632,7 +624,7 @@
                 </CopyIdButton>
                 {#if canManage}
                   <button class="text-caption text-[var(--text-muted)] hover:text-[var(--text)] underline underline-offset-2"
-                          onclick={() => jump("danger")}>
+                          onclick={() => sectionNav?.go("danger")}>
                     Change it in the danger zone
                   </button>
                 {/if}
@@ -729,21 +721,19 @@
         <!-- ── LABELS ──────────────────────────────────────── -->
         <!-- LIF-234: label management is a maintainer-level structure edit;
              a viewer sees labels read-only. -->
-        <section id="settings-labels" class="scroll-mt-6" aria-labelledby="settings-labels-heading">
+        <section id="settings-labels" class="outline-none" aria-labelledby="settings-labels-heading">
           {@render sectionHead("labels", "Labels", "Shared by issues and pages. Click a count to see what carries it.")}
           <LabelManager
             showHeading={false}
             projectId={project.id}
-            {issues}
             canEdit={projectRole.canEdit}
-            onChange={refreshLabelUsage}
             onOpenLabel={openLabelInIssues}
           />
         </section>
 
         <!-- ── MEMBERS (LIF-200) ───────────────────────────── -->
         {#if canManage}
-          <section id="settings-members" class="scroll-mt-6" aria-labelledby="settings-members-heading">
+          <section id="settings-members" class="outline-none" aria-labelledby="settings-members-heading">
             {@render sectionHead("members", "Members", "Who can see this project, and what each person may change.")}
             <ProjectMembers projectId={project.id} showHeading={false} />
           </section>
@@ -754,7 +744,8 @@
              derivation above. Publishing is a deliberate, normal act, not a
              destructive one, so it stays out of the danger zone. -->
         {#if canPublish}
-          <section id="settings-sharing" class="scroll-mt-6 flex flex-col gap-8">
+          <section id="settings-sharing" class="outline-none" aria-labelledby="settings-sharing-heading">
+            {@render sectionHead("sharing", "Public access", "Let people read this project without an account.")}
             <PublishPanel
               {project}
               onChange={(updated) => { project = updated; }}
@@ -767,19 +758,19 @@
              project, so switching projects neither loses it nor sends it to
              the wrong one. -->
         {#if canPublish}
-          <section id="settings-webhooks" class="scroll-mt-6" aria-labelledby="settings-webhooks-heading">
+          <section id="settings-webhooks" class="outline-none" aria-labelledby="settings-webhooks-heading">
             {@render sectionHead("webhooks", "Webhooks", "Send this project's events to another service.")}
             {#key project.id}
-              <WebhookSettings scope={{ kind: "project", projectId: project.id }} userId={currentUserId} {webAutoLogin} />
+              <WebhookSettings scope={{ kind: "project", projectId: project.id }} userId={currentUserId} {webAutoLogin} isAdmin={projectRole.isAdmin} />
             {/key}
           </section>
         {/if}
 
         <!-- ── IMPORT AND EXPORT ───────────────────────────── -->
-        <section id="settings-data" class="scroll-mt-6 flex flex-col gap-8" aria-labelledby="settings-data-heading">
+        <section id="settings-data" class="outline-none flex flex-col gap-8" aria-labelledby="settings-data-heading">
           <div>
             {@render sectionHead("data", "Import and export")}
-            <div class="rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
+            <div class="@container rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
               {#snippet exportControl()}
                 <div class="flex items-center gap-3 flex-wrap">
                   <button class="toolbar-pill" onclick={exportProject} disabled={exporting}>
@@ -803,53 +794,107 @@
         <!-- ── DANGER ZONE ─────────────────────────────────── -->
         <!-- LIF-234: lead/admin-only. Hidden entirely for everyone else. -->
         {#if canManage}
-          <section id="settings-danger" class="scroll-mt-6" aria-labelledby="settings-danger-heading">
+          <section id="settings-danger" class="outline-none" aria-labelledby="settings-danger-heading">
             <div class="mb-3 flex items-center gap-2">
               <AlertTriangle size={16} class="text-[var(--error)]" />
               <h2 id="settings-danger-heading" class="text-[1.15rem] font-semibold tracking-tight text-[var(--error)]">Danger zone</h2>
             </div>
-            <div class="danger rounded-xl border overflow-hidden">
+            <div class="@container danger rounded-xl border overflow-hidden">
               <!-- Change identifier -->
-              <div class="px-4 py-4 flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-8">
-                <div class="sm:w-52 shrink-0">
+              <div class="px-4 py-4 flex flex-col @xl:flex-row @xl:items-start gap-3 @xl:gap-8">
+                <div class="@xl:w-52 shrink-0">
                   <p class="text-body-sm font-medium text-[var(--text)]">Change identifier</p>
                   <p class="text-caption text-[var(--text-muted)] mt-0.5 leading-relaxed">
-                    Re-keys every issue, page and plan. References to <span class="font-mono">{project.identifier}-NNN</span>
-                    written inside other issues and pages stop resolving. It can't be undone automatically.
+                    New prefix for every issue, page and plan. References already written with
+                    <span class="font-mono">{project.identifier}</span> stop resolving.
                   </p>
                 </div>
                 <div class="flex-1 min-w-0">
-                  <div class="flex items-center gap-2">
-                    <input
-                      bind:value={newIdent}
-                      aria-label="New identifier"
-                      placeholder={project.identifier}
-                      class="w-[130px] px-2.5 py-1.5 text-body-sm font-mono uppercase rounded-md
-                             border border-[var(--border)] bg-[var(--bg)] text-[var(--text)]
-                             outline-none focus-visible:ring-2 focus-visible:ring-[var(--error)]"
-                      onkeydown={(e) => { if (e.key === "Enter") renameIdentifier(); }}
-                    />
-                    <button
-                      class="text-body-sm font-medium text-[var(--error-text)] bg-[var(--error)] px-3 py-1.5 rounded-md
-                             hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed"
-                      disabled={renaming || !newIdent.trim() || newIdent.trim().toUpperCase() === project.identifier}
-                      onclick={renameIdentifier}
+                  {#if identAsk}
+                    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+                    <div
+                      role="alertdialog"
+                      aria-labelledby="identifier-ask"
+                      aria-describedby="identifier-ask-body"
+                      tabindex="-1"
+                      onkeydown={(e) => {
+                        if (e.key !== "Escape") return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void cancelIdentifier();
+                      }}
                     >
-                      {renaming ? "Renaming…" : "Rename"}
-                    </button>
-                  </div>
-                  {#if newIdent.trim() && newIdent.trim().toUpperCase() !== project.identifier}
-                    <p class="text-caption text-[var(--text-muted)] mt-1.5 font-mono">
-                      {project.identifier}-1 becomes {newIdent.trim().toUpperCase()}-1
-                    </p>
+                      <p id="identifier-ask" class="text-body-sm font-medium text-[var(--text)]">
+                        Change <span class="font-mono">{identAsk.from}</span> to <span class="font-mono">{identAsk.to}</span>?
+                      </p>
+                      <p id="identifier-ask-body" class="text-caption text-[var(--text-muted)] mt-1 mb-3 leading-relaxed">
+                        <span class="font-mono">{identAsk.from}-1</span> becomes <span class="font-mono">{identAsk.to}-1</span>, and
+                        so on for everything in the project. Links to this project and references like
+                        <span class="font-mono">{identAsk.from}-1</span> stop resolving wherever they are written: issues,
+                        pages, comments, commits and chat. Lific doesn't rewrite them.
+                      </p>
+                      <div class="flex flex-wrap items-center gap-2">
+                        <button
+                          class="text-body-sm font-medium text-[var(--error-text)] bg-[var(--error)] px-3 py-1.5 rounded-md
+                                 hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed"
+                          disabled={renaming}
+                          onclick={renameIdentifier}
+                        >
+                          {renaming ? "Changing…" : `Change to ${identAsk.to}`}
+                        </button>
+                        <button
+                          bind:this={identCancel}
+                          class="text-body-sm text-[var(--text-muted)] px-2 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
+                          disabled={renaming}
+                          onclick={cancelIdentifier}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  {:else}
+                    <div class="flex flex-wrap items-center gap-2">
+                      <input
+                        bind:this={identInput}
+                        value={newIdent}
+                        oninput={(e) => {
+                          newIdent = e.currentTarget.value = cleanIdentifier(e.currentTarget.value);
+                          identError = "";
+                        }}
+                        maxlength={IDENTIFIER_MAX}
+                        aria-label="New identifier"
+                        aria-invalid={identError ? "true" : undefined}
+                        aria-describedby={identError ? "identifier-error" : undefined}
+                        placeholder={project.identifier}
+                        autocomplete="off"
+                        spellcheck="false"
+                        class="w-[130px] px-2.5 py-1.5 text-body-sm font-mono uppercase rounded-md
+                               border border-[var(--border)] bg-[var(--bg)] text-[var(--text)]
+                               outline-none focus-visible:ring-2 focus-visible:ring-[var(--error)]"
+                        onkeydown={(e) => {
+                          if (e.key !== "Enter") return;
+                          // Or the same press would answer the question.
+                          e.preventDefault();
+                          void askIdentifier();
+                        }}
+                      />
+                      <button
+                        class="text-body-sm text-[var(--error)] border border-[var(--error)] px-3 py-1.5 rounded-md
+                               hover:bg-[var(--error-bg)] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        disabled={!newIdent.trim() || newIdent.trim() === project.identifier}
+                        onclick={askIdentifier}
+                      >
+                        Change identifier
+                      </button>
+                    </div>
                   {/if}
-                  {#if identError}<p class="text-caption text-[var(--error)] mt-1.5" role="alert">{identError}</p>{/if}
+                  {#if identError}<p id="identifier-error" class="text-caption text-[var(--error)] mt-1.5" role="alert">{identError}</p>{/if}
                 </div>
               </div>
 
               <!-- Archive -->
-              <div class="danger-rule px-4 py-4 flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-8">
-                <div class="sm:w-52 shrink-0">
+              <div class="danger-rule px-4 py-4 flex flex-col @xl:flex-row @xl:items-start gap-3 @xl:gap-8">
+                <div class="@xl:w-52 shrink-0">
                   <p class="text-body-sm font-medium text-[var(--text)]">Archive project</p>
                   <p class="text-caption text-[var(--text-muted)] mt-0.5 leading-relaxed">
                     Packs the project into one file on the server and removes it from Lific. An instance admin can
@@ -857,20 +902,22 @@
                   </p>
                 </div>
                 <div class="flex-1 min-w-0">
-                  {#if !showArchiveSection}
+                  {#if archiveTotal === null}
                     <button
                       class="text-body-sm text-[var(--error)] border border-[var(--error)] px-3 py-1.5 rounded-md hover:bg-[var(--error-bg)] transition-colors"
-                      onclick={() => { showArchiveSection = true; }}
+                      disabled={counting !== null}
+                      onclick={() => openWarning("archive")}
                     >
-                      Archive this project
+                      {counting === "archive" ? "Counting issues…" : "Archive this project"}
                     </button>
                   {:else}
                     <p class="text-caption text-[var(--text-muted)] mb-2 leading-relaxed">
-                      <strong class="font-mono">{project.identifier}</strong> and its <strong>{total}</strong> issue{total !== 1 ? "s" : ""},
-                      pages, plans and attachments disappear for everyone until it is unarchived. It comes back private, with its
+                      <strong class="font-mono">{project.identifier}</strong> and its <strong>{archiveTotal}</strong> issue{archiveTotal !== 1 ? "s" : ""} outside the trash,
+                      pages, plans and attachments disappear for everyone until it is unarchived. The archive also includes the trash.
+                      It comes back private, with its
                       members and history. Page revision history, saved views and repository bindings are not kept.
                     </p>
-                    <div class="flex items-center gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
                       <button
                         class="text-body-sm font-medium text-[var(--error-text)] bg-[var(--error)] px-3 py-1.5 rounded-md
                                hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed"
@@ -881,7 +928,7 @@
                       </button>
                       <button class="text-body-sm text-[var(--text-muted)] px-2 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
                               disabled={archiving}
-                              onclick={() => { showArchiveSection = false; archiveError = ""; }}>
+                              onclick={() => { archiveTotal = null; archiveError = ""; }}>
                         Cancel
                       </button>
                     </div>
@@ -891,24 +938,26 @@
               </div>
 
               <!-- Delete -->
-              <div class="danger-rule px-4 py-4 flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-8">
-                <div class="sm:w-52 shrink-0">
+              <div class="danger-rule px-4 py-4 flex flex-col @xl:flex-row @xl:items-start gap-3 @xl:gap-8">
+                <div class="@xl:w-52 shrink-0">
                   <p class="text-body-sm font-medium text-[var(--text)]">Delete project</p>
                   <p class="text-caption text-[var(--text-muted)] mt-0.5 leading-relaxed">
                     Permanently deletes the project and everything in it. There is no undo.
                   </p>
                 </div>
                 <div class="flex-1 min-w-0">
-                  {#if !showDeleteSection}
+                  {#if deleteTotal === null}
                     <button
                       class="text-body-sm text-[var(--error)] border border-[var(--error)] px-3 py-1.5 rounded-md hover:bg-[var(--error-bg)] transition-colors"
-                      onclick={() => { showDeleteSection = true; }}
+                      disabled={counting !== null}
+                      onclick={() => openWarning("delete")}
                     >
-                      Delete this project
+                      {counting === "delete" ? "Counting issues…" : "Delete this project"}
                     </button>
                   {:else}
                     <p class="text-caption text-[var(--text-muted)] mb-2 leading-relaxed">
-                      Deletes all <strong>{total}</strong> issue{total !== 1 ? "s" : ""}, modules, labels, folders, pages and plans.
+                      Deletes the entire project, including <strong>{deleteTotal}</strong> issue{deleteTotal !== 1 ? "s" : ""} outside the trash,
+                      everything in the trash, modules, labels, folders, pages and plans.
                       Type <strong class="font-mono">{project.identifier}</strong> to confirm.
                     </p>
                     <div class="flex items-center gap-2 flex-wrap">
@@ -928,12 +977,12 @@
                         {deleting ? "Deleting…" : "Delete permanently"}
                       </button>
                       <button class="text-body-sm text-[var(--text-muted)] px-2 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] transition-colors"
-                              onclick={() => { showDeleteSection = false; deleteConfirmText = ""; deleteError = ""; }}>
+                              onclick={() => { deleteTotal = null; deleteConfirmText = ""; deleteError = ""; }}>
                         Cancel
                       </button>
                     </div>
-                    {#if deleteError}<p class="text-caption text-[var(--error)] mt-1.5" role="alert">{deleteError}</p>{/if}
                   {/if}
+                  {#if deleteError}<p class="text-caption text-[var(--error)] mt-1.5" role="alert">{deleteError}</p>{/if}
                 </div>
               </div>
             </div>
@@ -950,11 +999,5 @@
   }
   .danger-rule {
     border-top: 1px solid color-mix(in oklab, var(--error) 18%, transparent);
-  }
-  @media (min-width: 1024px) {
-    .settings-nav ul {
-      position: sticky;
-      top: 2rem;
-    }
   }
 </style>

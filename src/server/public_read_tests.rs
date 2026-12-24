@@ -21,6 +21,9 @@ struct Deployed {
     private_issue: i64,
     page: i64,
     plan: i64,
+    feature: i64,
+    milestone: i64,
+    check: i64,
     attachment: i64,
     owner_session: String,
     owner_key: String,
@@ -123,6 +126,56 @@ fn deploy() -> Deployed {
             .unwrap(),
         )
         .unwrap();
+        let feature = db::queries::features::create_feature(
+            &conn,
+            &CreateFeature {
+                project_id: published,
+                title: "Public feature".into(),
+                emoji: None,
+                description: String::new(),
+                module_id: None,
+                issue_ids: vec![issue.id],
+                plan_ids: vec![plan.id],
+            },
+        )
+        .unwrap();
+        db::queries::features::create_feature(
+            &conn,
+            &CreateFeature {
+                project_id: private,
+                title: "classified feature".into(),
+                emoji: None,
+                description: String::new(),
+                module_id: None,
+                issue_ids: vec![private_issue.id],
+                plan_ids: vec![],
+            },
+        )
+        .unwrap();
+        let milestone = |project_id: i64, title: &str, issue_ids: Vec<i64>| {
+            db::queries::milestones::create_milestone(
+                &conn,
+                &CreateMilestone {
+                    project_id,
+                    title: title.into(),
+                    goal: String::new(),
+                    start_date: None,
+                    target_date: None,
+                    issue_ids,
+                    plan_ids: vec![],
+                    feature_ids: vec![],
+                    checks: vec![CreateMilestoneCheck {
+                        title: "Replay 100 retries".into(),
+                        description: String::new(),
+                        required: true,
+                    }],
+                },
+            )
+            .unwrap()
+        };
+        let public_milestone = milestone(published, "Public milestone", vec![issue.id]);
+        let (milestone_id, check_id) = (public_milestone.id, public_milestone.checks[0].id);
+        milestone(private, "classified milestone", vec![private_issue.id]);
 
         let bytes = b"public attachment bytes".to_vec();
         let sha = store.write(&bytes).unwrap();
@@ -175,6 +228,9 @@ fn deploy() -> Deployed {
             private_issue.id,
             page.id,
             plan.id,
+            feature.id,
+            milestone_id,
+            check_id,
             attachment.id,
             owner_session,
             stranger_session,
@@ -203,6 +259,9 @@ fn deploy() -> Deployed {
         private_issue,
         page,
         plan,
+        feature,
+        milestone,
+        check,
         attachment,
         owner_session,
         stranger_session,
@@ -217,6 +276,9 @@ fn deploy() -> Deployed {
         private_issue,
         page,
         plan,
+        feature,
+        milestone,
+        check,
         attachment,
         owner_session,
         owner_key,
@@ -243,6 +305,7 @@ impl Deployed {
             format!("/api/projects/{p}/changes"),
             format!("/api/projects/{p}/board"),
             format!("/api/projects/{p}/issue-counts"),
+            format!("/api/projects/{p}/planning-counts"),
             format!("/api/projects/{p}/relations"),
             format!("/api/projects/{p}/activity"),
             format!("/api/projects/{p}/activity/actors"),
@@ -264,6 +327,15 @@ impl Deployed {
             format!("/api/plans/{n}"),
             "/api/plans/resolve/PUB-PLAN-1".into(),
             format!("/api/plans/{n}/activity"),
+            format!("/api/features?project_id={p}"),
+            format!("/api/features/{}", self.feature),
+            "/api/features/resolve/PUB-FEAT-1".into(),
+            format!("/api/features/{}/activity", self.feature),
+            format!("/api/milestones?project_id={p}"),
+            format!("/api/milestones/{}", self.milestone),
+            "/api/milestones/resolve/PUB-MS-1".into(),
+            format!("/api/milestones/{}/activity", self.milestone),
+            format!("/api/milestones/{}/checks/{}", self.milestone, self.check),
             format!("/api/modules?project_id={p}"),
             format!("/api/labels?project_id={p}"),
             format!("/api/folders?project_id={p}"),
@@ -347,6 +419,8 @@ async fn a_visitor_sees_only_published_projects_in_listings() {
         "/api/issues".to_string(),
         "/api/pages".to_string(),
         "/api/plans".to_string(),
+        "/api/features".to_string(),
+        "/api/milestones".to_string(),
         "/api/search?query=classified".to_string(),
         "/api/search?query=issue".to_string(),
     ] {
@@ -373,6 +447,10 @@ async fn an_unpublished_project_reads_like_a_missing_one() {
         (
             format!("/api/projects/{}/pages/meta", d.private),
             "/api/projects/987654/pages/meta".to_string(),
+        ),
+        (
+            format!("/api/projects/{}/planning-counts", d.private),
+            "/api/projects/987654/planning-counts".to_string(),
         ),
         (
             format!("/api/issues/{}", d.private_issue),
@@ -426,6 +504,8 @@ async fn every_write_and_every_member_only_read_is_401_signed_out() {
         ("GET", format!("/api/projects/{p}/members")),
         ("GET", format!("/api/projects/{p}/mention-candidates")),
         ("GET", format!("/api/projects/{p}/views")),
+        ("GET", "/api/project-groups/layout".to_string()),
+        ("PUT", "/api/project-groups/dock-pins".to_string()),
         ("GET", "/api/export/projects/PUB".to_string()),
         ("GET", "/api/users".to_string()),
         ("GET", "/api/auth/me".to_string()),
@@ -533,6 +613,47 @@ async fn a_visitor_reads_page_meta_like_the_index() {
     let index = anonymous(&d.app, "GET", &format!("/api/projects/{}/index", d.private)).await;
     assert_eq!(meta.status(), index.status());
     assert_eq!(meta.status(), StatusCode::NOT_FOUND);
+}
+
+/// Planning counts answer a visitor, a signed-in stranger and a Viewer with
+/// the published project's own totals, never the private project's.
+#[tokio::test]
+async fn planning_counts_read_like_the_rest_of_a_published_project() {
+    let d = deploy();
+    let uri = format!("/api/projects/{}/planning-counts", d.published);
+    let expected = serde_json::json!({
+        "plans": 1,
+        "modules": 0,
+        "features": 1,
+        "milestones": 1,
+    });
+    let visitor = anonymous(&d.app, "GET", &uri).await;
+    assert_eq!(visitor.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&body_string(visitor).await).unwrap();
+    assert_eq!(body, expected);
+    for token in [&d.stranger_session, &d.reader_session, &d.owner_key] {
+        let response = bearer(&d.app, token, "GET", &uri).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_str(&body_string(response).await).unwrap();
+        assert_eq!(body, expected);
+    }
+
+    let private = format!("/api/projects/{}/planning-counts", d.private);
+    for token in [&d.stranger_session, &d.reader_session] {
+        let response = bearer(&d.app, token, "GET", &private).await;
+        assert!(
+            matches!(
+                response.status(),
+                StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+            ),
+            "{}",
+            response.status()
+        );
+    }
+    let owner = bearer(&d.app, &d.owner_key, "GET", &private).await;
+    assert_eq!(owner.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&body_string(owner).await).unwrap();
+    assert_eq!(body["plans"], 1);
 }
 
 /// Nothing a visitor can fetch carries an email address, a session token or
@@ -957,6 +1078,41 @@ async fn activity_is_whole_for_a_reader_of_both_projects() {
     // The plan's own title is on the plan's feed, not the issue's.
     for secret in &PRIVATE_HISTORY[1..] {
         assert!(body.contains(secret), "owner misses {secret}: {body}");
+    }
+}
+
+/// LIF-630: filtering by actor applies the same row access and redaction, and
+/// each actor's count is the number of rows that reader can page through.
+#[tokio::test]
+async fn an_actor_filter_keeps_the_readers_access_and_matches_the_counts() {
+    let d = deploy();
+    let base = format!("/api/projects/{}/activity", d.published);
+    let actors = d.feeds_as_readers(&format!("{base}/actors")).await;
+    for (index, (reader, stats)) in actors.into_iter().enumerate() {
+        let stats: Vec<serde_json::Value> = serde_json::from_str(&stats).unwrap();
+        assert!(!stats.is_empty(), "{reader}");
+        for stat in stats {
+            let actor = stat["actor_user_id"]
+                .as_i64()
+                .map_or_else(|| "system".to_string(), |id| id.to_string());
+            let uri = format!("{base}?limit=200&actor={actor}");
+            let (_, body) = d.feeds_as_readers(&uri).await.swap_remove(index);
+            let feed: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let items = feed["items"].as_array().unwrap();
+            assert_eq!(stat["actions"], items.len(), "{reader} {actor}: {body}");
+            assert!(
+                items
+                    .iter()
+                    .all(|row| row["actor_user_id"] == stat["actor_user_id"]),
+                "{reader} {actor}"
+            );
+            for secret in PRIVATE_HISTORY {
+                assert!(!body.contains(secret), "{reader} {actor} leaks {secret}");
+            }
+            if reader != "PUB viewer" {
+                assert!(!body.contains("\"entity_type\":\"member\""), "{reader}");
+            }
+        }
     }
 }
 

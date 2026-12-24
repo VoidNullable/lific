@@ -12,6 +12,7 @@
   } from "../lib/api";
   import SettingsTabs from "../lib/SettingsTabs.svelte";
   import Skeleton from "../lib/Skeleton.svelte";
+  import SectionNav from "../lib/settings/SectionNav.svelte";
   import AgentAccounts from "../lib/settings/AgentAccounts.svelte";
   import {
     themePreference, setPreference, type ThemePreference,
@@ -206,38 +207,14 @@
     return name.split(/[\s_-]+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
   }
 
-  // ── Section index with scroll-spy ────────────────────────
+  // ── Section index ────────────────────────
   const sections = [
     { id: "profile", label: "Profile" },
     { id: "appearance", label: "Appearance" },
     { id: "agents", label: "Agents" },
     { id: "security", label: "Security" },
   ];
-  let activeSection = $state("profile");
   let scroller = $state<HTMLElement | null>(null);
-
-  $effect(() => {
-    if (loading || !scroller) return;
-    const root = scroller;
-    const update = () => {
-      const line = root.getBoundingClientRect().top + 96;
-      let current = sections[0].id;
-      for (const s of sections) {
-        const el = document.getElementById(`settings-${s.id}`);
-        if (el && el.getBoundingClientRect().top <= line) current = s.id;
-      }
-      if (root.scrollTop + root.clientHeight >= root.scrollHeight - 4) current = sections[sections.length - 1].id;
-      activeSection = current;
-    };
-    update();
-    root.addEventListener("scroll", update, { passive: true });
-    return () => root.removeEventListener("scroll", update);
-  });
-
-  function jump(id: string) {
-    activeSection = id;
-    document.getElementById(`settings-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
 
   const inputClass =
     "w-full text-body-sm rounded-md border border-[var(--border)] bg-[var(--bg)] text-[var(--text)] " +
@@ -250,14 +227,14 @@
 </script>
 
 {#snippet topbarContent()}
-  <div class="flex items-center gap-3 px-6 py-2 w-full">
+  <div class="hidden md:flex items-center gap-3 px-6 py-2 w-full">
     <span class="text-body-sm font-medium text-[var(--text)]">Settings</span>
   </div>
 {/snippet}
 
 {#snippet row(label: string, help: string, control: import("svelte").Snippet)}
-  <div class="flex flex-col sm:flex-row sm:items-start gap-2 sm:gap-8 px-4 py-4 border-t border-[var(--border)] first:border-t-0">
-    <div class="sm:w-48 shrink-0">
+  <div class="flex flex-col @xl:flex-row @xl:items-start gap-2 @xl:gap-8 px-4 py-4 border-t border-[var(--border)] first:border-t-0">
+    <div class="@xl:w-48 shrink-0">
       <p class="text-body-sm font-medium text-[var(--text)]">{label}</p>
       {#if help}<p class="text-caption text-[var(--text-muted)] mt-0.5 leading-relaxed">{help}</p>{/if}
     </div>
@@ -272,8 +249,11 @@
   </div>
 {/snippet}
 
-<div class="relative flex-1 h-full overflow-y-auto" bind:this={scroller}>
-  <div class="w-full max-w-[1100px] mx-auto px-4 md:px-10 pt-8 md:pt-10 pb-24">
+<!-- The page is its own size container: the dock and the project column
+     take a varying share of the viewport, so the section rail and the
+     label/control rows follow the width this page actually gets. -->
+<div class="@container relative flex-1 h-full overflow-y-auto" bind:this={scroller}>
+  <div class="w-full max-w-[1100px] mx-auto px-4 @3xl:px-10 pt-6 @3xl:pt-10 pb-24">
     {#if loading}
       <div class="flex items-center gap-6 border-b border-[var(--border)] mb-8">
         <Skeleton variant="bar" class="h-4 w-16 mb-2.5 mt-1" />
@@ -286,7 +266,7 @@
           <Skeleton variant="bar" class="h-3.5 w-64" />
         </div>
       </section>
-      <div class="lg:pl-56 flex flex-col gap-3">
+      <div class="@4xl:pl-56 flex flex-col gap-3">
         <Skeleton variant="bar" class="h-5 w-28" />
         <Skeleton variant="block" class="h-[220px] w-full max-w-[780px] rounded-xl" />
       </div>
@@ -299,11 +279,11 @@
           {initials(user.display_name || user.username)}
         </div>
         <div class="min-w-0">
-          <h1 class="text-[1.6rem] font-semibold tracking-tight text-[var(--text)] leading-tight truncate">
+          <h1 class="text-[1.6rem] font-semibold tracking-tight text-[var(--text)] leading-tight [overflow-wrap:anywhere]">
             {user.display_name || user.username}
           </h1>
           <div class="flex items-center gap-x-2 gap-y-1 mt-1 flex-wrap text-body-sm">
-            <span class="font-mono text-[var(--text-muted)]">@{user.username}</span>
+            <span class="font-mono text-[var(--text-muted)] [overflow-wrap:anywhere]">@{user.username}</span>
             <span class="text-[var(--text-faint)]" aria-hidden="true">·</span>
             <span class="text-[var(--text-muted)] break-all">{user.email}</span>
             <span class="text-caption px-2 py-px rounded-full {user.is_admin ? 'text-[var(--accent)] bg-[var(--accent-subtle)]' : 'text-[var(--text-muted)] bg-[var(--bg-subtle)]'}">
@@ -313,32 +293,14 @@
         </div>
       </header>
 
-      <div class="lg:flex lg:gap-12">
-        <nav aria-label="Settings sections" class="lg:w-44 lg:shrink-0">
-          <ul class="flex lg:flex-col gap-1 overflow-x-auto lg:overflow-visible pb-3 lg:pb-0 -mx-1 px-1 lg:sticky lg:top-6
-                     [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {#each sections as s (s.id)}
-              <li class="shrink-0">
-                <button
-                  class="w-full text-left whitespace-nowrap px-2.5 py-1.5 rounded-md text-body-sm transition-colors
-                         {activeSection === s.id
-                    ? 'bg-[var(--bg-subtle)] text-[var(--text)] font-medium'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)]'}"
-                  aria-current={activeSection === s.id ? "true" : undefined}
-                  onclick={() => jump(s.id)}
-                >
-                  {s.label}
-                </button>
-              </li>
-            {/each}
-          </ul>
-        </nav>
+      <div class="@4xl:flex @4xl:gap-12">
+        <SectionNav {sections} {scroller} />
 
-        <div class="flex-1 min-w-0 max-w-[780px] flex flex-col gap-12 pt-2 lg:pt-0">
+        <div class="flex-1 min-w-0 max-w-[780px] flex flex-col gap-12">
           <!-- ── PROFILE ─────────────────────────────────────── -->
-          <section id="settings-profile" class="scroll-mt-6" aria-labelledby="settings-profile-heading">
+          <section id="settings-profile" class="outline-none" aria-labelledby="settings-profile-heading">
             {@render sectionHead("profile", "Profile")}
-            <div class="rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
+            <div class="@container rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
               {#snippet nameControl()}
                 <label class="block max-w-[36ch]">
                   <span class="sr-only">Display name</span>
@@ -380,9 +342,9 @@
           </section>
 
           <!-- ── APPEARANCE ──────────────────────────────────── -->
-          <section id="settings-appearance" class="scroll-mt-6" aria-labelledby="settings-appearance-heading">
+          <section id="settings-appearance" class="outline-none" aria-labelledby="settings-appearance-heading">
             {@render sectionHead("appearance", "Appearance", "Kept in this browser.")}
-            <div class="rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
+            <div class="@container rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
               {#snippet themeControl()}
                 <div class={segTrack}>
                   {#each [["light", "Light", Sun], ["dark", "Dark", Moon], ["system", "System", Monitor]] as [val, label, Icon]}
@@ -458,7 +420,7 @@
           </section>
 
           <!-- ── AGENTS ──────────────────────────────────────── -->
-          <section id="settings-agents" class="scroll-mt-6" aria-labelledby="settings-agents-heading">
+          <section id="settings-agents" class="outline-none" aria-labelledby="settings-agents-heading">
             <AgentAccounts
               {bots}
               userId={user.id}
@@ -471,9 +433,9 @@
           </section>
 
           <!-- ── SECURITY ────────────────────────────────────── -->
-          <section id="settings-security" class="scroll-mt-6" aria-labelledby="settings-security-heading">
+          <section id="settings-security" class="outline-none" aria-labelledby="settings-security-heading">
             {@render sectionHead("security", "Security")}
-            <div class="rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
+            <div class="@container rounded-xl bg-[var(--surface)] shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
               {#snippet passwordControl()}
                 <div class="max-w-[36ch] flex flex-col gap-2">
                   <label class="block">
@@ -548,7 +510,7 @@
                     {#if signOutAllError}
                       <p class="text-caption text-[var(--error)] flex items-center gap-1"><AlertTriangle size={12} /> {signOutAllError}</p>
                     {/if}
-                    <div class="flex items-center gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
                       <button
                         class="text-body-sm font-medium text-[var(--error-text)] bg-[var(--error)] px-3 py-1.5 rounded-md hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
                         disabled={signingOut}
@@ -567,7 +529,7 @@
                   </div>
                 {/if}
               {/snippet}
-              {@render row("Everywhere", "For a lost device or a leaked key.", everywhereControl)}
+              {@render row("Everywhere", "For a lost device or a leaked key. Signs out every device, this one included, and revokes every API key and OAuth sign-in on your account, your agents' included.", everywhereControl)}
             </div>
           </section>
         </div>

@@ -45,6 +45,21 @@ fn closing_with_evidence_records_a_marked_verification_comment() {
     );
 
     let detail = get(&m, "VER-1");
+    let seq = result
+        .lines()
+        .next()
+        .unwrap()
+        .rsplit_once(" | seq: ")
+        .unwrap()
+        .1;
+    assert!(
+        detail
+            .lines()
+            .nth(1)
+            .unwrap()
+            .ends_with(&format!(" | seq: {seq}")),
+        "{detail}"
+    );
     assert!(
         detail.contains("[verification] admin"),
         "get_issue must mark the evidence: {detail}"
@@ -66,7 +81,10 @@ fn closing_without_evidence_writes_no_comment() {
     seed_issue(&m, "VER", "Ship it");
 
     let result = close(&m, "VER-1", None);
-    assert!(result.starts_with("Updated VER-1:"), "got: {result}");
+    assert!(
+        result.starts_with("Updated VER-1 | done |"),
+        "got: {result}"
+    );
     assert!(!result.contains("Verification"), "got: {result}");
     assert!(comment_kinds(&m).is_empty());
     assert!(!get(&m, "VER-1").contains("[verification]"));

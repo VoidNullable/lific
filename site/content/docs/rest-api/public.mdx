@@ -17,7 +17,7 @@ These answer `GET` with no credential. Every other route, and every other method
 | `/api/projects/{id}` | One published project. |
 | `/api/projects/{id}/index`, `/changes` | [Delta sync](/docs/rest-api/sync). The cursor counts only this project's writes. |
 | `/api/projects/{id}/pages/meta` | Page excerpts, authors and incoming links. |
-| `/api/projects/{id}/board`, `/issue-counts`, `/relations`, `/insights` | The board, counts, dependency graph and insights. |
+| `/api/projects/{id}/board`, `/issue-counts`, `/planning-counts`, `/relations`, `/insights` | The board, issue and planning counts, dependency graph and insights. |
 | `/api/projects/{id}/activity`, `/activity/actors` | The project's activity. |
 | `/api/projects/{id}/my-role` | `{"role": null, "is_admin": false}`. |
 | `/api/projects/{id}/attachments` | The project's files. |
@@ -26,6 +26,8 @@ These answer `GET` with no credential. Every other route, and every other method
 | `/api/pages`, `/api/pages/{id}`, `/api/pages/resolve/{identifier}` | Pages in published projects. Workspace pages are never included. |
 | `/api/pages/{id}/comments`, `/activity` | Comments and history. |
 | `/api/plans`, `/api/plans/{id}`, `/api/plans/resolve/{identifier}`, `/api/plans/{id}/activity` | Plans and their history. |
+| `/api/features`, `/api/features/{id}`, `/api/features/resolve/{identifier}`, `/api/features/{id}/activity` | Features and their history. |
+| `/api/milestones`, `/api/milestones/{id}`, `/api/milestones/resolve/{identifier}`, `/api/milestones/{id}/activity`, `/api/milestones/{id}/checks/{check_id}` | Milestones, their checks with results and evidence, and their history. |
 | `/api/modules`, `/api/modules/{id}`, `/api/labels`, `/api/folders` | The project's structure. |
 | `/api/attachments?entity_type=&entity_id=` | Files on an issue, page or comment. |
 | `/api/attachments/{id}`, `/thumbnail`, `/preview`, `/links` | A file, its thumbnail or preview, and where it is used. |

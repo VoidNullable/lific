@@ -244,6 +244,7 @@ pub fn map_issue(
         priority: map_priority(issue),
         labels,
         comments: mapped_comments,
+        target_date: None,
     }
 }
 

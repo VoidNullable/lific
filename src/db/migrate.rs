@@ -386,6 +386,46 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "webhook subscriptions and deliveries",
         include_str!("../../migrations/079_webhooks.sql"),
     ),
+    (
+        80,
+        "features",
+        include_str!("../../migrations/080_features.sql"),
+    ),
+    (
+        81,
+        "milestones",
+        include_str!("../../migrations/081_milestones.sql"),
+    ),
+    (
+        82,
+        "milestone checks",
+        include_str!("../../migrations/082_milestone_checks.sql"),
+    ),
+    (
+        83,
+        "feature attachments",
+        include_str!("../../migrations/083_feature_attachments.sql"),
+    ),
+    (
+        84,
+        "feature icons",
+        include_str!("../../migrations/084_feature_icons.sql"),
+    ),
+    (
+        85,
+        "per-user dock pins",
+        include_str!("../../migrations/085_dock_pins.sql"),
+    ),
+    (
+        86,
+        "search row lookup",
+        include_str!("../../migrations/086_search_row_lookup.sql"),
+    ),
+    (
+        87,
+        "status history index",
+        include_str!("../../migrations/087_status_history_index.sql"),
+    ),
 ];
 
 /// The migration whose data step runs in Rust: it rewrites stored page
@@ -439,7 +479,13 @@ pub fn latest_version() -> i64 {
 /// binary. This is an integrity check against accidentally edited history, not
 /// a defense against an attacker who already controls the database file.
 fn checksum(sql: &str) -> String {
-    let normalized = sql.replace("\r\n", "\n");
+    // Every open hashes every migration, and looking for the pair costs more
+    // than the hash. No file that needs folding is without a `\r`.
+    let normalized = if sql.contains('\r') {
+        std::borrow::Cow::Owned(sql.replace("\r\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(sql)
+    };
     format!("{:x}", Sha256::digest(normalized.as_bytes()))
 }
 
@@ -449,8 +495,32 @@ fn short(digest: &str) -> &str {
     &digest[..digest.len().min(12)]
 }
 
+/// Whether this database carries exactly the migrations compiled into this
+/// binary, unedited. Only reads, so opening an up-to-date database neither
+/// takes the write lock nor waits for it. Every other answer, an error
+/// included, is `false` and leaves the verdict to the full run.
+fn is_current(conn: &Connection) -> bool {
+    let applied = || -> rusqlite::Result<Vec<(i64, Option<String>)>> {
+        conn.prepare("SELECT version, checksum FROM _migrations ORDER BY version")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    };
+    applied().is_ok_and(|applied| {
+        applied.len() == MIGRATIONS.len()
+            && applied
+                .iter()
+                .zip(MIGRATIONS)
+                .all(|((version, stored), (known, _, sql))| {
+                    version == known && stored.as_deref() == Some(checksum(sql).as_str())
+                })
+    })
+}
+
 /// Ensure the migrations table exists and apply any pending migrations.
 pub fn run(conn: &Connection) -> Result<(), crate::error::LificError> {
+    if is_current(conn) {
+        return Ok(());
+    }
     let current_version: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM _migrations",
@@ -943,6 +1013,208 @@ mod tests {
     }
 
     #[test]
+    fn features_upgrade_adds_nothing_to_existing_work() {
+        use crate::db::models::*;
+        use crate::db::queries;
+
+        let conn = migrated_up_to(80);
+        conn.execute_batch(
+            "INSERT INTO projects(id, name, identifier) VALUES (1, 'Shop', 'SHOP');
+             INSERT INTO modules(id, project_id, name) VALUES (5, 1, 'Billing');
+             INSERT INTO issues(id, project_id, sequence, title, module_id, status, sort_order)
+             VALUES (10, 1, 1, 'Retry pays twice', 5, 'todo', 2.0),
+                    (11, 1, 2, 'Blocker', NULL, 'active', 1.0);
+             INSERT INTO issue_relations(source_id, target_id, relation_type) VALUES (11, 10, 'blocks');
+             INSERT INTO plans(id, project_id, sequence, title) VALUES (20, 1, 1, 'Safe retries');
+             INSERT INTO plan_steps(plan_id, title, issue_id) VALUES (20, 'Reuse the ID', 10);",
+        )
+        .unwrap();
+        let snapshot = |conn: &Connection| -> Vec<String> {
+            conn.prepare(
+                "SELECT 'issue ' || id || ' ' || title || ' ' || status || ' ' || COALESCE(module_id, '-')
+                        || ' ' || sort_order || ' ' || updated_at FROM issues
+                 UNION ALL SELECT 'plan ' || id || ' ' || status || ' ' || updated_at FROM plans
+                 UNION ALL SELECT 'step ' || id || ' ' || issue_id || ' ' || done FROM plan_steps
+                 UNION ALL SELECT 'rel ' || source_id || ' ' || target_id || ' ' || relation_type FROM issue_relations
+                 ORDER BY 1",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+        };
+        let before = snapshot(&conn);
+
+        run(&conn).expect("features migration");
+
+        assert_eq!(snapshot(&conn), before);
+        let features: i64 = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM features) + (SELECT count(*) FROM feature_issues)
+                      + (SELECT count(*) FROM feature_plans)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(features, 0, "an upgrade seeds no features");
+        let marks: (i64, i64, i64) = conn
+            .query_row(
+                "SELECT issues, plans, features FROM project_number_sequences WHERE project_id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(marks, (2, 1, 0));
+        assert!(!has_fk_violations(&conn).unwrap());
+
+        // The ordinary workflow after the upgrade: file and close an issue.
+        let filed = queries::create_issue(
+            &conn,
+            &CreateIssue {
+                project_id: 1,
+                title: "One-off fix".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(filed.identifier, "SHOP-3");
+        let closed = queries::update_issue(
+            &conn,
+            filed.id,
+            &UpdateIssue {
+                status: Some(Status::Done),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(closed.status, Status::Done);
+        assert_eq!(
+            queries::get_issue(&conn, 10).unwrap().blocked_by,
+            ["SHOP-2"]
+        );
+
+        let feature = queries::features::create_feature(
+            &conn,
+            &CreateFeature {
+                project_id: 1,
+                title: "Refunds".into(),
+                emoji: None,
+                description: String::new(),
+                module_id: Some(5),
+                issue_ids: vec![10],
+                plan_ids: vec![20],
+            },
+        )
+        .unwrap();
+        assert_eq!(feature.identifier, "SHOP-FEAT-1");
+    }
+
+    #[test]
+    fn milestones_upgrade_adds_nothing_to_existing_work() {
+        use crate::db::models::*;
+        use crate::db::queries;
+
+        let conn = migrated_up_to(81);
+        conn.execute_batch(
+            "INSERT INTO projects(id, name, identifier) VALUES (1, 'Shop', 'SHOP');
+             INSERT INTO issues(id, project_id, sequence, title, status, sort_order)
+             VALUES (10, 1, 1, 'Retry pays twice', 'todo', 2.0),
+                    (11, 1, 2, 'Blocker', 'active', 1.0);
+             INSERT INTO issue_relations(source_id, target_id, relation_type) VALUES (11, 10, 'blocks');
+             INSERT INTO plans(id, project_id, sequence, title) VALUES (20, 1, 1, 'Safe retries');
+             INSERT INTO plan_steps(plan_id, title, issue_id) VALUES (20, 'Reuse the ID', 10);
+             INSERT INTO features(id, project_id, sequence, title) VALUES (30, 1, 1, 'Refunds');
+             INSERT INTO feature_issues(feature_id, issue_id) VALUES (30, 10);",
+        )
+        .unwrap();
+        let snapshot = |conn: &Connection| -> Vec<String> {
+            conn.prepare(
+                "SELECT 'issue ' || id || ' ' || title || ' ' || status || ' ' || sort_order
+                        || ' ' || updated_at FROM issues
+                 UNION ALL SELECT 'plan ' || id || ' ' || status || ' ' || updated_at FROM plans
+                 UNION ALL SELECT 'step ' || id || ' ' || issue_id || ' ' || done FROM plan_steps
+                 UNION ALL SELECT 'feature ' || id || ' ' || updated_at FROM features
+                 UNION ALL SELECT 'link ' || feature_id || ' ' || issue_id FROM feature_issues
+                 UNION ALL SELECT 'rel ' || source_id || ' ' || target_id || ' ' || relation_type FROM issue_relations
+                 ORDER BY 1",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+        };
+        let before = snapshot(&conn);
+
+        run(&conn).expect("milestones migration");
+
+        assert_eq!(snapshot(&conn), before);
+        let seeded: i64 = conn
+            .query_row(
+                "SELECT (SELECT count(*) FROM milestones) + (SELECT count(*) FROM milestone_issues)
+                      + (SELECT count(*) FROM milestone_baseline)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(seeded, 0, "an upgrade seeds no milestones");
+        let mark: i64 = conn
+            .query_row(
+                "SELECT milestones FROM project_number_sequences WHERE project_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(mark, 0);
+        assert!(!has_fk_violations(&conn).unwrap());
+
+        let filed = queries::create_issue(
+            &conn,
+            &CreateIssue {
+                project_id: 1,
+                title: "One-off fix".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(filed.identifier, "SHOP-3");
+        let closed = queries::update_issue(
+            &conn,
+            filed.id,
+            &UpdateIssue {
+                status: Some(Status::Done),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(closed.status, Status::Done);
+        assert_eq!(
+            queries::get_issue(&conn, 10).unwrap().blocked_by,
+            ["SHOP-2"]
+        );
+
+        let pilot = queries::milestones::create_milestone(
+            &conn,
+            &CreateMilestone {
+                project_id: 1,
+                title: "Pilot".into(),
+                goal: String::new(),
+                start_date: None,
+                target_date: None,
+                issue_ids: vec![],
+                plan_ids: vec![20],
+                feature_ids: vec![30],
+                checks: vec![],
+            },
+        )
+        .unwrap();
+        assert_eq!(pilot.identifier, "SHOP-MS-1");
+        assert_eq!(pilot.figures.scope, 1);
+        assert_eq!(pilot.figures.blocked, 1);
+    }
+
+    #[test]
     fn api_key_upgrade_revokes_only_rows_without_an_indexed_id() {
         let conn = migrated_up_to(53);
         conn.execute_batch(
@@ -973,6 +1245,35 @@ mod tests {
             !indexed_revoked,
             "indexed keys remain eligible for migration"
         );
+    }
+
+    #[test]
+    fn dock_upgrade_leaves_existing_accounts_unset_and_cascades_deletions() {
+        let conn = migrated_up_to(85);
+        conn.execute_batch(
+            "INSERT INTO users(id,username,email,password_hash) VALUES
+                (1,'alice','alice@test','hash'), (2,'bob','bob@test','hash');
+             INSERT INTO projects(id,name,identifier) VALUES (1,'One','ONE'), (2,'Two','TWO');
+             INSERT INTO user_project_order(user_id,project_id,sort_order) VALUES (1,2,0);",
+        )
+        .unwrap();
+        run(&conn).unwrap();
+        assert_eq!(count(&conn, "SELECT count(*) FROM user_docks"), 0);
+        assert_eq!(count(&conn, "SELECT count(*) FROM user_project_order"), 1);
+
+        conn.execute_batch(
+            "INSERT INTO user_docks(user_id) VALUES (1), (2);
+             INSERT INTO user_dock_pins(user_id,project_id,sort_order) VALUES
+                (1,1,0), (2,1,1), (2,2,0);
+             DELETE FROM projects WHERE id = 1;
+             DELETE FROM users WHERE id = 2;",
+        )
+        .unwrap();
+        run(&conn).unwrap();
+        assert_eq!(count(&conn, "SELECT count(*) FROM user_dock_pins"), 0);
+        assert_eq!(count(&conn, "SELECT count(*) FROM user_docks"), 1);
+        assert_eq!(count(&conn, "SELECT user_id FROM user_docks"), 1);
+        assert!(!has_fk_violations(&conn).unwrap());
     }
 
     #[test]
@@ -1368,6 +1669,27 @@ mod tests {
             .query_row("SELECT MAX(version) FROM _migrations", [], |row| row.get(0))
             .unwrap();
         assert_eq!(max, latest_version());
+    }
+
+    /// The read-only shortcut may only vouch for an exact match. Anything
+    /// else has to reach the guards and the backfill in the full run.
+    #[test]
+    fn only_an_exact_match_skips_the_full_run() {
+        assert!(!is_current(&Connection::open_in_memory().unwrap()));
+        assert!(is_current(&fully_migrated()));
+        for edit in [
+            "INSERT INTO _migrations (version, name, checksum) VALUES (9999, 'later', 'x')",
+            "UPDATE _migrations SET checksum = 'x' WHERE version = 17",
+            "UPDATE _migrations SET checksum = NULL WHERE version = 17",
+            "UPDATE _migrations SET version = 9999 WHERE version = 17",
+            "DELETE FROM _migrations WHERE version = 17",
+            "ALTER TABLE _migrations DROP COLUMN checksum",
+            "DROP TABLE _migrations",
+        ] {
+            let conn = fully_migrated();
+            conn.execute_batch(edit).unwrap();
+            assert!(!is_current(&conn), "{edit}");
+        }
     }
 
     // ── LIF-415: migration checksums ──────────────────────────────────────

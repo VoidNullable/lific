@@ -7,7 +7,8 @@
   // Reads emit no realtime events, so the page also polls every 30 seconds;
   // mutation events refresh it sooner, debounced.
 
-  import { getContext, onMount } from "svelte";
+  import { onMount } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import { Settings as SettingsIcon } from "lucide-svelte";
   import { getAgentActivity, type AgentActivity, type AgentWindow } from "../lib/api";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
@@ -28,15 +29,6 @@
 
   let { navigate }: { navigate: (path: string) => void } = $props();
 
-  const topbarCtx = getContext<{
-    set: (s: import("svelte").Snippet | undefined) => void;
-  } | undefined>("lific:topbar");
-
-  $effect(() => {
-    topbarCtx?.set(topbarContent);
-    return () => topbarCtx?.set(undefined);
-  });
-
   const WINDOW_KEY = "lific:agent-activity-window";
 
   function storedWindow(): AgentWindow {
@@ -47,6 +39,9 @@
       return "1h";
     }
   }
+
+  /** Phones read who is working first; the chart follows the feed. */
+  const phone = new MediaQuery("(max-width: 767px)");
 
   let win = $state<AgentWindow>(storedWindow());
   let data = $state<AgentActivity | null>(null);
@@ -117,12 +112,6 @@
   let busyAgents = $derived(data ? data.agents.filter((a) => totalOf(a.counts) > 0).length : 0);
 </script>
 
-{#snippet topbarContent()}
-  <div class="flex items-center gap-3 px-6 py-2 w-full">
-    <span class="text-body-sm font-medium text-[var(--text)]">Agent activity</span>
-  </div>
-{/snippet}
-
 {#snippet sectionHeading(title: string, count?: number)}
   <div class="flex items-center gap-2.5 mb-4">
     <h2 class="text-[1.35rem] font-semibold tracking-tight text-[var(--aa-text)]">{title}</h2>
@@ -134,23 +123,37 @@
   </div>
 {/snippet}
 
-<div class="agent-activity h-full overflow-y-auto">
+{#snippet chart(d: AgentActivity)}
+  <ActivityChart buckets={d.buckets} win={d.window} bucketSeconds={d.bucket_seconds} />
+{/snippet}
+
+<div class="agent-activity relative h-full overflow-y-auto">
   <div class="max-w-[1320px] mx-auto px-6 md:px-10 pt-7 pb-12">
     <!-- ── HEADER + WINDOW ──────────────────────────────── -->
-    <header class="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-[var(--aa-line)]">
-      <div class="min-w-0">
-        <h1 class="text-[1.9rem] font-semibold tracking-tight leading-tight text-[var(--aa-text)]">Agent activity</h1>
-        <p class="text-[0.95rem] text-[var(--aa-text-2)] mt-1">
-          {WINDOW_SUBTITLE[win]}{#if data && !loading && total > 0}<span class="text-[var(--aa-text-3)]">
-              &nbsp;·&nbsp;{total} {total === 1 ? "action" : "actions"} by {busyAgents}
-              {busyAgents === 1 ? "agent" : "agents"}</span
-            >{/if}
-        </p>
-      </div>
-      <div class="inline-flex rounded-lg border border-[var(--aa-line-strong)] overflow-hidden" role="group" aria-label="Time window">
+    <!-- The summary changes length with the window, so it never shares a row
+         with the control: switching must not move the buttons. -->
+    <header class="grid md:grid-cols-[minmax(0,1fr)_auto] md:items-center gap-x-4 pb-5 border-b border-[var(--aa-line)]">
+      <h1 class="max-md:sr-only text-[1.9rem] font-semibold tracking-tight leading-tight text-[var(--aa-text)]">Agent activity</h1>
+      <p class="md:row-start-2 md:col-span-2 text-[0.95rem] text-[var(--aa-text-2)] md:mt-1" data-testid="agent-summary">
+        {WINDOW_SUBTITLE[win]}
+        <span class="max-md:block">
+          {#if data && !loading}
+            <span class="max-md:hidden">·</span>
+            {#if total === 0}
+              No actions
+            {:else}
+              {total} {total === 1 ? "action" : "actions"} by {busyAgents}
+              {busyAgents === 1 ? "agent" : "agents"}
+            {/if}
+          {:else}
+            &nbsp;
+          {/if}
+        </span>
+      </p>
+      <div class="max-md:mt-4 justify-self-start inline-flex rounded-lg border border-[var(--aa-line-strong)] overflow-hidden" role="group" aria-label="Time window">
         {#each WINDOWS as w, i (w)}
           <button
-            class="px-4 py-1.5 text-[0.95rem] font-medium tabular-nums transition-colors
+            class="px-4 py-1.5 pointer-coarse:h-11 text-[0.95rem] font-medium tabular-nums transition-colors
                    {i > 0 ? 'border-l border-[var(--aa-line-strong)]' : ''}
                    {win === w
               ? 'bg-[var(--aa-primary)] text-white'
@@ -165,7 +168,7 @@
     </header>
 
     {#if loading}
-      <div class="py-6 border-b border-[var(--aa-line)]">
+      <div class="max-md:hidden py-6 border-b border-[var(--aa-line)]">
         <div class="flex gap-5 mb-4">
           {#each [0, 1, 2, 3] as k (k)}
             <Skeleton variant="bar" class="h-3.5 w-14" />
@@ -181,7 +184,7 @@
               <Skeleton variant="bar" class="h-3.5 w-32" />
               <Skeleton variant="bar" class="h-3 w-20" />
             </div>
-            <Skeleton variant="bar" class="h-8 w-72" />
+            <Skeleton variant="bar" class="h-8 w-72 max-md:hidden" />
           </div>
         {/each}
       </div>
@@ -216,9 +219,11 @@
     {:else}
       <div class="transition-opacity {switching ? 'opacity-60' : ''}" aria-busy={switching}>
         <!-- ── CHART ─────────────────────────────────────── -->
-        <section class="py-6 border-b border-[var(--aa-line)] min-w-0">
-          <ActivityChart buckets={data.buckets} win={data.window} bucketSeconds={data.bucket_seconds} />
-        </section>
+        {#if !phone.current}
+          <section class="py-6 border-b border-[var(--aa-line)] min-w-0" data-testid="agent-chart">
+            {@render chart(data)}
+          </section>
+        {/if}
 
         <!-- ── AGENTS + RECENT ───────────────────────────── -->
         <div class="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(300px,380px)]">
@@ -239,6 +244,13 @@
             {/if}
           </section>
         </div>
+
+        {#if phone.current}
+          <section class="mt-6 pt-6 border-t border-[var(--aa-line)] min-w-0" data-testid="agent-chart">
+            {@render sectionHeading("Actions over time")}
+            {@render chart(data)}
+          </section>
+        {/if}
       </div>
     {/if}
   </div>

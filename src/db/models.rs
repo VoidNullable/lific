@@ -129,6 +129,18 @@ pub struct SidebarLayout {
     pub root: Vec<SidebarItem>,
     pub groups: Vec<ProjectGroup>,
     pub max_depth: usize,
+    /// Visible project ids in shortcut order. `None` uses the first four
+    /// projects in the tree; an empty list keeps the dock empty.
+    pub dock_pins: Option<Vec<i64>>,
+}
+
+/// Edit one shortcut at a time so different clients can edit the same dock.
+/// A browser with legacy pins can initialize an account once.
+#[derive(Debug, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum DockPinChange {
+    Set { project_id: i64, pinned: bool },
+    Import { import_ids: Vec<i64> },
 }
 
 #[derive(Debug, Deserialize)]
@@ -189,6 +201,15 @@ pub enum Status {
 }
 
 impl Status {
+    /// Every status, in workflow order.
+    pub const ALL: [Self; 5] = [
+        Self::Backlog,
+        Self::Todo,
+        Self::Active,
+        Self::Done,
+        Self::Cancelled,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Status::Backlog => "backlog",
@@ -354,6 +375,11 @@ pub struct Issue {
     pub blocks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_by: Vec<String>,
+    /// An unfinished blocker was left out of `blocked_by` because the caller
+    /// cannot view its project. It still holds the issue, so a reader is told
+    /// that one exists and nothing else about it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden_blocker: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relates_to: Vec<String>,
     /// Issues this one is a duplicate of (source→target 'duplicate' links where
@@ -659,6 +685,10 @@ pub struct ListIssuesQuery {
     /// LIF-525: last activity at or after this. Internal.
     #[serde(skip)]
     pub touched_since: Option<String>,
+    /// Leave `description` empty, for a listing that never shows it: a page of
+    /// issues is mostly descriptions. Internal: not a REST parameter.
+    #[serde(skip)]
+    pub without_description: bool,
 }
 
 /// Per-status issue counts for a project (LIF-161). `total` is the sum of
@@ -679,7 +709,7 @@ impl IssueStatusCounts {
     /// hand-edited row can hold one) still counts toward the total.
     pub fn add(&mut self, status: &str, n: i64) {
         if let Ok(status) = status.parse() {
-            *self.slot(status) = n;
+            *self.slot(status) += n;
         }
         self.total += n;
     }
@@ -1213,19 +1243,19 @@ pub struct Comment {
     pub kind: CommentKind,
 }
 
-/// What a comment is (migration 056). The string forms match the column's
-/// CHECK constraint exactly.
+// The string forms match the column's CHECK constraint in migration 056.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, rmcp::schemars::JsonSchema,
 )]
-#[schemars(crate = "rmcp::schemars")]
+#[schemars(crate = "rmcp::schemars", inline)]
 #[serde(rename_all = "lowercase")]
 pub enum CommentKind {
     #[default]
     Comment,
-    /// Completion evidence written by `update_issue` alongside a close.
-    Verification,
     Decision,
+    // Evidence recorded by update_issue on close. A doc comment here would
+    // reach every agent through the tool schema.
+    Verification,
 }
 
 impl CommentKind {
@@ -1262,12 +1292,12 @@ pub struct CreateComment {
     pub kind: CommentWriteKind,
 }
 
-/// Kinds callers can write directly. Verification is reserved for closing issues.
+// Verification requires closing an issue.
 #[derive(
     Debug, Clone, Copy, Default, Serialize, Deserialize, rmcp::schemars::JsonSchema, clap::ValueEnum,
 )]
 #[serde(rename_all = "lowercase")]
-#[schemars(crate = "rmcp::schemars")]
+#[schemars(crate = "rmcp::schemars", inline)]
 pub enum CommentWriteKind {
     #[default]
     Comment,
@@ -1359,11 +1389,24 @@ pub struct Activity {
     pub project_id: Option<i64>,
     pub issue_id: Option<i64>,
     pub page_id: Option<i64>,
-    /// create | update | delete | attach | detach | link | unlink
+    /// create | update | delete | restore | attach | detach | link | unlink |
+    /// assign | unassign | wait | unwait | mention | auto-complete |
+    /// auto-reopen | auto-archive
     pub action: String,
     pub field: Option<String>,
     pub old_value: Option<String>,
     pub new_value: Option<String>,
+    /// Current title of the issue, page, plan, feature or milestone the row
+    /// names, when it still exists and the reader can open it. A step names
+    /// its plan and a comment names its issue or page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entity_title: Option<String>,
+    /// Current title of the plan step or milestone check the row changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_title: Option<String>,
+    /// The plan a step row belongs to, or a feature or milestone row links.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<i64>,
 }
 
 /// A page of activity plus a "there's more" hint for clients.
@@ -1742,6 +1785,469 @@ pub struct ListPlansQuery {
     pub before_id: Option<i64>,
 }
 
+// ── Features ─────────────────────────────────────────────────
+//
+// An optional, durable record of what a capability does today and which work
+// changed it. It belongs to one project, may name a home Module, and links
+// Issues and Plans of that project explicitly. Nothing requires one.
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Feature {
+    pub id: i64,
+    pub project_id: i64,
+    pub sequence: i64,
+    /// Computed: "{project.identifier}-FEAT-{sequence}"
+    pub identifier: String,
+    /// Home Module, when one was chosen.
+    pub module_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    pub title: String,
+    pub description: String,
+    /// `active` or `archived`.
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Linked Issues that are not in the trash.
+    pub issue_count: i64,
+    /// Linked Issues that are neither done nor cancelled.
+    pub open_issue_count: i64,
+    pub plan_count: i64,
+    /// Directly linked Issues, in the project's issue order. Populated on a
+    /// single read; empty in list views.
+    #[serde(default)]
+    pub issues: Vec<FeatureIssue>,
+    /// Directly linked Plans, newest Plan first. Populated on a single read;
+    /// empty in list views.
+    #[serde(default)]
+    pub plans: Vec<FeaturePlan>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeatureIssue {
+    pub id: i64,
+    pub identifier: String,
+    pub title: String,
+    pub status: String,
+    pub priority: String,
+    /// The Issue's own Module, which a Feature link never changes.
+    pub module_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_name: Option<String>,
+    pub linked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeaturePlan {
+    pub id: i64,
+    pub identifier: String,
+    pub title: String,
+    pub status: String,
+    pub step_count: i64,
+    pub done_count: i64,
+    pub linked_at: String,
+}
+
+/// Create a Feature, optionally linking Issues and Plans of the same project
+/// in the same write.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CreateFeature {
+    pub project_id: i64,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    pub module_id: Option<i64>,
+    #[serde(default)]
+    pub issue_ids: Vec<i64>,
+    #[serde(default)]
+    pub plan_ids: Vec<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct UpdateFeature {
+    pub title: Option<String>,
+    #[serde(default, deserialize_with = "crate::db::models::deserialize_nullable")]
+    pub emoji: Option<Option<String>>,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    /// Tristate home Module: absent = unchanged, null = none, id = set.
+    #[serde(default, deserialize_with = "crate::db::models::deserialize_nullable")]
+    pub module_id: Option<Option<i64>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ListFeaturesQuery {
+    pub project_id: Option<i64>,
+    /// Features whose home Module is this one.
+    pub module_id: Option<i64>,
+    /// Features that link this Issue directly.
+    pub issue_id: Option<i64>,
+    /// Features that link this Plan directly.
+    pub plan_id: Option<i64>,
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+// ── Milestones ───────────────────────────────────────────────
+//
+// An optional, agreed delivery goal with explicitly chosen scope. Issues
+// enter it directly, or are chosen from a Plan's steps or a Feature's Issues;
+// an Issue reached by several paths counts once. Activation takes the
+// starting scope once, and closing preserves the figures as they stood.
+
+/// Scope figures. Live while a Milestone is planned or active; frozen at the
+/// moment it was completed or cancelled. Every figure counts Issues, each
+/// once however many paths reach it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MilestoneFigures {
+    /// Issues in the starting scope. None until the Milestone is activated.
+    pub baseline: Option<i64>,
+    /// Issues in scope now.
+    pub scope: i64,
+    /// In scope now but not in the baseline. 0 before activation.
+    pub added: i64,
+    /// In the baseline but no longer in scope (removed, moved, trashed or
+    /// purged). Never counted as delivered. 0 before activation.
+    pub removed: i64,
+    /// In scope and done.
+    pub delivered: i64,
+    /// Baseline Issues still in scope and done.
+    pub baseline_delivered: i64,
+    /// In scope and cancelled.
+    pub cancelled: i64,
+    /// In scope and neither done nor cancelled.
+    pub open: i64,
+    /// Open Issues with at least one open blocker.
+    pub blocked: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Milestone {
+    pub id: i64,
+    pub project_id: i64,
+    pub sequence: i64,
+    /// Computed: "{project.identifier}-MS-{sequence}"
+    pub identifier: String,
+    pub title: String,
+    pub goal: String,
+    /// `planned`, `active`, `completed` or `cancelled`.
+    pub status: String,
+    /// Optional dates, `YYYY-MM-DD`. Informational: neither starts nor
+    /// finishes anything.
+    pub start_date: Option<String>,
+    pub target_date: Option<String>,
+    /// When the baseline was taken. None while planned.
+    pub activated_at: Option<String>,
+    /// Username of whoever activated it, when known.
+    pub activated_by: Option<String>,
+    /// When it was completed or cancelled.
+    pub closed_at: Option<String>,
+    pub closed_by: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub figures: MilestoneFigures,
+    /// True once the figures are the ones preserved at close.
+    pub figures_final: bool,
+    pub plan_count: i64,
+    pub feature_count: i64,
+    /// Issues in scope, in the project's issue order. Populated on a single
+    /// read; empty in list views.
+    #[serde(default)]
+    pub issues: Vec<MilestoneIssue>,
+    /// Plans work was chosen from. Single read only.
+    #[serde(default)]
+    pub plans: Vec<MilestonePlan>,
+    /// Features linked to the Milestone. Single read only.
+    #[serde(default)]
+    pub features: Vec<MilestoneFeature>,
+    /// Baseline Issues no longer in scope. Single read only.
+    #[serde(default)]
+    pub removed: Vec<MilestoneRemovedIssue>,
+    /// Acceptance, kept apart from the work figures.
+    pub check_summary: MilestoneCheckSummary,
+    /// Active, with no required check failed or pending. Completing is still
+    /// an explicit step.
+    pub can_complete: bool,
+    /// Checks in number order, each with its full history. Single read
+    /// only.
+    #[serde(default)]
+    pub checks: Vec<MilestoneCheck>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MilestoneCheckSummary {
+    pub total: i64,
+    pub required: i64,
+    pub passed: i64,
+    pub failed: i64,
+    pub pending: i64,
+    /// Required checks whose result is failed or pending. Any of them keeps
+    /// the Milestone from being completed.
+    pub blocking: i64,
+}
+
+/// One acceptance check. Its result is the latest recorded outcome, or
+/// `pending` before any.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestoneCheck {
+    pub id: i64,
+    pub milestone_id: i64,
+    /// Never reused inside the Milestone.
+    pub number: i64,
+    /// Computed: "{milestone identifier}-C{number}"
+    pub identifier: String,
+    pub title: String,
+    pub description: String,
+    pub required: bool,
+    /// `pending`, `passed` or `failed`.
+    pub result: String,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Every recorded outcome, newest first; the first is the current one.
+    pub history: Vec<MilestoneCheckResult>,
+}
+
+/// One recorded outcome. Never edited or removed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestoneCheckResult {
+    pub id: i64,
+    pub result: String,
+    pub note: String,
+    pub url: Option<String>,
+    /// Attached evidence, readable by anyone who can read the Milestone.
+    /// None when there was none or the file was deleted since.
+    pub attachment: Option<MilestoneEvidenceFile>,
+    /// Username of the verifier, when known.
+    pub verified_by: Option<String>,
+    pub transport: String,
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestoneEvidenceFile {
+    pub id: i64,
+    pub filename: String,
+    pub mime: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateMilestoneCheck {
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// Defaults to true: a required check must pass before completion.
+    #[serde(default = "default_true")]
+    pub required: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct UpdateMilestoneCheck {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub required: Option<bool>,
+}
+
+/// Record an outcome with optional evidence. An attachment must already be
+/// part of the Milestone's project (linked from one of its issues, pages or
+/// comments, or evidence there already) or be an unlinked upload of the
+/// verifier's own.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RecordMilestoneCheckResult {
+    /// `pending`, `passed` or `failed`.
+    pub result: String,
+    #[serde(default)]
+    pub note: String,
+    pub url: Option<String>,
+    pub attachment_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestoneIssue {
+    pub id: i64,
+    pub identifier: String,
+    pub title: String,
+    pub status: String,
+    pub priority: String,
+    pub module_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_name: Option<String>,
+    /// Whether the Issue was in the starting scope.
+    pub in_baseline: bool,
+    /// Its status at activation, when it was in the baseline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_status: Option<String>,
+    /// Every path that brought it in.
+    pub sources: Vec<MilestoneSource>,
+    /// Open Issues that block it, through the existing `blocks` relations.
+    pub blocked_by: Vec<MilestoneBlocker>,
+    /// When its first path was added.
+    pub added_at: String,
+}
+
+/// How an Issue entered a Milestone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestoneSource {
+    /// `direct`, `plan` or `feature`.
+    pub kind: String,
+    /// The Issue itself for `direct`; otherwise the Plan or Feature.
+    pub id: i64,
+    /// Identifier of that record, kept even after it is deleted.
+    pub identifier: String,
+    pub added_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestoneBlocker {
+    pub id: i64,
+    pub project_id: i64,
+    pub identifier: String,
+    pub title: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestonePlan {
+    pub id: i64,
+    pub identifier: String,
+    pub title: String,
+    pub status: String,
+    pub step_count: i64,
+    pub done_count: i64,
+    /// Issues chosen from this Plan that are still in scope.
+    pub chosen_count: i64,
+    pub linked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestoneFeature {
+    pub id: i64,
+    pub identifier: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    pub status: String,
+    /// Issues chosen from this Feature that are still in scope.
+    pub chosen_count: i64,
+    pub linked_at: String,
+}
+
+/// A baseline Issue that is no longer in scope. It never counts as
+/// delivered, whatever its status.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestoneRemovedIssue {
+    pub id: i64,
+    /// Identifier and title as they were at activation.
+    pub identifier: String,
+    pub title: String,
+    pub baseline_status: String,
+    /// Current status, or None when the Issue has left this project or was purged.
+    pub status: Option<String>,
+}
+
+/// What adding a Plan would offer: each Issue its steps point at, once.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestonePlanPreview {
+    pub plan_id: i64,
+    pub identifier: String,
+    pub title: String,
+    pub status: String,
+    /// Whether the Plan is already linked to the Milestone.
+    pub linked: bool,
+    pub issues: Vec<MilestonePlanCandidate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilestonePlanCandidate {
+    pub id: i64,
+    pub identifier: String,
+    pub title: String,
+    pub status: String,
+    /// The first step, in plan order, that points at this Issue.
+    pub step_id: i64,
+    pub step_title: String,
+    /// False for an Issue in the trash. Other projects' Issues are omitted.
+    pub eligible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Already in the Milestone's scope by any path.
+    pub in_scope: bool,
+    /// Already chosen from this Plan.
+    pub chosen: bool,
+}
+
+/// Create a Milestone, optionally with its first scope. Each Plan in
+/// `plan_ids` contributes the eligible Issues its steps point at now.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CreateMilestone {
+    pub project_id: i64,
+    pub title: String,
+    #[serde(default)]
+    pub goal: String,
+    pub start_date: Option<String>,
+    pub target_date: Option<String>,
+    #[serde(default)]
+    pub issue_ids: Vec<i64>,
+    #[serde(default)]
+    pub plan_ids: Vec<i64>,
+    #[serde(default)]
+    pub feature_ids: Vec<i64>,
+    #[serde(default)]
+    pub checks: Vec<CreateMilestoneCheck>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct UpdateMilestone {
+    pub title: Option<String>,
+    pub goal: Option<String>,
+    /// Tristate: absent = unchanged, null = clear, date = set.
+    #[serde(default, deserialize_with = "crate::db::models::deserialize_nullable")]
+    pub start_date: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::db::models::deserialize_nullable")]
+    pub target_date: Option<Option<String>>,
+}
+
+/// Choose work from a Plan. `issue_ids` absent takes every eligible Issue
+/// the Plan's steps point at now (only when the Plan is not linked yet);
+/// present, it must name Issues from those steps.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AddMilestonePlan {
+    pub plan_id: i64,
+    pub issue_ids: Option<Vec<i64>>,
+}
+
+/// Link a Feature, choosing none, some or all of its Issues. Linking a
+/// Feature never pulls in Issues that were not named.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AddMilestoneFeature {
+    pub feature_id: i64,
+    #[serde(default)]
+    pub issue_ids: Vec<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AddMilestoneIssue {
+    pub issue_id: i64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ListMilestonesQuery {
+    pub project_id: Option<i64>,
+    pub status: Option<String>,
+    /// Milestones whose scope holds this Issue now.
+    pub issue_id: Option<i64>,
+    /// Milestones linked to this Plan.
+    pub plan_id: Option<i64>,
+    /// Milestones linked to this Feature.
+    pub feature_id: Option<i64>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
 // ── Saved views (LIF-242) ────────────────────────────────────
 //
 // Named filter/group/sort presets per project, personal to each user (no
@@ -1892,6 +2398,11 @@ pub struct ProjectAttachment {
     /// and the row icons can never disagree with what the filter matched.
     pub mime_class: String,
     pub size_bytes: i64,
+    /// Pixel dimensions, when the server could decode them.
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    /// Same meaning as [`Attachment::has_thumbnail`].
+    pub has_thumbnail: bool,
     pub uploader_id: Option<i64>,
     /// Username of the uploader, or `None` when the account is gone (the FK is
     /// `ON DELETE SET NULL`).
@@ -1913,11 +2424,17 @@ pub struct ProjectAttachmentPage {
     pub has_more: bool,
     pub total_count: i64,
     pub total_bytes: i64,
+    /// Everyone who uploaded a file in the project, whatever the filters:
+    /// the values `uploader` accepts, sorted by name.
+    pub uploaders: Vec<String>,
 }
 
 /// Query parameters for the project files listing.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ProjectAttachmentQuery {
+    /// Text the filename must contain, ignoring case. `%`, `_`, `*` and `?`
+    /// are ordinary characters.
+    pub search: Option<String>,
     /// image | video | audio | text | pdf | archive | other
     pub mime_class: Option<String>,
     /// Uploader username (case-insensitive exact match).

@@ -35,7 +35,13 @@ fn require_scope_viewer(
         ActivityScope::Plan(id) => {
             Some(with_read(db, |conn| crate::db::queries::plans::get_plan(conn, id))?.project_id)
         }
-        ActivityScope::Project(id) => Some(id),
+        ActivityScope::Feature(id) => Some(with_read(db, |conn| {
+            crate::db::queries::features::feature_project_id(conn, id)
+        })?),
+        ActivityScope::Milestone(id) => Some(with_read(db, |conn| {
+            crate::db::queries::milestones::milestone_project_id(conn, id)
+        })?),
+        ActivityScope::Project(id) | ActivityScope::ProjectActor { project: id, .. } => Some(id),
     };
     authz::require_read_or_workspace(db, identity, project_id)
 }
@@ -99,17 +105,73 @@ pub(super) async fn plan_activity(
     read_feed(&db, &identity, scope, &q)
 }
 
-/// GET /api/projects/{id}/activity — everything in the project, newest
-/// first: issues, pages, comments, modules, labels, folders.
-pub(super) async fn project_activity(
+/// GET /api/features/{id}/activity — the feature's edits plus every Issue
+/// and Plan it linked or unlinked.
+pub(super) async fn feature_activity(
     State(db): State<DbPool>,
     Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
     Path(id): Path<i64>,
     Query(q): Query<ActivityQuery>,
 ) -> Result<Json<ActivityFeed>, LificError> {
-    let scope = ActivityScope::Project(id);
+    let scope = ActivityScope::Feature(id);
     require_scope_viewer(&db, &identity, &scope)?;
     read_feed(&db, &identity, scope, &q)
+}
+
+/// GET /api/milestones/{id}/activity — the milestone's edits, the Issues,
+/// Plans and Features that entered or left it, and its status changes.
+pub(super) async fn milestone_activity(
+    State(db): State<DbPool>,
+    Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
+    Path(id): Path<i64>,
+    Query(q): Query<ActivityQuery>,
+) -> Result<Json<ActivityFeed>, LificError> {
+    let scope = ActivityScope::Milestone(id);
+    require_scope_viewer(&db, &identity, &scope)?;
+    read_feed(&db, &identity, scope, &q)
+}
+
+/// GET /api/projects/{id}/activity — everything in the project, newest
+/// first: issues, pages, comments, modules, labels, folders. `actor` keeps
+/// one actor's rows, before paging.
+pub(super) async fn project_activity(
+    State(db): State<DbPool>,
+    Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
+    Path(id): Path<i64>,
+    Query(q): Query<ProjectActivityQuery>,
+) -> Result<Json<ActivityFeed>, LificError> {
+    require_scope_viewer(&db, &identity, &ActivityScope::Project(id))?;
+    let scope = match q.actor.as_deref() {
+        None => ActivityScope::Project(id),
+        Some(actor) => ActivityScope::ProjectActor {
+            project: id,
+            actor: parse_actor(actor)?,
+        },
+    };
+    let page = ActivityQuery {
+        limit: q.limit,
+        offset: q.offset,
+    };
+    read_feed(&db, &identity, scope, &page)
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub(super) struct ProjectActivityQuery {
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    /// A user id from the actors list, or `system` for writes without a user.
+    pub actor: Option<String>,
+}
+
+fn parse_actor(actor: &str) -> Result<Option<i64>, LificError> {
+    if actor == "system" {
+        return Ok(None);
+    }
+    actor.parse().map(Some).map_err(|_| {
+        LificError::BadRequest(format!(
+            "invalid actor '{actor}'. Use a user id from the project's activity actors, or \"system\"."
+        ))
+    })
 }
 
 /// GET /api/projects/{id}/activity/actors — per-actor rollup, most
@@ -120,7 +182,8 @@ pub(super) async fn project_activity_actors(
     Path(id): Path<i64>,
 ) -> Result<Json<Vec<ActorStat>>, LificError> {
     authz::require_read(&db, &identity, id)?;
-    with_read(&db, |conn| actor_stats(conn, id)).map(Json)
+    let access = authz::activity_access(&db, &identity)?;
+    with_read(&db, |conn| actor_stats(conn, id, &access)).map(Json)
 }
 
 #[cfg(test)]
@@ -230,6 +293,25 @@ mod tests {
         // already seen.
         assert_eq!(rest["items"].as_array().unwrap().len(), 5);
         assert_eq!(rest["has_more"], false);
+    }
+
+    #[tokio::test]
+    async fn project_activity_filters_by_actor_and_rejects_anything_else() {
+        let app = test_app();
+        let (project_id, _) = seed_project(&app).await;
+        let uri = |query: &str| format!("/api/projects/{project_id}/activity?{query}");
+
+        let all = get_json(&app, &uri("limit=200")).await;
+        let system = get_json(&app, &uri("limit=200&actor=system")).await;
+        assert_eq!(system["items"], all["items"], "unscoped test writes");
+        let nobody = get_json(&app, &uri("actor=424242")).await;
+        assert_eq!(nobody["items"].as_array().unwrap().len(), 0);
+        assert_eq!(nobody["has_more"], false);
+
+        for bad in ["actor=ada", "actor="] {
+            let resp = json_get(&app, &uri(bad)).await;
+            assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST, "{bad}");
+        }
     }
 
     #[tokio::test]

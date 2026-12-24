@@ -357,3 +357,209 @@ fn init_here_creates_an_instance_in_an_empty_directory() {
         }
     }
 }
+
+/// `lific tool` prints the tool's text even to a pipe, sends a tool error to
+/// stderr with exit status 1, and prints the MCP result to stdout with --json.
+#[test]
+fn tool_prints_text_to_a_pipe_and_fails_on_a_tool_error() {
+    let tmp = private_tempdir();
+    doctor_command(tmp.path())
+        .args([
+            "--json",
+            "init",
+            "--here",
+            "--no-service",
+            "--auth-mode",
+            "login-free",
+            "--name",
+            "Ada Lovelace",
+        ])
+        .assert()
+        .success();
+    let tool = |args: &[&str]| doctor_command(tmp.path()).arg("tool").args(args).assert();
+
+    let listed = tool(&["list"]).success().stderr(predicate::str::is_empty());
+    let stdout = std::str::from_utf8(&listed.get_output().stdout).unwrap();
+    assert!(stdout.starts_with("add_comment "), "{stdout}");
+
+    tool(&["call", "get_issue", "identifier=NOPE-1"])
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("NOPE-1"));
+
+    let failed = doctor_command(tmp.path())
+        .args(["--json", "tool", "call", "get_issue", "identifier=NOPE-1"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::is_empty());
+    let result: serde_json::Value = serde_json::from_slice(&failed.get_output().stdout).unwrap();
+    assert_eq!(result["isError"], true);
+
+    tool(&["call", "get_issue", "--args", "{"])
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("--args is not valid JSON"));
+}
+
+#[test]
+fn local_tool_calls_expire_only_old_replay_keys_without_a_server() {
+    let tmp = private_tempdir();
+    doctor_command(tmp.path())
+        .args([
+            "--json",
+            "init",
+            "--here",
+            "--no-service",
+            "--auth-mode",
+            "login-free",
+            "--name",
+            "Ada",
+        ])
+        .assert()
+        .success();
+    let db = rusqlite::Connection::open(tmp.path().join("lific.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO op_keys (op_key,operation,request_hash,created_at) VALUES
+        ('yesterday','test','hash',datetime('now','-25 hours')),
+        ('today','test','hash',datetime('now','-23 hours'));",
+    )
+    .unwrap();
+    doctor_command(tmp.path())
+        .args(["tool", "call", "list_resources", "resource_type=project"])
+        .assert()
+        .success();
+    let kept: String = db
+        .query_row("SELECT group_concat(op_key) FROM op_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, "today");
+}
+
+/// `lific tool` ends with an error, and makes no call, when the arguments
+/// cannot be sent or have the wrong type. 63 nested steps used to leave the
+/// run waiting for an answer that never came.
+#[test]
+fn tool_refuses_a_bad_call_before_making_it_and_never_waits() {
+    let tmp = private_tempdir();
+    doctor_command(tmp.path())
+        .args([
+            "--json",
+            "init",
+            "--here",
+            "--no-service",
+            "--auth-mode",
+            "login-free",
+            "--name",
+            "Ada Lovelace",
+        ])
+        .assert()
+        .success();
+    let refused = |args: &[&str], message: &str| {
+        doctor_command(tmp.path())
+            .args(["tool", "call"])
+            .args(args)
+            .assert()
+            .code(1)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains(message));
+    };
+
+    let deep = format!(
+        r#"{{"project":"APP","title":"Deep","steps":[{}{{"title":"Leaf"}}{}]}}"#,
+        r#"{"title":"Step","steps":["#.repeat(62),
+        "]}".repeat(62)
+    );
+    refused(&["create_plan", "--args", &deep], "nested too deeply");
+    refused(
+        &["create_issue", "project=APP", "title=Typed", "labels=[1]"],
+        "labels[0] takes a string, got 1",
+    );
+    refused(
+        &[
+            "update_issue",
+            "--args",
+            r#"{"identifier":"APP-1","claim":"yes"}"#,
+        ],
+        "claim takes true or false",
+    );
+}
+
+/// LIF-652: only the prerequisite is ready after a Beads import, and
+/// finishing it releases the issue that depended on it.
+#[test]
+fn a_beads_export_imports_with_its_blocker_and_can_be_repeated() {
+    let tmp = private_tempdir();
+    let export = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/import/fixtures/beads_two_issues.jsonl"
+    );
+    let run = |args: &[&str]| {
+        doctor_command(tmp.path())
+            .arg("--json")
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    };
+    let json = |args: &[&str]| -> serde_json::Value { serde_json::from_slice(&run(args)).unwrap() };
+    run(&[
+        "init",
+        "--here",
+        "--no-service",
+        "--auth-mode",
+        "login-free",
+        "--name",
+        "Ada Lovelace",
+    ]);
+    run(&[
+        "project",
+        "create",
+        "--name",
+        "Trial",
+        "--identifier",
+        "TRY",
+    ]);
+
+    let import = ["import", "beads", "--file", export, "--project", "TRY"];
+    let dry = json(&[&import[..], &["--dry-run"]].concat());
+    assert_eq!(dry["issues_created"], 2);
+    assert_eq!(dry["relations_created"], 1);
+    let real = json(&import);
+    assert_eq!(real["issues_created"], dry["issues_created"]);
+    assert_eq!(real["relations_created"], dry["relations_created"]);
+    let again = json(&import);
+    assert_eq!(again["issues_created"], 0);
+    assert_eq!(again["issues_skipped_existing"], 2);
+
+    let ready = || {
+        String::from_utf8(run(&[
+            "issue",
+            "list",
+            "--project",
+            "TRY",
+            "--workable",
+            "--status",
+            "todo",
+        ]))
+        .unwrap()
+    };
+    assert!(ready().contains("Define the export format"));
+    assert!(!ready().contains("Write the export reader"));
+    run(&["issue", "update", "TRY-1", "--status", "done"]);
+    assert!(!ready().contains("Define the export format"));
+    assert!(ready().contains("Write the export reader"));
+
+    let broken = tmp.path().join("broken.jsonl");
+    std::fs::write(&broken, "{\"id\":\"demo-1\"}\n").unwrap();
+    doctor_command(tmp.path())
+        .args(["import", "beads", "--project", "TRY", "--file"])
+        .arg(&broken)
+        .assert()
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains(
+            "line 1: demo-1 has no `created_at`",
+        ))
+        .stderr(predicate::str::contains("Nothing was imported."));
+}

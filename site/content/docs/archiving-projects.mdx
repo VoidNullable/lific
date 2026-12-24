@@ -3,13 +3,13 @@ title: Archiving projects
 description: Take a project you no longer use out of Lific without losing it, then bring it back later with its members and history.
 ---
 
-Archiving takes a project out of Lific and keeps it as one compressed file on the server. The project disappears from the sidebar, search, the MCP tools and the API for everyone. Nothing in it is lost: an administrator can unarchive it, and it comes back with its content, history, members and authors.
+Archiving takes a project out of Lific and keeps it as one compressed file on the server. The project disappears from the project list, search, the MCP tools and the API for everyone. Nothing in it is lost: an administrator can unarchive it, and it comes back with its content, history, members and authors.
 
 Use it for a project you are done with but want to keep. To remove a project for good, delete it instead. To move a project to another instance, use a [project archive](/docs/project-archives).
 
 ## Archive a project
 
-1. Open the project's settings, from **Project settings** in the project's sidebar menu or at `/APP/settings`, and go to **Danger zone** at the bottom.
+1. In the project, open **Settings** at the foot of its sidebar (the gear at the top on a phone) or go to `/APP/settings`, then go to **Danger zone** at the bottom.
 2. Under **Archive project**, choose **Archive this project**, read what happens, and choose **Archive**.
 
 Archiving takes the same permission as deleting the project: the project's lead or an administrator.
@@ -25,7 +25,7 @@ Unarchiving needs an administrator, because it creates a project. The project re
 
 ## What comes back
 
-Everything a [project archive](/docs/project-archives#what-transfers) carries: issues, pages, plans, comments, modules, labels, folders, the conventions page, attachments, waits, assignments, deleted items and the change history. Issue, page and plan numbers are unchanged.
+Everything a [project archive](/docs/project-archives#what-transfers) carries: issues, pages, plans, features, milestones, comments, modules, labels, folders, the conventions page, attachments, waits, assignments, deleted items and the change history. Issue, page, plan, feature and milestone numbers are unchanged. A project archived by an earlier version can be unarchived after you upgrade.
 
 Because the project returns to the same instance, Lific also puts back what a transfer between instances cannot:
 
@@ -45,7 +45,7 @@ Each archived project is one file in `archived-projects/`, next to the database 
 
 The files are included in [backups and `lific dump`](/docs/self-hosting#backups), and `lific restore` puts them back along with the database. Do not move, rename or delete them by hand: Settings marks an entry whose file is missing, and it cannot be unarchived.
 
-Each file is an ordinary project archive, so `lific project-archive import` or the web import can also load it on another instance, with the limits and attribution rules of a transfer.
+Each file is an ordinary project archive, so `lific project-archive import` or the web import can also load it on another instance, with the limits and attribution rules of a transfer. That instance must be able to [read the file's format](/docs/project-archives#which-versions-can-import-it): 3.x cannot import a file written by 4.0.
 
 ## Reference
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Activity } from "../src/lib/api";
-import { byDay, describe as sentence, digest, excerpt, FOLD_GAP_MS } from "../src/lib/overview/activity";
+import { byDay, digest, excerpt, FOLD_GAP_MS } from "../src/lib/overview/activity";
 
 let nextId = 1000;
 function row(partial: Partial<Activity>): Activity {
@@ -31,29 +31,7 @@ function minutesBefore(ts: string, minutes: number): string {
   return new Date(t).toISOString().slice(0, 19).replace("T", " ");
 }
 
-describe("activity sentences", () => {
-  test("status changes read as what happened to the issue", () => {
-    expect(sentence(row({ field: "status", old_value: "todo", new_value: "done" })).verb).toBe("closed");
-    expect(sentence(row({ field: "status", old_value: "done", new_value: "todo" })).verb).toBe("reopened");
-    expect(sentence(row({ field: "status", old_value: "todo", new_value: "active" }))).toEqual({
-      verb: "moved",
-      target: "LIF-4",
-      detail: "to Active",
-    });
-  });
-
-  test("plan steps name the plan, not a raw entity type", () => {
-    const step = row({ entity_type: "plan_step", entity_label: "LIF-PLAN-2", action: "create", issue_id: null });
-    expect(sentence(step)).toEqual({ verb: "added a step to", target: "LIF-PLAN-2", detail: null });
-    const done = row({ entity_type: "plan_step", entity_label: "LIF-PLAN-2", field: "done", old_value: "0", new_value: "1" });
-    expect(sentence(done).verb).toBe("checked off a step in");
-  });
-
-  test("assignment keeps the shared any-person wording", () => {
-    expect(sentence(row({ action: "assign", field: "assignee", new_value: "human" })).verb).toBe("marked for any person");
-    expect(sentence(row({ action: "assign", field: "assignee", new_value: "@sam" })).detail).toBe("@sam");
-  });
-
+describe("comment quotes", () => {
   test("a comment quotes its opening words on one line", () => {
     const long = row({ entity_type: "comment", action: "create", new_value: "First line\n\nsecond   line " + "x".repeat(200) });
     const quote = excerpt(long, 30)!;
@@ -90,6 +68,26 @@ describe("activity digest", () => {
     expect(lines.map((l) => [l.verb, l.count])).toEqual([
       ["moved", 2],
       ["created plan", 3],
+    ]);
+  });
+
+  test("a failed check keeps its own line beside an activation and scope changes", () => {
+    const ts = "2026-11-20 12:00:00";
+    const ms = { ts, entity_type: "milestone", entity_id: 1, entity_label: "PAY-MS-1", issue_id: null };
+    const lines = digest([
+      row({ ...ms, action: "attach", field: "issue", new_value: "PAY-9", issue_id: 9 }),
+      row({ ...ms, field: "check C2", old_value: "pending", new_value: "failed", part_title: "Keep the report" }),
+      row({ ...ms, field: "check C1", old_value: "failed", new_value: "failed", part_title: "Replay it" }),
+      row({ ...ms, field: "check C1", old_value: "pending", new_value: "failed", part_title: "Replay it" }),
+      row({ ...ms, field: "status", old_value: "planned", new_value: "active" }),
+      row({ ...ms, action: "attach", field: "issue", new_value: "PAY-7", issue_id: 7 }),
+      row({ ...ms, action: "attach", field: "issue", new_value: "PAY-4", issue_id: 4 }),
+    ]);
+    expect(lines.map((l) => [l.verb, l.title, l.failed, l.count])).toEqual([
+      ["added PAY-9 to", null, false, 1],
+      ["marked C2 failed on", "Keep the report", true, 1],
+      ["marked C1 failed on", "Replay it", true, 2],
+      ["activated", null, false, 3],
     ]);
   });
 

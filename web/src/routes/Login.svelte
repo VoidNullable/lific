@@ -22,6 +22,7 @@
   const host = window.location.host;
   let instanceName = $state<string | null>(null);
   let loginMessage = $state<string | null>(null);
+  let signups = $state<"open" | "closed" | "unknown" | null>(null);
 
   onMount(async () => {
     const res = await getInstance();
@@ -29,6 +30,7 @@
       instanceName = res.data.instance_name;
       loginMessage = res.data.login_message;
     }
+    signups = !res.ok ? "unknown" : res.data.allow_signup ? "open" : "closed";
   });
 
   // Per-field touch tracking so syntax errors only surface on blur, never
@@ -48,6 +50,10 @@
   // Submit is enabled once both fields have content. Final validity is the
   // server's call; this just blocks obviously-empty submits.
   let canSubmit = $derived(identity.trim() !== "" && password !== "");
+
+  // Server refusals arrive lower-case and unpunctuated; show them as a sentence.
+  const sentence = (text: string) =>
+    text ? text[0].toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? "" : ".") : "";
 
   let identityEl: HTMLInputElement | undefined = $state();
   let passwordEl: HTMLInputElement | undefined = $state();
@@ -85,6 +91,7 @@
 
 <AuthShell
   mode="login"
+  {signups}
   {navigate}
   {next}
   {host}
@@ -106,7 +113,7 @@
           role="alert"
         >
           <AlertTriangle size={15} class="shrink-0 mt-0.5" />
-          <span>{error}</span>
+          <span>{sentence(error)}</span>
         </div>
       {/if}
     </div>

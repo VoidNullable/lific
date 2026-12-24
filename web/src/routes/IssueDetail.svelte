@@ -38,7 +38,8 @@
   import WaitEditor from "../lib/issues/WaitEditor.svelte"; // LIF-485
   import AssigneeField from "../lib/issues/AssigneeField.svelte"; // LIF-147
   import ClaimField from "../lib/issues/ClaimField.svelte"; // LIF-525
-  import { assignmentKind, assignmentNames, personName, sameNames, type Person } from "../lib/issues/assignees";
+  import { assignmentNames, sameNames, type Person } from "../lib/issues/assignees";
+  import IssueSummary, { type SummaryField } from "../lib/issues/IssueSummary.svelte";
   import ProjectIcon from "../lib/ProjectIcon.svelte";
   import PriorityIcon from "../lib/PriorityIcon.svelte";
   import StatusIcon, { statusCssColor } from "../lib/StatusIcon.svelte";
@@ -47,7 +48,7 @@
   import { updateIssueWithUndo } from "../lib/issues/state.svelte"; // LIF-243
   import { scheduleDelete } from "../lib/issues/deferredDelete.svelte"; // LIF-283
   import { openPeek } from "../lib/issues/peek.svelte"; // LIF-248
-  import { loadLayout } from "../lib/issues/persistence"; // LIF-434
+  import { issueParent } from "../lib/issues/persistence"; // LIF-434
   import { PRIORITIES, STATUSES, TERMINAL_STATUSES, priorityLabel, statusLabel } from "../lib/issues/grouping";
   import { formatDay, localDay } from "../lib/issues/waits";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
@@ -55,10 +56,15 @@
   import { shortcutsSuppressed } from "../lib/shortcuts";
   import { toast } from "../lib/toast/toast.svelte"; // LIF-284
   import { CommentThread } from "../lib/detail/commentThread.svelte";
-  import { ArrowUpRight, CalendarDays, ChevronDown, FolderInput, Plus, Tag, X } from "lucide-svelte";
-  import { getContext } from "svelte";
+  import { ArrowUpRight, CalendarDays, ChevronDown, FolderInput, Plus, X } from "lucide-svelte";
+  import { getContext, tick } from "svelte";
   import { pageTitle, PAGE_TITLE_CONTEXT } from "../lib/pageTitle";
   import { isSignedOut } from "../lib/signedOut"; // LIF-583
+  import PlanningLinks from "../lib/planning/shared/PlanningLinks.svelte";
+  import { forgetAhead, settledSoon } from "../lib/detail/ahead";
+  import { askAround, askAroundListed } from "../lib/detail/around";
+  import { linkMenuItems, NO_LINKS, type PlanningLinkState } from "../lib/planning/shared/links";
+  import type { PlanningKind } from "../lib/planning/shared/routes";
 
   let {
     navigate,
@@ -78,16 +84,7 @@
   const editable = $derived(editableProp ?? projectRole.canEdit);
   const canComment = $derived(projectRole.canComment);
 
-  // The list this issue was opened from: whichever layout the user last
-  // used for this project (set by IssueList).
-  function backHref(): string {
-    return loadLayout(projectIdentifier) === "board"
-      ? `/${projectIdentifier}/board`
-      : `/${projectIdentifier}/issues`;
-  }
-  function backText(): string {
-    return loadLayout(projectIdentifier) === "board" ? "Board" : "Issues";
-  }
+  const parentView = $derived(issueParent(projectIdentifier));
 
   let issue = $state<Issue | null>(null);
   let modules = $state<Module[]>([]);
@@ -96,6 +93,9 @@
   let currentUser = $state<AuthUser | null>(null);
   let loading = $state(true);
   let error = $state("");
+  // Deleted, never existed or private: one answer, so neither gives the
+  // others away.
+  let missing = $state(false);
   // Bumped on every routed navigation. Anything in flight from before the
   // bump belongs to an issue the reader has left, and is discarded.
   let loadGen = 0;
@@ -155,6 +155,15 @@
   let moveOpen = $state(false);
   const canMove = $derived(editable && !isSignedOut());
 
+  // 4.0: Feature and Milestone links. Aside fields only when linked; the
+  // "…" menu links on demand.
+  let planningPicking = $state<PlanningKind | null>(null);
+  let planningLinks = $state<PlanningLinkState>(NO_LINKS);
+  const menuItems = $derived([
+    ...(canMove ? [{ label: "Move to project…", icon: FolderInput, run: () => (moveOpen = true) }] : []),
+    ...(isSignedOut() ? [] : linkMenuItems((kind) => (planningPicking = kind))),
+  ]);
+
   $effect(() => {
     const id = issueIdentifier;
     openMenu = null;
@@ -182,7 +191,8 @@
       intervalMs: 0,
       shouldRefresh: (event) =>
         event.type === "resync.required" ||
-        (typeof event.issue_id === "number" && event.issue_id === issue?.id) ||
+        (typeof event.issue_id === "number" &&
+          (event.issue_id === issue?.id || [...related.values()].some((other) => other.id === event.issue_id))) ||
         (event.type.startsWith("project.") &&
           typeof event.project_id === "number" &&
           event.project_id === issue?.project_id),
@@ -193,12 +203,15 @@
     if (!background) {
       loading = true;
       error = "";
+      forgetAhead();
     }
+    let around = background ? [] : askAroundListed(identifier);
     const read = ++issueRead;
     const res = await resolveIssue(identifier);
     if (gen !== loadGen || read !== issueRead) return;
     if (!res.ok) {
       error = res.error;
+      missing = res.status === 404 || res.status === 403;
       loading = false;
       return;
     }
@@ -207,6 +220,7 @@
     recordRecent({ type: "issue", routeId: issue.identifier, identifier: issue.identifier, title: issue.title, project: projectIdentifier }); // LIF-237
 
     const current = issue;
+    around ??= askAround("issue", current.id, current.project_id);
     const [modRes, lblRes, actRes] = await Promise.all([
       listModules(current.project_id),
       listLabels(current.project_id),
@@ -215,6 +229,7 @@
       thread.load(current.id, gen, background),
       loadRelated(current, gen),
     ]);
+    await settledSoon(around);
     if (gen !== loadGen || read !== issueRead) return;
     if (modRes.ok) modules = modRes.data;
     if (lblRes.ok) labels = lblRes.data;
@@ -222,9 +237,11 @@
     loading = false;
   }
 
-  /** Fetch the linked issues so relations read as titles, not bare ids. */
+  /** Fetch the linked issues so relations read as titles, not bare ids. Every
+   *  blocker is read, because an unread one counts as holding the issue. */
   async function loadRelated(source: Issue, gen: number) {
-    const ids = [...new Set(RELATION_KINDS.flatMap((k) => relationsOf(source, k)))].slice(0, 40);
+    const linked = RELATION_KINDS.flatMap((k) => relationsOf(source, k)).slice(0, 40);
+    const ids = [...new Set([...(source.blocked_by ?? []), ...linked])];
     if (ids.length === 0) {
       related = new Map();
       return;
@@ -446,7 +463,7 @@
     // toast survives navigation) brings the reader back here.
     const captured = issue;
     const detailHref = `/${projectIdentifier}/issues/${captured.identifier}`;
-    navigate(backHref());
+    navigate(parentView.path);
     scheduleDelete([captured], { onRestore: () => navigate(detailHref) });
     return true;
   }
@@ -478,6 +495,33 @@
     return due <= localDay(soon) ? "soon" : null;
   }
 
+  // ── Details ──────────────────────────────────────────
+
+  // Shared with DocumentDetail for property shortcuts on either layout.
+  let detailsOpen = $state(false);
+
+  // Move focus with a shortcut. Keep the trigger and its menu in the
+  // visible part of a scrolling Details panel, including on short screens.
+  let menuPanelEl = $state<HTMLDivElement>();
+  let holdsBlock = $state<HTMLElement | null>(null);
+
+  $effect(() => {
+    const panel = menuPanelEl;
+    if (!panel) return;
+    const control = panel.querySelector<HTMLElement>(".menu-item-on, input") ?? panel.querySelector("button");
+    control?.focus({ preventScroll: true });
+    panel.scrollIntoView({ block: "nearest" });
+  });
+
+  /** Open Details from the summary line, at the field it names. Editors
+   *  get that field's picker; readers just see the value. */
+  function showDetails(open: () => void, field?: SummaryField) {
+    open();
+    const menu = field === "priority" ? "priority" : field === "due" ? "due" : null;
+    openMenu = editable && menu ? menu : null;
+    if (field === "holds") void tick().then(() => holdsBlock?.focus());
+  }
+
   // ── Keyboard: S status, P priority, M module, L labels, D due date ──
 
   function onKeydown(e: KeyboardEvent) {
@@ -486,7 +530,24 @@
     const menu = ({ s: "status", p: "priority", m: "module", l: "labels", d: "due" } as const)[e.key];
     if (!menu || (menu === "module" && modules.length === 0)) return;
     e.preventDefault();
+    // Status is changed under the title unless Details is already open.
+    if (menu === "status" && !detailsOpen) {
+      openMenu = openMenu === "header-status" ? null : "header-status";
+      return;
+    }
+    // The other fields live in Details: open it rather than a menu nobody
+    // can see.
+    if (openMenu !== menu) detailsOpen = true;
     openMenu = openMenu === menu ? null : menu;
+  }
+
+  // Esc closes an open picker first. Without this the same key also backed
+  // out of the issue to the list (DocumentDetail honours defaultPrevented).
+  function onKeydownCapture(e: KeyboardEvent) {
+    if (e.key !== "Escape" || openMenu === null || openMenu === "labels") return;
+    e.preventDefault();
+    menuPanelEl?.parentElement?.querySelector<HTMLElement>("[aria-expanded=true]")?.focus();
+    openMenu = null;
   }
 
   // ── LIF-159: palette actions ─────────────────────────
@@ -581,23 +642,25 @@
   );
 </script>
 
-<svelte:window onclick={() => (openMenu = null)} onkeydown={onKeydown} />
+<svelte:window onclick={() => (openMenu = null)} onkeydown={onKeydown} onkeydowncapture={onKeydownCapture} />
 
 <DocumentDetail
   {navigate}
   {loading}
   {error}
+  {missing}
   deleteNounLabel="issue"
   onRetry={() => loadIssue(issueIdentifier, false, ++loadGen)}
-  identifier={issue?.identifier ?? issueIdentifier}
+  identifier={loading || error ? issueIdentifier : (issue?.identifier ?? issueIdentifier)}
   attachEntity={issue ? { entity_type: "issue", entity_id: issue.id } : null}
-  backRoute={backHref()}
-  backLabel={backText()}
+  backRoute={parentView.path}
+  backLabel={parentView.label}
   breadcrumbSegments={[
     { label: projectIdentifier, href: `#/${projectIdentifier}/overview`, mono: true, hideBelowSm: true, copy: projectIdentifier },
     // Collapsed below sm: the app header already names the section.
-    { label: backText(), href: `#${backHref()}`, hideBelowSm: true },
-    { label: issue?.identifier ?? issueIdentifier, mono: true, copy: issue?.identifier ?? issueIdentifier },
+    { label: parentView.label, href: `#${parentView.path}`, hideBelowSm: true },
+    // While another issue loads, `issue` is still the last one.
+    { label: loading || error ? issueIdentifier : (issue?.identifier ?? issueIdentifier), mono: true, copy: loading ? issueIdentifier : (issue?.identifier ?? issueIdentifier) },
   ]}
   {editable}
   {canComment}
@@ -622,7 +685,7 @@
   deleteLabel={issue?.identifier ?? ""}
   deleteUndoable
   onDelete={handleDelete}
-  menuItems={canMove ? [{ label: "Move to project…", icon: FolderInput, run: () => (moveOpen = true) }] : []}
+  {menuItems}
   comments={thread.comments}
   onNewComment={(c, kind) => thread.create(c, kind)}
   decisionsOnly={thread.decisionsOnly}
@@ -637,125 +700,107 @@
   mentionProjectId={issue?.project_id ?? null}
   {activity}
   {paletteActions}
-  layout="two-column"
+  layout="issue"
+  bind:detailsOpen
 >
-  {#snippet breadcrumbExtra()}
-    {#if issue}
-      <span class="text-[var(--text-faint)]">/</span>
-      <!-- LIF-359: a visible status is also the control that changes it. -->
-      <div class="relative shrink-0">
-        <button
-          class="flex items-center gap-1.5 text-body-sm rounded-md px-1.5 py-0.5 -mx-1.5 transition-colors
-                 {editable ? 'hover:bg-[var(--bg-subtle)] cursor-pointer' : 'cursor-default'}"
-          aria-haspopup={editable ? "menu" : undefined}
-          aria-expanded={editable ? openMenu === "header-status" : undefined}
-          title={editable ? "Change status" : `Status: ${issue.status}`}
-          onclick={(e) => toggleMenu("header-status", e)}
-        >
-          <StatusIcon status={issue.status} size={13} />
-          <span style="color: {statusCssColor(issue.status)}">{statusLabel(issue.status)}</span>
-          {#if editable}
-            <ChevronDown size={11} class="text-[var(--text-faint)] shrink-0" />
-          {/if}
-        </button>
-        {#if openMenu === "header-status"}
-          {@render menuPanel(statusOptions)}
-        {/if}
-      </div>
-    {/if}
-  {/snippet}
-
   {#snippet belowTitle(openDetails)}
     {#if issue}
-      <!-- On a phone the sidebar is a drawer: this strip shows what it holds
-           at a glance and opens it. -->
-      <button
-        type="button"
-        class="md:hidden -mt-1 mb-4 flex flex-wrap items-center gap-1.5 text-left"
-        aria-label="Open issue properties"
-        onclick={openDetails}
+      <IssueSummary
+        {issue}
+        project={projectIdentifier}
+        {navigate}
+        module={currentModule}
+        {related}
+        relatedReady={!loading}
+        planning={planningLinks}
+        onOpenDetails={(field) => showDetails(openDetails, field)}
       >
-        <span class="strip-chip"><StatusIcon status={issue.status} size={12} />{statusLabel(issue.status)}</span>
-        <span class="strip-chip"><PriorityIcon priority={issue.priority} size={12} />{priorityLabel(issue.priority)}</span>
-        {#if assignmentKind(issue) === "people"}
-          <span class="strip-chip">{(issue.assignees ?? []).map(personName).join(", ")}</span>
-        {/if}
-        {#if issue.target_date}
-          <span class="strip-chip {dueState(issue) === 'overdue' ? 'text-[var(--error)]' : ''}">
-            <CalendarDays size={12} />{formatDay(issue.target_date)}
-          </span>
-        {/if}
-        {#if issue.labels.length}
-          <span class="strip-chip"><Tag size={12} />{issue.labels.length}</span>
-        {/if}
-      </button>
+        {#snippet status()}
+          <!-- LIF-359: a visible status is also the control that changes it. -->
+          <div class="relative shrink-0">
+            {#if editable}
+              <button
+                class="summary-status"
+                aria-haspopup="menu"
+                aria-expanded={openMenu === "header-status"}
+                aria-label={`Status: ${statusLabel(issue!.status)}`}
+                title="Change status (S)"
+                data-testid="issue-summary-status"
+                onclick={(e) => toggleMenu("header-status", e)}
+              >
+                <StatusIcon status={issue!.status} size={14} />
+                <span style="color: {statusCssColor(issue!.status)}">{statusLabel(issue!.status)}</span>
+                <ChevronDown size={12} class="text-[var(--text-faint)] shrink-0" />
+              </button>
+            {:else}
+              <span class="summary-status summary-status-read" data-testid="issue-summary-status">
+                <StatusIcon status={issue!.status} size={14} />
+                <span style="color: {statusCssColor(issue!.status)}">{statusLabel(issue!.status)}</span>
+              </span>
+            {/if}
+            {#if openMenu === "header-status"}{@render menuPanel(statusOptions)}{/if}
+          </div>
+        {/snippet}
+      </IssueSummary>
     {/if}
   {/snippet}
 
   {#snippet sidebar()}
     {#if issue}
-      <div class="issue-meta-aside">
-        <div class="issue-props">
+      <div class="issue-meta-aside issue-details">
+        <!-- What it is and who has it. -->
+        <div class="issue-props details-group">
           <div class="issue-meta-field">
             <p class="issue-meta-field-label">Status</p>
             <div class="relative">
-              <button class="prop-trigger" class:prop-trigger-edit={editable} aria-haspopup={editable ? "menu" : undefined}
+              <button disabled={!editable} class="prop-trigger" class:prop-trigger-edit={editable} aria-haspopup={editable ? "menu" : undefined}
                       aria-expanded={editable ? openMenu === "status" : undefined}
                       title={editable ? "Change status (S)" : undefined}
                       onclick={(e) => toggleMenu("status", e)}>
                 <StatusIcon status={issue.status} size={14} />
-                <span class="text-[var(--text)]">{statusLabel(issue.status)}</span>
+                <span class="truncate" style="color: {statusCssColor(issue.status)}">{statusLabel(issue.status)}</span>
               </button>
-              {#if openMenu === "status"}{@render menuPanel(statusOptions)}{/if}
+              {#if openMenu === "status"}{@render menuPanel(statusOptions, "end")}{/if}
             </div>
           </div>
 
-          <div class="issue-meta-field">
-            <p class="issue-meta-field-label">Priority</p>
-            <div class="relative">
-              <button class="prop-trigger" class:prop-trigger-edit={editable} aria-haspopup={editable ? "menu" : undefined}
-                      aria-expanded={editable ? openMenu === "priority" : undefined}
-                      title={editable ? "Change priority (P)" : undefined}
-                      onclick={(e) => toggleMenu("priority", e)}>
-                <PriorityIcon priority={issue.priority} />
-                <span class={priorityTextClass(issue.priority)}>{priorityLabel(issue.priority)}</span>
-              </button>
-              {#if openMenu === "priority"}{@render menuPanel(priorityOptions)}{/if}
-            </div>
-          </div>
-
-          <div class="issue-meta-field">
-            <p class="issue-meta-field-label">Module</p>
-            <div class="relative flex items-center min-w-0">
-              <button class="prop-trigger flex-1" class:prop-trigger-edit={editable} aria-haspopup={editable ? "menu" : undefined}
-                      aria-expanded={editable ? openMenu === "module" : undefined}
-                      title={editable ? "Change module (M)" : undefined}
-                      onclick={(e) => toggleMenu("module", e)}>
-                {#if currentModule?.emoji}
-                  <ProjectIcon value={currentModule.emoji} size={14} class="text-[var(--text-muted)] shrink-0" />
-                {/if}
-                <span class="truncate {currentModule ? 'text-[var(--text)]' : 'text-[var(--text-faint)]'}">
-                  {currentModule?.name ?? "None"}
-                </span>
-              </button>
-              {#if currentModule}
-                {@const target = currentModule.id}
-                <button
-                  class="size-6 flex items-center justify-center rounded text-[var(--text-faint)]
-                         hover:text-[var(--accent)] hover:bg-[var(--bg-subtle)] transition-colors shrink-0"
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    navigate(`/${projectIdentifier}/modules/${target}`);
-                  }}
-                  title="Open module"
-                  aria-label="Open module"
-                >
-                  <ArrowUpRight size={13} />
+          {#if currentModule || (editable && modules.length > 0)}
+            <div class="issue-meta-field">
+              <p class="issue-meta-field-label">Module</p>
+              <div class="relative flex items-center min-w-0">
+                <button disabled={!editable} class="prop-trigger flex-1" class:prop-trigger-edit={editable} aria-haspopup={editable ? "menu" : undefined}
+                        aria-expanded={editable ? openMenu === "module" : undefined}
+                        title={editable ? "Change module (M)" : undefined}
+                        onclick={(e) => toggleMenu("module", e)}>
+                  {#if currentModule}
+                    {#if currentModule.emoji}
+                      <ProjectIcon value={currentModule.emoji} size={14} class="text-[var(--text-muted)] shrink-0" />
+                    {/if}
+                    <span class="truncate text-[var(--text)]">{currentModule.name}</span>
+                  {:else}
+                    <Plus size={13} class="shrink-0" />
+                    <span class="text-[var(--text-muted)]">Set module</span>
+                  {/if}
                 </button>
-              {/if}
-              {#if openMenu === "module"}{@render menuPanel(moduleOptions)}{/if}
+                {#if currentModule}
+                  {@const target = currentModule.id}
+                  <button
+                    class="size-6 ml-1 -mr-1 flex items-center justify-center rounded text-[var(--text-faint)]
+                           hover:text-[var(--accent)] hover:bg-[var(--bg-subtle)] transition-colors shrink-0"
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      navigate(`/${projectIdentifier}/modules/${target}`);
+                    }}
+                    title="Open module"
+                    aria-label="Open module"
+                  >
+                    <ArrowUpRight size={13} />
+                  </button>
+                {/if}
+                {#if openMenu === "module"}{@render menuPanel(moduleOptions, "end")}{/if}
+              </div>
             </div>
-          </div>
+          {/if}
 
           <!-- LIF-147: who must do it. -->
           <AssigneeField {issue} {editable} onApply={setAssignees} onOpen={() => (openMenu = null)} />
@@ -763,149 +808,198 @@
           <!-- LIF-525: which worker holds it right now. -->
           <ClaimField claim={issue.claim} />
 
-          <div class="issue-meta-field">
-            <p class="issue-meta-field-label">Labels</p>
-            <LabelEditor
-              attached={issue.labels}
-              all={labels}
-              {editable}
-              onToggle={toggleLabel}
-              onCreate={editable ? createLabelInline : undefined}
-              bind:open={() => openMenu === "labels", (v) => (openMenu = v ? "labels" : openMenu === "labels" ? null : openMenu)}
-            />
-          </div>
+          <!-- Always mounted: the "…" menu's link pickers live here. -->
+          <PlanningLinks
+            subject={{ kind: "issue", id: issue.id, identifier: issue.identifier, projectId: issue.project_id, title: issue.title }}
+            project={projectIdentifier}
+            {navigate}
+            editable={editable && !isSignedOut()}
+            bind:picking={planningPicking}
+            bind:links={planningLinks}
+            onChange={() => void refreshActivity()}
+          />
+        </div>
 
-          {#each DATE_FIELDS as { field, label, menu } (field)}
-            {@const day = issue[field]}
-            {@const due = field === "target_date" ? dueState(issue) : null}
-            {#if day || editable}
+        <!-- How it is scheduled. Readers see only what is set. -->
+        {#if editable || issue.priority !== "none" || issue.labels.length > 0 || issue.start_date || issue.target_date}
+          <div class="issue-props details-group">
+            {#if editable || issue.priority !== "none"}
               <div class="issue-meta-field">
-                <p class="issue-meta-field-label">{label}</p>
+                <p class="issue-meta-field-label">Priority</p>
                 <div class="relative">
-                  <button class="prop-trigger" class:prop-trigger-edit={editable}
-                          aria-haspopup={editable ? "dialog" : undefined}
-                          aria-expanded={editable ? openMenu === menu : undefined}
-                          title={editable ? (field === "target_date" ? "Set the due date (D)" : "Set the start date") : undefined}
-                          onclick={(e) => toggleMenu(menu, e)}>
-                    <CalendarDays size={14} class={due === "overdue" ? "text-[var(--error)]" : due ? "text-[var(--warn)]" : "text-[var(--text-faint)]"} />
-                    {#if day}
-                      <span class={due === "overdue" ? "text-[var(--error)] font-medium" : "text-[var(--text)]"}>{formatDay(day)}</span>
-                      {#if due === "overdue"}<span class="text-micro text-[var(--error)]">overdue</span>
-                      {:else if due === "today"}<span class="text-micro text-[var(--warn-text)]">today</span>{/if}
+                  <button disabled={!editable} class="prop-trigger" class:prop-trigger-edit={editable} aria-haspopup={editable ? "menu" : undefined}
+                          aria-expanded={editable ? openMenu === "priority" : undefined}
+                          title={editable ? "Change priority (P)" : undefined}
+                          onclick={(e) => toggleMenu("priority", e)}>
+                    {#if issue.priority === "none"}
+                      <Plus size={13} class="shrink-0" />
+                      <span class="text-[var(--text-muted)]">Set priority</span>
                     {:else}
-                      <span class="text-[var(--text-faint)]">None</span>
+                      <PriorityIcon priority={issue.priority} />
+                      <span class={priorityTextClass(issue.priority)}>{priorityLabel(issue.priority)}</span>
                     {/if}
                   </button>
-                  {#if openMenu === menu}
-                    <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-                    <div class="prop-menu p-2 w-[220px]" role="dialog" aria-label="{label} date" tabindex="-1" onclick={(e) => e.stopPropagation()}>
-                      <input
-                        type="date"
-                        class="w-full h-8 px-2 rounded-md text-body-sm bg-[var(--bg)] border border-[var(--border)] text-[var(--text)] outline-none focus:border-[var(--accent)]"
-                        value={day ?? ""}
-                        aria-label="{label} date"
-                        onchange={(e) => setDate(field, (e.currentTarget as HTMLInputElement).value)}
-                        onkeydown={(e) => {
-                          if (e.key === "Escape") {
-                            e.stopPropagation();
-                            openMenu = null;
-                          }
-                        }}
-                      />
-                      {#if day}
-                        <button class="mt-1.5 w-full text-left px-2 py-1 rounded-md text-caption text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
-                                onclick={() => setDate(field, "")}>
-                          Clear the {label.toLowerCase()} date
-                        </button>
-                      {/if}
-                    </div>
-                  {/if}
+                  {#if openMenu === "priority"}{@render menuPanel(priorityOptions, "end")}{/if}
                 </div>
               </div>
             {/if}
-          {/each}
-        </div>
 
-        <!-- LIF-485: user and date blockers. -->
-        {#if issue.waits?.length || editable}
-          <div class="meta-section">
-            <WaitEditor
-              issueId={issue.id}
-              projectId={issue.project_id}
-              waits={issue.waits ?? []}
-              {editable}
-              onChange={(next) => {
-                if (!issue) return;
-                issue = { ...issue, waits: next };
-                void refreshActivity();
-              }}
-            />
-          </div>
-        {/if}
+            {#if editable || issue.labels.length > 0}
+              <div class="issue-meta-field">
+                <p class="issue-meta-field-label">Labels</p>
+                <div class="issue-labels min-w-0">
+                  <LabelEditor
+                    attached={issue.labels}
+                    all={labels}
+                    {editable}
+                    hideEmptyWhenEditable
+                    showAddText
+                    onToggle={toggleLabel}
+                    onCreate={editable ? createLabelInline : undefined}
+                    bind:open={() => openMenu === "labels", (v) => (openMenu = v ? "labels" : openMenu === "labels" ? null : openMenu)}
+                  />
+                </div>
+              </div>
+            {/if}
 
-        {#if editable || hasRelations(issue)}
-          <div class="issue-meta-relations meta-section">
-            {#each RELATION_KINDS as kind (kind.field)}
-              {@const rels = relationsOf(issue, kind)}
-              {#if rels.length > 0}
+            {#each DATE_FIELDS as { field, label, menu } (field)}
+              {@const day = issue[field]}
+              {@const due = field === "target_date" ? dueState(issue) : null}
+              {#if day || editable}
                 <div class="issue-meta-field">
-                  <p class="issue-meta-field-label">{kind.label}</p>
-                  <ul class="flex flex-col gap-0.5 m-0 p-0 list-none -mx-2">
-                    {#each rels as rel (rel)}
-                      {@const other = related.get(rel)}
-                      <li class="group/rel flex items-center gap-2 rounded-md px-2 py-1 hover:bg-[var(--bg-subtle)] transition-colors min-w-0">
-                        {#if other}
-                          <StatusIcon status={other.status} size={13} />
-                        {/if}
-                        <button
-                          class="flex-1 min-w-0 flex items-baseline gap-2 text-left"
-                          aria-label={rel}
-                          title="{rel}{other ? `: ${other.title}` : ''}  ·  Shift-click to preview"
-                          onclick={(e) => openRelation(e, rel)}
-                        >
-                          <span class="shrink-0 text-caption font-mono {relationIdClass(kind.field)}">{rel}</span>
-                          {#if other}
-                            <span class="truncate text-caption {TERMINAL_STATUSES.includes(other.status) ? 'text-[var(--text-faint)] line-through' : 'text-[var(--text-muted)]'}">{other.title}</span>
-                          {/if}
-                        </button>
-                        {#if editable}
-                          <button
-                            class="shrink-0 opacity-0 group-hover/rel:opacity-100 focus-visible:opacity-100 text-[var(--text-faint)] hover:text-[var(--error)] transition-opacity"
-                            title="Remove every relation with {rel}"
-                            aria-label="Remove relation with {rel}"
-                            onclick={() => removeRelation(rel)}
-                          >
-                            <X size={12} />
+                  <p class="issue-meta-field-label">{label}</p>
+                  <div class="relative">
+                    <button disabled={!editable} class="prop-trigger" class:prop-trigger-edit={editable}
+                            aria-haspopup={editable ? "dialog" : undefined}
+                            aria-expanded={editable ? openMenu === menu : undefined}
+                            title={editable ? (field === "target_date" ? "Set the due date (D)" : "Set the start date") : undefined}
+                            onclick={(e) => toggleMenu(menu, e)}>
+                      <CalendarDays size={14} class="shrink-0 {due === 'overdue' ? 'text-[var(--error)]' : due ? 'text-[var(--warn)]' : 'text-[var(--text-faint)]'}" />
+                      {#if day}
+                        <span class={due === "overdue" ? "text-[var(--error)] font-medium" : "text-[var(--text)]"}>{formatDay(day)}</span>
+                        {#if due === "overdue"}<span class="text-micro text-[var(--error)]">overdue</span>
+                        {:else if due === "today"}<span class="text-micro text-[var(--warn-text)]">today</span>{/if}
+                      {:else}
+                        <span class="text-[var(--text-muted)]">Set {label.toLowerCase()} date</span>
+                      {/if}
+                    </button>
+                    {#if openMenu === menu}
+                      <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+                      <div bind:this={menuPanelEl} class="prop-menu prop-menu-end p-2 w-[220px]" role="dialog" aria-label="{label} date" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+                        <input
+                          type="date"
+                          class="w-full h-8 px-2 rounded-md text-body-sm bg-[var(--bg)] border border-[var(--border)] text-[var(--text)] outline-none focus:border-[var(--accent)]"
+                          value={day ?? ""}
+                          aria-label="{label} date"
+                          onchange={(e) => setDate(field, (e.currentTarget as HTMLInputElement).value)}
+                        />
+                        {#if day}
+                          <button class="mt-1.5 w-full text-left px-2 py-1 rounded-md text-caption text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
+                                  onclick={() => setDate(field, "")}>
+                            Clear the {label.toLowerCase()} date
                           </button>
                         {/if}
-                      </li>
-                    {/each}
-                  </ul>
+                      </div>
+                    {/if}
+                  </div>
                 </div>
               {/if}
             {/each}
+          </div>
+        {/if}
 
-            {#if editable}
-              <div class="relative">
-                <button
-                  class="flex items-center gap-1.5 text-body-sm rounded-md px-2 py-1 -mx-2
-                         text-[var(--text-faint)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
-                  aria-haspopup="menu"
-                  aria-expanded={openMenu === "relation"}
-                  onclick={(e) => toggleMenu("relation", e)}
-                >
-                  <Plus size={13} />
-                  Add relation
-                </button>
-                {#if openMenu === "relation"}{@render menuPanel(relationOptions)}{/if}
+        <!-- What it waits on and how it connects. -->
+        {#if editable || issue.waits?.length || hasRelations(issue)}
+          <div class="details-group flex flex-col gap-3">
+            <!-- LIF-485: user and date blockers. -->
+            {#if issue.waits?.length || editable}
+              <div class="wait-block" tabindex="-1" bind:this={holdsBlock}>
+                <WaitEditor
+                  issueId={issue.id}
+                  projectId={issue.project_id}
+                  waits={issue.waits ?? []}
+                  {editable}
+                  onChange={(next) => {
+                    if (!issue) return;
+                    issue = { ...issue, waits: next };
+                    void refreshActivity();
+                  }}
+                />
+              </div>
+            {/if}
+
+            {#if editable || hasRelations(issue)}
+              <div class="issue-meta-relations">
+                <div class="details-row">
+                  <p class="details-label">Relations</p>
+                  {#if editable}
+                    <div class="relative">
+                      <button
+                        class="prop-trigger prop-trigger-edit"
+                        aria-haspopup="menu"
+                        aria-expanded={openMenu === "relation"}
+                        onclick={(e) => toggleMenu("relation", e)}
+                      >
+                        <Plus size={13} class="shrink-0" />
+                        <span class="text-[var(--text-muted)]">Add relation</span>
+                      </button>
+                      {#if openMenu === "relation"}{@render menuPanel(relationOptions, "end")}{/if}
+                    </div>
+                  {/if}
+                </div>
+                {#each RELATION_KINDS as kind (kind.field)}
+                  {@const rels = relationsOf(issue, kind)}
+                  {#if rels.length > 0}
+                    <div class="issue-meta-field">
+                      <p class="issue-meta-field-label">{kind.label}</p>
+                      <ul class="flex flex-col gap-0.5 m-0 p-0 list-none -mx-2">
+                        {#each rels as rel (rel)}
+                          {@const other = related.get(rel)}
+                          <li class="group/rel flex items-center gap-2 rounded-md px-2 py-1 hover:bg-[var(--bg-subtle)] transition-colors min-w-0">
+                            {#if other}
+                              <StatusIcon status={other.status} size={13} />
+                            {/if}
+                            <button
+                              class="flex-1 min-w-0 flex items-baseline gap-2 text-left"
+                              aria-label={rel}
+                              title="{rel}{other ? `: ${other.title}` : ''}  ·  Shift-click to preview"
+                              onclick={(e) => openRelation(e, rel)}
+                            >
+                              <span class="shrink-0 text-caption font-mono {relationIdClass(kind.field)}">{rel}</span>
+                              {#if other}
+                                <span class="truncate text-caption {TERMINAL_STATUSES.includes(other.status) ? 'text-[var(--text-faint)] line-through' : 'text-[var(--text-muted)]'}">{other.title}</span>
+                              {/if}
+                            </button>
+                            {#if editable}
+                              <button
+                                class="shrink-0 opacity-0 group-hover/rel:opacity-100 focus-visible:opacity-100 text-[var(--text-faint)] hover:text-[var(--error)] transition-opacity"
+                                title="Remove every relation with {rel}"
+                                aria-label="Remove relation with {rel}"
+                                onclick={() => removeRelation(rel)}
+                              >
+                                <X size={12} />
+                              </button>
+                            {/if}
+                          </li>
+                        {/each}
+                      </ul>
+                    </div>
+                  {/if}
+                {/each}
               </div>
             {/if}
           </div>
         {/if}
 
-        <div class="meta-section flex flex-col gap-1 text-caption text-[var(--text-faint)]">
-          <span>Created <TimeAgo date={issue.created_at.replace(" ", "T")} class="text-[var(--text-muted)]" /></span>
-          <span>Updated <TimeAgo date={issue.updated_at.replace(" ", "T")} class="text-[var(--text-muted)]" /></span>
+        <div class="details-group flex flex-col gap-1.5 text-caption">
+          <div class="details-row">
+            <span class="text-[var(--text-muted)]">Created</span>
+            <TimeAgo date={issue.created_at.replace(" ", "T")} class="text-[var(--text-muted)]" />
+          </div>
+          <div class="details-row">
+            <span class="text-[var(--text-muted)]">Updated</span>
+            <TimeAgo date={issue.updated_at.replace(" ", "T")} class="text-[var(--text-muted)]" />
+          </div>
         </div>
       </div>
     {/if}
@@ -925,9 +1019,11 @@
 {/if}
 
 <!-- One popover shell for every picker in the view. -->
-{#snippet menuPanel(options: import("svelte").Snippet)}
+{#snippet menuPanel(options: import("svelte").Snippet, align: "start" | "end" = "start")}
+  <!-- "end" hangs the menu from the value column's right edge, over the
+       labels, so it stays inside a narrow sidebar or drawer. -->
   <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
-  <div class="prop-menu py-1 w-[190px]" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+  <div bind:this={menuPanelEl} class="prop-menu py-1 w-[190px]" class:prop-menu-end={align === "end"} role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
     {@render options()}
   </div>
 {/snippet}
@@ -988,38 +1084,118 @@
 </script>
 
 <style>
-  /* Properties read as label / value rows. */
+  /* ── Summary status, under the title ─────────────────── */
+  .summary-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: var(--text-body-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    border-radius: 0.375rem;
+    padding: 0.125rem 0.375rem;
+    margin: 0 -0.375rem;
+    transition: background-color 120ms;
+  }
+  button.summary-status {
+    cursor: pointer;
+  }
+  button.summary-status[aria-expanded="true"] {
+    background: var(--bg-subtle);
+  }
+  button.summary-status:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  @media (hover: hover) {
+    button.summary-status:hover {
+      background: var(--bg-subtle);
+    }
+  }
+
+  /* ── Details: groups of label / value rows, values on the right ── */
+  .details-group + .details-group {
+    border-top: 1px solid var(--border);
+    padding-top: 1.125rem;
+  }
   .issue-props {
     display: flex;
     flex-direction: column;
-    gap: 0.125rem;
+    gap: 0.25rem;
   }
   .issue-props :global(> .issue-meta-field) {
     display: grid;
-    grid-template-columns: 4.75rem minmax(0, 1fr);
+    grid-template-columns: minmax(4.5rem, max-content) minmax(0, 1fr);
     align-items: start;
-    gap: 0.5rem;
+    gap: 0.75rem;
   }
-  .issue-props :global(> .issue-meta-field > .issue-meta-field-label) {
-    padding-top: 0.4rem;
+  .details-label,
+  .issue-props :global(> .issue-meta-field > .issue-meta-field-label),
+  .wait-block :global(> .issue-meta-field > .issue-meta-field-label) {
+    margin: 0;
+    padding-top: 0.375rem;
     text-transform: none;
     letter-spacing: 0;
-    font-size: var(--text-caption);
-    font-weight: 500;
+    font-size: var(--text-body-sm);
+    font-weight: 400;
+    line-height: 1.25;
     color: var(--text-muted);
   }
-  .meta-section {
-    border-top: 1px solid var(--border);
-    margin: 0 -1.25rem;
-    padding: 1.125rem 1.25rem 0;
+  .details-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-width: 0;
+  }
+  .details-row > .details-label {
+    padding-top: 0;
+  }
+  .details-row .prop-trigger {
+    width: auto;
+  }
+  /* Shared fields keep their own markup; only their alignment follows
+     the rows here. */
+  .issue-props :global([data-testid="issue-assignee"] > button),
+  .issue-props :global([data-testid="issue-claim"] > div) {
+    align-items: flex-end;
+    text-align: right;
+  }
+  .issue-props :global([data-testid="issue-claim"] > div > span),
+  .issue-props :global([data-planning-field] .planning-link) {
+    justify-content: flex-end;
+  }
+  .issue-labels :global(> .relative > .flex) {
+    justify-content: flex-end;
+  }
+  /* "Waiting on" sits beside its "Add blocker" button; the list and the
+     form take the full width below. */
+  .wait-block :global(> .issue-meta-field) {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    column-gap: 0.75rem;
+    row-gap: 0.5rem;
+  }
+  .wait-block :global(> .issue-meta-field > .issue-meta-field-label) {
+    padding-top: 0;
+  }
+  .wait-block :global(> .issue-meta-field > ul),
+  .wait-block :global(> .issue-meta-field > form) {
+    flex-basis: 100%;
+  }
+  .wait-block :global(> .issue-meta-field > button) {
+    margin-left: auto;
   }
   .prop-trigger {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 0.5rem;
     width: 100%;
     min-width: 0;
-    text-align: left;
+    text-align: right;
     font-size: var(--text-body-sm);
     border-radius: 0.375rem;
     padding: 0.25rem 0.5rem;
@@ -1039,6 +1215,9 @@
     }
   }
   .prop-menu {
+    overflow-y: auto;
+    max-height: min(20rem, 48dvh);
+    scroll-margin-block: 6rem 1rem;
     position: absolute;
     left: -0.5rem;
     top: 100%;
@@ -1049,6 +1228,17 @@
     border-radius: 0.5rem;
     box-shadow: 0 10px 24px -8px rgb(0 0 0 / 0.35);
     animation: popover-in 140ms var(--ease-out-expo);
+    max-width: calc(100vw - 2rem);
+  }
+  .prop-menu-end {
+    left: auto;
+    right: -0.5rem;
+  }
+  /* The label picker opens from the value column too; hang it from the
+     right edge for the same reason. */
+  .issue-labels :global(> .relative > .absolute) {
+    left: auto;
+    right: -0.5rem;
   }
   .menu-item {
     width: 100%;
@@ -1069,20 +1259,5 @@
   .menu-item-on {
     color: var(--accent);
     background: var(--accent-subtle);
-  }
-  .strip-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    height: 1.6rem;
-    padding: 0 0.55rem;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    font-size: var(--text-caption);
-    color: var(--text-muted);
-    max-width: 14rem;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
   }
 </style>

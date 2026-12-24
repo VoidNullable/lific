@@ -1,23 +1,38 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.VoidNullable/lific",
-  "title": "Lific",
-  "description": "Local-first, lightweight issue tracker. Single binary, SQLite-backed, MCP-native.",
+  "title": "Lific: issue tracker for coding agents",
+  "description": "Claim issues across parallel agents and resume work from a project briefing. Local SQLite storage.",
   "websiteUrl": "https://lific.dev",
+  "icons": [
+    {
+      "src": "https://lific.dev/logo.webp",
+      "mimeType": "image/webp",
+      "sizes": ["256x256"]
+    }
+  ],
   "repository": {
     "url": "https://github.com/VoidNullable/lific",
     "source": "github"
   },
-  "version": "3.1.1",
+  "version": "4.0.0",
   "packages": [
     {
       "registryType": "cargo",
       "registryBaseUrl": "https://crates.io",
       "identifier": "lific",
-      "version": "3.1.1",
+      "version": "4.0.0",
       "transport": {
         "type": "stdio"
       },
+      "environmentVariables": [
+        {
+          "name": "LIFIC_TOKEN",
+          "description": "Agent key for an initialized local instance. See https://lific.dev/docs/agent-setup before connecting.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ],
       "packageArguments": [
         {
           "type": "positional",

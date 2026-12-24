@@ -25,8 +25,9 @@
   import { attachmentThumbnailUrl, attachmentUrl } from "../api";
   import { THUMBNAIL_EDGE } from "../imageSize";
   import { projectCodeOf, refKind, routeFor } from "../references";
+  import { isTypingContext } from "../shortcuts";
   import FormatToolbar from "./FormatToolbar.svelte";
-  import { loadEditor } from "./loadEditor";
+  import { editorReady, loadEditor } from "./loadEditor";
   import type { FormatAction } from "./cm/commands";
   import type { LinkAt } from "./cm/links";
   import type { MarkdownEditorHandle } from "./cm/index";
@@ -72,6 +73,10 @@
   // svelte-ignore state_referenced_locally
   const initial = doc;
 
+  // With the editor already here it takes the text over before the first
+  // paint, and rendering it a first time would only be thrown away.
+  const waiting = !editorReady();
+
   let host = $state<HTMLDivElement | null>(null);
   let handle = $state<MarkdownEditorHandle | null>(null);
   let mod: EditorModule | null = null;
@@ -80,6 +85,8 @@
   let destroyed = false;
   /** A focus request made before the editor finished loading. */
   let pendingFocus: "end" | "keep" | null = null;
+  /** What had focus then. Someone who has moved to another field keeps it. */
+  let focusedBefore: Element | null = null;
   /** Snippets inserted before the editor finished loading. */
   const pendingInserts: string[] = [];
 
@@ -302,7 +309,8 @@
         handle = h;
         onReady?.(h, m);
         for (const snippet of pendingInserts.splice(0)) h.insertSnippet(snippet);
-        if (pendingFocus) h.focus(pendingFocus);
+        const movedOn = document.activeElement !== focusedBefore && isTypingContext();
+        if (pendingFocus && !movedOn) h.focus(pendingFocus);
         pendingFocus = null;
       })
       .catch(() => {
@@ -321,10 +329,15 @@
     if (hoverHide) clearTimeout(hoverHide);
   });
 
+  function queueFocus(where: "end" | "keep") {
+    pendingFocus = where;
+    focusedBefore = document.activeElement;
+  }
+
   /** Focus the editor; "end" also moves the caret to the end. */
   export function focus(where: "end" | "keep" = "keep") {
     if (handle) handle.focus(where);
-    else pendingFocus = where;
+    else queueFocus(where);
   }
 
   /** Insert a Markdown snippet at the caret (or at the end when the editor
@@ -332,7 +345,7 @@
   export function insert(snippet: string) {
     if (!handle) {
       pendingInserts.push(snippet);
-      pendingFocus = "keep";
+      queueFocus("keep");
       return;
     }
     if (!handle.view.hasFocus && handle.view.state.selection.main.head === 0 && handle.text()) {
@@ -357,7 +370,7 @@
     onmouseout={onHostOut}
   >
     <div bind:this={host}></div>
-    {#if !handle}
+    {#if !handle && (waiting || loadError)}
       {#if initial.trim()}
         <Markdown content={initial} class={fallbackClass} />
       {:else}
@@ -444,6 +457,58 @@
   }
   .md-editor--loading {
     cursor: progress;
+  }
+  /* Until the editor arrives, the rendered text takes the editor's shape, so
+     nothing below it moves. 0.65625rem is the editor's blank line. Comments
+     and read-only text keep the ordinary prose look. */
+  .md-editor--loading :global(.prose :is(h1, h2, h3, h4):not(:first-child)) {
+    margin-top: calc(0.65625rem + 0.9em);
+  }
+  .md-editor--loading :global(.prose :is(h1, h2, h3, h4)) {
+    margin-bottom: calc(0.65625rem + 0.25em);
+  }
+  .md-editor--loading :global(.prose > :is(ul, ol)) {
+    margin-block: 0.65625rem;
+  }
+  .md-editor--loading :global(.prose li),
+  .md-editor--loading :global(.prose li > :is(ul, ol)) {
+    margin-block: 0;
+  }
+  .md-editor--loading :global(.prose hr) {
+    margin-block: calc(1.6em - 0.5px);
+  }
+  .md-editor--loading :global(.prose > table) {
+    margin-block: 0.75625rem;
+  }
+  .md-editor--loading :global(.prose > table:first-child) {
+    margin-top: 0.93rem;
+  }
+  /* One line for the opening fence, holding the label and the copy button,
+     and one for the closing fence. */
+  .md-editor--loading :global(.prose .code-block-wrapper > pre) {
+    padding: calc(2.25rem - 1px) 1rem calc(0.8125rem * 1.55 + 0.35rem);
+    white-space: break-spaces;
+    overflow-wrap: anywhere;
+    line-height: 1.55;
+    font-size: 0.8125rem;
+    margin-block: 0.65625rem;
+    background: color-mix(in srgb, var(--text) 5%, transparent);
+    box-shadow: none;
+  }
+  .md-editor--loading :global(.prose .code-block-wrapper::before) {
+    content: attr(data-lang);
+    position: absolute;
+    top: calc(0.35rem + 1px);
+    right: calc(2.75rem + 1px);
+    font-size: 0.6875rem;
+    line-height: 1.55;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-faint);
+  }
+  .md-editor--loading :global(.prose .code-copy-btn) {
+    top: 0.25rem;
+    opacity: 1;
   }
   .md-editor__placeholder {
     margin: 0;

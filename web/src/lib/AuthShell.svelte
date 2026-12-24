@@ -2,7 +2,7 @@
   // LIF-203 v6: the auth screen IS Lific, signed out. It wears the real
   // application chrome so you feel like you are already inside the product:
   //
-  //   - the 230px --chrome sidebar (real brand header + version pill, a
+  //   - the 260px --chrome sidebar (real brand header + version pill, a
   //     signed-out footer identity slot, the real theme cycle)
   //   - the --chrome topbar with a breadcrumb (the host you are on, a plain
   //     fact for self-hosters, no decoration) and the exact segmented switcher
@@ -17,6 +17,7 @@
   // mascot rests silently in the corner at the app's empty-state scale.
   import GitHubLink from "./GitHubLink.svelte";
   import Mascot from "./Mascot.svelte";
+  import Skeleton from "./Skeleton.svelte";
   import {
     getPreference,
     setPreference,
@@ -28,6 +29,7 @@
 
   let {
     mode,
+    signups,
     navigate,
     next = "/",
     host,
@@ -42,6 +44,9 @@
   }: {
     /** Which auth surface is active; drives the switcher + breadcrumb. */
     mode: "login" | "signup";
+    /** Whether this instance takes new accounts: null while that is being
+     *  asked, "unknown" when the answer could not be read. */
+    signups: "open" | "closed" | "unknown" | null;
     navigate: (path: string) => void;
     /** The page to continue to after auth; kept when switching sign in / sign up. */
     next?: string;
@@ -59,7 +64,17 @@
     children: import("svelte").Snippet;
   } = $props();
 
-  const crumb = $derived(mode === "signup" ? "Create account" : "Sign in");
+  // Nothing here offers or names account creation until the instance has said
+  // it is open, so a closed one never shows it, not even for a moment.
+  const pending = $derived(mode === "signup" && signups === null);
+  const crumb = $derived(
+    mode === "login" ? "Sign in" : pending ? "" : signups === "closed" ? "Signups closed" : "Create account",
+  );
+  const prompt = $derived(
+    pending ? "" : mode === "signup" && signups !== "closed" ? "Create account to continue" : "Sign in to continue",
+  );
+  // Unknown keeps the way to the signup page, which can ask again.
+  const canSwitch = $derived(signups === "open" || signups === "unknown");
 
   // Theme cycle, identical behavior to the real sidebar footer control.
   let themePref = $state<ThemePreference>(getPreference());
@@ -73,7 +88,7 @@
 
 {#snippet themeButton(extra: string)}
   <button
-    class="size-8 shrink-0 grid place-items-center rounded-md
+    class="size-8 pointer-coarse:size-10 shrink-0 grid place-items-center rounded-md
            text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors {extra}"
     onclick={cycleTheme}
     title="Theme: {themePref}"
@@ -96,25 +111,25 @@
            shadow-[inset_0_1px_2px_rgba(0,0,0,0.10)]"
   >
     <button
-      class="flex items-center gap-1 px-2.5 py-1 rounded text-caption font-medium transition-all
+      class="flex items-center gap-1 px-1.5 sm:px-2.5 py-1 pointer-coarse:py-2 rounded text-caption font-medium whitespace-nowrap transition-colors
              {mode === 'login'
         ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.16),0_1px_1px_rgba(0,0,0,0.10)]'
         : 'text-[var(--text-muted)] hover:text-[var(--text)]'}"
       aria-pressed={mode === "login"}
       onclick={() => navigate(authRouteFor("login", next))}
     >
-      <LogIn size={11} class="shrink-0" />
+      <LogIn size={11} class="shrink-0 max-sm:hidden" />
       Sign in
     </button>
     <button
-      class="flex items-center gap-1 px-2.5 py-1 rounded text-caption font-medium transition-all
+      class="flex items-center gap-1 px-1.5 sm:px-2.5 py-1 pointer-coarse:py-2 rounded text-caption font-medium whitespace-nowrap transition-colors
              {mode === 'signup'
         ? 'bg-[var(--surface)] text-[var(--text)] shadow-[0_1px_2px_rgba(0,0,0,0.16),0_1px_1px_rgba(0,0,0,0.10)]'
         : 'text-[var(--text-muted)] hover:text-[var(--text)]'}"
       aria-pressed={mode === "signup"}
       onclick={() => navigate(authRouteFor("signup", next))}
     >
-      <UserPlus size={11} class="shrink-0" />
+      <UserPlus size={11} class="shrink-0 max-sm:hidden" />
       Create account
     </button>
   </div>
@@ -122,7 +137,7 @@
 
 <div class="h-dvh flex overflow-hidden bg-[var(--chrome)]">
   <!-- ── SIDEBAR (signed out) ──────────────────────────────── -->
-  <aside class="hidden lg:flex w-[230px] shrink-0 flex-col bg-[var(--chrome)] select-none">
+  <aside class="hidden lg:flex w-[260px] shrink-0 flex-col bg-[var(--chrome)] select-none">
     <!-- Brand header, identical to the app. -->
     <div class="px-3 pt-3 pb-2">
       <div class="flex items-center gap-2.5 px-1 py-1">
@@ -153,7 +168,7 @@
             Not signed in
           </div>
           <div class="text-micro text-[var(--text-faint)] leading-tight mt-0.5">
-            {crumb} to continue
+            {prompt || "\u00a0"}
           </div>
         </div>
       </div>
@@ -163,12 +178,13 @@
 
   <!-- ── Right column: topbar + recessed content panel ─────── -->
   <div class="flex-1 min-w-0 flex flex-col">
-    <div class="shrink-0 flex items-center gap-3 px-4 sm:px-6 py-2 bg-[var(--chrome)]">
-      <!-- Breadcrumb: host (a plain fact) › current surface. -->
-      <div class="flex items-center gap-1.5 min-w-0">
-        <img src="/logo.webp" alt="" width="20" height="20" class="rounded shrink-0 lg:hidden" />
+    <div class="shrink-0 flex items-center gap-1 sm:gap-3 px-2 sm:px-6 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] bg-[var(--chrome)]">
+      <!-- Breadcrumb: host (a plain fact) › current surface. On a phone the
+           switcher beside it already names the surface, so only the logo stays. -->
+      <div class="flex items-center gap-1.5 min-w-5">
+        <img src="/logo.webp" alt="" width="20" height="20" class="size-5 rounded shrink-0 lg:hidden" />
         {#if instanceName}
-          <span class="hidden sm:inline text-body-sm font-medium text-[var(--text-muted)] truncate max-w-[16rem]" title={host}>
+          <span class="hidden sm:inline text-body-sm font-medium text-[var(--text-muted)] truncate max-w-[16rem]" title="{instanceName} ({host})">
             {instanceName}
           </span>
         {:else}
@@ -176,12 +192,17 @@
             {host}
           </span>
         {/if}
-        <ChevronRight size={12} class="hidden sm:inline text-[var(--text-faint)] shrink-0" />
-        <span class="text-body-sm font-medium text-[var(--text)]">{crumb}</span>
+        {#if crumb}
+          <ChevronRight size={12} class="hidden sm:inline text-[var(--text-faint)] shrink-0" />
+          <span class="hidden sm:inline text-body-sm font-medium text-[var(--text)] whitespace-nowrap">{crumb}</span>
+        {/if}
       </div>
 
-      <div class="ml-auto flex items-center gap-2">
-        {@render switcher()}
+      <div class="ml-auto flex items-center gap-1 sm:gap-2 shrink-0">
+        <!-- Holds its height while hidden, so the bar never changes size. -->
+        <div class={canSwitch ? "" : "invisible w-0 overflow-hidden"} inert={!canSwitch}>
+          {@render switcher()}
+        </div>
         {@render themeButton("lg:hidden")}
       </div>
     </div>
@@ -192,12 +213,19 @@
         <div class="min-h-full flex flex-col">
           <div class="flex-1 px-6 sm:px-10 lg:px-14 py-10 lg:py-14">
             <div class="w-full max-w-[28rem]">
-              <h1 class="font-display text-display font-semibold tracking-[-0.02em] text-[var(--text)] leading-[1.08] animate-reveal">
-                {title}
-              </h1>
-              <p class="text-body-lg text-[var(--text-muted)] leading-relaxed mt-2.5 max-w-[40ch] animate-reveal delay-100">
-                {subtitle}
-              </p>
+              {#if pending}
+                <div class="flex flex-col gap-4" role="status" aria-label="Checking whether signups are open">
+                  <Skeleton variant="bar" class="h-9 w-64 max-w-full" />
+                  <Skeleton variant="bar" class="h-4 w-72 max-w-full" />
+                </div>
+              {:else}
+                <h1 class="font-display text-display font-semibold tracking-[-0.02em] text-[var(--text)] leading-[1.08] animate-reveal">
+                  {title}
+                </h1>
+                <p class="text-body-lg text-[var(--text-muted)] leading-relaxed mt-2.5 max-w-[40ch] animate-reveal delay-100">
+                  {subtitle}
+                </p>
+              {/if}
 
               {#if loginMessage}
                 <div class="mt-5 text-body-sm text-[var(--text-muted)] leading-relaxed bg-[var(--bg-subtle)] border border-[var(--border)] rounded-lg px-3.5 py-2.5 max-w-[40ch] animate-reveal delay-100">
@@ -205,14 +233,18 @@
                 </div>
               {/if}
 
-              <div class="mt-8 animate-reveal delay-150">
-                {@render children()}
-              </div>
+              <!-- No reveal on the form itself: a field you can already type
+                   into must never be invisible. -->
+              {#if !pending}
+                <div class="mt-8">
+                  {@render children()}
+                </div>
+              {/if}
             </div>
           </div>
 
           <!-- Silent mascot, resting in the corner at app empty-state scale. -->
-          <div class="pointer-events-none flex justify-end px-6 lg:px-10 pb-6 opacity-90">
+          <div class="pointer-events-none flex justify-end px-6 lg:px-10 pb-[max(1.5rem,env(safe-area-inset-bottom))] opacity-90">
             <Mascot src={mascotSrc} nativeW={mascotW} nativeH={mascotH} scale={0.16} />
           </div>
         </div>

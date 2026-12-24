@@ -1,8 +1,6 @@
 <script lang="ts">
-  // The Pages tab: a folder pane, the page list, and a reading pane (or the
-  // project's page activity when nothing is open). Rows come from the
-  // project's read model (LIF-442); excerpts, editors and link counts come
-  // from `/pages/meta`, which reloads when the rows move.
+  // The list owns the available width. Folders open from the scope picker
+  // and full Markdown only loads when someone requests a preview.
   import {
     listProjects,
     listFolders,
@@ -45,19 +43,23 @@
     CheckCircle2,
     PenLine,
     RotateCcw,
+    ScrollText,
+    ChevronDown,
+    SquareCheck,
   } from "lucide-svelte";
   import { getContext, untrack } from "svelte";
   import Select from "../lib/Select.svelte";
   import Mascot from "../lib/Mascot.svelte";
-  import ErrorState from "../lib/ErrorState.svelte";
+  import ProjectLoadError from "../lib/ProjectLoadError.svelte";
+  import { PROJECT_NOT_FOUND, projectFailure } from "../lib/sync/failure";
   import Skeleton from "../lib/Skeleton.svelte";
-  import TimeAgo from "../lib/TimeAgo.svelte";
+  import { now } from "../lib/now.svelte";
   import { fuzzyMatch, buildSnippet } from "../lib/fuzzy";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte";
   import { toast } from "../lib/toast/toast.svelte";
   import { copyToClipboard } from "../lib/clipboard";
   import { openContextMenu, type ContextMenuItem } from "../lib/contextMenuState.svelte";
-  import { openPagePeek, pagePeekState } from "../lib/pages/pagePeek.svelte";
+  import { longpress } from "../lib/actions/longpress";
   import { shortcutsSuppressed } from "../lib/shortcuts";
   import { currentUser } from "../lib/userState";
   import { loadSeen, saveSeen, snapshotOf, isSeen, withSeen, pruneSeen, type SeenMap } from "../lib/seenStore";
@@ -66,8 +68,7 @@
   import { conventionsState } from "../lib/pages/conventions";
   import FolderTree from "../lib/pages/FolderTree.svelte";
   import PageRowView from "../lib/pages/PageRow.svelte";
-  import ReadingPane from "../lib/pages/ReadingPane.svelte";
-  import PagesPulse from "../lib/pages/PagesPulse.svelte";
+  import PagePreview from "../lib/pages/PagePreview.svelte";
   import PagesTopbar from "../lib/pages/PagesTopbar.svelte";
   import PageBulkBar from "../lib/pages/PageBulkBar.svelte";
   import { PageListView } from "../lib/pages/state.svelte";
@@ -78,8 +79,11 @@
     folderPathLabel,
     folderStats,
     groupPages,
+    hasFixedStatus,
     inScope,
+    PAGE_SCOPES,
     personLabel,
+    quietPages,
     sortPages,
     STATUS_LABEL,
     type FolderScope,
@@ -90,9 +94,11 @@
   let {
     navigate,
     projectIdentifier,
+    initialFolderId = null,
   }: {
     navigate: (path: string) => void;
     projectIdentifier: string;
+    initialFolderId?: number | null;
   } = $props();
 
   // LIF-234: pages are content; viewers browse read-only.
@@ -108,6 +114,7 @@
   // first-line hits.
   const SCORE_THRESHOLD = 0.25;
   const RESULT_CAP = 50;
+  const FOLDERS_WAIT_MS = 150;
   const CONTENT_WEIGHT = 0.6;
   const IDENTIFIER_WEIGHT = 0.9;
   const LABEL_WEIGHT = 0.55;
@@ -120,8 +127,15 @@
   let folders = $state<Folder[]>([]);
   let labels = $state<Label[]>([]);
   let projectLoading = $state(true);
-  let loading = $derived(model === null ? projectLoading : model.coldStart);
+  // Rows without their folders would all sit under Unfiled and then regroup,
+  // so they wait a moment for them. The local copy has both.
+  let foldersFetched = $state(false);
+  let foldersLate = $state(false);
+  let loading = $derived(
+    model === null ? projectLoading : model.coldStart || (!foldersFetched && !foldersLate && model.folders === null),
+  );
   let error = $state("");
+  let failure = $derived(projectFailure(error, model));
   let mutationsInFlight = $state(0);
   let dragId = $state<number | null>(null);
   /** A folder, or null for Unfiled (the list's group header). */
@@ -131,8 +145,8 @@
 
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
-  let foldersOpen = $state(false);
-  let pulseOpen = $state(false);
+  let previewId = $state<number | null>(null);
+  let collapsed = $state(new Set<string>());
 
   // ── Data ─────────────────────────────────────────────
 
@@ -145,9 +159,24 @@
   });
 
   $effect(() => {
+    if (foldersFetched) model?.keepFolders($state.snapshot(folders));
+    else if (model?.folders) folders = model.folders;
+  });
+
+  $effect(() => {
+    if (!model || model.coldStart || foldersFetched || model.folders) return;
+    const timer = setTimeout(() => (foldersLate = true), FOLDERS_WAIT_MS);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
     const id = projectIdentifier;
+    const folder = initialFolderId;
     untrack(() => {
       view.hydrate(id);
+      if (folder !== null) view.scope = folder;
+      previewId = null;
+      collapsed = new Set();
       loadData(id);
     });
   });
@@ -171,7 +200,11 @@
     projectLoading = true;
     error = "";
     seenFor = null;
+    folders = [];
+    foldersFetched = foldersLate = false;
     const cached = cachedProject(ident);
+    // A project seen before needs no list of projects to ask about its folders.
+    const ahead = cached ? loadFolders(cached.id) : null;
     if (cached) {
       project = cached;
       attachModel(cached);
@@ -192,7 +225,7 @@
       cacheProjects(projRes.data);
       const found = projRes.data.find((p: Project) => p.identifier === ident);
       if (!found) {
-        error = `Project ${ident} not found`;
+        error = PROJECT_NOT_FOUND;
         projectLoading = false;
         return;
       }
@@ -208,18 +241,24 @@
     }
     loadProjectRole(resolved.id);
 
-    const [fRes, lRes] = await Promise.all([listFolders(resolved.id), listLabels(resolved.id)]);
+    await (ahead && cached?.id === resolved.id ? ahead : loadFolders(resolved.id));
+    if (ident === projectIdentifier) projectLoading = false;
+  }
+
+  async function loadFolders(projectId: number) {
+    const ident = projectIdentifier;
+    const [fRes, lRes] = await Promise.all([listFolders(projectId), listLabels(projectId)]);
     if (ident !== projectIdentifier) return;
     if (fRes.ok) folders = fRes.data;
     if (lRes.ok) labels = lRes.data;
-    projectLoading = false;
+    foldersFetched = fRes.ok;
+    foldersLate = !fRes.ok;
   }
 
   function attachModel(found: Project) {
     model = ensureProjectModel(found.id);
     setActiveProject(found.id);
     metaMap = metaCache.get(found.id) ?? new Map();
-    metaLoaded = metaCache.has(found.id);
   }
 
   // ── Page metadata ────────────────────────────────────
@@ -227,7 +266,6 @@
   // paints excerpts and editors on the first frame.
   const metaCache = new Map<number, Map<number, PageMeta>>();
   let metaMap = $state<Map<number, PageMeta>>(new Map());
-  let metaLoaded = $state(false);
   let metaTimer: ReturnType<typeof setTimeout> | null = null;
 
   const pagesStamp = $derived(pages.reduce((n, p) => Math.max(n, p.seq), 0) + ":" + pages.length);
@@ -244,7 +282,6 @@
       const next = new Map(res.data.pages.map((m) => [m.id, m]));
       metaCache.set(pid, next);
       metaMap = next;
-      metaLoaded = true;
     }, delay);
     return () => {
       if (metaTimer) clearTimeout(metaTimer);
@@ -261,45 +298,64 @@
   let treePages = $derived(pages.filter((p) => !p.conventions));
   let livePages = $derived(treePages.filter((p) => p.status !== "archived"));
   let archivedPages = $derived(treePages.filter((p) => p.status === "archived"));
+  let drafts = $derived(livePages.filter((p) => p.status === "draft"));
+  let quiet = $derived(quietPages(livePages, new Date(now())));
   let folderIds = $derived(new Set(folders.map((f) => f.id)));
   let stats = $derived(folderStats(livePages, folders));
   let scope = $derived<FolderScope>(
     typeof view.scope === "number" && !folderIds.has(view.scope) && !projectLoading ? "all" : view.scope,
   );
   let scopeIds = $derived(typeof scope === "number" ? descendantIds(folders, scope) : null);
-  let scopeLabel = $derived(
-    scope === "all"
-      ? "All pages"
-      : scope === "archived"
-        ? "Archived"
-        : folderPathLabel(folders, scope) || "Folder",
-  );
+  let scopeLabel = $derived(typeof scope === "number" ? folderPathLabel(folders, scope) || "Folder" : PAGE_SCOPES[scope]);
   let conventionsEntry = $derived<"on" | "off" | "missing">(
     conventions.kind === "page" ? (conventions.page.conventions_enabled !== false ? "on" : "off") : "missing",
   );
   let labelColors = $derived(new Map(labels.map((l) => [l.name, safeLabelColor(l.color)])));
 
-  // Archived pages all share one status, so the status filter stands aside.
-  let activeFilters = $derived(scope === "archived" ? { ...view.filters, statuses: [] } : view.filters);
-  let scopedPages = $derived(
-    scope === "archived" ? archivedPages : livePages.filter((p) => inScope(p, scope, folders, scopeIds)),
-  );
+  let activeFilters = $derived(hasFixedStatus(scope) ? { ...view.filters, statuses: [] } : view.filters);
+  let scopedPages = $derived.by(() => {
+    const current = scope;
+    if (current === "archived") return archivedPages;
+    if (current === "drafts") return drafts;
+    if (current === "quiet") return quiet;
+    return current === "all" ? livePages : livePages.filter((p) => inScope(p, current, folders, scopeIds));
+  });
   let filtered = $derived(applyFilters(scopedPages, activeFilters, metaMap));
-  let showPinnedStrip = $derived(scope === "all" && filterCount(activeFilters) === 0);
+  const rankedByLinks = $derived(view.sort === "links" && view.group !== "edited");
+  let showPinnedStrip = $derived(scope === "all" && filterCount(activeFilters) === 0 && !rankedByLinks);
   let pinnedPages = $derived(
     showPinnedStrip ? filtered.filter((p) => p.pinned).sort((a, b) => b.updated_at.localeCompare(a.updated_at)) : [],
   );
   let groups = $derived.by<PageGroupBlock[]>(() => {
     const rows = showPinnedStrip ? filtered.filter((p) => !p.pinned) : filtered;
-    return groupPages(sortPages(rows, view.sort), view.group, {
+    return groupPages(sortPages(rows, view.sort, metaMap), view.group, {
       folders,
       labelColors,
       scopeFolder: typeof scope === "number" ? scope : undefined,
     });
   });
 
+  // Changing the set of results should never leave a match hidden behind
+  // a previously folded heading.
+  $effect(() => {
+    void scope;
+    void view.group;
+    void view.filters;
+    collapsed = new Set();
+  });
+
+  function toggleGroup(key: string) {
+    const next = new Set(collapsed);
+    if (!next.delete(key)) next.add(key);
+    collapsed = next;
+  }
+
+  function hasHeading(group: PageGroupBlock) {
+    return !!group.label && (view.group !== "folder" || groups.length > 1 || typeof scope !== "number");
+  }
+
   interface SearchHit {
-    page: SyncPageRow;
+    page: ListPage;
     score: number;
     snippet: string | null;
   }
@@ -308,7 +364,10 @@
     const q = view.search.trim();
     if (!q) return [];
     const hits: SearchHit[] = [];
-    for (const page of treePages) {
+    // All pages search includes the archive. A folder or a filter narrows
+    // search too, so the chips above the hits describe what was searched.
+    const candidates = scope === "all" && !filterCount(activeFilters) ? treePages : filtered;
+    for (const page of candidates) {
       const body = metaMap.get(page.id)?.excerpt || page.preview;
       const titleHit = fuzzyMatch(q, page.title);
       const idHit = fuzzyMatch(q, page.identifier);
@@ -333,13 +392,13 @@
   /** The rows on screen, in order: what J/K walks and Ctrl+A selects. */
   let flatRows = $derived.by<ListPage[]>(() => {
     if (searching) return searchHits.map((h) => h.page);
-    return [...pinnedPages, ...groups.flatMap((g) => g.pages)];
+    const rows = [...pinnedPages, ...groups.flatMap((g) => hasHeading(g) && collapsed.has(g.key) ? [] : g.pages)];
+    // A page with several labels occurs in each of those groups. Visit
+    // it once so keyboard navigation won't loop back to its first copy.
+    return view.group === "label" ? [...new Set(rows)] : rows;
   });
 
-  // Label groups can list a page twice; count it once.
-  let shownCount = $derived(
-    loading ? null : searching ? flatRows.length : new Set(flatRows.map((p) => p.id)).size,
-  );
+  let shownCount = $derived(loading ? null : flatRows.length);
 
   let editors = $derived.by<PageMetaPerson[]>(() => {
     const seen = new Map<number, PageMetaPerson>();
@@ -347,19 +406,7 @@
     return [...seen.values()].sort((a, b) => Number(a.is_bot) - Number(b.is_bot) || personLabel(a).localeCompare(personLabel(b)));
   });
 
-  // ── Reading pane ─────────────────────────────────────
-
-  let wide = $state(false);
-  $effect(() => {
-    const mq = window.matchMedia("(min-width: 1280px)");
-    wide = mq.matches;
-    const on = () => (wide = mq.matches);
-    mq.addEventListener("change", on);
-    return () => mq.removeEventListener("change", on);
-  });
-
-  let paneMode = $derived(wide && view.pane);
-  let paneRow = $derived(paneMode && view.focusedId != null ? (treePages.find((p) => p.id === view.focusedId) ?? null) : null);
+  const preview = $derived(previewId === null ? null : treePages.find((p) => p.id === previewId));
 
   const pagePath = (id: number) => `/${projectIdentifier}/pages/${id}`;
 
@@ -376,17 +423,13 @@
   }
 
   function activate(page: ListPage) {
-    if (paneMode) {
-      view.focusedId = page.id;
-      markSeen(page);
-    } else {
-      open(page);
-    }
+    if (canEdit && view.selecting) view.toggleSelected(page.id);
+    else open(page);
   }
 
   function peek(page: ListPage) {
     markSeen(page);
-    openPagePeek(page.id, pagePath(page.id));
+    previewId = page.id;
   }
 
   // ── Changed since the last visit ─────────────────────
@@ -435,7 +478,7 @@
     return out;
   });
 
-  let changedCount = $derived(flatRows.reduce((n, p) => n + (changedIds.has(p.id) ? 1 : 0), 0));
+  let changedCount = $derived(flatRows.filter((p) => changedIds.has(p.id)).length);
 
   function cycleChanged() {
     const n = flatRows.length;
@@ -483,7 +526,10 @@
     view.focusedId = id;
     if (id == null) return;
     requestAnimationFrame(() => {
-      listEl?.querySelector<HTMLElement>(`[data-page-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
+      const row = listEl?.querySelector<HTMLElement>(`[data-page-id="${id}"]`);
+      const title = row?.matches("a") ? row : row?.querySelector("a");
+      title?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
     });
   }
 
@@ -493,7 +539,11 @@
     const i = flatRows.findIndex((p) => p.id === view.focusedId);
     const next = i < 0 ? (delta > 0 ? 0 : n - 1) : Math.min(n - 1, Math.max(0, i + delta));
     focusRow(flatRows[next].id);
-    if (paneMode) markSeen(flatRows[next]);
+  }
+
+  function movePreview(delta: number) {
+    const i = flatRows.findIndex((p) => p.id === previewId);
+    if (i >= 0 && flatRows[i + delta]) peek(flatRows[i + delta]);
   }
 
   function focusedRow(): ListPage | null {
@@ -501,8 +551,18 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (shortcutsSuppressed() || pagePeekState.open) return;
-    if (e.altKey) return;
+    if (e.defaultPrevented || shortcutsSuppressed() || preview || e.altKey) return;
+    if (movePage) {
+      if (e.key === "Escape") movePage = null;
+      return;
+    }
+    if (view.popover) {
+      if (e.key === "Escape") view.popover = null;
+      return;
+    }
+    // Preserve native activation for buttons, links and menu triggers.
+    if ((e.key === "Enter" || e.key === " ") && e.target instanceof Element &&
+        e.target.closest("button,a") && !e.target.closest("a[data-page-title]")) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === "a" && canEdit && flatRows.length) {
       e.preventDefault();
@@ -531,12 +591,12 @@
         return;
       case "Enter": {
         const row = focusedRow();
-        if (row) { e.preventDefault(); open(row); }
+        if (row) { e.preventDefault(); activate(row); }
         return;
       }
       case " ": {
         const row = focusedRow();
-        if (row && !paneMode) { e.preventDefault(); peek(row); }
+        if (row) { e.preventDefault(); peek(row); }
         return;
       }
       case "x":
@@ -557,21 +617,19 @@
         return;
       case "/":
         e.preventDefault();
+        view.clearSelection();
         view.searchOpen = true;
         requestAnimationFrame(() => searchInputEl?.focus());
         return;
       case "f":
       case "F": {
         e.preventDefault();
-        const openNow = !view.filterOpen;
-        view.closePopovers();
-        view.filterOpen = openNow;
+        if (!view.selecting) view.popover = "filter";
         return;
       }
       case "Escape":
-        if (view.filterOpen || view.displayOpen) view.closePopovers();
-        else if (foldersOpen || pulseOpen) { foldersOpen = false; pulseOpen = false; }
-        else if (view.selected.size) view.selected = new Set();
+        if (view.selecting) view.clearSelection();
+        else if (view.search) view.search = "";
         else if (view.focusedId != null) view.focusedId = null;
         else return;
         e.preventDefault();
@@ -669,7 +727,7 @@
       toast(`${failed.length} of ${work.length} pages didn't change`, { kind: "error" });
     } else {
       toast(`${done} ${work.length} ${work.length === 1 ? "page" : "pages"}`, { kind: "success", duration: 2500 });
-      view.selected = new Set();
+      view.clearSelection();
     }
     bulkBusy = false;
     refreshProjectModel(project?.id);
@@ -696,10 +754,9 @@
 
   function startCreate(folderId: number | null = typeof scope === "number" ? scope : null) {
     if (!canEdit) return;
-    // The composer lives in the list; from the archive, go back to every
-    // page.
-    if (typeof scope !== "number" && scope !== "all") setScope("all");
-    view.closePopovers();
+    if (scope === "archived" || scope === "quiet") setScope("all");
+    view.popover = null;
+    view.clearSelection();
     view.search = "";
     composer = { status: "draft", folderId };
     composerTitle = "";
@@ -765,13 +822,13 @@
 
   function setScope(next: FolderScope) {
     if (next !== view.scope) {
-      view.selected = new Set();
+      view.clearSelection();
+      view.focusedId = null;
       composer = null;
     }
     view.scope = next;
     view.search = "";
-    view.closePopovers();
-    foldersOpen = false;
+    view.popover = null;
     listEl?.scrollTo({ top: 0 });
   }
 
@@ -779,6 +836,7 @@
     const id = dragId;
     dragId = null;
     dropTarget = undefined;
+    view.popover = null;
     const page = pages.find((p) => p.id === id);
     if (page) await moveToFolder(page, target);
   }
@@ -797,7 +855,7 @@
   function menuFor(page: ListPage, x: number, y: number, trigger: HTMLElement | null) {
     const items: ContextMenuItem[] = [
       { label: "Open", icon: ArrowUpRight, href: `#${pagePath(page.id)}` },
-      { label: "Peek", icon: Eye, action: () => peek(page) },
+      { label: "Preview", icon: Eye, action: () => peek(page) },
       {
         label: "Copy link",
         icon: LinkIcon,
@@ -807,6 +865,7 @@
     ];
     if (canEdit) {
       items.push(
+        { label: view.selected.has(page.id) ? "Deselect" : "Select", icon: SquareCheck, action: () => view.toggleSelected(page.id) },
         { label: page.pinned ? "Unpin" : "Pin", icon: Pin, action: () => togglePin(page) },
         {
           label: "Move to folder…",
@@ -837,7 +896,10 @@
   function onRowContextMenu(page: ListPage, e: MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
-    menuFor(page, e.clientX, e.clientY, e.currentTarget as HTMLElement);
+    const trigger = e.currentTarget as HTMLElement;
+    const bounds = trigger.getBoundingClientRect();
+    if (e.type === "click") menuFor(page, bounds.right, bounds.bottom, trigger);
+    else menuFor(page, e.clientX, e.clientY, trigger);
   }
 
   function onRowLongPress(page: ListPage, e: PointerEvent) {
@@ -845,15 +907,11 @@
   }
 </script>
 
-<svelte:window
-  onkeydown={onKeydown}
-  onclick={() => view.closePopovers()}
-/>
+<svelte:window onkeydown={onKeydown} />
 
 {#snippet topbarContent()}
   <PagesTopbar
     {view}
-    {projectIdentifier}
     count={shownCount}
     {scope}
     {labels}
@@ -863,32 +921,53 @@
     {canEdit}
     {scopeLabel}
     onNewPage={() => startCreate()}
-    onOpenFolders={() => (foldersOpen = true)}
-    onOpenPulse={() => (pulseOpen = true)}
+    onSelectAll={() => (view.selected = new Set(flatRows.map((p) => p.id)))}
+    dragging={dragId !== null}
     bind:searchInputEl
-  />
+  >
+    <FolderTree
+      {folders}
+      {stats}
+      allCount={livePages.length}
+      draftCount={drafts.length}
+      quietCount={quiet.length}
+      archivedCount={archivedPages.length}
+      {scope}
+      {canEdit}
+      {dropTarget}
+      dragging={dragId !== null}
+      onScope={setScope}
+      onCreate={createFolderIn}
+      onRename={renameFolderTo}
+      onDelete={removeFolder}
+      onNewPage={(id) => { setScope(id); startCreate(id); }}
+      onDragOver={(t) => (dropTarget = t)}
+      onDrop={dropOn}
+    />
+  </PagesTopbar>
 {/snippet}
 
 {#snippet row(page: ListPage, opts: { folder?: boolean; status?: boolean; snippet?: string | null; note?: import("svelte").Snippet } = {})}
   <PageRowView
     {page}
     meta={metaMap.get(page.id)}
-    {labels}
     href="#{pagePath(page.id)}"
     folderLabel={opts.folder && page.folder_id != null ? folderPathLabel(folders, page.folder_id) : null}
     excerpts={view.excerpts}
     focused={view.focusedId === page.id}
     selected={view.selected.has(page.id)}
-    selecting={view.selected.size > 0}
+    selecting={canEdit && view.selecting}
     changed={changedIds.has(page.id)}
     flashing={flashIds.has(page.id)}
     dragging={dragId === page.id}
     {canEdit}
-    showStatus={opts.status ?? true}
+    showStatus={opts.status ?? (searching || (!hasFixedStatus(scope) && view.group !== "status"))}
+    showLinks={rankedByLinks && !searching}
     snippet={opts.snippet ?? null}
     note={opts.note}
     onActivate={activate}
-    onOpen={open}
+    onPreview={peek}
+    onFocus={(id) => (view.focusedId = id)}
     onToggleSelect={(p) => view.toggleSelected(p.id)}
     onTogglePin={togglePin}
     onContextMenu={onRowContextMenu}
@@ -904,6 +983,7 @@
     onDragEnd={() => {
       dragId = null;
       dropTarget = undefined;
+      view.popover = null;
     }}
   />
 {/snippet}
@@ -927,7 +1007,7 @@
 
 {#snippet sectionHead(text: string, extra: import("svelte").Snippet | null = null)}
   <div
-    class="group-head sticky top-0 z-10 flex items-center gap-2 h-9 px-3 sm:px-5 border-b border-[var(--border)]
+    class="group-head sticky top-0 z-10 flex items-center gap-2 h-9 pr-3 sm:pr-5 border-b border-[var(--border)]
            text-caption text-[var(--text-muted)]"
   >
     <span class="font-medium text-[var(--text)]">{text}</span>
@@ -935,53 +1015,18 @@
   </div>
 {/snippet}
 
-<div class="h-full flex min-h-0 relative">
-  <!-- Folder pane: docked from lg, a drawer below it. -->
-  {#if !error}
-    {#if foldersOpen}
-      <button class="lg:hidden fixed inset-0 z-40 bg-black/40" aria-label="Close folders" onclick={() => (foldersOpen = false)}></button>
-    {/if}
-    <aside
-      class="w-[272px] lg:w-[232px] shrink-0 overflow-y-auto border-r border-[var(--border)] bg-[var(--bg-subtle)] px-3 py-4
-             max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-50 max-lg:shadow-2xl max-lg:transition-transform max-lg:duration-200
-             {foldersOpen ? 'max-lg:translate-x-0' : 'max-lg:-translate-x-full'}"
-      aria-label="Folders"
+  <div class="h-full min-w-0 flex flex-col min-h-0">
+    <!-- The bulk bar floats over the list's foot; the padding lets the last
+         rows scroll out from under it. -->
+    <div
+      class="list relative flex-1 overflow-y-auto min-h-0 @container scroll-pt-10 {view.selected.size > 0 && canEdit ? 'pb-32 scroll-pb-32' : ''}"
+      bind:this={listEl}
+      data-testid="pages-list"
     >
-      {#if loading}
-        <div class="flex flex-col gap-2 px-2">
-          {#each [0, 1, 2, 3] as i (i)}<Skeleton variant="bar" class="h-4 w-3/4" />{/each}
-        </div>
-      {:else}
-        <FolderTree
-          {folders}
-          {stats}
-          allCount={livePages.length}
-          archivedCount={archivedPages.length}
-          {projectIdentifier}
-          conventions={conventionsEntry}
-          {scope}
-          {canEdit}
-          {dropTarget}
-          dragging={dragId !== null}
-          onScope={setScope}
-          onCreate={createFolderIn}
-          onRename={renameFolderTo}
-          onDelete={removeFolder}
-          onNewPage={(id) => { setScope(id); startCreate(id); }}
-          onDragOver={(t) => (dropTarget = t)}
-          onDrop={dropOn}
-        />
-      {/if}
-    </aside>
-  {/if}
-
-  <div class="flex-1 min-w-0 flex flex-col min-h-0">
-    <div class="flex-1 overflow-y-auto min-h-0 @container" bind:this={listEl} data-testid="pages-list">
-      {#if loading}
+      {#if loading && !failure}
         <div class="flex flex-col">
           {#each [0, 1, 2, 3, 4, 5] as i (i)}
-            <div class="flex items-center gap-3 px-5 min-h-[3.4rem] border-b border-[var(--border)]">
-              <Skeleton variant="circle" class="size-4 shrink-0" />
+            <div class="page-loading flex items-center gap-3 pr-5 min-h-[3.4rem] border-b border-[var(--border)]">
               <div class="flex-1 flex flex-col gap-1.5">
                 <Skeleton variant="bar" class="h-3.5 w-full max-w-[280px]" />
                 <Skeleton variant="bar" class="h-2.5 w-4/5 max-w-[420px]" />
@@ -990,15 +1035,8 @@
             </div>
           {/each}
         </div>
-      {:else if error}
-        <ErrorState title="Couldn't load pages" message={error}>
-          <button
-            class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-            onclick={() => loadData(projectIdentifier)}
-          >
-            Try again
-          </button>
-        </ErrorState>
+      {:else if failure}
+        <ProjectLoadError {failure} title="Couldn't load pages" project={projectIdentifier} {navigate} onretry={() => loadData(projectIdentifier)} />
       {:else if searching}
         {#if searchHits.length === 0}
           {@render emptyState(`No pages match "${view.search.trim()}"`, "Search looks at titles, identifiers, labels and the opening text.", {
@@ -1015,6 +1053,47 @@
           {/each}
         {/if}
       {:else}
+        {#if scope === "all"}
+          {@const state = conventionsEntry === "missing" ? "Not written" : conventionsEntry === "off" ? "Off" : "In briefings"}
+          <div class="quick-links">
+          {#if pinnedPages.length > 0}
+            <div class="pins" data-testid="pinned-strip">
+              {#each pinnedPages as page (page.id)}
+                <a
+                  href="#{pagePath(page.id)}"
+                  class:current={view.focusedId === page.id}
+                  class:selected={view.selected.has(page.id)}
+                  data-page-title
+                  data-page-id={page.id}
+                  title={page.title}
+                  onfocus={() => (view.focusedId = page.id)}
+                  onclick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    if (e.shiftKey && canEdit) view.toggleSelected(page.id);
+                    else activate(page);
+                  }}
+                  oncontextmenu={(e) => onRowContextMenu(page, e)}
+                  use:longpress={{ onLongPress: (e) => onRowLongPress(page, e) }}
+                >
+                  {#if view.selected.has(page.id)}
+                    <SquareCheck size={15} aria-label="Selected" />
+                  {:else}
+                    <Pin size={15} aria-label="Pinned" />
+                  {/if}
+                  <span class="truncate">{page.title || "Untitled"}</span>
+                  {#if changedIds.has(page.id)}<span class="size-1.5 rounded-full bg-[var(--accent)] shrink-0"></span>{/if}
+                </a>
+              {/each}
+            </div>
+          {/if}
+            <a href="#/{projectIdentifier}/conventions" class="conventions"
+              title="Conventions: {state}" data-testid="conventions-entry" data-state={conventionsEntry}>
+              <ScrollText size={15} /><span>Conventions</span>
+              <span class:sr-only={pinnedPages.length > 0 || conventionsEntry === "on"} class="text-[var(--text-faint)]">{state}</span>
+            </a>
+          </div>
+        {/if}
         {#if scope === "all" && treePages.length === 0 && folders.length === 0 && !composer}
           {@render emptyState(
             "No pages yet",
@@ -1022,30 +1101,6 @@
             canEdit ? { label: "New page", run: () => startCreate() } : null,
           )}
         {:else}
-          {#if pinnedPages.length > 0}
-            <div class="flex items-center gap-2 px-3 sm:px-5 py-2 border-b border-[var(--border)] overflow-x-auto [scrollbar-width:none]" data-testid="pinned-strip">
-              <Pin size={12} class="shrink-0 text-[var(--text-faint)]" aria-label="Pinned" />
-              {#each pinnedPages as page (page.id)}
-                <a
-                  href="#{pagePath(page.id)}"
-                  class="shrink-0 max-w-[16rem] flex items-center gap-1.5 h-7 px-2.5 rounded-md text-body-sm text-[var(--text)]
-                         bg-[var(--surface)] ring-1 ring-[var(--border)] hover:ring-[var(--accent)] transition-shadow
-                         {view.focusedId === page.id ? 'ring-[var(--accent)]' : ''}"
-                  data-page-id={page.id}
-                  onclick={(e) => {
-                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-                    e.preventDefault();
-                    activate(page);
-                  }}
-                  oncontextmenu={(e) => onRowContextMenu(page, e)}
-                >
-                  <FileText size={13} class="shrink-0 text-[var(--text-faint)]" />
-                  <span class="truncate">{page.title || "Untitled"}</span>
-                  {#if changedIds.has(page.id)}<span class="size-1.5 rounded-full bg-[var(--accent)] shrink-0"></span>{/if}
-                </a>
-              {/each}
-            </div>
-          {/if}
 
           {#if composer}
             <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -1111,14 +1166,19 @@
               )}
             {:else if scope === "archived"}
               {@render emptyState("Nothing archived", "Archived pages are kept here, out of the way of the rest.")}
+            {:else if scope === "drafts" && !composer}
+              {@render emptyState("No drafts yet", "", canEdit ? { label: "New draft", run: () => startCreate() } : null)}
+            {:else if scope === "quiet"}
+              {@render emptyState("No quiet pages", "All active pages were edited in the last 60 days.")}
             {:else if !composer}
               {@render emptyState("No pages yet", "", canEdit ? { label: "New page", run: () => startCreate() } : null)}
             {/if}
           {:else}
             {#each groups as group (group.key)}
-              {#if group.label && (view.group !== "folder" || groups.length > 1 || typeof scope !== "number")}
+              {@const folded = hasHeading(group) && collapsed.has(group.key)}
+              {#if hasHeading(group)}
                 <div
-                  class="group group-head sticky top-0 z-10 flex items-center gap-2 h-9 px-3 sm:px-5 border-b border-[var(--border)]
+                  class="group group-head sticky top-0 z-10 flex items-center gap-2 h-9 pr-3 sm:pr-6
                          text-caption text-[var(--text-muted)]
                          {dragId !== null && group.folderId !== undefined && dropTarget === group.folderId ? 'outline outline-1 outline-dashed outline-[var(--accent)]' : ''}"
                   role="presentation"
@@ -1134,28 +1194,29 @@
                     void dropOn(group.folderId);
                   }}
                 >
-                  {#if group.folderId !== undefined}
-                    <FolderClosed size={13} class="shrink-0 text-[var(--text-faint)]" />
-                  {:else if group.labelColor}
-                    <span class="size-2 rounded-full shrink-0" style="background: {group.labelColor}"></span>
-                  {/if}
+                  <button class="fold absolute grid place-items-center h-8 rounded hover:bg-[var(--surface)]"
+                    aria-label="{folded ? 'Expand' : 'Collapse'} {group.label}" aria-expanded={!folded}
+                    onclick={() => toggleGroup(group.key)}>
+                    <ChevronDown size={15} class={folded ? "-rotate-90" : ""} />
+                  </button>
                   {#if typeof group.folderId === "number" && group.folderId !== scope}
-                    <button class="font-medium text-[var(--text)] hover:underline truncate" onclick={(e) => { e.stopPropagation(); setScope(group.folderId as number); }}>
+                    <button class="font-medium text-body-sm text-[var(--text)] hover:underline truncate h-full"
+                      title={group.label} onclick={() => setScope(group.folderId as number)}>
                       {group.label}
                     </button>
                   {:else}
-                    <span class="font-medium text-[var(--text)] truncate">{group.label}</span>
+                    <button class="font-medium text-body-sm text-[var(--text)] truncate h-full"
+                      aria-expanded={!folded} onclick={() => toggleGroup(group.key)}>{group.label}</button>
+                  {/if}
+                  <!-- After the name, so the name starts where the titles do. -->
+                  {#if group.labelColor}
+                    <span class="size-2 rounded-full shrink-0" style="background: {group.labelColor}"></span>
                   {/if}
                   <span class="tabular-nums text-[var(--text-faint)]">{group.pages.length}</span>
-                  {#if group.pages.length > 0 && view.group !== "edited"}
-                    <span class="hidden sm:inline text-[var(--text-faint)]">
-                      · updated <TimeAgo date={group.pages.reduce((m, p) => (p.updated_at > m ? p.updated_at : m), "")} />
-                    </span>
-                  {/if}
-                  {#if canEdit && group.folderId !== undefined}
+                  {#if canEdit && group.folderId !== undefined && !view.selecting}
                     <button
-                      class="ml-auto flex items-center gap-1 h-6 px-1.5 rounded text-[var(--text-faint)] hover:text-[var(--text)]
-                             hover:bg-[var(--bg-subtle)] opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100 transition-opacity"
+                      class="ml-auto flex shrink-0 items-center gap-1 h-7 px-1.5 rounded text-[var(--text-faint)] hover:text-[var(--text)]
+                             hover:bg-[var(--bg-subtle)] opacity-0 group-hover:opacity-100 pointer-coarse:hidden focus-visible:opacity-100 transition-opacity"
                       onclick={(e) => { e.stopPropagation(); startCreate(group.folderId ?? null); }}
                     >
                       <Plus size={12} /> New page here
@@ -1163,12 +1224,12 @@
                   {/if}
                 </div>
               {/if}
-              {#if group.pages.length === 0}
-                <p class="px-5 sm:pl-12 py-3 text-caption text-[var(--text-faint)] border-b border-[var(--border)]">
+              {#if !folded && group.pages.length === 0}
+                <p class="folder-empty pr-5 py-3 text-caption text-[var(--text-faint)] border-b border-[var(--border)]">
                   No pages directly in this folder.
                 </p>
               {/if}
-              {#each group.pages as page (page.id)}
+              {#each folded ? [] : group.pages as page (page.id)}
                 {#if scope === "archived"}
                   {#snippet restore()}
                     {#if canEdit}
@@ -1192,37 +1253,6 @@
       {/if}
     </div>
 
-    {#if !loading && !error && view.selected.size === 0}
-      {@const focused = focusedRow() !== null}
-      <div
-        class="hint-bar hidden md:[@media(hover:hover)]:flex shrink-0 items-center gap-4 px-6 h-8 overflow-hidden whitespace-nowrap
-               border-t border-[var(--border)] bg-[var(--bg)] text-micro text-[var(--text-faint)]"
-        aria-hidden="true"
-      >
-        {#if composer}
-          <span><kbd class="hint-kbd">Enter</kbd> create and open</span>
-          <span><kbd class="hint-kbd">Esc</kbd> cancel</span>
-        {:else if focused}
-          <span><kbd class="hint-kbd">Enter</kbd> open</span>
-          {#if !paneMode}<span><kbd class="hint-kbd">Space</kbd> peek</span>{/if}
-          {#if canEdit}
-            <span><kbd class="hint-kbd">P</kbd> pin</span>
-            <span><kbd class="hint-kbd">X</kbd> select</span>
-          {/if}
-          <span><kbd class="hint-kbd">Esc</kbd> {paneMode ? "close the preview" : "unfocus"}</span>
-        {:else}
-          <span><kbd class="hint-kbd">J</kbd><kbd class="hint-kbd">K</kbd> move</span>
-          {#if canEdit}<span><kbd class="hint-kbd">C</kbd> new page</span>{/if}
-          <span><kbd class="hint-kbd">F</kbd> filter</span>
-          <span><kbd class="hint-kbd">/</kbd> search</span>
-          <span><kbd class="hint-kbd">?</kbd> all shortcuts</span>
-        {/if}
-        <span class="ml-auto pl-4 tabular-nums hidden lg:inline">
-          {flatRows.length} shown
-        </span>
-      </div>
-    {/if}
-
     {#if view.selected.size > 0 && canEdit}
       <PageBulkBar
         count={view.selected.size}
@@ -1239,65 +1269,24 @@
           )}
         onPin={(on) => bulk((p) => (p.pinned === on ? null : { pinned: on }), () => ({ pinned: on }), on ? "Pinned" : "Unpinned")}
         onExport={bulkExport}
-        onClear={() => (view.selected = new Set())}
+        onClear={() => view.clearSelection()}
       />
     {/if}
   </div>
 
-  <!-- Reading pane, or the page activity while nothing is open. -->
-  {#if !error}
-    {#if pulseOpen}
-      <button class="xl:hidden fixed inset-0 z-40 bg-black/40" aria-label="Close activity" onclick={() => (pulseOpen = false)}></button>
-    {/if}
-    <aside
-      class="w-[min(340px,88vw)] xl:w-[clamp(300px,32%,440px)] shrink-0 border-l border-[var(--border)] bg-[var(--surface)] min-h-0 flex flex-col
-             max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-50 max-xl:shadow-2xl max-xl:transition-transform max-xl:duration-200
-             {pulseOpen ? 'max-xl:translate-x-0' : 'max-xl:translate-x-full'}"
-      aria-label={paneRow ? "Page preview" : "Page activity"}
-    >
-      {#if paneRow && wide}
-        {#key paneRow.id}
-          <ReadingPane
-            row={paneRow}
-            meta={metaMap.get(paneRow.id)}
-            {folders}
-            {labels}
-            href="#{pagePath(paneRow.id)}"
-            {canEdit}
-            {resolveRef}
-            {navigate}
-            onOpen={() => paneRow && open(paneRow)}
-            onClose={() => (view.focusedId = null)}
-            onTogglePin={() => paneRow && togglePin(paneRow)}
-            onStatus={(s) => paneRow && setStatus(paneRow, s)}
-          />
-        {/key}
-      {:else if !loading}
-        <div class="xl:hidden flex justify-end px-3 pt-3 -mb-3">
-          <button class="size-8 grid place-items-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]" aria-label="Close activity" onclick={() => (pulseOpen = false)}>
-            <X size={16} />
-          </button>
-        </div>
-        <PagesPulse
-          pages={livePages}
-          meta={metaMap}
-          {metaLoaded}
-          onPick={(p) => { pulseOpen = false; activate(p); }}
-          onShowDrafts={() => {
-            pulseOpen = false;
-            setScope("all");
-            view.filters = { ...view.filters, statuses: ["draft"] };
-          }}
-          onShowUnlinked={() => {
-            pulseOpen = false;
-            setScope("all");
-            view.filters = { ...view.filters, unlinked: true };
-          }}
-        />
-      {/if}
-    </aside>
-  {/if}
-</div>
+{#if preview}
+  <PagePreview row={preview} meta={metaMap.get(preview.id)} {folders} {labels}
+    href="#{pagePath(preview.id)}" {canEdit} {resolveRef} {navigate}
+    onOpen={() => preview && open(preview)}
+    onMove={movePreview}
+    onClose={(moved) => {
+      if (moved) focusRow(previewId);
+      previewId = null;
+    }}
+    onTogglePin={() => preview && togglePin(preview)}
+    onStatus={(s) => preview && setStatus(preview, s)}
+  />
+{/if}
 
 {#if movePage}
   <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
@@ -1338,8 +1327,51 @@
 {/if}
 
 <style>
+  /* One column of titles: folder names, page titles, pins and the
+     Conventions link all start at --title-x, in every grouping. Chevrons,
+     checkboxes and the changed dot share the gutter before it. */
+  .list > :global(*) {
+    --gutter-x: 1.7rem;
+    --gutter-gap: 0.45rem;
+    --title-x: calc(var(--gutter-x) + 15px + var(--gutter-gap));
+    --gutter-mid: calc(var(--gutter-x) + 7.5px);
+  }
+  @container (width < 40rem) {
+    .list > :global(*) { --gutter-x: 1rem; --gutter-gap: 0.35rem; }
+  }
+  .group-head, .folder-empty, .page-loading { padding-left: var(--title-x); }
+  .fold { left: calc(var(--gutter-mid) - 0.875rem); width: 1.75rem; }
   .group-head {
-    background: color-mix(in srgb, var(--bg-subtle) 55%, var(--bg));
+    background: color-mix(in oklab, var(--bg) 58%, var(--chrome));
+  }
+  .quick-links, .pins, .quick-links a {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .quick-links {
+    gap: 1rem;
+    justify-content: space-between;
+    padding-inline: var(--gutter-x) 1.7rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .pins { gap: 1.25rem; overflow-x: auto; scrollbar-width: thin; }
+  .quick-links a {
+    gap: var(--gutter-gap);
+    min-height: max(2.85rem, 44px);
+    flex: none;
+    color: var(--text);
+    font-size: var(--text-body-sm);
+    font-weight: 500;
+    outline-offset: -2px;
+  }
+  .pins a { max-width: min(25rem, 100%); }
+  .pins :global(svg) { flex: none; color: var(--accent); }
+  .pins a.current, .pins a.selected { color: var(--accent); }
+  .quick-links .conventions { font-size: var(--text-caption); color: var(--text-muted); }
+  @container (width < 40rem) {
+    .quick-links { padding-right: 1rem; gap: 0.65rem; }
+    .quick-links a { min-height: 44px; }
   }
   @keyframes composer-in {
     from {
@@ -1349,26 +1381,5 @@
   }
   .composer-in {
     animation: composer-in 180ms var(--ease-out-expo);
-  }
-  .hint-kbd {
-    display: inline-grid;
-    place-items: center;
-    min-width: 1.15rem;
-    height: 1.15rem;
-    padding: 0 0.3rem;
-    margin-right: 0.3rem;
-    border-radius: 4px;
-    border: 1px solid var(--border);
-    background: var(--bg-subtle);
-    color: var(--text-muted);
-    font-family: var(--font-mono);
-    font-size: 0.625rem;
-    line-height: 1;
-  }
-  .hint-kbd + .hint-kbd {
-    margin-left: -0.15rem;
-  }
-  .hint-bar > span {
-    flex-shrink: 0;
   }
 </style>

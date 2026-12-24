@@ -9,85 +9,135 @@ Every view has its own link, so you can paste or bookmark any of them: `/APP/iss
 
 ## Find your way around
 
-**Home** (`/`) covers every project you can see. It shows open work by how long it has been open, the open count over the last 90 days, and how recently each project changed. Below that, the **Agent queue** ranks unassigned, unblocked issues by priority, age and idle time, with the issues an agent has [claimed](/docs/concepts/issues#claims) listed under it by holder and time left, and **Only you** lists issues assigned to you, marked for a person, or waiting on you. Recent activity, your finished work over the last twelve weeks and your pinned pages close the page. Recently viewed items are in the command palette.
+On a computer, the sidebar has two parts. The narrow **dock** on the left holds the workspace views and your pinned projects. The column beside it holds the sections of the project you are in. Outside a project, that column lists the workspace views and your pinned projects by name. Phones have a [bar along the bottom](#the-bottom-bar-on-a-phone) instead.
 
-The sidebar opens with a **Workspace** section: **Home**, **Inbox**, **Assigned to me** and **Agent activity**, each with a live count where it has one. It stays in place while the project list below it scrolls. **Search…** above it opens the command palette.
+### The dock
 
-Expand a project to reach its views: **Overview**, **Issues**, **Board**, **Modules**, **Pages**, **Conventions** and **Plans**, then, below a rule, **Graph**, **Files**, **Activity** and **Insights**. Under the views it lists the items you opened recently in the section you are in.
+The Lific logo opens **Home**. Below it are **Search**, **Inbox**, **Assigned to me** and **Agent activity**, then your pinned projects. The three dots open **All projects**, and **+** creates a project or folder. The theme menu and your account settings are at the bottom.
 
-Sidebar order is personal, and so are its folders: arranging your sidebar never changes what anyone else sees. **New project** at the top of the list creates a project, and the folder button beside it creates a folder. Folders show how many projects they hold and nest up to four levels deep. Drag a project or folder before, after or into another; a closed folder springs open while you hold a drag over it, and a drop that is not allowed says why. Right-click a project or folder, or use its **⋯** button, for **Move up**, **Move down**, **Move to folder…** and **Move out of** its folder. A folder's menu also has **New subfolder**, **Rename** and **Delete folder**, and deleting a folder moves what it held up one level. A project's menu has **Project settings**. On a phone, the same moves are made through these menus.
+Point to an icon to see its name and, for Inbox and Assigned to me, how many issues are there. A dot on Inbox means something needs you. A dot on Agent activity means an agent did something in the last 10 minutes.
 
-Drag the sidebar's edge to resize it. The control beside the Lific wordmark (`Cmd/Ctrl+\`) folds it into an icon rail: the workspace links, one button per project that opens a menu of its views, the theme and your account, each with a tooltip. This browser remembers both.
+A pinned project opens where you left it, or on its Overview after a reload.
 
-Issue, plan and module lists have sub-tabs with counts. Lific remembers the tab you last used in each project:
+### Sections of a project
 
-| List | Sub-tabs |
+| Section | What it opens |
+| --- | --- |
+| **Overview** | The project's summary. Use the switch at the top of the page for [Insights](#insights). |
+| **Issues** | **List**, **Board** or **Graph** |
+| **Planning** | **Plans**, **Modules**, **Features** or **Milestones** |
+| **Library** | **Pages**, **Files** or **Activity** |
+| **Settings** | The project's settings, at the foot of the column |
+
+Issues, Planning and Library open a menu beside the button. Choose a view there, or press `Esc` to close it. Planning shows how many of each record the project has. If you can edit the project, a **+** replaces a count of zero and [creates the first one](#features-and-milestones). The project's [conventions page](#conventions) is in **Library → Pages**.
+
+In a list of issues, pages, plans or modules, or on one of them, **Recent issues**, **Recent pages**, **Recent plans** or **Recent modules** appears under the sections. Open it for the five that changed last.
+
+Drag the sidebar's edge to resize it. Press `Cmd/Ctrl+\` to fold the column into the dock, where the project's sections become icons above your pinned projects. The same keys bring it back. This browser remembers the width and whether the sidebar is folded.
+
+### Switch and arrange projects
+
+Click the project's name at the top of the column, or the three dots in the dock, to open the project list. Type to find a project and press `Enter` to open the first match. The arrow beside a project lists its views, so you can go straight to another project's board. Features and Milestones appear there once the project has one.
+
+**New project** at the top of the list creates a project, and the folder button beside it creates a folder. Folders show how many projects they hold and nest up to four levels deep. The order and the folders are yours: arranging them never changes what anyone else sees.
+
+Drag a project or folder before, after or into another. A closed folder springs open while you hold a drag over it, and a drop that is not allowed says why. The **⋯** button beside a project or folder has **Move up**, **Move down**, **Move to folder…** and **Move out of** its folder. A folder's menu also has **New subfolder**, **Rename** and **Delete folder**; deleting a folder moves what it held up one level. A project's menu also has **Project settings**.
+
+Use the pin beside a project, or **Pin to dock** in its **⋯** menu, to keep it in the dock. The dock starts with the first four projects in your list. New pins go to the front. If you unpin every project, the dock stays empty.
+
+Your pins follow your account across devices and addresses for the same server. If you already have different pins saved in different browsers or at different addresses, open the one you want to keep first. Once the server has a saved dock, it ignores other browser copies.
+
+### The bottom bar on a phone
+
+**Projects** is always first. Inside a project, the rest are **Overview**, **Issues**, **Planning** and **Library**. The last three open the same menus as on a computer, just above the button. Outside a project, the bar has **Home**, **Inbox**, **Assigned** and **Agents**.
+
+The project's name at the top also opens Projects. Beside it are Search, Inbox and, inside a project, a gear for the project's settings.
+
+In **Projects**, tap a project's name to open it where you left it, or the arrow beside it to choose one of its views. **⋯** holds the same move and pin actions as on a computer. Up to four pinned projects sit along the bottom, next to **Back**. Your account settings and the theme menu are just above them.
+
+### Home
+
+**Home** (`/`) covers every project you can see. It opens with two lists. **Needs you** has the issues assigned to you, marked for any person, or waiting on you. The **Agent queue** ranks unassigned Todo issues by priority, age and idle time. A blocker, holding wait or live [claim](/docs/concepts/issues#claims) keeps an issue out. **Ready for agents** on the project overview uses the same rule. Backlog ideas count as open but stay out of both queues. **Claimed now** lists claims by holder and time left.
+
+Below them are open work by age, the open count over the last 90 days and how recently each project changed, then your finished work over the last twelve weeks, recent activity and your pinned pages. Recently viewed items are in the command palette.
+
+### What each list remembers
+
+Lific remembers which issues, plans and modules you last chose to see in each project:
+
+| List | Choices |
 | --- | --- |
 | Issues | All, Recent, Open, Closed |
 | Plans | Active, Done, Archived, All |
 | Modules | Active, Backlog, Archive, All |
 
-Pages use a folder pane instead; see [Write pages](#write-pages).
-
 ## Work through your Inbox
 
 **Inbox** (`/inbox`) is one feed of the open issues that need you, across every project you can see: issues assigned to you, issues marked for any person, and issues waiting on you. Each row names every reason it is there. Tabs with counts split it into **All**, **Unread**, **Assigned**, **For anyone**, **Waiting** and **Later**. Read state is kept per device, in this browser.
 
-On wide screens a reading pane shows the selected issue's description and latest comments, with a reply box and buttons to open it, start it or mark it done. Rows have quick actions on hover: mark read or unread, put off until later, and mark done. **Later** puts an issue off until a day you pick (tomorrow, next Monday or in a week). It does this with a date [wait](/docs/concepts/issues#waiting-on-a-person-or-a-date) noted "Put off from the inbox", and the issue moves to the **Later** tab until that day. The sidebar's Inbox count leaves put-off issues out.
+On wide screens a reading pane shows the selected issue's description and latest comments, with a reply box and buttons to open it, start it or mark it done. Rows have quick actions on hover: mark read or unread, put off until later, and mark done. **Later** puts an issue off until a day you pick (tomorrow, next Monday or in a week). It does this with a date [wait](/docs/concepts/issues#waiting-on-a-person-or-a-date) noted "Put off from the inbox", and the issue moves to the **Later** tab until that day. The Inbox count leaves put-off issues out.
 
-Search the inbox, filter it by project, sort it by priority, newest or oldest, and group it by project, priority, reason or last update. Tick rows to mark them read, put them off until tomorrow or mark them done together. The keys are shown in a hint bar along the bottom: `J`/`K` move, `Enter` or `O` opens, `U` marks read or unread, `E` marks done, `L` puts off until tomorrow, `X` selects, `Shift+A` marks everything shown as read, `1` to `6` switch tabs and `/` searches.
+**Hide blocked** leaves out issues you can't act on yet because another issue [blocks](/docs/concepts/issues#ready-and-blocked-work) them, and shows how many it hid. An issue comes back when its last blocker is done. Issues waiting on you always stay. The setting is off until you turn it on, is remembered for your account in this browser, and applies to the Inbox count too. **Home** and **Assigned to me** still show everything.
+
+Search the inbox, filter it by project, sort it by priority, newest or oldest, and group it by project, priority, reason or last update. On a phone, open **Filter** for all of these, **Hide blocked** and a switch for urgent or high issues. Tap an active filter above the list to change it, or its **×** to clear it. Tick rows to mark them read, put them off until tomorrow or mark them done together. Only ticked rows you can see are changed: a row hidden by a tab, search, filter or folded group is no longer ticked. The keys are shown in a hint bar along the bottom: `J`/`K` move, `Enter` or `O` opens, `U` marks read or unread, `E` marks done, `L` puts off until tomorrow, `X` selects, `Shift+A` marks everything shown as read, `1` to `6` switch tabs and `/` searches.
 
 **Assigned to me** (`/assigned`) lists the open issues that name you across projects, grouped by status and sorted by priority, then by recent change.
 
-**Agent activity** (`/agents`) shows what your connected agents have been doing over the last hour, 24 hours or 7 days: a chart of their reads, edits, creations and closures, each agent's status (active, idle or inactive) with its counts and a sparkline, and a feed of recent actions that links to what they touched. Only bot accounts count as agents, and only projects you can see are included. The sidebar's count is how many agents acted in the last 10 minutes.
+**Agent activity** (`/agents`) shows what your connected agents have been doing over the last hour, 24 hours or 7 days: a chart of their reads, edits, creations and closures, each agent's status (active, idle or inactive) with its counts and a sparkline, and a feed of recent actions that links to what they touched. Only bot accounts count as agents, and only projects you can see are included.
 
 ## Triage issues
 
-**Issues** shows the list and **Board** shows the same issues in columns. Switching between them keeps your filters and search.
+Open **Issues** and choose **List**, **Board** or **Graph**. On a wide screen, the same three are at the top of the page. All three keep your search, filters and choice of issues.
 
-The toolbar has two rows. The top one holds the page name and count, the list and board switch, the search field (`/`) and **New issue** (`C`). The second holds the sub-tabs, then **Filter** (`F`), saved views, the sort and **Display**, where you choose the grouping and row density. Filter by status, priority, assignee, module or label. Active filters are spelled out as chips under the toolbar, each with its own remove button. When the filters hide everything, the list says how many issues they hide, with the same chips to remove them.
+In the list, open **All issues** and choose **Recent** for the 20 most recently updated issues, **Open** for unfinished work or **Closed** for done and cancelled issues. The button shows your current choice. Press `/` to search the list. On a phone, open **Filter** to search within the list. The magnifying glass in the header searches the workspace.
 
-On extra-wide screens a project pulse panel sits on the right: a completion ring, the status mix, open work by priority, module progress, labels and recently updated issues. Click a row there to toggle that filter. The panel collapses to a labeled edge tab, and this browser remembers it.
+Use **View** (**⋯** on a phone) for saved views, sorting, grouping and row density.
 
-A row that changes, from this tab or from someone else, glows once. When rows changed since your last visit, an "N updated" chip in the toolbar steps through them. A hint bar along the bottom of the list shows what the keys do right now.
+When every issue in a group has changed since your last visit, the group heading shows the count once. Choose **N updated** to step through the changes. Dots mark the remaining rows as you go. High and urgent priorities, waits and assignments to people stay visible.
 
-Each filter takes several values and shows issues matching any of them: check **Urgent** and **High** to see both. Different filters combine, so adding the label **bug** narrows that to urgent or high bugs. **Any** clears a filter.
+**Filter** (`F`) narrows the list by status, priority, assignee, module or label. Check **Urgent** and **High** to see both. Add the label **bug** to see only urgent or high bugs. **Any** clears a filter. You can also remove each active filter below the toolbar, even when nothing matches.
 
 To keep an arrangement, save it as a named view. A view stores the layout (list or board), the filters, the search text, the sort, the grouping, the density, the board's swimlanes and its hidden columns. Views are yours alone and belong to one project. Star one to make it your default: it is applied the first time you open that project in a browser tab. A dot means the current view has unsaved changes.
 
 On the board, split the columns into swimlanes by module or by priority, collapse columns you are not using, and hide statuses you do not want to see. Drag a card to another column to change its status, or to another lane to change its module or priority; a toast offers **Undo**. The `+` on a column header opens the new-issue form with that status filled in, and `C` opens the same form from the board.
 
+On a phone, the board shows one column at a time. Swipe to the next one, or tap a status above the board to jump to it. When you come back to the board from an issue or another view, it opens on the column you left. To hide a column, open **⋯** and use **Show columns**. Hold a card briefly before you drag it. At the edge of the screen, the board turns one column at a time. Keep holding without moving to preview the issue instead.
+
 ### Create issues from the list
 
-In the list, **New issue** or `C` opens a composer above the rows. Type a title and press `Enter` to create the issue; the composer stays open for the next one and counts how many you made. `Cmd/Ctrl+Enter` creates the issue and opens it, and `Esc` closes the composer. The status button at its left picks the status the issue starts in. The `+` on a group header opens the composer preset to that group's status, priority or module. The arrow beside **New issue** offers **Open full editor** and a new issue in a chosen status.
+In the list, **New issue** (`+` on a phone) or `C` opens a composer above the rows. Pick a starting status, type a title and press `Enter`. The composer stays open for the next issue and counts how many you made. `Cmd/Ctrl+Enter` creates the issue and opens it. `Esc` closes the composer. Hover over a group heading and click `+` to start with that group's status, priority or module. To write a description before creating an issue, choose **Open full editor** from **View**.
 
 ### Select and act on several issues
 
-Tick a row's checkbox, `Cmd/Ctrl`-click the row, or press `X` on the focused row to select it. `Shift`-click and `Shift+J`/`Shift+K` extend the selection, and `Ctrl/Cmd+A` selects every visible row. On desktop the sub-tab strip also has a select-all control.
+On a phone, tap **⋯** beside an issue and choose **Select**. Tap more rows to add or remove them. **Select all** selects every issue in the current list, excluding collapsed groups. Clear the selection to open issues by tapping their titles again.
 
-The bulk bar then sets the status, priority or module of every selected issue at once, with a single Undo for the whole change. It can also add a label, and delete the issues after you confirm. **Export** downloads the selected issues as one Markdown file with their metadata and comments. If that file would be larger than 16 MiB, the export stops with an error instead of saving part of it.
+On desktop, hover over a row for its checkbox, `Cmd/Ctrl`-click the row, or press `X` on the focused row. `Shift`-click and `Shift+J`/`Shift+K` extend the selection. `Ctrl/Cmd+A` selects all visible rows.
+
+The bar at the bottom sets the status, priority or module of every selected issue at once, with a single **Undo** for the whole change. Open **⋯** on that bar to add a label, assign the issues, export them or delete them after confirmation. **Export** downloads one Markdown file with the issues, metadata and comments. If that file would be larger than 16 MiB, the export stops with an error instead of saving part of it.
 
 ### Open, peek and delete
 
-Clicking an issue's title or identifier opens it. Clicking elsewhere on a row does not navigate, so selecting rows never loses your place. To look without leaving the list, press `Space` on the focused row, long-press it on a touch screen, or `Cmd/Ctrl`-click a card on the board. The peek panel lets you change status, priority and module; it shows read-only controls if you can only view the project.
+Click an issue's title to open it. For a preview, tap **⋯** beside the title or press and hold the row. On desktop, hover over the row and choose **Preview**, or press `Space` on the focused issue. On the board, `Cmd/Ctrl`-click a card. The preview shows who the issue is assigned to, its due date, what it waits on and any unfinished blockers. If you can edit the issue, you can change its status, priority and module there. Choose a linked issue to preview it in the same panel, then use the arrow at the top to go back.
 
 Deleting an issue removes it from the list straight away and shows a toast with **Undo**. The delete is sent only when that toast closes, so Undo never has to recover anything. If the request then fails, the issue comes back and the toast says why. A deleted issue stays in the server's trash for the retention period (30 days by default), but the web UI has no trash view. A maintainer restores it with `POST /api/issues/{id}/restore`; see [Issues](/docs/concepts/issues).
 
 ## Edit an issue
 
-The issue view puts the description on the left and the fields on the right: Status, Priority, Module, Assignee, Labels, Start and Due, then **Waiting on**, then any relations (Blocked by, Blocks, Related, Duplicate of, Duplicated by), then Created and Updated. On a phone the fields open from a strip of the issue's properties under the title. `S`, `P`, `M`, `L` and `D` open the status, priority, module, label and due date pickers.
+Click the status under the issue title to change it. The same line shows who owns the issue, high or urgent priority, deadlines, active claims and links to any features or milestones. Below it, **Blocked by** links to unfinished prerequisites. A cancelled prerequisite still blocks the issue.
+
+Open **Details** to see all fields, including the module, labels, start date, relations and creation time. On a wide screen the fields open beside the description. On a phone they open at the bottom of the screen. With a keyboard, `S`, `P`, `M`, `L` and `D` open the status, priority, module, label and due date pickers. Press `Esc` to close a picker, then again to close **Details**.
 
 Start and Due take a date from a date picker, which also offers to clear it. On an open issue, a due date is marked when it is close or today, and shown in red with **overdue** once it has passed.
 
 Each relation shows the other issue's status and title, and changes when it does. `Shift`-click one to preview that issue instead of opening it.
 
-To add a relation, click **Add relation** under the relations, choose its kind, then pick the other issue. The picker searches the current project; type a full identifier such as `OPS-12` to link an issue in another project. Click the × beside a relation to remove it. That removes every relation between the two issues, so a pair that both blocks and relates loses both. Viewers see the relations without these controls.
+In **Details**, click **Add relation**, choose its kind, then pick the other issue. The picker searches the current project; type a full identifier such as `OPS-12` to link an issue in another project. Click the × beside a relation to remove it. That removes every relation between the two issues, so a pair that both blocks and relates loses both. Viewers see the relations without these controls.
 
 The **Waiting on** field holds blockers that are not issues: a person, or a window of days with an optional note. Choose **Add blocker**, then **Person** or **Dates**. Each one shows whether it is still waiting, due to check or overdue, and its clear button removes it. List rows and board cards show a small marker naming who or when the issue waits on, in red once overdue. See [waiting on a person or a date](/docs/concepts/issues#waiting-on-a-person-or-a-date).
 
 While an agent holds a [claim](/docs/concepts/issues#claims) on the issue, a **Claimed by** field names the holder, its worker and the time left, and the peek panel shows the same as a chip. Both disappear when the claim is released or runs out.
 
-The status chip in the top bar is also a picker, so you can change status from there. Status, priority and module changes show a toast with **Undo**.
+Status, priority and module changes show a toast with **Undo**.
 
 The top bar also shows when the issue was last saved and how many comments it has; click the count to jump to the thread. The **⋯** menu has **Copy link** for everyone, **Export as Markdown** for anyone signed in, and for maintainers **Move to project…** and **Delete issue**. Deleting from the issue view works like deleting from the list: the toast offers **Undo**, with no confirmation first.
 
@@ -120,7 +170,11 @@ To add a relation, drag from the dot on a card's right edge onto another card, t
 
 ## Discuss in comments
 
-Issues and pages have one comment thread each. Comments are Markdown and can carry attachments. Type `@` to mention someone. Press `C` anywhere on an issue or page to jump to the comment box.
+On an issue, **Comments** follows the description. On a page, click the speech bubble in the top bar. The discussion opens beside the document on wide screens and from the bottom on smaller screens. You can close it and return to your draft while the page stays open.
+
+The latest comment comes first. Choose **Oldest first** to read the loaded comments in order. With the latest first on a touch screen, an issue's comment box is above the thread. On a page, use the sort icon beside **Activity**. Switch to **Activity** to see what changed and who changed it. Your draft stays in the comment box when you switch back.
+
+Comments are Markdown and can carry attachments. Type `@` to mention someone. Press `C` to jump to the comment box. If you're editing the page or issue description, press `Esc` first to leave the editor.
 
 Check **Record as decision** before posting to mark a comment as a [decision](/docs/concepts/comments-and-activity#decisions). Decisions carry a **Decision** badge, and **Decisions only** filters the thread to them.
 
@@ -128,41 +182,69 @@ Only your own comments show an actions menu, with **Edit** and **Delete**. An ed
 
 Each comment has a link next to its author, so you can send someone one comment instead of the whole thread. In Markdown, `#42` links to comment 42 on the same issue or page, and `APP-25#comment-42` links to a comment elsewhere. Neither becomes a link inside code.
 
-A long thread opens on its newest comments, with **Load older comments** above them. While older comments are not loaded, the count beside the heading ends in `+`. Opening a link to an older comment loads the comments in between and scrolls to it. If the comment is very far back, or was deleted, it stops after a few hundred; keep going with **Load older comments**.
+A `+` beside the comment count means the thread has more history. Choose **Load older comments** below the thread, or above it in **Oldest first** order. A link to an older comment loads the comments in between and scrolls to it. If the comment is very far back, or was deleted, the search stops after a few hundred. Keep going with **Load older comments**.
 
 ## Write pages
 
 [Pages](/docs/concepts/pages) are Markdown documents. Each has a status (draft, active, complete or archived).
 
-The Pages tab has three panes: folders on the left, the page list in the middle, and on wide screens a reading pane that shows the selected page rendered. While no page is selected, the reading pane lists recent edits and who made them, drafts that are waiting, active pages nobody has touched in 60 days, the most linked pages, and how many pages nothing links to. **Display** turns the reading pane off; `Space` then peeks a page instead. Below 1024px the folders open from the top bar.
+Click a title to open the document. To read it without leaving the list, press `Space` on a focused page or choose **Preview** from its **⋯** menu. The preview includes the last editor, reading time and links back to issues and pages. Press `Esc` to return to the list.
 
-The folder pane starts with **All pages** and a link to the [Conventions](#conventions) tab, which says when the conventions are not written yet or switched off. Then come the folders, each with how many pages it holds. Pick one to see only its pages and its subfolders' pages. A folder's menu has **New page here**, **New subfolder**, **Rename** (in place) and **Delete folder**. Drag a page onto a folder to move it there; on a touch screen, use **Move to folder…** from the page's menu. A page and its folder must be in the same project. Once something is archived, **Archived** appears at the bottom of the pane; archived pages are kept there, out of the rest of the list, each with **Restore**.
+Open **All pages** in the toolbar to choose a folder, **Drafts** or **Archived**. **Quiet pages** appears when an active page has gone 60 days without an edit. The button takes the name of your choice. Open it again to switch back. Archived pages have a **Restore** button.
 
-Each row is one line: the title, the status (**Draft** or **Complete**; active pages show nothing), labels, how many issues, pages and comments link to it, who last edited it (an agent shows its tool's mark), the identifier and the date. The line under it is the page's first sentence. Pages edited since your last visit are marked, and an "N updated" chip steps through them; your own edits are not marked.
+Click a folder heading to see its pages and subfolders. The arrow beside the heading folds that group. Use a folder's **⋯** menu in **All pages** to create a page or subfolder, rename the folder or delete it. To move a page, drag it onto a folder heading or hold it over the toolbar's folder button to open the full tree. On a phone use **⋯ → Move to folder…** on the page.
 
-The top bar matches the issue list: a search field (`/`) and **New page** (`C`), then **Filter** (`F`) and **Display**. Filter by status, label, who last edited the page, or only pages nothing links to; active filters show as chips. Display groups the list by folder, day edited, label or status, sorts it by last edited, created, title or status, and turns the excerpts off. **New page** asks for a title and whether the page starts as a draft or active, and creates it in the folder you are looking at.
+**New page** (`C`, or **+** on a phone) creates a draft or an active page in the current folder. A dot marks pages edited by someone else since your last visit. Choose the update count to step through them.
 
-Pinned pages sit in one row above the list while it shows all pages without filters. Pinning also puts a page on Home and the project overview.
+Search (`/`) looks at titles, identifiers, labels and the opening text. On a phone, it is at the top of **Filter**. In a narrow window beside the sidebar, use the search icon. **Filter** (`F`) narrows the list by status, label, last editor or pages with no incoming links. **View** (**⋯** on a phone) lets you show excerpts, group by folder, day edited, label or status and change the sort order. To compare incoming link counts across folders, choose **No grouping** and **Most linked**.
 
-`J`/`K` move through the list, `Enter` opens the page, `P` pins or unpins it, and `X` selects it (`Ctrl/Cmd+A` selects every page shown). Selected pages can be moved to a folder, given a status or a label, pinned, or exported as one Markdown file. Right-click a page, or press and hold it on a touch screen, to open or peek it, copy its link or identifier, pin it, move it, change its status or archive it.
+Pinned pages sit beside [Conventions](#conventions) above the unfiltered **All pages** list. When you search, filter or sort by **Most linked**, pinned pages appear among the results. Pinning also puts a page on Home and the project overview.
 
-A page itself reads in a 760 px column. Under the title sit the status picker, the pin toggle and the labels, then a line with when it was created, its length and its reading time. A status change saves at once. On wide screens an outline of the page's headings sits beside the body and follows your scroll; on narrower screens it folds into **On this page** above it. Pages are edited in place like issue descriptions (see above) and share the issue view's comment thread, top bar and **⋯** menu. **Delete page** in that menu offers **Undo** instead of a confirmation.
+`J`/`K` move through the list, `Enter` opens the page, `P` pins or unpins it, and `X` selects it (`Ctrl/Cmd+A` selects every page shown). **View → Select pages** also starts a selection. Move the selected pages to a folder, change their status, add a label, pin them or export them as one Markdown file. Right-click or press and hold a page for more actions, including copying its link or identifier.
+
+Click a title to rename the page. Press `Enter` to continue into the first line. Click below the last line to keep writing. The page uses the same [Markdown editor](#the-markdown-editor) as issues. Select a passage and choose **Quote** to start a comment with that text.
+
+With two or more headings, the marks in the right margin track your place. Hover or click there to open **On this page**, then choose a heading to jump to it. On smaller screens, open the outline from the top bar. Tables and code can use the margins without changing the width of the surrounding paragraphs.
+
+Open **⋯** to copy the page identifier, change status, pin the page, edit labels or check the word count, reading time and dates. Draft and archived pages also show their status in the top bar. The folder name takes you to the other pages in that folder. **Delete page** offers **Undo**. On a phone, **⋯** also holds Search, Inbox and project settings when you're signed in.
 
 Workspace pages belong to no project, have no folders or labels, and only an administrator can read or edit them.
 
 ### Conventions
 
-Each project's [conventions page](/docs/concepts/pages#conventions-page) has its own tab, **Conventions**, listed after Pages in the sidebar, the collapsed rail, the mobile menu and the command palette (**Open conventions**). The Pages list leaves the conventions page out, and its old page link opens the tab.
+Each project's [conventions page](/docs/concepts/pages#conventions-page) has its own tab. Use **Conventions** above the **All pages** list or **Open conventions** in the command palette. The list leaves the conventions page out, and its old page link opens the tab. To go back to the list, press `Esc` or choose **Pages** in the top bar. The list keeps its folder, filters and sort order.
 
 Until the page has text, the tab shows the four templates at full length. A maintainer picks one and uses it, or starts blank. Once it has text, the tab is the page itself, with the usual editor, history and comments. Its **⋯** menu has **Change template…** and **Leave out of briefings…** (or **Put back in briefings…**), each behind a confirmation.
 
 ## Work with plans
 
-A [plan](/docs/concepts/plans) is a checklist of steps, nested as deeply as you like, for work that spans several sessions. Open a plan to add steps and sub-steps, tick them off, write a note on a step, or delete a step (which deletes its sub-steps too). Set the plan's status to active, done or archived from its sidebar.
+A [plan](/docs/concepts/plans) is a checklist of steps, nested as deeply as you like, for work that spans several sessions. Open a plan and choose **Add step**. Type a title and press `Enter`; the field stays open for the next step. Tick steps off as they finish. Hover over a step for its actions, or tap **⋯** beside it on a phone: add a note or sub-step, or use **Move up** and **Move down** to reorder it among its neighbors.
 
-Use **link** on a step to attach an issue. The two stay in step: ticking the step marks the issue `done`, marking the issue `done` or `cancelled` ticks the step, and reopening the issue unticks it. A plan whose last step is ticked moves to done on its own, and moves back to active when a step is unticked. **Anchor issue** in the sidebar names the issue the plan breaks down; when that issue is marked `done`, the plan is archived.
+**Delete step…** says how many sub-steps go with it and asks before deleting anything. If someone else changed the text you are editing, Lific shows you theirs. Choose **Save mine** or **Keep theirs**. Text you haven't saved stays until you save it, cancel it or close the browser tab.
 
-Plans keep an activity history but have no comments. The web UI cannot reorder or move steps; use the CLI, API or MCP for that.
+Set the plan's status to active, done or archived in its details, beside the steps on a wide screen and behind the progress line under the title on a phone.
+
+Use **link** on a step to attach an issue. The two stay in step: ticking the step marks the issue `done`, marking the issue `done` or `cancelled` ticks the step, and reopening the issue unticks it. A plan whose last step is ticked moves to done on its own, and moves back to active when a step is unticked. **Anchor issue** in the details names the issue the plan breaks down; when that issue is marked `done`, the plan is archived.
+
+Plans keep an activity history but have no comments. To move a step under another one, use the CLI, API or MCP.
+
+## Work with modules
+
+A [module](/docs/concepts/modules-and-labels) groups issues by area. Open **Planning → Modules** and choose one. Its **Active** issues come first, then **Todo** and **Backlog**, each with the most urgent at the top. Done and cancelled issues are folded under **Closed**.
+
+## Features and milestones
+
+[Features and milestones](/docs/concepts/features-and-milestones) are optional. To create the first one, open **Planning**, choose **Features** or **Milestones** where it shows a **+**, type a name and choose **Create**. Its page opens so you can fill in the rest. Once the project has one, the same row opens the list, where **New feature** or **New milestone** (`C`) adds another. You need to be able to edit the project.
+
+From an issue or plan, open **⋯** and choose **Link to a feature…** or **Add to a milestone…**. You can create a new one there too. An issue then shows the link under its title, and a plan shows it in its details.
+
+A feature's page holds its statement of what it does today, its home module, every plan linked to it (finished ones included), and its open and closed work. Link plans and issues from there, and unlink with Undo.
+
+A milestone's page shows its goal, a delivery line of the work in scope, and its acceptance checks. **Add work** adds an issue, a plan (choosing which of its issues to include) or a feature (choosing issues explicitly). **Activate** records the starting scope; after that, added and removed work is marked. Open a check to see its latest result, note, link and file, record a new result, or read earlier ones. While a required check has failed or is pending, **Complete** is locked and leads to that check. A link to a milestone with `?check=2` opens that check.
+
+If someone else changes a name, goal, date or check wording while you edit it, your version isn't saved until you choose **Save mine** or the current text.
+
+With an active milestone, the project **Overview** shows it under the header: its goal and target, delivery, blocked work and outstanding checks, each linking to its evidence. With several, tabs switch between them.
 
 ## Files and attachments
 
@@ -178,15 +260,21 @@ Click an image to open it full screen. It opens fitted to the window; click it t
 
 Attachments open in place instead of downloading when Lific has a viewer for them: images, video, audio, text and source code, diffs and patches, CSV and TSV tables, JSON, zip archives and SQLite databases. Other files, including PDFs, appear as a download chip.
 
-The **Attachments** panel under an issue or page body lists the files linked to it. **Insert** on a file (shown on hover, always on touch screens) puts its Markdown into the body, using the image's alt text when it has one: at the caret when you have clicked into the body, otherwise at the end of the body. **Details** on a file shows its alt text, which the uploader, a maintainer or an administrator can edit there, and every issue, page and comment you can see that uses it, linked.
+Consecutive screenshots in a comment appear together beside the text that introduces them. For groups larger than three, **Show all** reveals the rest. Lific uses each image's title or alt text as its caption and keeps your original Markdown.
 
-**Files** lists every attachment in the project. Filter by type (All, Images, Video, Audio, Text, PDF, Archives, Other) or by uploader, and sort by newest, largest or name. The header shows how many files the project holds and their total size. Expand a row to see which issues, pages and comments use the file and jump to them. The uploader, a maintainer or an administrator can delete a file; the confirmation says how many references it will break.
+Click the paperclip count in the top bar of an issue or page to browse its files, including those in older comments. Each file appears once. Files in the body come first, followed by files grouped under their most recent comment. **Go to comment** takes you to the discussion. A direct upload that appears nowhere in the text or comments is still available under **Other files** and from the **Also attached** line below the body.
 
-**Pending cleanup**, collapsed below the list, shows uploads by project members that were never attached to anything, with the time left before the server deletes them.
+Open a file's **Details** to download it, see where it is used or edit image alt text if you have permission. **Insert into description** or **Insert into page** puts its Markdown at the caret, or at the end if you haven't clicked in the body.
+
+**Library → Files** lists every attachment in the project, with a small preview of each image. Press `/` to search file names; the search covers the whole project, not only the rows on screen. **Filter and sort** (`F`) narrows the list by type or uploader and sorts it by newest, largest or name. The header shows how many files match and their total size.
+
+Click a file to open it. The link beside it goes to the issue, page or comment that uses it, and **+1 more** lists the others. The row's menu downloads the file, shows an image's **Details**, or deletes the file. The uploader, a maintainer or an administrator can delete it; the confirmation says how many references it will break.
+
+When project members have uploads that were never attached to anything, **Pending cleanup** below the list shows them with the time left before the server deletes them.
 
 ## Keyboard and command palette
 
-Press `?` to see every shortcut, grouped into Global, Issue list, Board, Pages, Inbox, Issue and page view, Peek panel, Command palette and Markdown editor. The most useful:
+Press `?` to see every shortcut, grouped into Global, Issue list, Board, Pages, Files, Inbox, Issue and page view, Peek panel, Command palette and Markdown editor. The most useful:
 
 | Keys | Action |
 | --- | --- |
@@ -205,9 +293,9 @@ Press `?` to see every shortcut, grouped into Global, Issue list, Board, Pages, 
 | `/` | Focus search |
 | `Esc` | Clear focus or selection, or close what is open |
 
-On an issue or page, `E` puts the caret in the body, `C` goes to the comment box, `S`, `P`, `M`, `L` and `D` open an issue's status, priority, module, label and due date pickers, and `Esc` goes back to the list.
+On an issue or page, `E` puts the caret in the body and `C` goes to the comment box. `Esc` closes the open panel or takes you back to the list.
 
-Shortcuts do not fire while you are typing in a field. The peek panel, command palette, shortcut list, context menus and the mobile navigation drawer take over the keyboard while they are open.
+Shortcuts do not fire while you are typing in a field. The peek panel, command palette, shortcut list, context menus and the phone's Projects screen take over the keyboard while they are open.
 
 The command palette finds things by identifier or by text:
 
@@ -215,7 +303,8 @@ The command palette finds things by identifier or by text:
 - `app doc 3` or `APP-DOC-3` opens that page, and `doc 3` opens page 3 of the project you are in.
 - A bare number such as `156` (or `#156`) looks for that issue number in every project. The current project's issue always comes first, so `Enter` opens it. If you press `Enter` before the number has resolved, the palette waits for it rather than opening something else.
 - With nothing typed, the palette lists the items you opened recently and the next likely actions: **New issue**, **New page**, **Switch project** and **New project**. Projects show up when you type their name.
-- Anything else searches the current project's issues and pages as you type, along with project, module and folder names, and adds full-text results from the server when there are few local matches. When no server result contains every word, that group is labelled "partial matches" and shows results containing any of them.
+- A view's name opens it: `board`, `files`, `inbox`, `settings`. Add a project's name or identifier for a view in another project, such as `ops board`.
+- Anything else searches the current project's issues and pages as you type, along with project, module and folder names, and adds full-text results from the server when there are few local matches. Those include comments and file names, which open the issue or page they belong to. When no server result contains every word, that group is labelled "partial matches" and shows results containing any of them.
 
 The scope chip beside the input narrows results to issues, pages, plans, projects or actions; `Tab` and `Shift+Tab` cycle it. On wide screens a preview column shows the selected issue or page: its status, priority, project, who it is for, labels and the first lines of its text. Reopening the palette within a minute brings back your last query and selection.
 
@@ -227,24 +316,39 @@ A copy control sits beside identifiers in the breadcrumb trail, on board cards a
 
 **Overview** is the project's home page. Five numbers lead it: open issues and their change this week, what is in progress, what closed in the last four weeks, what an agent can pick up, and what waits on a person. A bar of every issue by status sits under them. Click a status, a number or a label to open the issue list filtered to it. A **Work** list ranks open issues with tabs for **Needs attention**, **In progress**, **Ready for agents**, **For a person** and **Blocked**; blocked issues name their blocker. Below that come the open count over 90 days, opened against closed for the last four weeks, each module's progress, active plans, pinned and recent pages, recent activity, who has been working, and open issues per label. The overview refreshes as changes arrive and says what agents and people opened and closed since your last visit. **Export** in the top bar downloads the project as Markdown for reading.
 
-**Settings** is the overview's second tab (`/APP/settings`, or **Project settings** in the project's sidebar menu), with a section index that follows the scroll:
+**Settings** (`/APP/settings`) is at the foot of the project's sidebar, or behind the gear at the top of a phone. Use the index beside the sections to jump to one. On a phone, it is a menu at the top:
 
-- **General**: icon, name, description, identifier (changed in the Danger zone), lead, and the folder the project sits in in your own sidebar. Only a lead or an administrator can change the project's fields; the sidebar folder is yours to set.
+- **General**: icon, name, description, identifier (changed in the Danger zone), lead, and the folder the project sits in in your own project list. Only a lead or an administrator can change the project's fields; the folder is yours to set.
 - **Labels**: maintainers create, edit and merge labels here. Modules are managed in **Modules**.
 - **Members**: the lead manages members and their viewer, maintainer or lead roles. [Projects](/docs/concepts/projects#members-and-roles) explains what each role can do.
 - **Public access** publishes the project: anyone with a link to it, signed in or not, can read its issues, pages, plans, comments and files, and only members can change them. See [Public projects](/docs/public-projects).
-- **Import and export**: a Markdown export for everyone, the **Project archive** download for the lead (a full copy with its history, for moving the project to another instance; see [Project archives](/docs/project-archives)), and an import of issues from GitHub.
-- **Danger zone**: changing the identifier, and [archiving](/docs/archiving-projects) or deleting the project.
+- **Webhooks**: [events for another service](#send-changes-to-another-service).
+- **Import and export**: a Markdown export and an import of issues from GitHub. Under **Copy to another Lific instance**, **Download transfer file** saves the project and its history in one file and leaves the project where it is; see [Project archives](/docs/project-archives).
+- **Danger zone**: changing the identifier, which first tells you which links and references will stop working, and [archiving](/docs/archiving-projects) or deleting the project.
 
-Members, Danger zone and the GitHub import appear for the project's lead or an instance administrator, and so do Public access and the project archive.
+Everyone sees General, Labels and the Markdown export. The rest appears for the project's lead or an instance administrator.
 
-Signed-out visitors to a published project see the same app, read-only, with a **Sign in** button where a member would see an edit control. A signed-in account without a role sees the project read-only too.
+Signed-out visitors to a published project see the same app, read-only, with **Sign in** at the top of every view. A signed-in account without a role sees the project read-only too.
 
-**New project** opens a form laid out like a project's overview header: pick the icon, type the name and a description, then the identifier, the lead and your sidebar folder, and a conventions template. The identifier is suggested from the name, never starts with a digit, and steps around ones already in use; one the server would refuse is named before you submit. `Cmd/Ctrl+Enter` creates the project. On wide screens a preview shows its sidebar row and links as you type. Administrators also get a link to import a project archive.
+**New project** opens a form laid out like a project's overview header: pick the icon, type the name and a description, then the identifier, the lead and your folder, and a conventions template. The identifier is suggested from the name, never starts with a digit, and steps around ones already in use; one the server would refuse is named before you submit. You lead the project unless you pick someone else. `Cmd/Ctrl+Enter` creates it. **Back** keeps what you typed for as long as the browser tab is open; **Cancel** discards it and offers **Undo**. On wide screens a preview shows its sidebar row and links as you type. Administrators also get a link to import a project archive.
 
-**Activity** is the project's full change history. Each entry shows who made the change and whether it came from the web, API, MCP or CLI. Click a person or tool in the side panel to show only their changes, and expand an entry for exact local and UTC times and the old and new values.
+**Library → Activity** is the project's full change history. Each entry links to the records it names and shows who made the change and whether it came from the web, API, MCP or CLI. Choose a person or agent under **Actors** to see only their changes, back to the start of the project. Expand an entry for exact local and UTC times and the old and new values.
 
-**Insights** charts issues created against issues closed per week, breaks the project's issues down by status, priority and module, and lists who made the most changes.
+### Insights
+
+Open **Overview**, then choose **Insights** at the top of the page. **Issue flow** compares issues opened with those marked Done or Cancelled over 4, 12, 26 or 52 weeks. Weeks start on Monday in UTC. Point at a week, tap it or use the arrow keys to read its counts. Select a count above or below the chart to search the matching issues.
+
+Reopening an issue takes its earlier close out of the chart. Closing it again counts only the latest close. A removed issue can still count as a historical close. **Issues now** shows the current open count, including the backlog, whatever period you choose. Select **Blocked** to see dependencies and waits, or group the table by module, priority, status, label or age.
+
+Expand **Time to done** to compare modules or labels. Elapsed time runs from the first recorded Active status through the final Done, including waits and reopens. The report shows how many completions had both timestamps. Long completions count toward the median and 90th percentile. Select a group with at least five samples to see its adjusted average and how many outliers it excludes.
+
+Switch to **Activity** for changes to pages, issues, comments and planning records, plus the people and agents who made them. A page edited five times can have five changes and still count as one edited page. Projects with pages and no issues open here.
+
+With an active [milestone](/docs/concepts/features-and-milestones), Insights opens on the same milestone as Overview. Use the scope menu at the top to switch milestones or choose **Whole project**. Projects without milestones skip this menu.
+
+Compare the starting scope with today’s open, done and cancelled issues. For example, if 100 issues were open at the start, 40 finished and 60 joined, 120 remain. Select **60 added** to see where the extra work came from. Removing an issue never counts as delivering it. An issue selected through two plans appears under each plan and counts once in the milestone. Open a failed check to see the evidence.
+
+**Weekly changes** covers up to 12 weeks since activation. It dates the additions and removals that still differ from the starting scope. For the pace estimate, Lific counts issues still in scope that reached Done after they joined. An estimate needs at least eight completions across the last four full weeks, with completions in at least three of them. It assumes the same pace and scope, and leaves out acceptance checks. The target date is the one you set. Closed milestones keep their recorded figures even if an issue reopens.
 
 ### Send changes to another service
 
@@ -258,24 +362,22 @@ Choose **Send test**, then **Refresh** under **Recent deliveries** to see the re
 
 Settings has an **Account** tab for everyone and an **Instance** tab for administrators.
 
-**Account** is split into **Profile**, **Appearance**, **Agents** and **Security**, with a section index that follows the scroll. Each setting is a row with a one-line explanation beside its control.
+**Account** is split into **Profile**, **Appearance**, **Agents** and **Security**, with the same kind of index as project settings.
 
 - **Profile**: your display name and email. Your username is fixed.
-- **Appearance**, kept in this browser: the Light, Dark or System theme, accent color, density, text size and motion. The theme is also in the sidebar's theme menu, and a change in one tab applies to your other open tabs.
+- **Appearance**, kept in this browser: the Light, Dark or System theme, accent color, density, text size and motion. The theme is also in the menu at the bottom of the dock, and a change in one tab applies to your other open tabs.
 - **Agents**: the agent accounts you own; see [Connect an AI tool](#connect-an-ai-tool).
 - **Security**: change your password, sign this browser out, or sign out everywhere.
 
-**Instance** holds:
+**Instance** has five sections:
 
-- the instance name shown on the sign-in screen;
-- **Sign-ups**: **Open** lets anyone create an account, **Closed** means only an administrator can;
-- which email domains may sign up (blank allows any);
-- how long sessions last, and a message for the sign-in screen;
-- **Single-user mode**, which can skip web sign-in and sign every visitor in as the administrator. Only use it on a private instance; see [Self-hosting](/docs/self-hosting#authentication).
+- **General**: the instance's name and a message, both shown on the sign-in screen.
+- **Sign-in**: whether anyone can create an account, which email domains may sign up (blank allows any), how long sessions last, and **Single-user mode**. With **Skip web sign-in**, every visitor becomes an administrator without a password, so use it only on a private instance; see [Self-hosting](/docs/self-hosting#authentication).
+- **Members**: every account. Create one here, or use the **⋯** menu beside a person to make them an administrator, remove that, or deactivate or restore the account.
+- **Webhooks**: [events for another service](#send-changes-to-another-service).
+- **Archived projects**: every [archived project](/docs/archiving-projects), with **Unarchive** to bring one back.
 
-The same tab lists every account. From there an administrator creates accounts, makes or removes administrators, and deactivates or restores accounts.
-
-Below the accounts, **Archived projects** lists every [archived project](/docs/archiving-projects), with **Unarchive** to bring one back.
+Opening sign-ups or skipping web sign-in first says who gains access. Tick the box and confirm, or nothing changes. Making someone an administrator asks for confirmation too.
 
 ### Connect an AI tool
 
@@ -308,11 +410,9 @@ Actions that only take access away never ask: signing out, removing an administr
 
 A browser that supports installing web apps can add Lific to your home screen and open it in its own window. It still needs a connection to your server; there is no offline mode.
 
-- Selecting a project opens its sections. **Back**, including the phone's back button, returns to the project list before closing the menu.
-- The board shows one column at a time; swipe between them.
-- Less-used list controls (saved views, sort and display) move into one menu.
-- Move pages with **Move to folder…** in a page's menu (press and hold the row) instead of dragging, and move projects and folders in the sidebar through their menus.
-- An issue's fields open from the strip of properties under its title.
+- The [bar along the bottom](#the-bottom-bar-on-a-phone) opens every view. The phone's back button closes an open menu, or steps back through Projects, before it leaves the page.
+- [The board](#triage-issues) shows one column at a time.
+- Move pages, projects and folders from their **⋯** menus instead of dragging.
 - Opening a link to an issue, page, plan or module as the first page puts its list behind it, so Back goes to the list instead of leaving the app.
 
 ## Staying current

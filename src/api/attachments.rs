@@ -21,12 +21,16 @@
 
 use axum::{
     Extension,
-    body::Body,
+    body::{Body, Bytes},
     extract::{Multipart, Path, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::AsyncReadExt;
+use tokio::time::Instant;
 
 use crate::authz;
 use crate::db::models::*;
@@ -214,12 +218,13 @@ pub(super) async fn upload_attachment(
         &NewAttachment {
             filename: &filename,
             mime: &mime,
-            bytes: &bytes,
+            bytes: bytes.into(),
             uploader: user.id,
             alt_text: None,
             link,
         },
-    )?;
+    )
+    .await?;
     if let Some(event) = event {
         realtime.send(event);
     }
@@ -247,59 +252,116 @@ impl From<Attachment> for UploadResponse {
 pub(crate) struct NewAttachment<'a> {
     pub(crate) filename: &'a str,
     pub(crate) mime: &'a str,
-    pub(crate) bytes: &'a [u8],
+    pub(crate) bytes: Bytes,
     pub(crate) uploader: i64,
     pub(crate) alt_text: Option<&'a str>,
     pub(crate) link: Option<(AttachmentEntity, i64)>,
 }
 
+/// How long an upload waits for the store before it is refused as busy.
+const STORE_WAIT: Duration = Duration::from_secs(10);
+
+/// How often a waiting upload looks whether the store is free.
+const STORE_POLL: Duration = Duration::from_millis(25);
+
 /// Store an upload's bytes and derivations, insert its row and link it, all
-/// or nothing. The link is authorized again inside the transaction. Returns
-/// the event to broadcast when a linked entity changed.
-pub(crate) fn store_upload(
+/// or nothing. Returns the event to broadcast when a linked entity changed.
+///
+/// Pictures are decoded on the blocking pool, and waiting for the store holds
+/// no thread, so other requests carry on. A caller that goes away while this
+/// waits has stored nothing.
+pub(crate) async fn store_upload(
     db: &DbPool,
     store: &AttachmentStore,
     identity: &Option<crate::resolve_caller::ResolvedIdentity>,
     upload: &NewAttachment<'_>,
 ) -> Result<(Attachment, Option<RealtimeEvent>), LificError> {
-    let prepared = PreparedUpload::new(upload.bytes, upload.mime);
+    let (bytes, mime) = (upload.bytes.clone(), upload.mime.to_owned());
+    let prepared = tokio::task::spawn_blocking(move || PreparedUpload::new(&bytes, &mime))
+        .await
+        .map_err(|error| LificError::Internal(format!("read upload: {error}")))?;
+
+    let deadline = Instant::now() + STORE_WAIT;
+    let Ok(_turn) = tokio::time::timeout_at(deadline, store.upload_turn()).await else {
+        return Err(AttachmentStore::busy_error());
+    };
+    loop {
+        if !store.lock_is_held()
+            && let Some(stored) = store_prepared(db, store, identity, upload, &prepared)?
+        {
+            return Ok(stored);
+        }
+        if Instant::now() >= deadline {
+            return Err(AttachmentStore::busy_error());
+        }
+        tokio::time::sleep(STORE_POLL).await;
+    }
+}
+
+/// The part of [`store_upload`] that runs under the store lock, here and now:
+/// the author of the write is bound to the calling task. `None` when the store
+/// is busy. The link is authorized again inside the transaction.
+fn store_prepared(
+    db: &DbPool,
+    store: &AttachmentStore,
+    identity: &Option<crate::resolve_caller::ResolvedIdentity>,
+    upload: &NewAttachment<'_>,
+    prepared: &PreparedUpload,
+) -> Result<Option<(Attachment, Option<RealtimeEvent>)>, LificError> {
     // Serialize the blob write with metadata insertion and orphan cleanup.
     // Otherwise GC can delete a newly written blob in the gap before its row
     // is inserted.
     // Non-blocking: a handler must not park a Tokio worker for the length of
     // a dump. Busy means "retry", not "failed".
-    store
-        .try_with_lock(|store| {
-            let probe = prepared.probe(store)?;
-            let result = db.transaction(|conn| {
-                let att = q::create_attachment(
-                    conn,
-                    &prepared.sha,
-                    upload.filename,
-                    upload.mime,
-                    prepared.size,
-                    Some(upload.uploader),
-                )?;
-                let mut att = prepared.store(conn, store, att, upload.bytes)?;
-                if let Some(alt_text) = upload.alt_text {
-                    att = q::update_alt_text(conn, att.id, Some(alt_text))?;
-                }
-                let event = match upload.link {
-                    Some((entity, eid)) => {
-                        authorize_link_conn(conn, identity, entity, eid)?;
-                        q::link_attachment(conn, att.id, entity, eid)?;
-                        linked_entity_event(conn, entity, eid)?
-                    }
-                    None => None,
-                };
-                Ok((att, event))
-            });
-            if result.is_err() {
-                prepared.discard(db, store, probe);
+    store.try_with_lock(|store| {
+        let probe = prepared.probe(store)?;
+        let result = db.transaction(|conn| {
+            let att = q::create_attachment(
+                conn,
+                &prepared.sha,
+                upload.filename,
+                upload.mime,
+                prepared.size,
+                Some(upload.uploader),
+            )?;
+            let mut att = prepared.store(conn, store, att, &upload.bytes)?;
+            if let Some(alt_text) = upload.alt_text {
+                att = q::update_alt_text(conn, att.id, Some(alt_text))?;
             }
-            result
-        })?
-        .ok_or_else(AttachmentStore::busy_error)
+            let event = match upload.link {
+                Some((entity, eid)) => {
+                    authorize_link_conn(conn, identity, entity, eid)?;
+                    q::link_attachment(conn, att.id, entity, eid)?;
+                    linked_entity_event(conn, entity, eid)?
+                }
+                None => None,
+            };
+            Ok((att, event))
+        });
+        if result.is_err() {
+            prepared.discard(db, store, probe);
+        }
+        result
+    })
+}
+
+/// Build the thumbnail an attachment never got, and cache it for next time.
+/// Decodes the picture, so it belongs on the blocking pool.
+fn missing_thumbnail(store: &AttachmentStore, sha256: &str) -> Result<Vec<u8>, LificError> {
+    let source = store.read(sha256)?;
+    // Small enough to need none, or undecodable: both are "there is no
+    // thumbnail here", not a server error.
+    let Ok(Some(bytes)) = storage::generate_thumbnail(&source) else {
+        return Err(LificError::NotFound(
+            "no thumbnail for this attachment".into(),
+        ));
+    };
+    // Best-effort cache write: a read-only or full disk should still serve the
+    // thumbnail it just built.
+    if let Err(e) = store.write_thumb(sha256, &bytes) {
+        tracing::warn!(error = %e, "failed to cache attachment thumbnail");
+    }
+    Ok(bytes)
 }
 
 /// The Markdown that embeds attachment `id`: an image embed for images, a
@@ -489,17 +551,42 @@ fn discard_failed_upload(
 pub(super) struct ListForEntityQuery {
     entity_type: String,
     entity_id: i64,
+    /// Issue or page only: also list the files its live comments link, once
+    /// per attachment, each row carrying `on_document` and `comments`.
+    #[serde(default)]
+    include_comments: bool,
 }
 
 /// `GET /api/attachments?entity_type=issue&entity_id=42` — the attachments
 /// linked to an entity. Gated at Viewer on the entity's project (same as
 /// reading the entity itself).
+///
+/// With `include_comments=true` (issue or page only) the answer also covers
+/// the files the item's live comments link, as [`q::ParentAttachment`] rows.
+/// Resolving the item, the read gate and both list statements share one read
+/// transaction, so a comment, item or membership change cannot land between
+/// the gate and the rows it admits.
 pub(super) async fn list_entity_attachments(
     State(db): State<DbPool>,
     Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
     Query(query): Query<ListForEntityQuery>,
-) -> Result<axum::Json<Vec<Attachment>>, LificError> {
+) -> Result<Response, LificError> {
     let entity: AttachmentEntity = query.entity_type.parse().map_err(LificError::BadRequest)?;
+
+    if query.include_comments {
+        if entity == AttachmentEntity::Comment {
+            return Err(LificError::BadRequest(
+                "include_comments applies to an issue or page, not a comment".into(),
+            ));
+        }
+        let rows = with_read(&db, |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let project_id = resolve_entity_project_conn(&tx, entity, query.entity_id)?;
+            authz::require_read_or_workspace_conn(&tx, &identity, project_id)?;
+            q::list_for_parent_with_comments(&tx, entity, query.entity_id)
+        })?;
+        return Ok(axum::Json(rows).into_response());
+    }
 
     // The entity's owning project gates the read (Viewer). Workspace-level
     // pages (no project) fall back to workspace-admin.
@@ -509,7 +596,7 @@ pub(super) async fn list_entity_attachments(
     let items = with_read(&db, |conn| {
         q::list_for_entity(conn, entity, query.entity_id)
     })?;
-    Ok(axum::Json(items))
+    Ok(axum::Json(items).into_response())
 }
 
 /// Resolve the project id owning an entity (for the list endpoint's gate).
@@ -550,8 +637,8 @@ pub(crate) fn resolve_entity_project_conn(
 
 /// `GET /api/projects/{id}/attachments` — the project files manager listing
 /// (LIF-418): every attachment linked to any issue, page, or comment in the
-/// project, paginated, filterable by `mime_class` / `uploader` /
-/// `entity_type`, sortable by `created_at` (default, newest first) / `size` /
+/// project, paginated, searchable by filename (`search`), filterable by
+/// `mime_class` / `uploader` / `entity_type`, sortable by `created_at` (default, newest first) / `size` /
 /// `filename`, with a `total_count` + `total_bytes` header for the whole
 /// filtered set.
 ///
@@ -635,8 +722,7 @@ pub(super) async fn download_attachment(
         return super::anonymous::download(&reads, &store, &attachment);
     }
 
-    let bytes = store.read(&attachment.sha256)?;
-    let total = bytes.len() as u64;
+    let (file, total) = store.open(&attachment.sha256)?;
     let inline_safe = storage::is_inline_safe_mime(&attachment.mime);
     let content_type = if attachment.mime == "image/svg+xml" {
         "application/octet-stream"
@@ -660,8 +746,8 @@ pub(super) async fn download_attachment(
         .and_then(|v| v.to_str().ok())
         .map_or(RangeRequest::Whole, |v| parse_range(v, total));
 
-    let (status, body, content_range) = match requested {
-        RangeRequest::Whole => (StatusCode::OK, bytes, None),
+    let (status, start, len, content_range) = match requested {
+        RangeRequest::Whole => (StatusCode::OK, 0, total, None),
         RangeRequest::Unsatisfiable => {
             // RFC 9110: a 416 carries the resource's real length so the client
             // can re-ask sensibly, and no body worth reading.
@@ -673,20 +759,20 @@ pub(super) async fn download_attachment(
                 .body(Body::empty())
                 .map_err(|e| LificError::Internal(format!("build response: {e}")));
         }
-        RangeRequest::Partial { start, end } => {
-            let slice = bytes[start as usize..=end as usize].to_vec();
-            (
-                StatusCode::PARTIAL_CONTENT,
-                slice,
-                Some(format!("bytes {start}-{end}/{total}")),
-            )
-        }
+        RangeRequest::Partial { start, end } => (
+            StatusCode::PARTIAL_CONTENT,
+            start,
+            end - start + 1,
+            Some(format!("bytes {start}-{end}/{total}")),
+        ),
     };
+    let body = file_body(file, start, len)
+        .map_err(|e| LificError::Internal(format!("read attachment: {e}")))?;
 
     let mut builder = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
-        .header(header::CONTENT_LENGTH, body.len())
+        .header(header::CONTENT_LENGTH, len)
         .header(header::ACCEPT_RANGES, "bytes")
         // Content-addressed: the same id always returns the same bytes.
         .header(
@@ -708,8 +794,38 @@ pub(super) async fn download_attachment(
     }
 
     builder
-        .body(Body::from(body))
+        .body(body)
         .map_err(|e| LificError::Internal(format!("build response: {e}")))
+}
+
+/// Most of a file a download holds in memory at once.
+const DOWNLOAD_CHUNK_BYTES: u64 = 256 * 1024;
+
+/// `len` bytes of `file` from `start`. Up to one chunk is read here; anything
+/// longer is read as the client takes it, because an imported file can be
+/// hundreds of megabytes and a video player asks for the rest of it on every
+/// seek.
+fn file_body(mut file: std::fs::File, start: u64, len: u64) -> std::io::Result<Body> {
+    file.seek(SeekFrom::Start(start))?;
+    if len <= DOWNLOAD_CHUNK_BYTES {
+        let mut bytes = vec![0; len as usize];
+        file.read_exact(&mut bytes)?;
+        return Ok(Body::from(bytes));
+    }
+    let mut file = tokio::fs::File::from_std(file);
+    file.set_max_buf_size(DOWNLOAD_CHUNK_BYTES as usize);
+    Ok(Body::from_stream(futures_util::stream::try_unfold(
+        (file, len),
+        |(mut file, left)| async move {
+            if left == 0 {
+                return Ok::<_, std::io::Error>(None);
+            }
+            let mut chunk = vec![0; left.min(DOWNLOAD_CHUNK_BYTES) as usize];
+            file.read_exact(&mut chunk).await?;
+            let left = left - chunk.len() as u64;
+            Ok(Some((Bytes::from(chunk), (file, left))))
+        },
+    )))
 }
 
 /// What a `Range` header asked for, resolved against the resource length.
@@ -826,42 +942,17 @@ pub(super) async fn attachment_thumbnail(
             let permit = super::anonymous::derivation_permit(&reads, &attachment)?;
             let store = store.clone();
             let sha256 = attachment.sha256.clone();
-            super::anonymous::run_derivation(permit, move || {
-                let source = store.read(&sha256)?;
-                let bytes = match storage::generate_thumbnail(&source) {
-                    Ok(Some(bytes)) => bytes,
-                    Ok(None) | Err(_) => {
-                        return Err(LificError::NotFound(
-                            "no thumbnail for this attachment".into(),
-                        ));
-                    }
-                };
-                if let Err(e) = store.write_thumb(&sha256, &bytes) {
-                    tracing::warn!(error = %e, "failed to cache attachment thumbnail");
-                }
-                Ok(bytes)
-            })
-            .await?
+            super::anonymous::run_derivation(permit, move || missing_thumbnail(&store, &sha256))
+                .await?
         }
         (None, None) => {
-            let source = store.read(&attachment.sha256)?;
-            match storage::generate_thumbnail(&source) {
-                Ok(Some(bytes)) => {
-                    // Best-effort cache write: a read-only or full disk should
-                    // still serve the thumbnail it just built.
-                    if let Err(e) = store.write_thumb(&attachment.sha256, &bytes) {
-                        tracing::warn!(error = %e, "failed to cache attachment thumbnail");
-                    }
-                    bytes
-                }
-                // Small enough to need none, or undecodable: both are "there
-                // is no thumbnail here", not a server error.
-                Ok(None) | Err(_) => {
-                    return Err(LificError::NotFound(
-                        "no thumbnail for this attachment".into(),
-                    ));
-                }
-            }
+            let store = store.clone();
+            let sha256 = attachment.sha256.clone();
+            tokio::task::spawn_blocking(move || missing_thumbnail(&store, &sha256))
+                .await
+                .map_err(|error| {
+                    LificError::Internal(format!("thumbnail task failed: {error}"))
+                })??
         }
     };
 
@@ -998,6 +1089,11 @@ pub struct LinkedEntity {
     pub entity_id: i64,
     pub identifier: Option<String>,
     pub title: String,
+    /// The issue or page a comment is on, and null for anything else.
+    pub parent_identifier: Option<String>,
+    /// The project page this lands on (a page, or a comment on one). The web
+    /// UI routes pages by id.
+    pub page_id: Option<i64>,
 }
 
 /// Another attachment row over the same bytes, with its own usages.
@@ -1110,6 +1206,8 @@ fn describe_entity(
                             entity_id,
                             identifier: Some(issue.identifier),
                             title: issue.title,
+                            parent_identifier: None,
+                            page_id: None,
                         })
                 }
                 AttachmentEntity::Page => {
@@ -1120,17 +1218,31 @@ fn describe_entity(
                             entity_id,
                             identifier: Some(page.identifier),
                             title: page.title,
+                            parent_identifier: None,
+                            page_id: page.project_id.map(|_| page.id),
                         })
                 }
                 AttachmentEntity::Comment => queries::comments::get_comment(conn, entity_id)
                     .ok()
-                    .map(|comment| LinkedEntity {
-                        entity_type: "comment".into(),
-                        entity_id,
-                        // A comment is not addressable by identifier; the client
-                        // navigates to it through its parent issue or page.
-                        identifier: None,
-                        title: comment_title(&comment.content),
+                    .map(|comment| {
+                        let page = comment
+                            .page_id
+                            .and_then(|id| queries::get_page(conn, id).ok());
+                        let issue = comment
+                            .issue_id
+                            .and_then(|id| queries::get_issue(conn, id).ok());
+                        LinkedEntity {
+                            entity_type: "comment".into(),
+                            entity_id,
+                            // A comment is not addressable by identifier; the
+                            // client reaches it through its parent.
+                            identifier: None,
+                            title: comment_title(&comment.content),
+                            page_id: page.as_ref().and_then(|p| p.project_id.map(|_| p.id)),
+                            parent_identifier: issue
+                                .map(|i| i.identifier)
+                                .or_else(|| page.map(|p| p.identifier)),
+                        }
                     }),
             };
         Ok(described)
@@ -1253,13 +1365,21 @@ fn linked_attachment_events(
             events.push(event);
         }
     }
+    // A Feature's page refreshes with its project.
+    for project_id in q::feature_project_ids(conn, attachment_id)? {
+        let event = RealtimeEvent::ProjectUpdated { project_id };
+        if !events.contains(&event) {
+            events.push(event);
+        }
+    }
     Ok(events)
 }
 
 // ── Authorization helpers ────────────────────────────────────
 
 /// Resolve every distinct project id an attachment is linked into (via its
-/// issue/page/comment links). Empty when the attachment is unlinked.
+/// issue/page/comment links, check evidence, or a Feature that keeps it).
+/// Empty when the attachment is unlinked.
 fn owning_project_ids(
     conn: &rusqlite::Connection,
     attachment_id: i64,
@@ -1299,6 +1419,25 @@ fn owning_project_ids(
         if let Some(pid) = pid
             && !project_ids.contains(&pid)
         {
+            project_ids.push(pid);
+        }
+    }
+
+    // Evidence on a milestone check belongs to the milestone's project, so
+    // whoever can read the milestone can open it.
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT m.project_id FROM milestone_check_results r
+         JOIN milestone_checks c ON c.id = r.check_id
+         JOIN milestones m ON m.id = c.milestone_id
+         WHERE r.attachment_id = ?1",
+    )?;
+    let evidence = stmt
+        .query_map([attachment_id], |row| row.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    // A file a Feature's description uses belongs to the Feature's project.
+    let kept = q::feature_project_ids(conn, attachment_id)?;
+    for pid in evidence.into_iter().chain(kept) {
+        if !project_ids.contains(&pid) {
             project_ids.push(pid);
         }
     }
@@ -2783,8 +2922,14 @@ mod api_tests {
 
 // ── LIF-418: media, thumbnails, alt text, links, previews ────
 #[cfg(test)]
+mod feature_tests;
+#[cfg(test)]
+mod parent_listing_tests;
+
+#[cfg(test)]
 mod media_tests {
     use super::api_tests::upload;
+    use super::{Arc, AttachmentStore};
     use crate::api::test_helpers::*;
     use crate::db::models::*;
     use crate::preview::fixtures::{build_sqlite, build_zip};
@@ -2995,6 +3140,188 @@ mod media_tests {
         let resp = range_get(&app, &format!("/api/attachments/{id}"), "frames=1-2").await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(body_bytes(resp).await, bytes);
+    }
+
+    /// Imported files can be hundreds of megabytes, and a player asks for the
+    /// rest of the file on every seek.
+    #[tokio::test]
+    async fn a_long_download_is_sent_in_pieces() {
+        let app = test_app();
+        let mut bytes = mp4_bytes();
+        bytes.extend((0..700_000_u32).map(|n| (n % 251) as u8));
+        let id = parse_json(upload(&app, "v.mp4", "video/mp4", &bytes, None).await).await["id"]
+            .as_i64()
+            .unwrap();
+        let uri = format!("/api/attachments/{id}");
+
+        for (range, expected) in [
+            ("bytes=0-", &bytes[..]),
+            ("bytes=5-600000", &bytes[5..=600_000]),
+        ] {
+            let resp = range_get(&app, &uri, range).await;
+            assert_eq!(
+                header(&resp, "content-length").unwrap(),
+                expected.len().to_string()
+            );
+            let mut body = resp.into_body();
+            let mut got = Vec::new();
+            while let Some(frame) = http_body_util::BodyExt::frame(&mut body).await {
+                let data = frame.unwrap().into_data().unwrap();
+                assert!(data.len() as u64 <= super::DOWNLOAD_CHUNK_BYTES);
+                got.extend_from_slice(&data);
+            }
+            assert_eq!(got, expected, "{range}");
+        }
+    }
+
+    // ── Uploads that have to wait ─────────────────────────────
+
+    fn upload_fixture() -> (
+        crate::db::DbPool,
+        AttachmentStore,
+        axum::Router,
+        tempfile::TempDir,
+    ) {
+        let (store, tmp) = test_attachment_store();
+        let db = crate::db::open_memory().unwrap();
+        db.write()
+            .unwrap()
+            .execute(
+                "INSERT INTO users (id, username, email, password_hash, display_name, is_admin, is_bot)
+                 VALUES (1, 'ada', 'ada@a', 'x', 'Ada', 1, 0)",
+                [],
+            )
+            .unwrap();
+        let app = app_with_store(db.clone(), store.clone(), 1, "ada", "Ada");
+        (db, store, app, tmp)
+    }
+
+    /// Hold the store the way another process does, until the sender drops.
+    fn hold_store(dir: &std::path::Path) -> std::sync::mpsc::Sender<()> {
+        let other = AttachmentStore::new(dir.to_path_buf());
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (entered, held) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            other.with_lock(|_| {
+                entered.send(()).unwrap();
+                let _ = released.recv();
+                Ok(())
+            })
+        });
+        held.recv().unwrap();
+        release
+    }
+
+    fn stored_rows(db: &crate::db::DbPool) -> i64 {
+        db.read()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM attachments", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_upload_waits_for_a_busy_store() {
+        let (db, _store, app, tmp) = upload_fixture();
+        let release = hold_store(tmp.path());
+        let (resp, ()) = tokio::join!(
+            upload(&app, "n.txt", "text/plain", b"patient\n", None),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                assert_eq!(stored_rows(&db), 0);
+                drop(release);
+            }
+        );
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(stored_rows(&db), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_is_refused_when_the_store_stays_busy() {
+        let (db, _store, app, tmp) = upload_fixture();
+        let _held = hold_store(tmp.path());
+        let start = tokio::time::Instant::now();
+        let resp = upload(&app, "n.txt", "text/plain", b"too late\n", None).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(resp.headers().contains_key("retry-after"));
+        assert!(start.elapsed() >= super::STORE_WAIT);
+        assert_eq!(stored_rows(&db), 0);
+    }
+
+    #[tokio::test]
+    async fn an_upload_abandoned_while_it_waits_leaves_nothing() {
+        let (db, store, app, tmp) = upload_fixture();
+        let release = hold_store(tmp.path());
+        let bytes = png_image(900, 900);
+        let gone = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            upload(&app, "big.png", "image/png", &bytes, None),
+        );
+        assert!(gone.await.is_err(), "the store was busy the whole time");
+        drop(release);
+
+        // The next one gets its turn, and is all there is.
+        let resp = upload(&app, "n.txt", "text/plain", b"next\n", None).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(stored_rows(&db), 1);
+        let sha = AttachmentStore::hash_bytes(&bytes);
+        assert!(!store.blob_exists(&sha).unwrap());
+        assert!(!store.thumb_exists(&sha).unwrap());
+    }
+
+    /// On one thread, answer another request while `request` waits to decode
+    /// its picture.
+    async fn others_are_served_during(
+        app: &axum::Router,
+        request: impl Future<Output = axum::response::Response>,
+    ) -> axum::response::Response {
+        let room = Arc::new(std::sync::Mutex::new(Some(
+            tokio::task::spawn_blocking(crate::storage::pause_decoding)
+                .await
+                .unwrap(),
+        )));
+        // Ends a request that decodes on this thread, which would never return.
+        let (served, wait) = std::sync::mpsc::channel::<()>();
+        let late = Arc::clone(&room);
+        std::thread::spawn(move || {
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+            late.lock().unwrap().take();
+        });
+        let (resp, ()) = tokio::join!(request, async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let other = json_get(app, "/api/projects").await;
+            assert_eq!(other.status(), StatusCode::OK);
+            assert!(
+                room.lock().unwrap().is_some(),
+                "decoding held the thread that serves requests"
+            );
+            drop(served);
+        });
+        resp
+    }
+
+    #[tokio::test]
+    async fn others_are_served_while_an_uploaded_picture_decodes() {
+        let (_db, _store, app, _tmp) = upload_fixture();
+        let bytes = png_image(900, 900);
+        let resp =
+            others_are_served_during(&app, upload(&app, "b.png", "image/png", &bytes, None)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(parse_json(resp).await["has_thumbnail"], true);
+    }
+
+    #[tokio::test]
+    async fn others_are_served_while_a_missing_thumbnail_is_made() {
+        let (_db, store, app, _tmp) = upload_fixture();
+        let bytes = png_image(900, 900);
+        let id = parse_json(upload(&app, "b.png", "image/png", &bytes, None).await).await["id"]
+            .as_i64()
+            .unwrap();
+        store
+            .delete_thumb(&AttachmentStore::hash_bytes(&bytes))
+            .unwrap();
+        let uri = format!("/api/attachments/{id}/thumbnail");
+        let resp = others_are_served_during(&app, json_get(&app, &uri)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -3471,10 +3798,26 @@ mod media_tests {
             }),
         )
         .await;
+        json_post(
+            &app,
+            &format!("/api/pages/{page_id}/comments"),
+            serde_json::json!({ "content": format!("on the page ![shot](/api/attachments/{id})") }),
+        )
+        .await;
 
         let links = parse_json(json_get(&app, &format!("/api/attachments/{id}/links")).await).await;
         let entities = links["entities"].as_array().unwrap();
-        assert_eq!(entities.len(), 3, "issue, page and comment: {entities:#?}");
+        assert_eq!(entities.len(), 4, "issue, page and comments: {entities:#?}");
+        let page_comment = entities
+            .iter()
+            .find(|e| e["entity_type"] == "comment" && e["page_id"] == page_id)
+            .expect("a page comment carries the page to open");
+        assert!(
+            page_comment["parent_identifier"]
+                .as_str()
+                .unwrap()
+                .contains("-DOC-")
+        );
 
         let issue = entities
             .iter()
@@ -3490,11 +3833,13 @@ mod media_tests {
             .unwrap();
         assert_eq!(page["title"], "Runbook");
         assert!(page["identifier"].as_str().unwrap().contains("-DOC-"));
+        assert_eq!(page["page_id"], page_id);
 
         let comment = entities
             .iter()
-            .find(|e| e["entity_type"] == "comment")
+            .find(|e| e["entity_type"] == "comment" && e["page_id"].is_null())
             .unwrap();
+        assert_eq!(comment["parent_identifier"], issue["identifier"]);
         assert_eq!(
             comment["identifier"],
             serde_json::Value::Null,

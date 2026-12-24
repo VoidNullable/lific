@@ -1,6 +1,6 @@
 <script lang="ts">
   // LIF-123 — label chips + add/remove picker, shared by IssueDetail
-  // (sidebar field) and PageDetail (inline strip below the title). The
+  // and PageDetail. The
   // chip rendering and picker popover are identical across both; only
   // the empty-state copy, popover width, and whether the empty text
   // shows while editable differ — all surfaced as props.
@@ -32,6 +32,7 @@
     emptyText = "None",
     emptyItalic = false,
     hideEmptyWhenEditable = false,
+    showAddText = false,
     popoverWidth = "w-[180px]",
     emptyPickerText = "No labels defined",
   }: {
@@ -49,6 +50,7 @@
     emptyText?: string;
     emptyItalic?: boolean;
     hideEmptyWhenEditable?: boolean;
+    showAddText?: boolean;
     popoverWidth?: string;
     emptyPickerText?: string;
   } = $props();
@@ -57,6 +59,7 @@
   let pickedColor = $state<string | null>(null);
   let creating = $state(false);
   let inputEl = $state<HTMLInputElement | null>(null);
+  let trigger = $state<HTMLButtonElement>();
 
   // Effective create color: the user's explicit pick, else a stable color
   // derived from the typed name.
@@ -81,13 +84,23 @@
     e.stopPropagation();
     const next = !open;
     open = next;
-    if (next) {
-      query = "";
-      pickedColor = null;
-      onOpen?.();
-      // Focus the filter/create input on open (when creation is enabled).
-      if (onCreate) requestAnimationFrame(() => inputEl?.focus());
-    }
+    if (next) onOpen?.();
+  }
+
+  // The keyboard shortcut opens the picker without clicking the button.
+  $effect(() => {
+    if (!open) return;
+    query = "";
+    pickedColor = null;
+    inputEl?.focus();
+  });
+
+  function dismiss(e: KeyboardEvent) {
+    if (e.key !== "Escape" || !open || e.defaultPrevented) return;
+    e.preventDefault();
+    e.stopPropagation();
+    open = false;
+    trigger?.focus();
   }
 
   async function doCreate() {
@@ -110,15 +123,11 @@
       } else if (filtered.length === 1) {
         onToggle(filtered[0].name);
       }
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      open = false;
     }
   }
 </script>
 
-<svelte:window onclick={handleWindowClick} />
+<svelte:window onclick={handleWindowClick} onkeydowncapture={dismiss} />
 
 <div class="relative">
   <div class="flex flex-wrap gap-1.5 items-center">
@@ -126,7 +135,7 @@
       {#each attached as name}
         {@const obj = all.find((l) => l.name === name)}
         <span
-          class="inline-flex items-center gap-1 text-caption
+          class="inline-flex items-center gap-1 min-w-0 max-w-full [overflow-wrap:anywhere] text-caption
                  font-medium px-2 py-0.5 rounded-full border"
           style={obj
             ? `color: ${safeLabelColor(obj.color)}; border-color: ${safeLabelColor(obj.color)}40; background: ${safeLabelColor(obj.color)}10;`
@@ -154,14 +163,20 @@
 
     {#if editable}
       <button
-        class="touch-target size-5 rounded border border-dashed border-[var(--border)]
+        bind:this={trigger}
+        class="{showAddText ? 'min-h-8 min-w-8' : 'touch-target'} {showAddText && !attached.length
+          ? 'min-h-8 gap-1.5 whitespace-nowrap text-body-sm'
+          : 'size-5 border border-dashed border-[var(--border)]'} rounded
                text-[var(--text-faint)] hover:border-[var(--accent)]
                hover:text-[var(--accent)] flex items-center justify-center
                transition-colors"
         title="Add label"
+        aria-label="Add label"
+        aria-expanded={open}
         onclick={toggleOpen}
       >
         <Plus size={12} />
+        {#if showAddText && !attached.length}Add label{/if}
       </button>
     {/if}
   </div>
@@ -174,7 +189,7 @@
              bg-[var(--surface)] border border-[var(--border)]
              rounded-md shadow-lg py-1"
       onclick={(e) => e.stopPropagation()}
-      onkeydown={(e) => e.stopPropagation()}
+      onkeydown={(e) => { if (e.key !== "Tab") e.stopPropagation(); }}
     >
       {#if onCreate}
         <!-- Filter / create input -->

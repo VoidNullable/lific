@@ -32,11 +32,8 @@ Run the profile's checks from a regular shell with:
 devenv --profile promo tasks run lific:promo:check
 ```
 
-Render the video:
-
-```console
-devenv --profile promo tasks run lific:promo:render
-```
+`e2e/shots/all.sh` retakes the app's screenshots and renders every picture and
+the release loop from this project.
 
 ## Docs
 

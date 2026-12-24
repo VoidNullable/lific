@@ -16,17 +16,49 @@ use rmcp::model::{ExperimentalCapabilities, JsonObject};
 use serde_json::Value;
 
 /// Bump by one whenever [`TOOL_SURFACE_FINGERPRINT`] changes.
-pub(crate) const TOOL_SURFACE_VERSION: u64 = 1;
+pub(crate) const TOOL_SURFACE_VERSION: u64 = 6;
 /// SHA-256 of the canonical `tools/list`; see [`fingerprint`].
 pub(crate) const TOOL_SURFACE_FINGERPRINT: &str =
-    "sha256:62b52d20ff04978c6d0d3eb16e704fb80616232d81081ffbd6ce99e79cb14127";
+    "sha256:1138ad7f4672c0ac3d6d4dc6d53b846ae9c9bf63c8949d006f14b2a314e94d15";
 /// Every released surface, oldest first. Append one entry per bump, so a
 /// fingerprint cannot change in place without the version moving too.
 #[cfg(test)]
-const TOOL_SURFACE_HISTORY: &[(u64, &str)] = &[(
-    1,
-    "sha256:62b52d20ff04978c6d0d3eb16e704fb80616232d81081ffbd6ce99e79cb14127",
-)];
+const TOOL_SURFACE_HISTORY: &[(u64, &str)] = &[
+    (
+        1,
+        "sha256:62b52d20ff04978c6d0d3eb16e704fb80616232d81081ffbd6ce99e79cb14127",
+    ),
+    // Features and milestones: get_feature, manage_feature, get_milestone
+    // and manage_milestone, plus both types in list_resources and delete.
+    (
+        2,
+        "sha256:7c5c323168909be92645abb7ba2444eb4fe7fa0c0fa2156584fb9ced9b940812",
+    ),
+    // manage_feature accepts an optional emoji or Lucide icon.
+    (
+        3,
+        "sha256:46a3cced911435822c5a1f39f7d1434f5c8de519d6b19d4e5bc594b2abbec157",
+    ),
+    // get_briefing names available work, and its issue items carry assignees.
+    (
+        4,
+        "sha256:4cf91a66eb279cdf8d0a3c49afded84f27efe0740d99ebd33db8d27e0052cb6b",
+    ),
+    // Shorter tool and parameter descriptions, same inputs and outputs.
+    (
+        5,
+        "sha256:e6b64d60fc6b7529f0582dfac4ee2ff04058a9f40e491cbbcaebea7d8357c4a5",
+    ),
+    // Issue and page updates take exact edits. Full body writes on those
+    // records and comments require overwrite=true plus expected_seq. Shorter
+    // definitions, without keywords that only state a default. A batch in
+    // create_issue declares its fields. Structured results tell every fact of
+    // the text.
+    (
+        6,
+        "sha256:1138ad7f4672c0ac3d6d4dc6d53b846ae9c9bf63c8949d006f14b2a314e94d15",
+    ),
+];
 
 /// The experimental capability key. Reverse-DNS, like the multi-instance
 /// proxy's `dev.lific/instance` provenance key.

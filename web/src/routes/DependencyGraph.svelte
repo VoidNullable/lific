@@ -23,8 +23,9 @@
   import "@xyflow/svelte/dist/style.css";
   import {
     listProjects,
-    listIssues,
-    listProjectRelations,
+    listModules,
+    listLabels,
+    getGraphIndex,
     linkIssues,
     unlinkIssues,
     reverseRelation as reverseRelationRequest,
@@ -32,19 +33,38 @@
     type Issue,
     type ProjectRelation,
     type RelationType,
+    type Module,
+    type Label,
   } from "../lib/api";
+  import Topbar from "../lib/issues/Topbar.svelte";
+  import FilterChips from "../lib/issues/FilterChips.svelte";
+  import { IssueListState } from "../lib/issues/state.svelte";
+  import { applyIssueFilters } from "../lib/issues/filters";
+  import { computeSearchResult } from "../lib/issues/search";
+  import { issueCardSignature, sameIssueRows, scopeIssues } from "../lib/issues/scope";
+  import type { IssueRow } from "../lib/sync/types";
+  import { saveLayout, saveListState } from "../lib/issues/persistence";
+  import { firstIssueViewVisit } from "../lib/issues/views";
+  import { STATUSES } from "../lib/issues/grouping";
+  import { assigneesIn } from "../lib/issues/assignees";
+  import { currentUser } from "../lib/userState";
+  import { shortcutsSuppressed } from "../lib/shortcuts";
+  import { toIssue } from "../lib/sync/adapt";
+  import { startAutoRefresh } from "../lib/autoRefresh.svelte";
   import { layoutGraph, layoutGrid } from "../lib/graph/layout";
   import GraphCanvas from "../lib/graph/GraphCanvas.svelte";
   import IssueHoverCard from "../lib/IssueHoverCard.svelte";
   import Mascot from "../lib/Mascot.svelte";
-  import ErrorState from "../lib/ErrorState.svelte";
+  import ProjectLoadError from "../lib/ProjectLoadError.svelte";
+  import { PROJECT_NOT_FOUND, isGone, projectFailure } from "../lib/sync/failure";
   import Skeleton from "../lib/Skeleton.svelte";
   import StatusIcon from "../lib/StatusIcon.svelte";
   import { toast } from "../lib/toast/toast.svelte";
   import { openPeek } from "../lib/issues/peek.svelte";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte";
-  import { ChevronRight, MoveRight, ArrowLeftRight, Unlink, X } from "lucide-svelte";
-  import { getContext } from "svelte";
+  import { MoveRight, ArrowLeftRight, Unlink, X } from "lucide-svelte";
+  import { getContext, untrack } from "svelte";
+  import { cachedProject } from "../lib/sync/readModel.svelte";
 
   const topbarCtx = getContext<{
     set: (s: import("svelte").Snippet | undefined) => void;
@@ -67,60 +87,202 @@
   const NODE_W = 200;
   const NODE_H = 58;
   const DAG_OPTS = { nodeWidth: NODE_W, nodeHeight: NODE_H, gapX: 90, gapY: 18, componentGap: 48 };
-  const GRID_OPTS = { nodeWidth: NODE_W, nodeHeight: NODE_H, gapX: 24, gapY: 16 };
+  const GRID_OPTS = { nodeWidth: NODE_W, nodeHeight: NODE_H, gapX: matchMedia("(pointer: coarse)").matches ? 48 : 24, gapY: 16 };
 
   // ── Data ──────────────────────────────────────────────────
   let project = $state<Project | null>(null);
-  let issues = $state<Issue[]>([]);
-  let relations = $state<ProjectRelation[]>([]);
+  let issues = $state.raw<Issue[]>([]);
+  /** The index rows `issues` was adapted from, for change detection. */
+  let rows: IssueRow[] = [];
+  let relations = $state.raw<ProjectRelation[]>([]);
+  let modules = $state<Module[]>([]);
+  let labels = $state<Label[]>([]);
   let loading = $state(true);
   let error = $state("");
-  let showClosed = $state(false);
-  let view = $state<"linked" | "unlinked">("linked");
+  let failure = $derived(projectFailure(error, null));
+  let canvas = $state<"linked" | "unlinked">("linked");
   /** Bumped after every successful link/unlink; keys the canvas remount so
    *  both views relayout with fresh data (positions are never persisted). */
   let revision = $state(0);
 
+  // The same filters, search and scope as the List and Board, read from and
+  // written to the same per-project storage, so switching views through the
+  // Issues menu keeps one issue set (lib/issues/scope.ts).
+  const listView = new IssueListState();
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+
   $effect(() => {
     const id = projectIdentifier;
-    showClosed = false;
-    view = "linked";
+    canvas = "linked";
+    // No popover, open search or stale rows carry over from another project.
+    listView.closePopovers();
+    listView.searchExpanded = false;
+    rows = [];
+    listView.hydrated = false;
+    listView.resetIssueSubTab();
+    listView.hydrate(id);
     loadProject(id);
+  });
+
+  // IssueDetail's back arrow returns to the view the issue was opened from.
+  $effect(() => {
+    // A direct Graph visit starts this tab's issue session too. A saved
+    // List or Board default must not override a later switch from Graph.
+    firstIssueViewVisit(projectIdentifier);
+    saveLayout(projectIdentifier, "graph");
+  });
+
+  // One menu at a time: a topbar popover (filter, new issue) and the
+  // canvas's relation menu or hover card never show together.
+  $effect(() => {
+    if (!(listView.filterOpen || listView.newMenuOpen || listView.scopeOpen)) return;
+    untrack(() => {
+      menu = null;
+      menuOpener = null;
+      pendingPair = null;
+      hideHoverNow();
+    });
+  });
+
+  // Persist filter and search changes made here, exactly as the list does.
+  $effect(() => {
+    const id = projectIdentifier;
+    const snapshot = listView.snapshot();
+    if (!listView.hydrated) return;
+    saveListState(id, snapshot);
   });
 
   async function loadProject(ident: string) {
     loading = true;
     error = "";
+    project = null;
+    menu = null;
+    modules = [];
+    labels = [];
+    // A project this tab has resolved before gives its scope at once, so the
+    // tabs never flash All while the project list loads.
+    const cached = cachedProject(ident);
+    if (cached) {
+      untrack(() =>
+        listView.hydrateIssueSubTab(String(cached.id), { account: $currentUser?.id, fallback: "open" }),
+      );
+    }
     const projRes = await listProjects();
+    if (ident !== projectIdentifier) return;
     if (!projRes.ok) { error = projRes.error; loading = false; return; }
     const found = projRes.data.find((p) => p.identifier === ident);
-    if (!found) { error = `Project ${ident} not found`; loading = false; return; }
+    if (!found) { error = PROJECT_NOT_FOUND; loading = false; return; }
     project = found;
     loadProjectRole(found.id); // role-gates editing affordances (LIF-234)
-    const ok = await reloadData();
+    // Without a saved scope, a graph opened directly shows open work; one
+    // reached from the List or Board keeps the scope shown there.
+    listView.hydrateIssueSubTab(String(found.id), { account: $currentUser?.id, fallback: "open" });
+    // Modules and labels name the filter choices; a failure leaves them
+    // empty without blocking the graph, as on the list.
+    void Promise.all([listModules(found.id), listLabels(found.id)]).then(([modRes, lblRes]) => {
+      if (project?.id !== found.id) return;
+      if (modRes.ok) modules = modRes.data;
+      if (lblRes.ok) labels = lblRes.data;
+    });
+    await reloadData();
+    if (ident !== projectIdentifier) return;
     loading = false;
-    if (ok) revision++;
   }
 
+  $effect(() => startAutoRefresh({
+    refresh: async () => { await reloadData(); },
+    isBusy: () => loading || busy || !!menu,
+    shouldRefresh: (event) => event.type === "resync.required" || event.project_id === project?.id,
+    realtimeDebounceMs: 750,
+    realtimeMaxWaitMs: 5000,
+  }));
+
+  let requestId = 0;
   async function reloadData(): Promise<boolean> {
     if (!project) return false;
-    const [issueRes, relRes] = await Promise.all([
-      listIssues({ project_id: project.id, limit: 1000 }),
-      listProjectRelations(project.id),
-    ]);
-    if (!issueRes.ok) { error = issueRes.error; return false; }
-    if (!relRes.ok) { error = relRes.error; return false; }
-    issues = issueRes.data;
-    relations = relRes.data;
+    const id = project.id;
+    const request = ++requestId;
+    const res = await getGraphIndex(id);
+    if (request !== requestId || project?.id !== id) return false;
+    if (!res.ok || !res.data.relations) {
+      if (!res.ok && isGone(res.status)) error = PROJECT_NOT_FOUND;
+      // A refresh that failed on the way leaves the graph on screen.
+      else if (loading || error) error = res.ok ? "The server did not return the project links." : res.error;
+      return false;
+    }
+    error = "";
+    const next = res.data;
+    // A focus refresh with no changes must preserve pan and zoom. Compare
+    // every field filters, search and scope read (scope.ts), so a label,
+    // module, assignee, preview or update-stamp change still re-derives the
+    // visible set; that alone relayouts only when the set itself changes.
+    const relationsChanged =
+      relations.length !== next.relations.length ||
+      next.relations.some((r, n) => relationKey(r) !== relationKey(relations[n]));
+    if (!relationsChanged && sameIssueRows(rows, next.issues)) return true;
+    const cardsChanged =
+      relationsChanged ||
+      rows.length !== next.issues.length ||
+      next.issues.some((row, n) => issueCardSignature(row) !== issueCardSignature(rows[n]));
+    rows = next.issues;
+    issues = next.issues.map((row) => toIssue(row, id));
+    relations = next.relations;
+    if (cardsChanged) revision++;
     return true;
   }
 
-  // ── Partition: linked vs unlinked ─────────────────────────
-  const OPEN = new Set(["backlog", "todo", "active"]);
-
-  let visibleIssues = $derived(
-    showClosed ? issues : issues.filter((i) => OPEN.has(i.status)),
+  // ── The shared issue set: filters, then search, then scope ──
+  let filteredIssues = $derived(
+    computeSearchResult(
+      listView.searchQuery,
+      applyIssueFilters(issues, listView.filters(), modules, $currentUser),
+    ).issues,
   );
+  let visibleIssues = $derived(scopeIssues(filteredIssues, listView.issueSubTab));
+
+  /** The Closed issues toggle is a view of the scope: pressed whenever the
+   *  set includes closed work. Turning it on shows All; off shows Open. */
+  let showClosed = $derived(listView.issueSubTab !== "open");
+  function toggleClosed() {
+    listView.selectIssueSubTab(showClosed ? "open" : "all");
+  }
+
+  let narrowedByFilters = $derived(listView.hasActiveFilters() || !!listView.searchQuery.trim());
+  /** Relayout whenever the visible set changes. */
+  let visibleKey = $derived(visibleIssues.map((i) => i.id).join(","));
+
+  // ── Topbar inputs: complete-snapshot tallies, like the list's ──
+  let statusCounts = $derived(
+    STATUSES.map((status) => ({
+      status,
+      count: issues.filter((i) => i.status === status).length,
+    })),
+  );
+  let countLabel = $derived.by(() => {
+    if (loading) return "";
+    const shown = visibleIssues.length;
+    return listView.isNarrowed() && shown !== issues.length
+      ? `${shown} of ${issues.length}`
+      : String(issues.length);
+  });
+  let projectAssignees = $derived(assigneesIn(issues));
+
+  function priorityCssColor(p: string): string {
+    switch (p) {
+      case "urgent": return "var(--error)";
+      case "high": return "var(--warn)";
+      case "medium": return "var(--accent)";
+      case "low": return "var(--text-muted)";
+      default: return "var(--text-faint)";
+    }
+  }
+
+  function openSearch() {
+    listView.searchExpanded = true;
+    requestAnimationFrame(() => searchInputEl?.focus());
+  }
+
+  // ── Partition: linked vs unlinked ─────────────────────────
   let visibleIds = $derived(new Set(visibleIssues.map((i) => i.id)));
   let issueById = $derived(new Map(issues.map((i) => [i.id, i])));
 
@@ -146,11 +308,14 @@
   let linkedLayout = $derived(
     layoutGraph(
       linkedIssues.map((i) => i.id),
-      visibleRelations
-        .filter((r) => r.relation_type === "blocks")
-        .map((r) => ({ source: r.source_id, target: r.target_id })),
+      visibleRelations.map((r) => ({
+        id: relationKey(r),
+        source: r.source_id,
+        target: r.target_id,
+        blocks: r.relation_type === "blocks",
+        arrow: edgeStyle(r.relation_type).marker,
+      })),
       DAG_OPTS,
-      visibleRelations.map((r) => ({ source: r.source_id, target: r.target_id })),
     ),
   );
   let unlinkedLayout = $derived(
@@ -159,7 +324,7 @@
 
   let flowNodes = $derived.by<Node[]>(() => {
     const [list, layout] =
-      view === "linked"
+      canvas === "linked"
         ? [linkedIssues, linkedLayout]
         : [unlinkedIssues, unlinkedLayout];
     return list.map((issue) => ({
@@ -196,21 +361,23 @@
     }
   }
 
+  const relationKey = (r: ProjectRelation) => `${r.source_id}:${r.target_id}:${r.relation_type}`;
   let relationByEdgeId = $derived(
     new Map(
       visibleRelations.map((r) => [
-        `${r.source_id}:${r.target_id}:${r.relation_type}`,
+        relationKey(r),
         r,
       ]),
     ),
   );
 
   let flowEdges = $derived.by<Edge[]>(() => {
-    if (view !== "linked") return [];
+    if (canvas !== "linked") return [];
     return visibleRelations.map((r) => {
       const { style, marker } = edgeStyle(r.relation_type);
       return {
-        id: `${r.source_id}:${r.target_id}:${r.relation_type}`,
+        id: relationKey(r),
+        type: "routed",
         source: String(r.source_id),
         target: String(r.target_id),
         style,
@@ -230,13 +397,61 @@
     | { kind: "edge"; relation: ProjectRelation; x: number; y: number };
   let menu = $state<Menu | null>(null);
   let busy = $state(false);
+  let menuEl = $state<HTMLDivElement | null>(null);
+  /** Where focus was when the menu opened (an edge or a handle), so closing
+   *  it hands focus back instead of dropping it on the page. */
+  let menuOpener: HTMLElement | SVGElement | null = null;
 
-  /** Clamp a client-coords anchor so the menu never renders off-screen. */
-  function anchored(x: number, y: number): { x: number; y: number } {
-    return {
-      x: Math.max(8, Math.min(x, window.innerWidth - 288)),
-      y: Math.max(8, Math.min(y, window.innerHeight - 260)),
-    };
+  function openMenu(next: Menu) {
+    listView.closePopovers();
+    hideHoverNow();
+    // Edges are SVG groups, so an SVGElement counts as an opener too.
+    const active = document.activeElement;
+    menuOpener = active instanceof HTMLElement || active instanceof SVGElement ? active : null;
+    menu = next;
+  }
+
+  function closeMenu() {
+    menu = null;
+    const opener = menuOpener;
+    menuOpener = null;
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  }
+
+  // Place the menu once it has rendered, from its real size: the large app
+  // type makes it wider than its nominal 280px, and on phones the thumb dock
+  // owns the bottom of the viewport. The graph pane ends where the dock
+  // starts, so its bottom edge is the floor. Below the pointer when it fits,
+  // otherwise above it.
+  let graphEl = $state<HTMLDivElement | null>(null);
+  let toolbarEl = $state<HTMLDivElement | null>(null);
+  $effect(() => {
+    if (!menu || !menuEl) return;
+    const el = menuEl;
+    const { x, y } = menu;
+    const rect = el.getBoundingClientRect();
+    const floor = graphEl?.getBoundingClientRect().bottom ?? window.innerHeight;
+    const bottom = Math.min(window.innerHeight, floor) - 8;
+    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+    const top = y + rect.height <= bottom ? y : Math.max(8, Math.min(y - rect.height, bottom - rect.height));
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    el.style.visibility = "visible";
+    el.querySelector<HTMLButtonElement>("[role='menuitem']:not(:disabled)")?.focus({ preventScroll: true });
+  });
+
+  function onMenuKeydown(e: KeyboardEvent) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+    const items = [...(menuEl?.querySelectorAll<HTMLButtonElement>("[role='menuitem']:not(:disabled)") ?? [])];
+    if (items.length === 0) return;
+    e.preventDefault();
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      e.key === "Home" ? 0
+      : e.key === "End" ? items.length - 1
+      : e.key === "ArrowDown" ? (at + 1) % items.length
+      : (at - 1 + items.length) % items.length;
+    items[next].focus();
   }
 
   // onconnect delivers the node pair but no pointer position; the position
@@ -252,10 +467,21 @@
     pendingPair = { source, target };
   }
 
-  function onconnectend(event: MouseEvent | TouchEvent) {
-    if (!pendingPair) return;
+  function onconnectend(event: MouseEvent | TouchEvent, state?: { fromNode?: { id: string } | null }) {
     const p = "changedTouches" in event ? event.changedTouches[0] : event;
-    menu = { kind: "create", ...pendingPair, ...anchored(p.clientX, p.clientY) };
+    if (!pendingPair && editable && state?.fromNode) {
+      // The canvas only connects when the drop lands within reach of the
+      // target dot. "Drag onto another card" is the promise, and on a phone
+      // the dot is a few pixels wide, so a drop anywhere on a card counts.
+      const card = document
+        .elementFromPoint(p.clientX, p.clientY)
+        ?.closest<HTMLElement>(".svelte-flow__node[data-id]");
+      const source = issueById.get(Number(state.fromNode.id));
+      const target = card ? issueById.get(Number(card.dataset.id)) : undefined;
+      if (source && target && source.id !== target.id) pendingPair = { source, target };
+    }
+    if (!pendingPair) return;
+    openMenu({ kind: "create", ...pendingPair, x: p.clientX, y: p.clientY });
     pendingPair = null;
   }
 
@@ -264,7 +490,7 @@
     const relation = relationByEdgeId.get(edge.id);
     if (!relation) return;
     const p = "changedTouches" in event ? event.changedTouches[0] : event;
-    menu = { kind: "edge", relation, ...anchored(p.clientX, p.clientY) };
+    openMenu({ kind: "edge", relation, x: p.clientX, y: p.clientY });
   }
 
   async function createRelation(source: Issue, target: Issue, type: RelationType) {
@@ -276,9 +502,8 @@
       toast(res.error, { kind: "error" });
       return;
     }
-    const wasUnlinked = view === "unlinked";
-    await reloadData();
-    revision++;
+    const wasUnlinked = canvas === "unlinked";
+    if (!await reloadData()) return;
     toast(
       wasUnlinked
         ? `Linked — ${source.identifier} and ${target.identifier} moved to the Linked view.`
@@ -296,8 +521,7 @@
       toast(res.error, { kind: "error" });
       return;
     }
-    await reloadData();
-    revision++;
+    if (!await reloadData()) return;
     toast(`Removed the link between ${r.source_identifier} and ${r.target_identifier}.`, { kind: "success" });
   }
 
@@ -315,7 +539,6 @@
       return;
     }
     await reloadData();
-    revision++;
   }
 
   // ── Node hover preview (LIF-363 follow-up) ────────────────
@@ -377,30 +600,52 @@
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key === "Escape" && menu) {
-      menu = null;
+      closeMenu();
       e.stopPropagation();
+      return;
+    }
+    if (e.key === "Escape" && (listView.newMenuOpen || listView.filterOpen || listView.scopeOpen)) {
+      listView.closePopovers();
+      return;
+    }
+    // The list's search and filter keys work here too.
+    if (shortcutsSuppressed() || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "/") {
+      e.preventDefault();
+      openSearch();
+    } else if (e.key === "f") {
+      e.preventDefault();
+      listView.closePopovers();
+      listView.filterOpen = true;
     }
   }
 
   let hasAnyIssues = $derived(issues.length > 0);
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window
+  onkeydown={onKeydown}
+  onclick={() => listView.closePopovers()}
+/>
 
 {#snippet topbarContent()}
-  <div class="flex items-center gap-3 px-6 py-2 w-full">
-    <div class="flex items-center gap-1.5 shrink-0">
-      <button
-        class="text-body-sm font-mono font-medium text-[var(--text-muted)]
-               hover:text-[var(--text)] transition-colors"
-        onclick={() => navigate(`/${projectIdentifier}/overview`)}
-      >
-        {projectIdentifier}
-      </button>
-      <ChevronRight size={12} class="text-[var(--text-faint)]" />
-      <span class="text-body-sm font-medium text-[var(--text)]">Graph</span>
-    </div>
-  </div>
+  <Topbar
+    view={listView}
+    {projectIdentifier}
+    layout="graph"
+    {navigate}
+    canEdit={editable}
+    {statusCounts}
+    countsLoading={loading}
+    {countLabel}
+    {labels}
+    {modules}
+    assignees={projectAssignees}
+    {priorityCssColor}
+    bind:searchInputEl
+    onOpenSearch={openSearch}
+    onQuickCreate={() => navigate(`/${projectIdentifier}/issues/new`)}
+  />
 {/snippet}
 
 <div class="h-full flex flex-col">
@@ -408,40 +653,53 @@
     <div class="flex-1 p-6">
       <Skeleton variant="block" class="h-full w-full rounded-xl" />
     </div>
-  {:else if error}
-    <ErrorState title="Couldn't load the graph" message={error}>
-      <button
-        class="text-body-sm font-medium text-[var(--btn-success-text)] bg-[var(--btn-success)] px-3 py-1.5 rounded-md hover:bg-[var(--btn-success-hover)] transition-colors"
-        onclick={() => loadProject(projectIdentifier)}
-      >
-        Try again
-      </button>
-    </ErrorState>
+  {:else if failure}
+    <ProjectLoadError {failure} title="Couldn't load the graph" project={projectIdentifier} {navigate} onretry={() => loadProject(projectIdentifier)} />
   {:else if !hasAnyIssues}
-    <div class="flex flex-col items-center py-20 gap-4 px-6 max-w-[480px] mx-auto text-center">
+    <div class="flex flex-col overflow-y-auto items-center py-8 md:py-20 gap-4 px-6 max-w-[480px] mx-auto text-center">
       <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.25} />
       <div class="flex flex-col items-center gap-1.5">
         <p class="text-heading font-medium text-[var(--text)]">Nothing to graph yet</p>
         <p class="text-body-sm text-[var(--text-muted)] leading-relaxed">
-          The graph draws this project's blocking structure. Create some issues
-          first, then link them up right here.
+          Link two issues to show which one blocks the other.
         </p>
       </div>
+      <button type="button" class="rounded-md bg-[var(--btn-success)] px-3 py-2 text-body-sm font-medium text-[var(--btn-success-text)] hover:bg-[var(--btn-success-hover)]"
+        onclick={() => navigate(`/${projectIdentifier}/issues${editable ? "/new" : ""}`)}>
+        {editable ? "Create an issue" : "View issues"}
+      </button>
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
-      class="relative flex-1 min-h-0 dep-graph"
+      bind:this={graphEl}
+      class="relative flex-1 min-h-0 dep-graph @container"
       onpointerdowncapture={hideHoverNow}
       onwheelcapture={hideHoverNow}
     >
-      {#key `${view}-${showClosed}-${revision}`}
+      {#key `${canvas}-${visibleKey}-${revision}`}
         {#if flowNodes.length === 0}
           <!-- Empty state for the current canvas; the switcher stays usable. -->
           <div class="h-full flex flex-col items-center justify-center gap-4 px-6 text-center">
             <Mascot src="/LizzySleep2.png" nativeW={1000} nativeH={420} scale={0.22} />
             <div class="flex flex-col items-center gap-1.5 max-w-[440px]">
-              {#if view === "linked"}
+              {#if narrowedByFilters && visibleIssues.length === 0}
+                <!-- Filters or search hide every issue: say so, and make
+                     each cause one click to undo. -->
+                <p class="text-heading font-medium text-[var(--text)]">Nothing matches</p>
+                <p class="text-body-sm text-[var(--text-muted)] leading-relaxed">
+                  The filters and search below hide every issue in this view.
+                </p>
+                <div class="mt-2 flex flex-col items-center gap-3">
+                  <FilterChips view={listView} {labels} {modules} size="md" />
+                  <button
+                    class="text-body-sm font-medium text-[var(--accent)] hover:underline underline-offset-2"
+                    onclick={() => listView.showEverything()}
+                  >
+                    Show every issue
+                  </button>
+                </div>
+              {:else if canvas === "linked"}
                 <p class="text-heading font-medium text-[var(--text)]">
                   {showClosed ? "No links yet" : "No open links"}
                 </p>
@@ -470,6 +728,8 @@
           <GraphCanvas
             initialNodes={flowNodes}
             initialEdges={flowEdges}
+            links={linkedLayout.links}
+            topInset={() => toolbarEl ? toolbarEl.offsetTop + toolbarEl.offsetHeight : 0}
             {editable}
             {onconnect}
             {onconnectend}
@@ -478,7 +738,10 @@
               const issue = (node.data as { issue: Issue }).issue;
               navigate(`/${projectIdentifier}/issues/${issue.identifier}`);
             }}
-            onpaneclick={() => (menu = null)}
+            onpaneclick={() => {
+              menu = null;
+              menuOpener = null;
+            }}
             onnodepointerenter={nodeHoverEnter}
             onnodepointerleave={nodeHoverLeave}
           />
@@ -486,32 +749,34 @@
       {/key}
 
       <!-- ── View switcher + filters (floating, works on all canvases) ── -->
-      <div class="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2 max-w-[calc(100%-1.5rem)]">
+      <div bind:this={toolbarEl} class="graph-toolbar absolute top-3 left-3 z-10 flex flex-wrap items-center gap-2 max-w-[calc(100%-1.5rem)]">
         <div
           class="inline-flex p-0.5 rounded-lg bg-[var(--surface)] border border-[var(--border)]
                  shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
         >
           <button
-            class="px-2.5 py-1 rounded-md text-caption font-medium transition
-                   {view === 'linked'
+            class="px-2.5 py-1 pointer-coarse:py-1.5 rounded-md text-caption font-medium transition
+                   {canvas === 'linked'
               ? 'bg-[var(--bg-subtle)] text-[var(--text)]'
               : 'text-[var(--text-muted)] hover:text-[var(--text)]'}"
+            aria-pressed={canvas === "linked"}
             onclick={() => {
               hideHoverNow();
-              view = "linked";
+              canvas = "linked";
             }}
           >
             Linked
             <span class="text-[var(--text-faint)] tabular-nums ml-0.5">{linkedIssues.length}</span>
           </button>
           <button
-            class="px-2.5 py-1 rounded-md text-caption font-medium transition
-                   {view === 'unlinked'
+            class="px-2.5 py-1 pointer-coarse:py-1.5 rounded-md text-caption font-medium transition
+                   {canvas === 'unlinked'
               ? 'bg-[var(--bg-subtle)] text-[var(--text)]'
               : 'text-[var(--text-muted)] hover:text-[var(--text)]'}"
+            aria-pressed={canvas === "unlinked"}
             onclick={() => {
               hideHoverNow();
-              view = "unlinked";
+              canvas = "unlinked";
             }}
           >
             Unlinked
@@ -520,7 +785,7 @@
         </div>
 
         <button
-          class="flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-caption font-medium
+          class="flex items-center gap-1.5 h-8 pointer-coarse:h-9 px-2.5 rounded-lg text-caption font-medium
                  border transition-colors
                  {showClosed
             ? 'bg-[var(--accent-subtle)] border-[var(--accent)] text-[var(--text)]'
@@ -528,23 +793,24 @@
           aria-pressed={showClosed}
           onclick={() => {
             hideHoverNow();
-            showClosed = !showClosed;
+            toggleClosed();
           }}
         >
           <StatusIcon status="done" size={12} />
-          Closed issues
+          <!-- A phone fits both controls on one row with the short label. -->
+          <span>Closed<span class="@max-sm:sr-only">{" issues"}</span></span>
         </button>
 
-        {#if view === "linked"}
+        {#if canvas === "linked"}
           <span
-            class="hidden sm:flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-caption
+            class="hidden @xl:flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-caption
                    bg-[var(--surface)] border border-[var(--border)] text-[var(--text-faint)]"
           >
             blocker <MoveRight size={12} /> blocked
           </span>
         {:else if editable}
           <span
-            class="hidden sm:flex items-center h-8 px-2.5 rounded-lg text-caption
+            class="hidden @xl:flex items-center h-8 px-2.5 rounded-lg text-caption
                    bg-[var(--surface)] border border-[var(--border)] text-[var(--text-faint)]"
           >
             Drag between cards to link them
@@ -555,10 +821,13 @@
       <!-- ── Relation menu ─────────────────────────────────── -->
       {#if menu}
         <div
-          class="fixed z-50 w-70 rounded-lg bg-[var(--surface)] border border-[var(--border)]
-                 shadow-[0_8px_24px_rgba(0,0,0,0.16)] py-1.5"
-          style="left: {menu.x}px; top: {menu.y}px;"
+          bind:this={menuEl}
+          class="relation-menu fixed z-50 w-70 max-w-[calc(100vw-1rem)] rounded-lg bg-[var(--surface)]
+                 border border-[var(--border)] shadow-[0_8px_24px_rgba(0,0,0,0.16)] py-1.5"
+          style="left: {menu.x}px; top: {menu.y}px; visibility: hidden;"
           role="menu"
+          tabindex="-1"
+          onkeydown={onMenuKeydown}
         >
           {#if menu.kind === "create"}
             {@const m = menu}
@@ -567,18 +836,19 @@
                 Link {m.source.identifier} and {m.target.identifier}
               </span>
               <button
-                class="ml-auto size-6 grid place-items-center rounded text-[var(--text-faint)]
+                class="ml-auto size-6 pointer-coarse:size-8 -my-1 grid place-items-center rounded text-[var(--text-faint)]
                        hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
                 aria-label="Cancel"
-                onclick={() => (menu = null)}
+                onclick={closeMenu}
               >
                 <X size={13} />
               </button>
             </div>
             <div class="pt-1">
               <button
-                class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
+                class="menu-item w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
                        hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
+                role="menuitem"
                 disabled={busy}
                 onclick={() => createRelation(m.source, m.target, "blocks")}
               >
@@ -588,8 +858,9 @@
                 <span class="font-mono text-micro text-[var(--text-faint)]">{m.target.identifier}</span>
               </button>
               <button
-                class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
+                class="menu-item w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
                        hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
+                role="menuitem"
                 disabled={busy}
                 onclick={() => createRelation(m.target, m.source, "blocks")}
               >
@@ -599,8 +870,9 @@
                 <span class="font-mono text-micro text-[var(--text-faint)]">{m.source.identifier}</span>
               </button>
               <button
-                class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
+                class="menu-item w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
                        hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
+                role="menuitem"
                 disabled={busy}
                 onclick={() => createRelation(m.source, m.target, "relates_to")}
               >
@@ -608,8 +880,9 @@
                 Relates to <span class="text-micro text-[var(--text-faint)]">(no direction)</span>
               </button>
               <button
-                class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
+                class="menu-item w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
                        hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
+                role="menuitem"
                 disabled={busy}
                 onclick={() => createRelation(m.source, m.target, "duplicate")}
               >
@@ -625,10 +898,10 @@
                 {r.source_identifier} {relationVerb(r.relation_type)} {r.target_identifier}
               </span>
               <button
-                class="ml-auto size-6 grid place-items-center rounded text-[var(--text-faint)]
+                class="ml-auto size-6 pointer-coarse:size-8 -my-1 grid place-items-center rounded text-[var(--text-faint)]
                        hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] transition-colors"
                 aria-label="Close"
-                onclick={() => (menu = null)}
+                onclick={closeMenu}
               >
                 <X size={13} />
               </button>
@@ -636,9 +909,10 @@
             <div class="pt-1">
               {#if r.relation_type !== "relates_to"}
                 <button
-                  class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
+                  class="menu-item w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--text)]
                          hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
-                  disabled={busy}
+                  role="menuitem"
+                disabled={busy}
                   onclick={() => reverseRelation(r)}
                 >
                   <ArrowLeftRight size={13} class="text-[var(--text-faint)]" />
@@ -646,8 +920,9 @@
                 </button>
               {/if}
               <button
-                class="w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--error)]
+                class="menu-item w-full flex items-center gap-2 px-3 py-1.5 text-left text-body-sm text-[var(--error)]
                        hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
+                role="menuitem"
                 disabled={busy}
                 onclick={() => removeRelation(r)}
               >
@@ -689,11 +964,41 @@
     min-width: 10px;
     min-height: 10px;
   }
+  @media (pointer: coarse) {
+    /* Enlarge the drag surface, not the port or its edge coordinates.
+       At the opening 0.6 zoom a 44px graph target covers 26 screen px. */
+    .dep-graph :global(.svelte-flow__handle)::before {
+      content: "";
+      position: absolute;
+      inset: -19px;
+    }
+  }
   .dep-graph :global(.svelte-flow__edge) {
     cursor: pointer;
   }
   .dep-graph :global(.svelte-flow__edge.selected .svelte-flow__edge-path) {
     stroke: var(--accent);
     stroke-opacity: 1;
+  }
+  /* Floating controls sit on a busy canvas: give keyboard focus the accent
+     ring instead of the browser default. */
+  .graph-toolbar :global(button:focus-visible),
+  .dep-graph :global(.svelte-flow__panel button:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .relation-menu:focus {
+    outline: none;
+  }
+  .menu-item:focus-visible {
+    outline: none;
+    background: var(--bg-subtle);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  /* Finger-sized rows; the menu opens under the thumb. */
+  @media (pointer: coarse) {
+    .menu-item {
+      min-height: 2.75rem;
+    }
   }
 </style>

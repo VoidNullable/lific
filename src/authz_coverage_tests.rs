@@ -47,12 +47,9 @@ enum Classification {
     /// `authz::readable_project_ids` (reads) or `authz::visible_project_ids`
     /// (the caller's own work) instead (LIF-DOC-7's "visibility primitive").
     Filtered,
-    /// One handler/tool multiplexes several sub-operations (REST: none;
-    /// MCP: `delete`, `list_resources`, `manage_resource` dispatch on an
-    /// enum-ish string argument) with *different* classifications per
-    /// branch. The `&str` documents each branch's own gate so a reviewer
-    /// doesn't have to re-derive it from source — the branches themselves
-    /// are exercised by `authz_gating_tests` in both transports.
+    /// A handler or tool has several operations with different gates.
+    /// Summarize the gate for each branch, such as editing a pin versus
+    /// importing a list of old shortcuts.
     Mixed(&'static str),
     /// Deliberately outside `authz.rs`'s project-role model — global
     /// account/instance surfaces, ownership-based checks, health/public
@@ -128,7 +125,7 @@ fn extract_rest_routes(src: &str) -> Vec<(String, String)> {
 /// (`src/api/mod.rs`). Hand-authored, checked for completeness (not
 /// correctness — see module docs) by `every_rest_route_is_classified`.
 fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
-    use Classification::{Exempt, Filtered, Gated};
+    use Classification::{Exempt, Filtered, Gated, Mixed};
     use Gate::*;
 
     const NOT_PROJECT_SCOPED: &str = "global account/instance surface, not project-scoped — gated (or intentionally open) independent of authz.rs";
@@ -341,6 +338,10 @@ fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
             ("GET", "/api/project-groups/layout"),
             Exempt("per-user tree; projects filtered by fresh visibility in one transaction"),
         ),
+        (
+            ("PUT", "/api/project-groups/dock-pins"),
+            Mixed("own dock only; set requires Read, initial import filters by fresh visibility"),
+        ),
         (("PUT", "/api/project-groups/move"), Gated(Read)),
         (
             ("PATCH", "/api/project-groups/{id}"),
@@ -359,6 +360,7 @@ fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
         ),
         (("GET", "/api/projects/{id}/board"), Gated(Read)),
         (("GET", "/api/projects/{id}/issue-counts"), Gated(Read)),
+        (("GET", "/api/projects/{id}/planning-counts"), Gated(Read)),
         // Dependency graph edges (LIF-363).
         (("GET", "/api/projects/{id}/relations"), Gated(Read)),
         (("POST", "/api/projects/{id}/import/github"), Gated(Lead)),
@@ -526,6 +528,75 @@ fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
             ("DELETE", "/api/plans/{plan_id}/steps/{step_id}"),
             Gated(Maintainer),
         ),
+        // ── Features ──
+        // A feature links only issues and plans of its own project, so its
+        // project's gate is the only one a link needs.
+        (("GET", "/api/features"), Filtered),
+        (("POST", "/api/features"), Gated(Maintainer)),
+        (("GET", "/api/features/{id}"), Gated(Read)),
+        (("PUT", "/api/features/{id}"), Gated(Maintainer)),
+        (("DELETE", "/api/features/{id}"), Gated(Maintainer)),
+        (("GET", "/api/features/resolve/{identifier}"), Gated(Read)),
+        (("GET", "/api/features/{id}/activity"), Gated(Read)),
+        (("POST", "/api/features/{id}/issues"), Gated(Maintainer)),
+        (
+            ("DELETE", "/api/features/{id}/issues/{issue_id}"),
+            Gated(Maintainer),
+        ),
+        (("POST", "/api/features/{id}/plans"), Gated(Maintainer)),
+        (
+            ("DELETE", "/api/features/{id}/plans/{plan_id}"),
+            Gated(Maintainer),
+        ),
+        // ── Milestones ──
+        // A milestone holds only issues, plans and features of its own
+        // project, so its project's gate is the only one a write needs.
+        (("GET", "/api/milestones"), Filtered),
+        (("POST", "/api/milestones"), Gated(Maintainer)),
+        (("GET", "/api/milestones/{id}"), Gated(Read)),
+        (("PUT", "/api/milestones/{id}"), Gated(Maintainer)),
+        (("DELETE", "/api/milestones/{id}"), Gated(Maintainer)),
+        (("GET", "/api/milestones/resolve/{identifier}"), Gated(Read)),
+        (("GET", "/api/milestones/{id}/activity"), Gated(Read)),
+        (("POST", "/api/milestones/{id}/issues"), Gated(Maintainer)),
+        (
+            ("DELETE", "/api/milestones/{id}/issues/{issue_id}"),
+            Gated(Maintainer),
+        ),
+        (("POST", "/api/milestones/{id}/plans"), Gated(Maintainer)),
+        (
+            ("DELETE", "/api/milestones/{id}/plans/{plan_id}"),
+            Gated(Maintainer),
+        ),
+        (
+            ("GET", "/api/milestones/{id}/plans/{plan_id}/preview"),
+            Gated(Read),
+        ),
+        (("POST", "/api/milestones/{id}/features"), Gated(Maintainer)),
+        (
+            ("DELETE", "/api/milestones/{id}/features/{feature_id}"),
+            Gated(Maintainer),
+        ),
+        (("POST", "/api/milestones/{id}/activate"), Gated(Maintainer)),
+        (("POST", "/api/milestones/{id}/complete"), Gated(Maintainer)),
+        (("POST", "/api/milestones/{id}/cancel"), Gated(Maintainer)),
+        (("POST", "/api/milestones/{id}/checks"), Gated(Maintainer)),
+        (
+            ("GET", "/api/milestones/{id}/checks/{check_id}"),
+            Gated(Read),
+        ),
+        (
+            ("PUT", "/api/milestones/{id}/checks/{check_id}"),
+            Gated(Maintainer),
+        ),
+        (
+            ("DELETE", "/api/milestones/{id}/checks/{check_id}"),
+            Gated(Maintainer),
+        ),
+        (
+            ("POST", "/api/milestones/{id}/checks/{check_id}/results"),
+            Gated(Maintainer),
+        ),
         // ── Search ──
         (("GET", "/api/search"), Filtered),
         // ── Repo → project bindings (LIF-449, design LIF-DOC-27) ──
@@ -587,8 +658,8 @@ fn every_rest_route_is_classified() {
         unclassified.is_empty(),
         "New REST route(s) registered in api/mod.rs are not classified in \
          `rest_manifest()` (src/authz_coverage_tests.rs). Every route must be \
-         Gated(<level>), Filtered, or Exempt(<reason>) before it ships — \
-         see LIF-DOC-7 decision #15. Unclassified:\n  {}",
+         Gated(<level>), Filtered, Mixed(<per-branch summary>), or Exempt(<reason>) before it ships. \
+         See LIF-DOC-7 decision #15. Unclassified:\n  {}",
         unclassified.join("\n  ")
     );
 }
@@ -668,13 +739,12 @@ fn the_anonymous_allowlist_holds_only_read_gated_routes() {
 }
 
 #[test]
-fn rest_manifest_exempt_reasons_are_non_empty() {
+fn rest_manifest_exempt_and_mixed_reasons_are_non_empty() {
     for ((method, path), classification) in rest_manifest() {
-        if let Classification::Exempt(reason) = classification {
+        if let Classification::Exempt(reason) | Classification::Mixed(reason) = classification {
             assert!(
                 !reason.trim().is_empty(),
-                "{method} {path} is Exempt() with no reason — every Exempt needs a reason \
-                 a reviewer can check, not a bare exemption"
+                "{method} {path} needs a reason for its {classification:?} classification"
             );
         }
     }
@@ -702,14 +772,12 @@ fn mcp_manifest() -> HashMap<&'static str, Classification> {
         ("update_issue", Gated(Maintainer)),
         ("move_issue", Gated(Maintainer)),
         ("bulk_update", Gated(Maintainer)),
-        ("edit_issue", Gated(Maintainer)),
         ("get_board", Gated(Read)),
         ("link_issues", Gated(Maintainer)),
         ("unlink_issues", Gated(Maintainer)),
         ("get_page", Gated(Read)),
         ("create_page", Gated(Maintainer)),
         ("update_page", Gated(Maintainer)),
-        ("edit_page", Gated(Maintainer)),
         (
             "delete",
             Mixed(
@@ -770,6 +838,12 @@ fn mcp_manifest() -> HashMap<&'static str, Classification> {
         ("get_plan", Gated(Read)),
         ("edit_plan_step", Gated(Maintainer)),
         ("update_plan_step", Gated(Maintainer)),
+        // Features and milestones hold only their own project's records, so
+        // the one project gate covers every link, check and result.
+        ("get_feature", Gated(Read)),
+        ("manage_feature", Gated(Maintainer)),
+        ("get_milestone", Gated(Read)),
+        ("manage_milestone", Gated(Maintainer)),
     ])
 }
 
