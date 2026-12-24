@@ -14619,6 +14619,63 @@ mod tests {
         );
     }
 
+    /// Gemini checks every declared tool before it answers, so one schema that
+    /// breaks this fails every request of the session. (GitHub issue #140)
+    #[test]
+    fn every_object_declares_the_properties_it_requires() {
+        fn walk(schema: &serde_json::Value, path: &str, found: &mut Vec<String>) {
+            if !schema.is_object() {
+                return;
+            }
+            let none = serde_json::Map::new();
+            let map = |key: &str| schema[key].as_object().unwrap_or(&none);
+            let list = |key: &str| schema[key].as_array().into_iter().flatten();
+            let declared = map("properties");
+            if schema["type"] == "object" && declared.is_empty() {
+                found.push(format!("{path}: an object without properties"));
+            }
+            if schema["type"] == "array" && schema["items"].is_null() {
+                found.push(format!("{path}: an array without items"));
+            }
+            for name in list("required").filter_map(|name| name.as_str()) {
+                if !declared.contains_key(name) {
+                    found.push(format!("{path}: requires {name} without declaring it"));
+                }
+            }
+            for (name, child) in declared.iter().chain(map("$defs")) {
+                walk(child, &format!("{path}.{name}"), found);
+            }
+            let choices = list("anyOf").chain(list("oneOf")).chain(list("allOf"));
+            for child in choices.chain([&schema["items"]]) {
+                walk(child, &format!("{path}[]"), found);
+            }
+        }
+        let (m, _guard) = mcp();
+        let schemas = m.list_tool_schemas();
+        let mut found = Vec::new();
+        for (name, schema) in &schemas {
+            walk(schema, name, &mut found);
+        }
+        assert!(found.is_empty(), "{found:#?}");
+
+        let (_, create) = schemas
+            .iter()
+            .find(|(name, _)| name == "create_issue")
+            .unwrap();
+        let item = &create["properties"]["issues"]["items"]["properties"];
+        let accepted = serde_json::to_value(CreateIssueItem::default()).unwrap();
+        assert!(
+            item.as_object()
+                .unwrap()
+                .keys()
+                .eq(accepted.as_object().unwrap().keys()),
+            "a batch item declares every field it accepts, and no other: {item}"
+        );
+        for (name, schema) in item.as_object().unwrap() {
+            assert_eq!(schema["type"], create["properties"][name]["type"], "{name}");
+        }
+    }
+
     #[test]
     fn plan_step_schemas_explain_numeric_ids_instead_of_positions() {
         let (m, _guard) = mcp();

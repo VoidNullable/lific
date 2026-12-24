@@ -132,7 +132,7 @@ pub struct CreateIssueInput {
     pub blocked_by: Option<Vec<String>>,
     pub relates_to: Option<Vec<String>>,
     #[schemars(
-        description = "Up to 50 items with single-issue fields, atomic. Only project and op_key go outside. Relations also accept batch titles or indexes from \"0\"",
+        description = "Up to 50, atomic. Only project and op_key go outside. Relations also accept batch titles or indexes from \"0\"",
         schema_with = "create_issue_items_schema"
     )]
     // Without a serde default, the custom schema made schemars list
@@ -144,15 +144,33 @@ pub struct CreateIssueInput {
     pub op_key: Option<String>,
 }
 
-/// The published shape of `CreateIssueInput::issues`: objects that need a
-/// title. The derived item schema would repeat every field in `$defs`
-/// (100 tokens or more on every `tools/list`) to say what the description
-/// already does. Deserialization is still strict: `CreateIssueItem` denies
-/// unknown keys.
+/// The published shape of `CreateIssueInput::issues`. It names every field of
+/// [`CreateIssueItem`], though not what each one means: the single-issue
+/// fields beside it do. Gemini refuses a whole request, whichever tool it
+/// wants to call, when a schema requires a property it doesn't declare.
 fn create_issue_items_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let text = serde_json::json!({ "type": "string" });
+    let list = serde_json::json!({ "type": "array", "items": text });
     schemars::json_schema!({
         "type": ["array", "null"],
-        "items": { "type": "object", "required": ["title"] }
+        "items": {
+            "type": "object",
+            "properties": {
+                "title": text,
+                "description": text,
+                "status": text,
+                "priority": text,
+                "module": text,
+                "labels": list,
+                "start_date": text,
+                "target_date": text,
+                "assignees": list,
+                "blocks": list,
+                "blocked_by": list,
+                "relates_to": list
+            },
+            "required": ["title"]
+        }
     })
 }
 
