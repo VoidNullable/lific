@@ -20,6 +20,9 @@
     type AuthUser,
   } from "../lib/api";
   import DocumentDetail from "../lib/DocumentDetail.svelte";
+  import { forgetAhead, settledSoon } from "../lib/detail/ahead";
+  import { askAround } from "../lib/detail/around";
+  import { cachedProject } from "../lib/sync/readModel.svelte";
   import type { BodySaveResult } from "../lib/editor/bodySync";
   import LabelEditor from "../lib/LabelEditor.svelte";
   import CopyIdButton from "../lib/CopyIdButton.svelte";
@@ -167,6 +170,8 @@
     activity = [];
     labels = [];
     folders = [];
+    forgetAhead();
+    const around = askAround("page", id, cachedProject(projectIdentifier)?.id ?? null);
     const res = await getPage(id);
     if (gen !== loadGen) return;
     if (!res.ok) {
@@ -202,6 +207,7 @@
       }
     }
     await Promise.all(tasks);
+    await settledSoon(around);
     if (gen !== loadGen) return;
     loading = false;
   }

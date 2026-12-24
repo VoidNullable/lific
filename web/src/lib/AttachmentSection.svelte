@@ -50,6 +50,7 @@
   import { lineTargetFromHash } from "./attachments/viewers/deepLink";
   import { viewerKindFor } from "./attachments/viewers/kind";
   import ImageLightbox from "./attachments/ImageLightbox.svelte";
+  import { answerFor } from "./detail/ahead";
 
   let {
     entityType,
@@ -111,7 +112,7 @@
     } else if (status === "error") {
       status = "loading";
     }
-    const res = await listParentAttachments(type, id);
+    const res = await answerFor(`files:${key}`, () => listParentAttachments(type, id));
     if (mine !== seq) return;
     if (res.ok) {
       files = res.data;

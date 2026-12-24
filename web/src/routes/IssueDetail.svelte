@@ -61,6 +61,8 @@
   import { pageTitle, PAGE_TITLE_CONTEXT } from "../lib/pageTitle";
   import { isSignedOut } from "../lib/signedOut"; // LIF-583
   import PlanningLinks from "../lib/planning/shared/PlanningLinks.svelte";
+  import { forgetAhead, settledSoon } from "../lib/detail/ahead";
+  import { askAround, askAroundListed } from "../lib/detail/around";
   import { linkMenuItems, NO_LINKS, type PlanningLinkState } from "../lib/planning/shared/links";
   import type { PlanningKind } from "../lib/planning/shared/routes";
 
@@ -201,7 +203,9 @@
     if (!background) {
       loading = true;
       error = "";
+      forgetAhead();
     }
+    let around = background ? [] : askAroundListed(identifier);
     const read = ++issueRead;
     const res = await resolveIssue(identifier);
     if (gen !== loadGen || read !== issueRead) return;
@@ -216,6 +220,7 @@
     recordRecent({ type: "issue", routeId: issue.identifier, identifier: issue.identifier, title: issue.title, project: projectIdentifier }); // LIF-237
 
     const current = issue;
+    around ??= askAround("issue", current.id, current.project_id);
     const [modRes, lblRes, actRes] = await Promise.all([
       listModules(current.project_id),
       listLabels(current.project_id),
@@ -224,6 +229,7 @@
       thread.load(current.id, gen, background),
       loadRelated(current, gen),
     ]);
+    await settledSoon(around);
     if (gen !== loadGen || read !== issueRead) return;
     if (modRes.ok) modules = modRes.data;
     if (lblRes.ok) labels = lblRes.data;

@@ -114,6 +114,7 @@
   // first-line hits.
   const SCORE_THRESHOLD = 0.25;
   const RESULT_CAP = 50;
+  const FOLDERS_WAIT_MS = 150;
   const CONTENT_WEIGHT = 0.6;
   const IDENTIFIER_WEIGHT = 0.9;
   const LABEL_WEIGHT = 0.55;
@@ -126,7 +127,13 @@
   let folders = $state<Folder[]>([]);
   let labels = $state<Label[]>([]);
   let projectLoading = $state(true);
-  let loading = $derived(model === null ? projectLoading : model.coldStart);
+  // Rows without their folders would all sit under Unfiled and then regroup,
+  // so they wait a moment for them. The local copy has both.
+  let foldersFetched = $state(false);
+  let foldersLate = $state(false);
+  let loading = $derived(
+    model === null ? projectLoading : model.coldStart || (!foldersFetched && !foldersLate && model.folders === null),
+  );
   let error = $state("");
   let failure = $derived(projectFailure(error, model));
   let mutationsInFlight = $state(0);
@@ -149,6 +156,17 @@
     const rows = m.pageList;
     if (dragId !== null || mutationsInFlight > 0) return;
     pages = rows;
+  });
+
+  $effect(() => {
+    if (foldersFetched) model?.keepFolders($state.snapshot(folders));
+    else if (model?.folders) folders = model.folders;
+  });
+
+  $effect(() => {
+    if (!model || model.coldStart || foldersFetched || model.folders) return;
+    const timer = setTimeout(() => (foldersLate = true), FOLDERS_WAIT_MS);
+    return () => clearTimeout(timer);
   });
 
   $effect(() => {
@@ -182,7 +200,11 @@
     projectLoading = true;
     error = "";
     seenFor = null;
+    folders = [];
+    foldersFetched = foldersLate = false;
     const cached = cachedProject(ident);
+    // A project seen before needs no list of projects to ask about its folders.
+    const ahead = cached ? loadFolders(cached.id) : null;
     if (cached) {
       project = cached;
       attachModel(cached);
@@ -219,11 +241,18 @@
     }
     loadProjectRole(resolved.id);
 
-    const [fRes, lRes] = await Promise.all([listFolders(resolved.id), listLabels(resolved.id)]);
+    await (ahead && cached?.id === resolved.id ? ahead : loadFolders(resolved.id));
+    if (ident === projectIdentifier) projectLoading = false;
+  }
+
+  async function loadFolders(projectId: number) {
+    const ident = projectIdentifier;
+    const [fRes, lRes] = await Promise.all([listFolders(projectId), listLabels(projectId)]);
     if (ident !== projectIdentifier) return;
     if (fRes.ok) folders = fRes.data;
     if (lRes.ok) labels = lRes.data;
-    projectLoading = false;
+    foldersFetched = fRes.ok;
+    foldersLate = !fRes.ok;
   }
 
   function attachModel(found: Project) {

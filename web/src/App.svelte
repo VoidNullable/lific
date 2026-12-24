@@ -1,6 +1,9 @@
 <script lang="ts">
   import { LIKELY_NEXT, routePart, routeView } from "./lib/parts/routes";
   import { warm } from "./lib/parts/part";
+  import { whenQuiet } from "./lib/parts/quiet";
+  import { editorPart } from "./lib/editor/loadEditor";
+  import { projectRole } from "./lib/projectRole.svelte";
   import { openAfresh, reloadForNewBuild } from "./lib/parts/recover";
   import { toast } from "./lib/toast/toast.svelte";
   import { checkFromQuery, routeIdentifier } from "./lib/planning/shared/routes";
@@ -125,12 +128,20 @@
         () => {
           if (arriving !== next) return;
           arriving = null;
+          if (!routeReady) fetchFonts();
           showRoute(next);
           syncRealtimeSocket();
         },
         () => void missingRoute(next),
       );
     }
+  }
+
+  // A browser asks for a font once text needs it, so the shell would first
+  // show in another. The page's own code is here and the shell is waiting for
+  // its data: the link has nothing better to do.
+  function fetchFonts() {
+    for (const font of ['1em "DM Sans"', '600 1em "Space Grotesk"']) void document.fonts.load(font).catch(() => {});
   }
 
   async function missingRoute(next: string) {
@@ -947,6 +958,15 @@
         reader === "account" || (reader === "public" ? SIGNED_OUT_PAGES.has(page) : page === "home"),
       ).map(routePart),
     );
+  });
+
+  // Whoever can edit a project's text will want the editor on the first issue
+  // they open. It is the largest part, so it comes after the issue page.
+  let editorAsked = false;
+  $effect(() => {
+    if (editorAsked || signedOut || !routeReady || !projectRole.known || !projectRole.canEdit) return;
+    editorAsked = true;
+    whenQuiet(() => void routePart("issue-detail").load().then(() => warm([editorPart]), () => {}));
   });
 
   // ── Document tab title ──────────────────────────────────

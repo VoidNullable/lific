@@ -24,6 +24,7 @@
 
 import { getProjectChanges, getProjectIndex, type Issue, type Project } from "../api";
 import type { ChangesPage, IssueRow, PageRow, SyncEvent } from "./types";
+import type { Folder } from "../api";
 import { failureOf, isGone, type LoadFailure } from "./failure";
 import { onReadModelAccountChange, onReadModelProjects, readModelAccount, readModelScope } from "./account";
 import { loadSnapshot, removeScopeSnapshots, removeSnapshot, snapshotOf, storeSnapshot } from "./persistence";
@@ -49,6 +50,9 @@ export class ProjectReadModel {
    *  so `$state` sees the change — a plain Map is not deeply reactive. */
   issues = $state<Map<number, IssueRow>>(new Map());
   pages = $state<Map<number, PageRow>>(new Map());
+  /** The page folders as last seen, so a list groups its rows in the frame
+   *  they appear in. Not part of the stream: the page list keeps them. */
+  folders = $state.raw<Folder[] | null>(null);
 
   /** Highest stream position applied. Only `applyIndex`/`applyChanges` move
    *  it. See the delta discipline note at the top of this file. */
@@ -111,8 +115,15 @@ export class ProjectReadModel {
     this.pullTimer = this.writeTimer = null;
     this.issues = new Map();
     this.pages = new Map();
+    this.folders = null;
     this.cursor = 0;
     this.status = "cold";
+  }
+
+  keepFolders(folders: Folder[]): void {
+    if (JSON.stringify(folders) === JSON.stringify(this.folders)) return;
+    this.folders = folders;
+    if (this.status === "ready") this.persist();
   }
 
   private persist(): void {
@@ -120,7 +131,7 @@ export class ProjectReadModel {
     this.writeTimer = setTimeout(() => {
       this.writeTimer = null;
       if (!this.inScope() || this.epoch === null) return;
-      void storeSnapshot(this.key, snapshotOf(this.databaseId, this.cursor, this.issues, this.pages), this.epoch);
+      void storeSnapshot(this.key, snapshotOf(this.databaseId, this.cursor, this.issues, this.pages, this.folders), this.epoch);
     }, WRITE_BEHIND_MS);
   }
 
@@ -137,6 +148,7 @@ export class ProjectReadModel {
     if (discard) {
       this.issues = new Map();
       this.pages = new Map();
+      this.folders = null;
     }
     this.cursor = 0;
     this.databaseId = "";
@@ -174,6 +186,7 @@ export class ProjectReadModel {
         if (cached.snapshot && !this.skipCache) {
           this.issues = new Map(cached.snapshot.issues.map(row => [row.id, row]));
           this.pages = new Map(cached.snapshot.pages.map(row => [row.id, row]));
+          this.folders ??= cached.snapshot.folders ?? null;
           this.cursor = cached.snapshot.cursor;
           this.databaseId = cached.snapshot.database_id;
           this.lastFailure = null;
@@ -206,6 +219,7 @@ export class ProjectReadModel {
         if (res.status === 401 || isGone(res.status)) {
           this.issues = new Map();
           this.pages = new Map();
+          this.folders = null;
         }
         this.lastFailure = failureOf(res);
         this.status = "cold";
