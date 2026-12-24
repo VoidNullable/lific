@@ -12,6 +12,15 @@ const SIZE = 42;
 const REST = 184;
 const NECK: Point = [300, 236];
 
+// Below her neck, the two downward limits used to meet at a single pixel.
+// Hold the last direction until the pointer has moved past her neck.
+function aim(x: number, y: number, previous: number) {
+  if (Math.abs(x) < SIZE * 1.5 && y < SIZE) return previous;
+  const tilt = (Math.atan2(y, Math.abs(x)) * 180) / Math.PI;
+  const angle = Math.max(-18, tilt);
+  return x < 0 ? 180 - angle : angle;
+}
+
 /** Lizzy rising from behind the window below her, looking towards `turn`. */
 function pose(turn: number, seconds: number, dip = 0, eye = 1) {
   const angle = (turn * Math.PI) / 180;
@@ -43,12 +52,10 @@ export function Watcher() {
       const box = svg.current?.getBoundingClientRect();
       if (!box || pointerType === "touch") return;
       const scale = box.width / WATCHER.width;
-      const x = clientX - (box.left + NECK[0] * scale);
-      const y = box.top + NECK[1] * scale - clientY;
-      let aim = (Math.atan2(y, x) * 180) / Math.PI;
-      // Below the horizon she tips her head only a little, on the side it's on.
-      if (aim < -90) aim += 360;
-      state.current.aim = Math.max(-18, Math.min(198, aim));
+      if (!scale) return;
+      const x = (clientX - box.left) / scale - NECK[0];
+      const y = NECK[1] - (clientY - box.top) / scale;
+      state.current.aim = aim(x, y, state.current.aim);
     };
     const away = () => (state.current.aim = REST);
     const nod = () => (state.current.nod = 0);
