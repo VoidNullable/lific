@@ -128,12 +128,20 @@
         () => {
           if (arriving !== next) return;
           arriving = null;
+          if (!routeReady) fetchFonts();
           showRoute(next);
           syncRealtimeSocket();
         },
         () => void missingRoute(next),
       );
     }
+  }
+
+  // A browser asks for a font once text needs it, so the shell would first
+  // show in another. The page's own code is here and the shell is waiting for
+  // its data: the link has nothing better to do.
+  function fetchFonts() {
+    for (const font of ['1em "DM Sans"', '600 1em "Space Grotesk"']) void document.fonts.load(font).catch(() => {});
   }
 
   async function missingRoute(next: string) {
