@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Agents and MCP
+
+- `list_comments` answers "what's new since 9:00?". With `since`, it returns every comment from that time on, whole and in the order they were written. It also takes a project, and then says which issue or page each comment is on. `get_briefing` prints the call when there are new comments. Checks on `dev.lific/toolSurface` should expect 7.
+
+### Upgrading
+
+- One migration (088) adds an index on the time of each comment. No data changes.
+
 ## v4.0.0 (2026-12-22)
 
 ![Lific 4](https://raw.githubusercontent.com/VoidNullable/lific/v4.0.0/docs/assets/brand/4.0/banner.png)

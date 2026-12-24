@@ -70,6 +70,23 @@ Page with `offset`. The MCP tool and the CLI print the offset of the next page w
 
 REST comment lists also accept a keyset cursor (`before_created_at` plus `before_id`) that pages backwards from a comment already seen. An offset drifts under a live thread: one comment posted above a reader shifts every offset by one, so the next page repeats a comment or skips one. The web UI uses the cursor for that reason.
 
+### Check for new comments
+
+`list_comments` with `since` returns whole comments from that time on, in the order they were written. It takes a project as well as an issue or page:
+
+```text
+list_comments(identifier='APP', since='2026-12-24 04:25:33')
+```
+
+| To see | Call |
+| --- | --- |
+| Everything said in a project since your last session | `get_briefing(project='APP', since='last')`. When there are new comments, it prints the `list_comments` call that reads them in full. |
+| New comments on one issue | `list_comments(identifier='APP-42', since='2026-12-24T09:00:00Z')` |
+| Whatever came after the last comment you read | The same call, with that comment's time as `since`. It comes back once more, so you can tell where you left off. |
+| All other changes too | `get_activity(identifier='APP', since=...)`, which shows only how each comment begins. |
+
+Times are UTC unless you give an offset. From a shell, run `lific tool call list_comments identifier=APP since=2026-12-24T09:00:00Z`.
+
 `get_issue` carries a comment trail too, bounded the same way: `recent` (the default) shows the last three, `all` shows the most recent 500, and `none` reports the count without comment bodies, including when that count is zero. The separate Decisions section appears in every mode. A thread longer than the `all` window says so and points at `list_comments`.
 
 MCP counts rendered links, escaped text and the `get_issue` preamble against its response budget. If a comment cannot fit by itself, the read fails with instructions for continuing; it does not silently skip the comment.

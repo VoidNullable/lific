@@ -660,9 +660,29 @@ fn since_last_reports_only_the_changes_after_the_callers_previous_briefing() {
     let changes = section(&second, "Since your last briefing (");
     let by = format!(" by @{}", lead.username);
     assert!(
-        changes
-            .contains("Issues created 1, closed 0, otherwise moved 1. Pages edited 0. Comments 1."),
+        changes.contains(
+            "Issues created 1, closed 0, otherwise moved 1. Pages edited 0. Comments 1, in full: "
+        ),
         "{changes}"
+    );
+    // The call it names returns the comment whole.
+    let named = changes
+        .split_once("list_comments(identifier='MEM', since='")
+        .and_then(|(_, rest)| rest.split_once("')."))
+        .map_or_else(
+            || panic!("no list_comments call in: {changes}"),
+            |(since, _)| since.to_string(),
+        );
+    let read = as_user(&viewer, || {
+        m.list_comments(Parameters(ListCommentsInput {
+            identifier: "MEM".into(),
+            since: Some(named),
+            ..Default::default()
+        }))
+    });
+    assert!(
+        read.contains("Picked this up.\nMore detail below."),
+        "{read}"
     );
     assert!(
         changes.contains(&format!(

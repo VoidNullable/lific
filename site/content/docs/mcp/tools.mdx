@@ -78,7 +78,7 @@ The `initialize` result says which version of this tool list the server has, so 
 "capabilities": {
   "experimental": {
     "dev.lific/toolSurface": {
-      "version": 6,
+      "version": 7,
       "fingerprint": "sha256:<64 hex digits>"
     }
   }
@@ -88,6 +88,8 @@ The `initialize` result says which version of this tool list the server has, so 
 `version` goes up by one whenever anything in `tools/list` changes: a tool added or removed, a name, description, parameter, schema or annotation. Releases that leave the tools alone keep the number. `fingerprint` is the SHA-256 of `tools/list` with the tools sorted by name and every object's keys sorted, serialized without whitespace. It is the same for every session, bound or not. Servers older than 3.0 send neither. The field is in capabilities rather than the instructions, so agents do not pay context for it.
 
 The [multi-instance proxy](/docs/mcp/multi-instance) compares these versions before it compares definitions, and relays the shared version and fingerprint in its own `initialize`. Those describe the servers' tools before the proxy adds the `instance` argument and `list_instances`.
+
+**Version 7** adds `since` to `list_comments` and lets it take a project. Calls written for version 6 work as before.
 
 **Migrating to version 6:** Refresh tool discovery. Change `edit_issue` calls to `update_issue` and `edit_page` calls to `update_page`, keeping the exact-edit arguments. The old names return a migration hint without writing. Review tool permissions: allowing an update tool also allows metadata changes and explicit overwrites. Check scripts that send whole bodies against the rules below. `lific tool call` follows the same rules.
 
@@ -716,18 +718,21 @@ Commenting takes `viewer`. `@username` [mentions](/docs/concepts/comments-and-ac
 
 ### `list_comments`
 
-Returns one page of a thread, newest first by default. Each comment includes its id and `seq`, even without a public URL.
+Returns the comments on one issue or page, or on everything in a project, newest first by default. Each comment is printed in full with its id and `seq`, even without a public URL. In a project's list, each one also names the issue or page it is on, with its title.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `identifier` | `string` | Yes | Issue, project page or workspace page identifier. |
+| `identifier` | `string` | Yes | Issue, project page or workspace page identifier, or a project such as `APP`. |
+| `since` | `string` | No | An ISO date or datetime. Only comments written at that time or later, oldest first unless `order` says otherwise. Read like `get_activity`'s `since`: UTC unless an offset is given. |
 | `kind` | `string` | No | Filter to `comment`, `decision`, or `verification` before counting and pagination. Preserve it when following continuation offsets. |
 | `author` | `string` | No | Only comments by this username. |
-| `order` | `string` | No | `desc` (default, newest first) or `asc` (oldest first). |
+| `order` | `string` | No | `desc` (default, newest first) or `asc` (oldest first, and the default with `since`). |
 | `limit` | `integer` | No | Default 50, capped at 500. |
 | `offset` | `integer` | No | Zero-based, in the requested order. |
 
 When the page is not the whole thread, the first line says how many of the total it shows, and the last line gives the `offset` for the next call. A page is also cut short to stay within a 2 MiB response; the last line then says the size budget, not the row limit, ended it, and its offset counts only the rows actually returned. A comment that recorded closing evidence is marked `[verification]` after its timestamp.
+
+To [check for new comments](/docs/concepts/comments-and-activity#check-for-new-comments), pass the time of the last one you read as `since`. That comment comes back again, together with any other written in the same second, so none is skipped. `since` looks at when a comment was written, so an edit to an older one doesn't bring it back.
 
 ### `edit_comment`
 
@@ -775,7 +780,7 @@ Sections follow in this order, and a section with nothing to report is left out:
 | --- | --- |
 | Conventions | The project's [conventions page](/docs/concepts/pages#conventions-page), when it has text and is turned on, with its headings moved one level down. Up to 4,000 characters, cut at a line break, then how much was shown and the `get_page` call that reads the rest. This section does not count against the 6,000-character budget. A project that has never had a conventions page gets a one-line reminder in the header instead, naming the `manage_resource` call that creates one or turns the reminder off. |
 | Human queue | Open issues assigned to a person (`human` or named people) in every project you can view, not only this one. Ranked by how many open issues each blocks, then due date (undated last), then age, oldest first. Each line shows who it is for, how many it blocks, its due date, the day it was opened, and other queue items with the same title as possible duplicates. Counts stop at 500. |
-| Since your last briefing, or since the date | Only with `since`. Counts of issues created, closed (`done` or `cancelled`) and otherwise moved, pages edited, and comments added, then the most recent of each kind with who made it (`by @name`; system writes name no one). A comment shows its first line. Status changes are net per issue, so an issue moved and moved back is not listed. Changes to deleted issues, pages and comments are left out. When nothing changed, the header says so instead. |
+| Since your last briefing, or since the date | Only with `since`. Counts of issues created, closed (`done` or `cancelled`) and otherwise moved, pages edited, and comments added, then the most recent of each kind with who made it (`by @name`; system writes name no one). A comment shows its first line, and the count of comments comes with the `list_comments` call that reads all of them in full. Status changes are net per issue, so an issue moved and moved back is not listed. Changes to deleted issues, pages and comments are left out. When nothing changed, the header says so instead. |
 | Active plans | Each with its progress and the next open step: the first unfinished step in tree order, descending into its first unfinished child. When that step mirrors an issue in a project you cannot view, the issue is not named. A plan linked to a feature names it. |
 | Active milestones | Only when the project has an active [milestone](/docs/concepts/features-and-milestones#milestones). Up to 3, each with delivered and open work, changes since activation, the state of its plans, its target date, and what keeps it open. Below each, up to 3 required checks that have not passed, failed first, with the latest result, who recorded it, its note and its evidence (a link, or the `get_attachment` call for a file), then up to 3 blocked issues in its scope. A blocker in a project you cannot view is counted, not named. |
 | Due to check | Open issues with a date wait whose window has arrived, most overdue first, each with its wait line. These no longer block, so this is where the follow-up surfaces; clear the wait with `unlink_issues` when it is done. |
