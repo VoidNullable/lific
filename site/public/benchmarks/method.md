@@ -136,14 +136,14 @@ summary has a median, minimum and maximum, and `runs` has each trial.
 Download [run.py](run.py) and [results.json](results.json). Use Linux with
 `/proc` mounted, Python 3.11 or newer, and a trusted local Lific executable.
 The recorded build is Lific 4.0 at
-`c04b3c29c9204a4c2b195a81d94d867dbd06cdc9`. Check
+`29784fbad028e66f390947cb8e2fca1f636b8db6`. Check
 `meta` for the executable digest, MCP surface fingerprint and environment.
 
 To test the same source once the revision is available in your clone, use a
 fresh worktree with Bun and Rust installed. Run this from the repository root:
 
 ```sh
-git worktree add --detach ../lific-measure c04b3c29c9204a4c2b195a81d94d867dbd06cdc9
+git worktree add --detach ../lific-measure 29784fbad028e66f390947cb8e2fca1f636b8db6
 cd ../lific-measure/web
 bun install --frozen-lockfile
 bun run build
@@ -155,7 +155,7 @@ Use `target/release/lific` from that worktree for the test. Ours was built
 the way releases are, with
 `devenv --profile release-linux tasks run lific:release:x86_64-unknown-linux-gnu`.
 Local builds can have a different digest even on the same commit. In that case pass
-`--revision c04b3c29c9204a4c2b195a81d94d867dbd06cdc9` to the runner.
+`--revision 29784fbad028e66f390947cb8e2fca1f636b8db6` to the runner.
 
 Prepare the tokenizer once in a virtual environment. This step downloads
 the package and vocabulary. Keep the cache directory for offline runs.

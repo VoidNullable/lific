@@ -10,6 +10,7 @@ const released = meta.version.startsWith("lific 4.");
 const rounds = runs.flatMap((run) => run.rounds);
 const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(1);
 const { lific, pad, beads, vikunja, gitea, plane } = trackers;
+const together = !lific.provisional && lific.date === plane.date;
 const title = "Lific benchmarks: memory, MCP tokens and concurrent claims";
 const description =
   "Memory, download size, startup time and MCP tokens of Lific, Pad, Beads, Vikunja, Gitea and Plane on one machine, with the script to repeat the tests.";
@@ -115,11 +116,14 @@ export default function Benchmarks() {
             schema. The whole list also has output schemas and annotations, which stay in the client.
           </p>
           <p>
-            We tested Pad {pad.version}, Beads {beads.version}, Vikunja {vikunja.version}, Gitea {gitea.version} and
-            Plane {plane.version} on <time className="whitespace-nowrap" dateTime={plane.date}>{plane.date}</time>
-            {lific.provisional
-              ? <>, against a Lific 4.0 development build whose numbers will change before release.</>
-              : <>, and Lific {lific.version} on <time className="whitespace-nowrap" dateTime={lific.date}>{lific.date}</time>.</>}
+            We tested {together && <>Lific {lific.version}, </>}Pad {pad.version}, Beads {beads.version},
+            Vikunja {vikunja.version}, Gitea {gitea.version} and Plane {plane.version} on{" "}
+            <time className="whitespace-nowrap" dateTime={plane.date}>{plane.date}</time>
+            {together
+              ? "."
+              : lific.provisional
+                ? ", against a Lific 4.0 development build whose numbers will change before release."
+                : <>, and Lific {lific.version} on <time className="whitespace-nowrap" dateTime={lific.date}>{lific.date}</time>.</>}
           </p>
         </Section>
         <Section id="first-call" title="What an agent reads first">
