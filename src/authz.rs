@@ -424,7 +424,7 @@ pub(crate) fn hide_unreadable_plans_issue_refs(
         }
     }
     for plan in plans {
-        if plan.issue_id.is_some_and(&hidden) {
+        if plan.issue_id.is_some_and(hidden) {
             plan.issue_id = None;
             plan.anchor_identifier = None;
         }
