@@ -14,11 +14,10 @@ devenv --profile docs tasks run lific:docs:check
 Content facts (the three numbers, install commands) mirror the root
 `README.md`; keep them in sync when the main README changes.
 
-The landing page's product images are stills rendered from the Remotion
-project in `../promo` and cut into one image per window: `AgentsStill`,
-`HumansStill`, `TeamsStill` and `EveryoneSplit` (with `freeze`). Each file's
-header has its render and crop commands. They copy the real web UI, so
-re-render them when the screens they show change.
+The home page's pictures of the app are captures: `e2e/shots/landing.ts` and
+`e2e/shots/release.ts` take them into `public/home`, and `e2e/shots/all.sh`
+retakes everything. The race, the phone and the milestone on that page are
+redrawn in HTML, so change them when those screens change.
 
-`lific:promo:render` still renders the board loop to
-`public/board-loop.mp4`, which the page no longer uses.
+`lib/lizzy.ts` draws Lizzy along any line, in the proportions of the logo. Use
+it for every new pose, and never an image generator.

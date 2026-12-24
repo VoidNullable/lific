@@ -7,14 +7,14 @@ import "./globals.css";
 export const metadata: Metadata = {
   metadataBase: new URL("https://lific.dev"),
   applicationName: "Lific",
-  title: "Lific · An issue tracker for prolific agents",
+  title: "Lific · An issue tracker for you and your coding agents",
   description:
     "A free, self-hosted issue tracker built for coding agents. Single binary, native MCP. Plans and issues live on your server instead of in the context window, so work outlives the session.",
   // NOTE: no `alternates.canonical` here. Metadata is inherited by every
   // route; a site-wide canonical of "/" would tell crawlers all docs pages
   // are duplicates of the homepage. Each page sets its own canonical.
   openGraph: {
-    title: "Lific · An issue tracker for prolific agents",
+    title: "Lific · An issue tracker for you and your coding agents",
     description:
       "An issue tracker built for coding agents. Plans and issues live on your server instead of in the context window, so work outlives the session.",
     url: "https://lific.dev",
@@ -31,7 +31,7 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    title: "Lific · An issue tracker for prolific agents",
+    title: "Lific · An issue tracker for you and your coding agents",
     description:
       "An issue tracker built for coding agents. Plans and issues live on your server instead of in the context window.",
     images: ["/og.png"],
@@ -54,13 +54,7 @@ export default function RootLayout({
       // fumadocs styles on /docs key their dark palette off this class.
       className="dark h-full antialiased"
     >
-      <body className="min-h-full flex flex-col">
-        {/* Reveal gates content behind JS; without it, show everything. */}
-        <noscript>
-          <style>{`.reveal-pending{opacity:1}`}</style>
-        </noscript>
-        {children}
-      </body>
+      <body className="min-h-full flex flex-col">{children}</body>
     </html>
   );
 }

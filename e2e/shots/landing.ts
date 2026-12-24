@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 /**
- * The screenshots of the web app on lific.dev's landing page, and the Home
- * page at the top of the README. shots/release.ts takes the ones on the
- * release images.
+ * The screenshots of the web app on lific.dev's home page and in its guides,
+ * and the Home page at the top of the README. shots/release.ts takes the ones
+ * on the release images, and Insights for the home page.
  *
  * Self-terminating: spawns the debug binary on a free port with a scratch
  * config and DB, seeds the page's story (project APP, a two-person team and
@@ -17,21 +17,16 @@
  *   Images land in site/public, and the README's Home in promo/public/v4 for
  *   promo/src/brand/Readme.tsx. OUT, when set, receives all of them instead;
  *   RAW also receives each uncropped view as a PNG, for checking a layout
- *   change. Shot names (home, hero, phone, board, activity, issue, plan) limit
- *   the run.
+ *   change. Shot names limit the run: views (the home page), home, phone,
+ *   board, issue and plan (the guides), and hero (the README).
  *
  *   Without OUT it also updates the width and height each site page gives.
- *
- * The two terminal images on the page (agents-session, everyone-agent) are
- * not the web app. They come from the AgentsStill and EveryoneSplit
- * compositions in promo/. shots/all.sh runs this and renders those, for every
- * image in one command.
  */
 import type { Browser, Page } from "playwright";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { at, base, bot, bottom, box, type Agent, type Clip, D, H, isAgent, mcp, type Person, play, reader, right, ROOT, scratch, settle, signIn, span, tell, TZ, web } from "./stage";
+import { at, base, bot, bottom, box, type Agent, type Clip, D, H, homeViews, isAgent, mcp, type Person, play, reader, right, ROOT, scratch, settle, signIn, span, tell, TZ, web } from "./stage";
 
 const OUT = process.env.OUT;
 const SITE = OUT ?? join(ROOT, "site", "public");
@@ -42,9 +37,9 @@ const want = (n: string) => ONLY.size === 0 || ONLY.has(n);
 
 // ── the story ────────────────────────────────────────────────────────────
 // APP is a mobile app getting offline sync. Blake and Ada each run an agent.
-// The numbers match the terminal images and the copy on the page: APP-42
-// closed with a test run as evidence, APP-43 is the next plan step and an
-// agent holds it, APP-44 waits on Blake, APP-51 asks him to pick a date.
+// The home page tells the same story: APP-42 closed with a test run as
+// evidence, APP-43 is the next plan step and an agent holds it, APP-44 waits
+// on Blake, APP-51 asks him to pick a date, and APP-49 is what agents race for.
 const md = (s: string) => s.replace(/^\n/, "").replace(/^ {4}/gm, "");
 interface Seeded { project: number; ids: Record<string, string>; nums: Record<string, number>; plan: number }
 
@@ -186,15 +181,7 @@ function sizeMarkup(name: string, width: number, height: number) {
     const after = before.replace(tag, `$1${width}$2${height}`);
     if (after !== before) writeFileSync(file, after);
   }
-  // "For teams" sets two windows side by side, level because their columns share the images' widths.
-  published[name] = width;
-  const [history, plan] = [published["teams-activity"], published["teams-plan"]];
-  if (history && plan) {
-    const file = join(ROOT, "site/app/components/sections/ForTeams.tsx");
-    writeFileSync(file, readFileSync(file, "utf8").replace(/grid-cols-\[\d+fr_\d+fr\]/, `grid-cols-[${history}fr_${plan}fr]`));
-  }
 }
-const published: Record<string, number> = {};
 /** Screenshot a clip of the viewport (all of it when RAW is set, as name.full.png) and publish the clip. */
 async function shot(page: Page, name: string, clip: Clip) {
   await page.mouse.move(1, 1);
@@ -221,9 +208,28 @@ async function capture(browser: Browser, s: Seeded) {
   const hideColumns = (page: Page, statuses: string[]) =>
     page.evaluate(([key, value]) => localStorage.setItem(key, value), [`lific:board:hidden-statuses:private:${me}:APP`, JSON.stringify(statuses)]);
 
+  // The home page: the app under its headline, and the views in its one file.
+  if (want("views")) {
+    await homeViews(browser, [
+      { name: "app", path: "/", wide: [1200, 700] },
+      {
+        name: "board", path: "/APP/board", prepare: async (page, phone) => {
+          await hideColumns(page, ["backlog", "cancelled"]);
+          await page.reload();
+          await settle(page, 900);
+          if (phone) return;
+          const columns = await page.locator("div.snap-start").count();
+          if (columns !== 3) throw new Error(`views: expected Todo, Active and Done, found ${columns} columns`);
+        },
+      },
+      { name: "plan", path: `/APP/plans/${s.plan}` },
+      { name: "inbox", path: "/inbox" },
+      { name: "history", path: `/APP/issues/${s.ids.conflict}`, prepare: (page) => page.getByRole("button", { name: /^Activity/ }).first().click() },
+    ]);
+  }
+
   // Home, without the sidebar: what waits on Blake, what agents can take,
-  // what one of them holds right now, and the open work below. The phone
-  // on the landing page hangs off this window, so it needs the height.
+  // what one of them holds right now, and the open work below.
   if (want("home")) {
     const { ctx, page, go } = await desktop(1280, 1200);
     await go("/");
@@ -258,8 +264,8 @@ async function capture(browser: Browser, s: Seeded) {
   }
 
   // The same morning on a phone: Blake ticks the agent's checklist. The
-  // board and the activity come after it in the story, so they run it too.
-  if (want("phone") || want("board") || want("activity")) {
+  // board comes after it in the story, so it runs it too.
+  if (want("phone") || want("board")) {
     const ctx = await browser.newContext({ viewport: { width: 360, height: 700 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, colorScheme: "dark", reducedMotion: "reduce", timezoneId: TZ });
     const page = await signIn(ctx, "blake");
     await page.goto(`${base}/#/APP/issues/${s.ids.date}`);
@@ -282,41 +288,19 @@ async function capture(browser: Browser, s: Seeded) {
   }
 
   // Blake closes the issue he just answered, from the web app.
-  if (want("board") || want("activity")) {
+  if (want("board")) {
     await web("blake", "PUT", `/issues/${s.nums.date}`, { status: "done" });
     const { ctx, page, go } = await desktop(1500, 800);
-    if (want("board")) {
-      await hideColumns(page, ["backlog", "cancelled"]);
-      await go("/APP/board");
-      const columns = page.locator("div.snap-start");
-      if ((await columns.count()) !== 3) throw new Error(`board: expected Todo, Active and Done, found ${await columns.count()} columns`);
-      const first = await box(columns.first()), last = await box(columns.last());
-      // Same shape as the terminal image it sits beside (703 x 502 next to 1029 x 502).
-      await shot(page, "everyone-board", span(first.x, first.y, right(last), first.y + (right(last) - first.x) * 502 / 1029));
-    }
-    if (want("activity")) {
-      await go("/APP/activity");
-      const r = await page.evaluate(() => {
-        // The nearest ancestor at least this wide: the day heading and each row span the feed.
-        const wide = (e: Element, w: number) => { while (e.parentElement && e.getBoundingClientRect().width < w) e = e.parentElement; return e.getBoundingClientRect(); };
-        const leaves = [...document.querySelectorAll("*")].filter((e) => e.childElementCount === 0);
-        const day = wide(leaves.find((e) => e.textContent!.trim() === "Today")!, 500);
-        const rows = leaves.filter((e) => /^APP-\d+$/.test(e.textContent!.trim()) && e.getBoundingClientRect().x > day.x).slice(0, 4).map((e) => wide(e, day.width - 24));
-        const actors = [...document.querySelectorAll("aside button[title*='most via']")].slice(0, 3).map((e) => ({ box: e.getBoundingClientRect(), text: (e as HTMLElement).innerText.replace(/\s+/g, " ") }));
-        return { top: day.y, left: day.x, right: actors[0].box.right, rows: rows.map((b) => [b.top, b.bottom]), actors: actors.map((a) => [a.box.top, a.box.bottom]), who: actors.map((a) => a.text) };
-      });
-      // Three rows of the feed and the two busiest actors: Blake and his agent, this morning.
-      // The next row and the next actor start with a few pixels of padding, which the cut may take.
-      const cut = Math.max(r.rows[2][1], r.actors[1][1]) + 4;
-      if (r.rows.length < 4 || r.actors.length < 3 || cut > r.rows[3][0] + 5 || cut > r.actors[2][0] + 7) throw new Error(`activity: three rows and two actors no longer end together: ${JSON.stringify(r)}`);
-      if (!r.who.slice(0, 2).some((w) => w.includes("OpenCode")) || !r.who.slice(0, 2).some((w) => w.includes("Blake"))) throw new Error(`activity: expected Blake and OpenCode as the busiest actors, found ${r.who.join(" | ")}`);
-      await shot(page, "everyone-activity", span(r.left - 12, r.top - 10, r.right + 12, cut));
-    }
+    await hideColumns(page, ["backlog", "cancelled"]);
+    await go("/APP/board");
+    const columns = page.locator("div.snap-start");
+    if ((await columns.count()) !== 3) throw new Error(`board: expected Todo, Active and Done, found ${await columns.count()} columns`);
+    const first = await box(columns.first()), last = await box(columns.last());
+    await shot(page, "everyone-board", span(first.x, first.y, right(last), first.y + (right(last) - first.x) * 502 / 1029));
     await ctx.close();
   }
 
-  // APP-42's history beside the plan that closing it advanced. The two sit
-  // side by side at one height, so both clips are this tall.
+  // APP-42's history, and the plan that closing it advanced.
   const TEAMS_HEIGHT = 380;
   if (want("issue")) {
     const { ctx, page, go } = await desktop(1000, 900);

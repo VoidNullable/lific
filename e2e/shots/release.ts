@@ -17,7 +17,7 @@ import type { Browser, Page } from "playwright";
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { type Agent, at, base, box, type Clip, D, H, isAgent, mcp, type Person, play, reader, ROOT, settle, signIn, span, bottom, right, stamp, tell, TZ, web } from "./stage";
+import { type Agent, at, base, box, type Clip, D, H, homeViews, isAgent, mcp, type Person, play, reader, ROOT, settle, signIn, span, bottom, right, stamp, tell, TZ, web } from "./stage";
 
 const OUT = process.env.OUT ?? join(ROOT, "promo", "public", "v4");
 const ONLY = new Set(process.argv.slice(2));
@@ -287,6 +287,10 @@ const VIEWS: View[] = [
 
 async function capture(browser: Browser) {
   mkdirSync(OUT, { recursive: true });
+  // On lific.dev's home page, beside the views landing.ts takes.
+  if (!ONLY.size || ONLY.has("insights")) {
+    await homeViews(browser, [{ name: "insights", path: "/PAY/insights", prepare: async (page) => { await page.getByTestId("insights-scope").selectOption("project"); await settle(page, 1200); } }]);
+  }
   for (const v of VIEWS) {
     if (ONLY.size && !ONLY.has(v.name)) continue;
     const ctx = await browser.newContext({ viewport: { width: v.width, height: v.height }, deviceScaleFactor: v.scale, colorScheme: v.theme, reducedMotion: "reduce", timezoneId: TZ, ...(v.phone ? { isMobile: true, hasTouch: true } : {}) });

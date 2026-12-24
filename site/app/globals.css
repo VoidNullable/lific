@@ -220,51 +220,6 @@ h3 {
   white-space: nowrap;
 }
 
-/* Reveal animation + stagger delays (LIF-DOC-14 §9). */
-@keyframes reveal {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-.animate-reveal {
-  opacity: 0;
-  animation: reveal 0.5s var(--ease-out-expo) forwards;
-}
-.delay-100 {
-  animation-delay: 0.1s;
-}
-.delay-150 {
-  animation-delay: 0.15s;
-}
-.delay-200 {
-  animation-delay: 0.2s;
-}
-.delay-250 {
-  animation-delay: 0.25s;
-}
-.delay-300 {
-  animation-delay: 0.3s;
-}
-/* Scroll-entry reveals: hidden until the Reveal component sees the
-   element enter the viewport, then the same reveal keyframe plays. */
-.reveal-pending {
-  opacity: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  .animate-reveal {
-    animation: none;
-    opacity: 1;
-  }
-  .reveal-pending {
-    opacity: 1;
-  }
-}
-
 /* Themed scrollbars, same recipe as the product (LIF-DOC-14 §11). */
 *::-webkit-scrollbar {
   width: 10px;

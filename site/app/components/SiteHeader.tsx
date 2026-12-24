@@ -1,4 +1,5 @@
 import { SiGithub } from "@icons-pack/react-simple-icons";
+import { LIZZY } from "@/lib/logo";
 import { StarCount } from "./StarCount";
 import { VersionChip } from "./VersionChip";
 
@@ -20,13 +21,25 @@ export function SiteHeader({ page }: { page: "home" | "compare" | "guides" | "gu
           className="group flex shrink-0 items-center gap-1.5 rounded-lg px-1 py-1 transition-colors hover:bg-bg-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:gap-2.5"
           title={home ? "View Lific on GitHub" : "Lific home"}
         >
-          <img
-            src="/logo.webp"
-            alt=""
-            width={26}
-            height={26}
-            className="shrink-0 rounded-md"
-          />
+          {home ? (
+            // At the top of the home page only Lizzy shows; the tile fades in with the bar.
+            <svg viewBox="0 0 1024 1024" width={26} height={26} aria-hidden="true" className="shrink-0">
+              <linearGradient id="tile" x2="1" y2="1">
+                <stop stopColor="#57fa56" />
+                <stop offset="1" stopColor="#4cd748" />
+              </linearGradient>
+              <rect className="tile" width="1024" height="1024" rx="236" fill="url(#tile)" />
+              <path d={LIZZY} fill="#fff" fillRule="evenodd" />
+            </svg>
+          ) : (
+            <img
+              src="/logo.webp"
+              alt=""
+              width={26}
+              height={26}
+              className="shrink-0 rounded-md"
+            />
+          )}
           <span className="font-display text-heading leading-none tracking-tight text-text max-[23rem]:sr-only">
             Lific
           </span>

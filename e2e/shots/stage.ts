@@ -8,7 +8,7 @@
  */
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -223,6 +223,42 @@ export const bottom = (b: Clip) => b.y + b.height;
 export const right = (b: Clip) => b.x + b.width;
 export function span(left: number, top: number, rightEdge: number, bottomEdge: number): Clip {
   return { x: Math.round(left), y: Math.round(top), width: Math.round(rightEdge - left), height: Math.round(bottomEdge - top) };
+}
+
+// ── the home page's pictures ─────────────────────────────────────────────
+export interface HomeView {
+  /** site/public/home/<name>.webp, and <name>-phone.webp. */
+  name: string;
+  path: string;
+  /** Width and height on a computer. */
+  wide?: [number, number];
+  prepare?: (page: Page, phone: boolean) => Promise<void>;
+}
+
+/** Take each view twice, on a computer and on a phone, for lific.dev's home page. */
+export async function homeViews(browser: Browser, views: HomeView[]) {
+  const out = process.env.OUT ?? join(ROOT, "site", "public", "home");
+  mkdirSync(out, { recursive: true });
+  for (const { name, path, wide = [960, 600], prepare } of views) {
+    for (const phone of [false, true]) {
+      const [width, height] = phone ? [390, 600] : wide;
+      const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: phone ? 2.5 : 2, colorScheme: "dark", reducedMotion: "reduce", timezoneId: TZ, ...(phone ? { isMobile: true, hasTouch: true } : {}) });
+      const page = await signIn(ctx, "blake");
+      page.setDefaultTimeout(15_000);
+      await page.goto(`${base}/#${path}`);
+      await settle(page, 900);
+      if (!phone) await page.getByRole("button", { name: "Collapse sidebar" }).click();
+      await prepare?.(page, phone);
+      await page.mouse.move(1, 1);
+      await settle(page, 600);
+      const png = join(scratch, `${name}.png`);
+      const webp = `${name}${phone ? "-phone" : ""}.webp`;
+      await page.screenshot({ path: png });
+      execFileSync("magick", [png, "-quality", "82", "-define", "webp:method=6", join(out, webp)]);
+      console.log(`home/${webp} shows ${width} x ${height}`);
+      await ctx.close();
+    }
+  }
 }
 
 // ── the run ──────────────────────────────────────────────────────────────
