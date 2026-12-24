@@ -4,7 +4,7 @@
 
 ![Lific 4](https://raw.githubusercontent.com/VoidNullable/lific/v4.0.0/docs/assets/brand/4.0/banner.png)
 
-You can now agree on what a delivery has to prove, and Lific won't mark it complete until those checks pass. Milestones and features are optional: a project that ignores them works as it did. Agents edit text through fewer tools and can no longer replace a whole description or page without saying which revision they read. The web UI has new navigation and issue, page and Insights views. Read Before you upgrade first. A 3.1.1 binary can't open the upgraded database, and some agents connected by 3.1.1 have more access than you intended.
+You can now agree on what a delivery has to prove, and Lific won't mark it complete until those checks pass. Milestones and features are optional: a project that ignores them works as it did. Agents edit text through fewer tools and can no longer replace a whole description or page without saying which revision they read. The web UI has new navigation and issue, page and Insights views. Commands take a quarter of the time, and a busy server gives its memory back. Read Before you upgrade first. A 3.1.1 binary can't open the upgraded database, and some agents connected by 3.1.1 have more access than you intended.
 
 ### Before you upgrade
 
@@ -26,12 +26,37 @@ The [upgrade guide](https://lific.dev/docs/upgrading#v40) has the commands.
 - A feature describes something your project does today and links the issues and plans that changed it, across modules.
 - Both are available in the web UI, REST and MCP (`get_milestone`, `manage_milestone`, `get_feature`, `manage_feature`). Project archives carry them. An active milestone appears in Overview, Insights and `get_briefing`.
 
+### Lighter and faster
+
+Both versions on the same computer, with a copy of a real tracker of 3,600 issues:
+
+| | 3.1.1 | 4.0 |
+| --- | --- | --- |
+| A command, such as `lific issue get` | 17 ms | 3.8 ms |
+| Launching an agent's connection, up to its first briefing | 26 ms | 7.3 ms |
+| Saving an issue | 12 ms | 1.7 ms |
+| Answering a request for Home | 16 ms | 2.3 ms |
+| First visit to the Board, on a slow phone and connection | 5.2 s | 2.9 s |
+| Server memory at rest | 28 MB | 19 MB |
+| Server memory a minute after heavy use | 184 MB | 47 MB |
+| Memory of one `lific mcp` after a briefing | 82 MB | 29 MB |
+| The program, Linux on x86_64 | 32.5 MB | 25.9 MB |
+
+- On a Raspberry Pi 5, a command takes 9 ms instead of 41, and the server rests at 16 MB instead of 25.
+- Saving no longer slows down as a tracker grows. Each save used to read all of its text.
+- The server gives memory back after a busy spell, and a browser tab lets go of an issue or page you have left. Both used to hold on to it.
+- The web app starts with 404 kB of script instead of 2,356. It fetches the other views while nothing else is loading.
+- An issue stays still while it opens. Its links, its files and the editor used to arrive one after another and push the text down.
+- With many pictures attached, a backup takes about a third of the time.
+- When a quarter of the database file is empty space, Lific makes the file smaller after a backup. One went from 310 to 153 MB.
+- [See how Lific compares](https://lific.dev/benchmarks) with Pad, Beads, Vikunja, Gitea and Plane, or run the same test yourself.
+
 ### Agents and MCP
 
 - `get_briefing` separates issues an agent can pick up (Todo, unassigned and unblocked) from backlog ideas and work meant for a person. The agent queues on Home and Overview use the same rule, so backlog issues no longer appear in them.
 - Agents in Claude Code can now see who has claimed an issue, what it waits for, search snippets and your project's conventions. Claude Code passes on only the structured half of a reply, and in 3.x that half left these out of `get_briefing`, `list_issues`, `search` and `list_resources`. Scripts that read it need [small changes](https://lific.dev/docs/upgrading#v40), mostly for links.
 - `list_comments` shows each comment's ID and revision, which `edit_comment` needs. Issue and page edits report the new revision and how many matches were replaced.
-- The tool list is 34 tools and 6,945 tokens (`o200k_base`), down from 7,862 in 3.0.3, with four planning tools added and two edit tools removed. Checks on `dev.lific/toolSurface` should expect 6.
+- The tool list is 34 tools and 7,067 tokens (`o200k_base`), down from 7,862 in 3.0.3, with four planning tools added and two edit tools removed. Checks on `dev.lific/toolSurface` should expect 6.
 - An agent skill in the repository teaches claiming, handoffs and verification: `npx skills add VoidNullable/lific --skill lific`.
 - `list_resources` and `manage_resource` refuse fields that the type or action doesn't use, where they used to ignore them. So do the new feature and milestone tools. `delete` refuses a `project` the record isn't in. Nothing is written when a call is refused.
 - Listing pages with `list_resources` and no project returns every page you can read. It used to return only workspace pages.
@@ -72,8 +97,10 @@ The [upgrade guide](https://lific.dev/docs/upgrading#v40) has the commands.
 ### Fixes
 
 - Two processes writing at the same moment, such as `lific mcp` beside a running server, could in rare cases damage the database. That was a [bug in SQLite](https://sqlite.org/wal.html#walresetbug), and 4.0 includes the fix (SQLite 3.53.2). `lific doctor` now checks for damage and can rebuild a damaged search index, so run it once after upgrading.
-- Saving an issue, page or comment takes the same time however much the database holds. Each save used to read all its text: 22 ms on one with 3,900 issues and 1,000 pages, now under 1.5.
-- Home, Agent activity and Insights ask much less of the server on a large tracker. With 3,900 issues and 27,700 history entries, Home takes 2.5 ms of processor time instead of 23, Agent activity 1.8 instead of 10.6, and the weekly totals in Insights 1.3 instead of 2.6.
+- A backup of a damaged database can no longer push out the good ones. Lific checks its copy first, and if that is damaged it keeps the backups you have and says so in the log and in `lific doctor`.
+- Coding tools that send Lific's tools straight to Google's Gemini work again. Since 2.11, an incomplete field in `create_issue` made Google refuse every request, not just the ones that used it. ([#140](https://github.com/VoidNullable/lific/issues/140), reported by [@SerVas333](https://github.com/SerVas333))
+- Several files added at once are all saved. All but one used to be refused, with a message that blamed a backup. Uploads now work during a backup too.
+- When agents write at the same moment, the history credits each change to the one that made it. In a stress test, about 1 change in 18 had the wrong name.
 - Editing a plan step, milestone or feature no longer replaces text someone else saved in the meantime. You see that it changed and choose which version to keep. Unsaved plan text is kept until you close the tab.
 - Text you type while a comment is posting stays in the box, and typing right after a paste no longer lands in the wrong place.
 - Inbox shortcuts and bulk actions change only the issues on screen.

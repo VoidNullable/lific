@@ -17,7 +17,7 @@
 
 Lific is a local-first issue tracker that your coding agents use over [MCP](https://lific.dev/docs/mcp) and you use in the browser. An agent claims an issue before it starts, and only one can hold it. If that agent crashes, the claim runs out and another can take over. A fresh chat reads one briefing and carries on from there.
 
-You get a Kanban board for each project and one Inbox for everything that needs you, on your phone too. It's one binary with SQLite inside. You don't need Docker or a database server.
+You get a Kanban board for each project and one Inbox for everything that needs you, on your phone too. It's one binary of about 25 MB with SQLite inside, and its server [idles at under 20 MB of memory](https://lific.dev/benchmarks). You don't need Docker or a database server.
 
 ## Install
 

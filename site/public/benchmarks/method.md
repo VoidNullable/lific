@@ -22,7 +22,7 @@ python weight.py --binary ./lific --revision <commit>
 To measure one tracker and keep the other results, add `--only lific`
 (or `pad`, `beads`, `vikunja`, `gitea`, `plane`). `--cores 8-11,24-27` keeps
 the trackers and the client on those CPU threads. We used those eight on
-a 16-core machine that was also compiling on its other cores. All six
+a 16-core desktop that was doing nothing else of weight. All six
 take about 80 minutes. The script removes every process, container, volume,
 network, image and file it added, also when you stop it, and leaves images
 you already had.
@@ -151,8 +151,10 @@ cd ..
 cargo build --release --locked
 ```
 
-Use `target/release/lific` from that worktree for the test. Local builds can
-have a different digest even on the same commit. In that case pass
+Use `target/release/lific` from that worktree for the test. Ours was built
+the way releases are, with
+`devenv --profile release-linux tasks run lific:release:x86_64-unknown-linux-gnu`.
+Local builds can have a different digest even on the same commit. In that case pass
 `--revision c04b3c29c9204a4c2b195a81d94d867dbd06cdc9` to the runner.
 
 Prepare the tokenizer once in a virtual environment. This step downloads

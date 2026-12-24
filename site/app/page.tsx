@@ -6,6 +6,7 @@ import { ForAgents } from "./components/sections/ForAgents";
 import { ForHumans } from "./components/sections/ForHumans";
 import { ForTeams } from "./components/sections/ForTeams";
 import { ForEveryone } from "./components/sections/ForEveryone";
+import { mebibytes, trackers } from "@/lib/weight";
 
 const GITHUB = "https://github.com/VoidNullable/lific";
 const CRATE = "https://crates.io/crates/lific";
@@ -110,6 +111,10 @@ export default function Home() {
             <p className="mt-4 text-body text-text-muted">
               <a className="text-text underline decoration-accent underline-offset-4 hover:text-success" href="/docs/agent-setup">
                 Set up a coding agent
+              </a>
+              <span className="mx-3" aria-hidden>·</span>
+              <a className="underline decoration-border underline-offset-4 hover:text-success" href="/benchmarks">
+                Idles at {mebibytes(trackers.lific.summary.rest_bytes.median)} MiB of memory
               </a>
               <span className="mx-3" aria-hidden>·</span>
               <a className="underline decoration-border underline-offset-4 hover:text-success" href="/llms.txt">
