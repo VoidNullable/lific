@@ -62,7 +62,7 @@ Medians of five alternating runs per version on the same desktop. We used a copy
 - An issue stays still while it opens. Its links, its files and the editor used to arrive one after another and push the text down.
 - With many pictures attached, a backup takes about a third of the time.
 - Lific can reclaim space after a backup, or on an hourly check with backups disabled. At least 16 MiB and a quarter of the file must be empty, with free disk space for three times the remaining data. On Windows the file can stay large until Lific closes it.
-- [See how Lific compares](https://lific.dev/benchmarks) with Pad, Beads, Vikunja, Gitea and Plane, or run the same test yourself.
+- [Compare eleven self-hosted trackers](https://lific.dev/benchmarks#numbers) on the same machine, including GitLab, Huly, OpenProject, Redmine and Taiga, or run the tests yourself.
 
 ### Agents and MCP
 

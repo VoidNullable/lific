@@ -117,7 +117,7 @@ export function WeightTable() {
         ["After work", "MiB", ({ summary }) => summary.busy_bytes && mebibytes(summary.busy_bytes.median)],
         ["Download", "MiB", ({ summary }) => mebibytes(summary.download_bytes)],
         ["Installed", "MiB", ({ summary }) => mebibytes(summary.installed_bytes)],
-        ["1,000 issues", "MiB on disk", ({ summary }) => summary.data_bytes && mebibytes(summary.data_bytes.median)],
+        ["Data on disk", "MiB", ({ summary }) => summary.data_bytes && mebibytes(summary.data_bytes.median)],
         ["Start", "seconds", ({ name, summary }) => (name === "Beads" ? "none" : summary.start_seconds && seconds(summary.start_seconds.median))],
         ["Idle CPU", "ms a minute", ({ summary }) => summary.idle_cpu_ms_per_minute && whole(summary.idle_cpu_ms_per_minute.median)],
       ]}

@@ -1012,7 +1012,7 @@ export default function Compare() {
                 body: (
                   <>
                     {mebibytes(trackers.lific.summary.busy_bytes.median)} MiB with 1,000
-                    issues. The others take {otherServers}.{" "}
+                    issues. The other servers in the same workload used {otherServers} MiB.{" "}
                     <Ext href="/benchmarks">See how we measured</Ext>.
                   </>
                 ),

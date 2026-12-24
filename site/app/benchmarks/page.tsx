@@ -9,11 +9,13 @@ const { claims, pairs } = summary;
 const released = meta.version.startsWith("lific 4.");
 const rounds = runs.flatMap((run) => run.rounds);
 const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(1);
-const { lific, pad, beads, vikunja, gitea, plane } = trackers;
-const together = !lific.provisional && lific.date === plane.date;
+const { lific, pad, beads } = trackers;
+const measured = Object.values(trackers);
+const dates = [...new Set(measured.map((tracker) => tracker.date))].sort();
+const versions = new Intl.ListFormat("en-US");
 const title = "Lific benchmarks: memory, MCP tokens and concurrent claims";
 const description =
-  "Memory, download size, startup time and MCP tokens of Lific, Pad, Beads, Vikunja, Gitea and Plane on one machine, with the script to repeat the tests.";
+  `Memory and install sizes for ${measured.length} self-hosted issue trackers, MCP tool costs for six, and the scripts to repeat the tests.`;
 
 export const metadata = guideMetadata("/benchmarks", title, description);
 
@@ -80,7 +82,7 @@ export default function Benchmarks() {
             <p className="mt-4 max-w-[46ch] text-lead leading-relaxed text-text-muted">
               After 1,000 new issues and 2,000 reads, Lific holds{" "}
               <strong className="text-text">{mebibytes(lific.summary.busy_bytes.median)} MiB of memory</strong>.
-              The other servers hold {otherServers}.
+              The other servers we ran through that workload hold {otherServers} MiB.
             </p>
             <a className="mt-6 inline-block rounded-md bg-btn-success px-4 py-2.5 text-body-lg font-semibold text-btn-success-text hover:bg-btn-success-hover" href="#numbers">
               Compare all the numbers
@@ -90,12 +92,24 @@ export default function Benchmarks() {
         </header>
         <Section id="numbers" title="What each tracker weighs">
           <p>
-            We followed each project’s own small install on the same eight CPU threads, created
-            1,000 issues and made 2,000 reads through its API. Lific, Pad, Vikunja and Gitea used
-            SQLite. Plane ran from its Community edition’s Docker Compose file. The highest and lowest
-            trials were within {Math.ceil(variation)}% of the median memory after work.
+            We measured each server 30 seconds after startup, then again after creating 1,000 issues
+            and making 2,000 reads. Each had the same eight CPU threads. The totals include databases
+            and other services in each install. Across three trials, memory after work stayed within{" "}
+            {Math.ceil(variation)}% of each server’s median.
           </p>
           <WeightTable />
+          <p>
+            <strong>n/a</strong> means we have no comparable result. We measured Huly only at rest
+            because we couldn’t run the same issue workload through REST. Other programs were busy
+            during the GitLab, Huly, OpenProject, Redmine and Taiga trials, so we left out their
+            timings and idle CPU. See the <a href="/benchmarks/method.md">settings and method</a>,
+            including Huly’s memory limits and GitLab’s worker counts.
+          </p>
+          <p>
+            The disk column includes the whole data directory or named volumes. Most of Taiga’s
+            space is reserved for RabbitMQ logs. OpenProject and Redmine ran in single containers;
+            both recommend a separate database for production.
+          </p>
           <p>
             Beads has no server, so we loaded the issues with <code>bd import</code> and skipped
             the 2,000 reads. Each <code>bd</code> command opens its database and exits,
@@ -116,14 +130,14 @@ export default function Benchmarks() {
           </p>
           <ToolTable />
           <p>
-            We tested {together && <>Lific {lific.version}, </>}Pad {pad.version}, Beads {beads.version},
-            Vikunja {vikunja.version}, Gitea {gitea.version} and Plane {plane.version} on{" "}
-            <time className="whitespace-nowrap" dateTime={plane.date}>{plane.date}</time>
-            {together
-              ? "."
-              : lific.provisional
-                ? ", against a Lific 4.0 development build whose numbers will change before release."
-                : <>, and Lific {lific.version} on <time className="whitespace-nowrap" dateTime={lific.date}>{lific.date}</time>.</>}
+            {dates.map((date) => (
+              <span key={date}>
+                Tested on <time className="whitespace-nowrap" dateTime={date}>{date}</time>:{" "}
+                {versions.format(measured.filter((row) => row.date === date).map(({ name, version }) =>
+                  name === "Lific" && lific.provisional ? "a Lific development build" : `${name} ${version}`,
+                ))}.{" "}
+              </span>
+            ))}
           </p>
         </Section>
         <Section id="first-call" title="What an agent reads first">
@@ -160,7 +174,12 @@ export default function Benchmarks() {
           <ul className="space-y-4">
             <li><strong>Pad</strong> lets you define your own collections and fields. It has rules that agents load when a trigger comes up, playbooks they run by name, live co-editing, and apps for iOS and Android. <a href="/compare#pad">Compare Pad and Lific</a>.</li>
             <li><strong>Gitea</strong> is a whole code forge. It hosts your Git repositories and runs pull requests and CI beside the issues.</li>
+            <li><strong>GitLab</strong> hosts code too, with merge requests, CI/CD pipelines and a package registry.</li>
             <li><strong>Plane</strong> is a full project suite with cycles, estimates and pages that several people can edit at once. Its containers include PostgreSQL, a cache, a message queue and file storage.</li>
+            <li><strong>OpenProject</strong> lets you plan a budget and compare it with the time and money spent on a project.</li>
+            <li><strong>Huly</strong> includes team chat, a shared calendar and virtual meeting rooms. It can sync issues both ways with GitHub.</li>
+            <li><strong>Taiga</strong> lets a Scrum team estimate stories by role, plan sprints and follow a burndown chart.</li>
+            <li><strong>Redmine</strong> tracks time and gives each project a wiki, forums and a repository browser.</li>
             <li><strong>Vikunja</strong> plans personal tasks too. It draws Gantt charts, sends reminders and syncs with calendar apps over CalDAV.</li>
             <li><strong>Beads</strong> keeps every version of a task in a Dolt database that you can branch and push to your Git remote.</li>
           </ul>
@@ -275,7 +294,7 @@ export default function Benchmarks() {
           </p>
           <p>
             Follow the <a href="/benchmarks/method.md">build and measurement instructions</a>.{" "}
-            <a href="/benchmarks/weight.py" download>weight.py</a> installs the six trackers,
+            <a href="/benchmarks/weight.py" download>weight.py</a> installs the {measured.length} trackers,
             measures them and removes them again. Its results are in{" "}
             <a href="/benchmarks/weight.json">weight.json</a>.
           </p>

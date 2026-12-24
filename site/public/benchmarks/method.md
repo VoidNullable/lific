@@ -27,10 +27,10 @@ a 16-core desktop. The first six take about 80 minutes and the other five
 about 105. The script removes every process, container, volume, network, image
 and file it added, also when you stop it, and leaves images you already had.
 
-The desktop was doing nothing else of weight for the first six. Other programs
-kept about seven of its other CPU threads busy while we measured GitLab,
-OpenProject, Redmine, Taiga and Huly. That doesn't change memory or sizes, but
-it can slow a tracker down. So we ran those five with `--untimed`, which leaves
+The one-minute load average at the start of each trial was 0.3 to 2.3 for
+the first six and 7.0 to 9.1 for GitLab, OpenProject, Redmine, Taiga and Huly.
+Other work can affect startup and memory use. We report memory snapshots
+for all of them and ran the last five with `--untimed`, which leaves
 speed and idle CPU out of the summary. The times are still in `runs`, next to
 the load at the start of each trial. Don't compare them with the first six.
 
@@ -50,7 +50,7 @@ the load at the start of each trial. Don't compare them with the first six.
 | Taiga | [taiga-docker](https://github.com/taigaio/taiga-docker/tree/stable), `stable` branch | PostgreSQL |
 | Huly | [huly-selfhost](https://github.com/hcengineering/huly-selfhost), what `setup.sh --quick` sets up | CockroachDB |
 
-These are the smallest installs each project documents. OpenProject and
+We chose documented small installations. OpenProject and
 Redmine recommend a separate database server for production, and that would
 add containers. Versions, commits and SHA-256 digests are in the script, and
 image digests are in the results. Taiga's compose file asks for the `latest`
@@ -150,9 +150,10 @@ The page shows proportional set size: the `Pss` and `SwapPss` lines of
 `/proc/PID/smaps_rollup`, added up over every process of the tracker.
 It includes program code and mapped database files, and splits memory that
 processes share so that nothing counts twice. PostgreSQL, RabbitMQ and the
-rest of a tracker's containers are in its total. The Docker daemon isn't. The
-chart uses `busy`, because on a machine short of memory the kernel drops
-file pages from a quiet process and the later reading varies more.
+rest of a tracker's containers are in its total. The Docker daemon isn't.
+The home page uses `rest`. The bar chart on the benchmarks page uses `busy`,
+immediately after the workload. On a machine short of memory the kernel can
+drop file pages from a quiet process, so the later reading can vary more.
 
 `private` is what the kernel charges to the tracker's control groups as
 `anon`, `shmem` and swap in `memory.stat`. It leaves out file pages. It can

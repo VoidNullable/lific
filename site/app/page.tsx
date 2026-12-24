@@ -260,8 +260,12 @@ export default function Home() {
               </p>
             </div>
             <Memory servers={servers} />
+            <p className="note">
+              We counted the whole install, including databases. Some servers do more than track
+              issues. GitLab and Gitea host your code, and Huly includes team chat and meeting rooms.
+            </p>
             <p className="links">
-              <a href="/benchmarks">Every measurement, and the script</a>
+              <a href="/benchmarks#numbers">Every measurement, and the script</a>
               <a href="/compare#where-lific-loses">Where Lific loses</a>
             </p>
           </div>

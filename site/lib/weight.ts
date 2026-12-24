@@ -24,7 +24,7 @@ export interface Tracker {
   };
 }
 export const all: Tracker[] = Object.values(trackers);
-/** The ones that could create and read 1,000 issues, by the memory that left them with. */
+/** Memory after work, including the zero for Beads between commands. */
 export const worked = all
   .flatMap(({ name, summary }) => (summary.busy_bytes ? [{ name, summary, busy: summary.busy_bytes }] : []))
   .sort((a, b) => a.busy.median - b.busy.median);
@@ -49,7 +49,7 @@ export const mcp = {
 export const number = (n: number) => n.toLocaleString("en-US");
 export const mebibytes = (bytes: number) => number(Math.round(bytes / 1024 ** 2));
 const others = worked.filter(({ name, busy }) => name !== "Lific" && busy.median > 0);
-/** "144 to 1,846": the memory of every server but Lific's after that work, in MiB. */
+/** Range for the other servers that completed the workload, in MiB. */
 export const otherServers = `${mebibytes(others[0].busy.median)} to ${mebibytes(others[others.length - 1].busy.median)}`;
 /** How much of a 200,000-token context window this many tokens fill. */
 export const share = (tokens: number) => `${(tokens / 2000).toFixed(1)}%`;
