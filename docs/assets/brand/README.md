@@ -36,6 +36,11 @@ Everything here is ready to upload or paste. Use the PNG if a site doesn't take 
 | Ink, on green | `#0C2415` |
 | Night | `#0D1110` |
 | Indigo | `#9287D7` |
+| Sage, with a green Lizzy | `#E4EEE8` |
+
+## A new pose
+
+[site/lib/lizzy.ts](../../../site/lib/lizzy.ts) draws Lizzy along any line, with the logo's own head and width. The home page uses it for every snake on it. Don't let an image generator draw her.
 
 ## Changing them
 
