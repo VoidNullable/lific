@@ -549,7 +549,7 @@ impl LificMcp {
     /// the next call needs opens then, beside the reply, and not when that
     /// call arrives. For `lific mcp`; a single `lific tool` call has no next.
     pub fn with_early_reader(mut self) -> Self {
-        self.early_reader = Some(Arc::default());
+        self.early_reader = Some(Arc::new(std::sync::Once::new()));
         self
     }
 
