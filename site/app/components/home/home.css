@@ -6,16 +6,16 @@
 
 .home {
   --gutter: clamp(1.25rem, 5.5vw, 5rem);
-  --forest: #112f23;
-  --leaf: #217647;
+  --cream: #f4f6e9;
+  --leaf: #8be699;
   --shadow: 0 3px 6px rgb(12 36 21 / 0.16), 0 30px 60px -8px rgb(12 36 21 / 0.32);
   position: relative;
   flex: 1;
 }
 /* What shows when a phone or a trackpad pulls past the top. */
 html:has(.home) {
-  --paper: #fafbf4;
-  background: var(--paper);
+  color-scheme: dark;
+  background: #0f1d1c;
 }
 
 .field {
@@ -75,6 +75,7 @@ html:has(.home) {
   color: var(--leaf);
 }
 .home h1 span::after {
+  opacity: 0.85;
   content: "";
   position: absolute;
   inset: auto -2% -0.04em 0.06em;
@@ -260,17 +261,17 @@ html:has(.home) {
   width: 1px;
   height: 2.5rem;
 }
-/* The same navigation sits on light paper and the dark docked bar. */
+/* Above the meadow, let the sky show through the navigation. */
 .home:not([data-docked]) > header {
-  --text: var(--forest);
-  --text-muted: #30483c;
-  --text-faint: #405547;
-  --bg-subtle: #e8efe5;
-  --surface: #dce9d8;
+  --text: var(--cream);
+  --text-muted: #dae4db;
+  --text-faint: #b3c7bc;
+  --bg-subtle: #213334;
+  --surface: #324846;
   --accent: var(--leaf);
-  --btn-success: var(--forest);
-  --btn-success-hover: #205039;
-  --btn-success-text: var(--paper);
+  --btn-success: #94e89e;
+  --btn-success-hover: #aff1b7;
+  --btn-success-text: #102619;
 }
 .home:not([data-docked]) > header > div {
   background-color: transparent;
@@ -285,10 +286,10 @@ html:has(.home) {
 /* ── Hero ──────────────────────────────────────────── */
 
 .hero.field {
-  --field: var(--paper);
-  --ink: var(--forest);
-  --lizzy: #4ac959;
-  background: linear-gradient(var(--paper) 25%, #ecf5e7 65%, #dbeed8);
+  --field: #0f1d1c;
+  --ink: var(--cream);
+  --lizzy: #64d973;
+  background: linear-gradient(165deg, var(--field) 12%, #142529 43%, #193437 63%, #102820 95%);
 }
 .home .hero .inner {
   padding-top: clamp(6.5rem, 9.1vw, 8.5rem);
@@ -301,7 +302,7 @@ html:has(.home) {
 }
 .home .hero .lead {
   margin-top: 1.65rem;
-  color: #3d574a;
+  color: #becec6;
   max-width: 30em;
   font-size: clamp(1.0625rem, 1.47vw, 1.25rem);
   line-height: 1.55;
@@ -309,12 +310,13 @@ html:has(.home) {
 .home .hero .note {
   margin-top: 1.125rem;
   font-size: clamp(0.875rem, 3.85vw, 0.9375rem);
-  color: #385649;
+  color: #cfdfd4;
 }
 .home .hero .note a:not(.button) {
   text-decoration: none;
 }
 .home .hero .note a:not(.button):hover {
+  color: var(--leaf);
   text-decoration: underline;
 }
 .hero .note svg {
@@ -324,7 +326,7 @@ html:has(.home) {
 }
 .hero-app {
   position: relative;
-  margin-top: clamp(12.25rem, 52vw, 15rem);
+  margin-top: clamp(13.25rem, 56vw, 16rem);
 }
 .hero-app picture {
   display: block;
@@ -332,7 +334,7 @@ html:has(.home) {
   overflow: hidden;
   border-radius: 1.25rem 1.25rem 0 0;
   background: #0d1110;
-  box-shadow: 0 0 0 6px rgb(255 255 245 / 0.7), 0 0 0 7px rgb(31 75 45 / 0.08), 0 24px 60px -12px rgb(31 75 45 / 0.25);
+  box-shadow: 0 0 0 6px #223532, 0 0 0 7px #435b50, 0 24px 60px -12px #02090880;
 }
 .hero-app img {
   display: block;
@@ -345,6 +347,17 @@ html:has(.home) {
   bottom: calc(100% - 1px);
   width: clamp(9rem, 42vw, 11rem);
   pointer-events: none;
+}
+.meadow::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url("/home/sky.svg") center / contain no-repeat;
+}
+@media (max-width: 43.99rem) {
+  .meadow::before {
+    transform: translate(6%, 2%);
+  }
 }
 .meadow svg {
   width: 100%;
@@ -401,9 +414,9 @@ html:has(.home) {
   border: 0;
   scroll-margin-top: 6rem;
   border-radius: 1rem;
-  color: var(--paper);
-  background: #142c23;
-  box-shadow: 0 3px 5px rgb(12 36 21 / 0.08), 0 12px 26px -14px rgb(12 36 21 / 0.22);
+  color: #e6f2e7;
+  background: #0c1616;
+  box-shadow: 0 0 0 1px #394c46, 0 12px 26px -14px #06130e80;
 }
 .install-tabs {
   display: flex;
@@ -495,13 +508,13 @@ html:has(.home) {
   padding: 0.25rem 0.55rem;
   border-radius: 0.375rem;
   background: #d1f8d3;
-  color: var(--forest);
+  color: #102619;
   white-space: nowrap;
   pointer-events: none;
 }
 .home .install ::selection {
   background: #d1f8d3;
-  color: var(--forest);
+  color: #102619;
 }
 @media (pointer: coarse) {
   .install-copy {

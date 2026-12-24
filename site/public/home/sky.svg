@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 704">
+  <defs>
+    <path id="spark" d="M0 -11C1 -3 2 -2 8 0C2 1 1 3 0 11C-1 3 -2 1 -8 0C-2 -2 -1 -3 0 -11Z"/>
+  </defs>
+  <path fill="#fff1bd" d="M469 49C460 71 477 95 502 93C486 116 450 108 444 83C440 68 453 51 469 49Z"/>
+  <g fill="#f5eac6">
+    <use href="#spark" transform="translate(92 116) scale(.92)"/>
+    <use href="#spark" transform="translate(458 370) scale(.74)"/>
+    <use href="#spark" transform="translate(385 86) scale(.5)"/>
+    <use href="#spark" transform="translate(173 410) scale(.55)"/>
+  </g>
+  <g fill="#cedfe2" opacity=".73">
+    <circle cx="51" cy="203" r="2.1"/>
+    <circle cx="235" cy="61" r="2.3"/>
+    <circle cx="412" cy="180" r="1.9"/>
+    <circle cx="476" cy="223" r="2.1"/>
+    <circle cx="170" cy="157" r="1.7"/>
+    <circle cx="136" cy="490" r="2.4"/>
+    <circle cx="403" cy="337" r="1.7"/>
+    <circle cx="38" cy="95" r="1.6"/>
+  </g>
+</svg>

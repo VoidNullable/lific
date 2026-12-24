@@ -27,7 +27,7 @@ export const metadata: Metadata = {
 
 // A phone's address bar takes the color of the page's top.
 export const viewport: Viewport = {
-  themeColor: "#fafbf4",
+  themeColor: "#0f1d1c",
 };
 
 // Structured data: tells crawlers this is a free developer application
