@@ -91,9 +91,12 @@ try {
     page.on("pageerror", (e) => errors.push(e.message));
     return page;
   };
+  // By way of another address, so a change after the # loads afresh. Loading
+  // and then reloading at once can land in the moment the app puts a module's
+  // list under it in the history, and reload the list instead.
   const open = async (page: Page, path: string) => {
+    await page.goto(`${f.base}/api/health`);
     await page.goto(`${f.base}/#${path}`);
-    await page.reload();
   };
 
   const page = await context(f.token);
