@@ -2,7 +2,7 @@
 // card, whatever the links look like, before and after dragging a card. Also
 // the opening view on phones, Fit, and linking, selecting and managing links.
 //
-//   LIFIC_BIN=... bun dependency-graph.ts
+//   bun dependency-graph.ts (set LIFIC_BIN to test another build)
 //
 // GRAPH_OUT=<folder> keeps a screenshot of every scenario at every size.
 import assert from "node:assert/strict";
@@ -13,8 +13,7 @@ import { chromium, type Page } from "playwright";
 import { startFixture } from "./dock-fixture";
 import { SCENARIOS, type ScenarioLink } from "../web/tests/graphScenarios";
 
-const bin = process.env.LIFIC_BIN;
-if (!bin) throw new Error("LIFIC_BIN is not set");
+const bin = process.env.LIFIC_BIN ?? join(import.meta.dir, "../target/debug/lific");
 const out = process.env.GRAPH_OUT;
 if (out) mkdirSync(out, { recursive: true });
 
