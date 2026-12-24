@@ -91,11 +91,13 @@ Eight migrations take a 3.1.1 database from schema 79 to 87. They add tables for
    ```
 
    The output should include `"schema_version": 79`. If it says 87, a 4.0 binary has already migrated the database, and 3.1.1 will refuse that backup.
-3. Copy `lific.toml` too. The dump holds the database, attachments and archived projects, but not the configuration.
-4. Replace every copy of Lific that opens this database, including any your agents start from another path. Then start the service.
+3. Copy `lific.toml` too. The dump holds the database, attachments and archived projects, but not the configuration. Keep earlier backups outside the rotating backup directory until you verify the upgrade. A 3.1.1 dump can contain damage that `restore` will reject.
+4. Replace every copy of Lific that opens this database, including any your agents start from another path. If you upgraded with Homebrew on Linux, run `lific service install` again with the same configuration so the service points at the new binary. Otherwise start the service as usual.
 5. Run `lific doctor`. The SQLite in 3.1.1 and earlier could, in rare cases, damage a database that two processes write to, and 4.0 is the first version that checks for it. If it names a damaged search index, `lific doctor --repair` rebuilds it.
 
 A 3.1.1 binary refuses the migrated database and names both schema versions. To go back, follow [If the upgrade fails](#if-the-upgrade-fails). Anything written after the backup is lost.
+
+**Check any backup scripts you run yourself.** Even after shutdown, 4.0 can leave committed changes in `lific.db-wal`. Replace any plain copy of `lific.db` with [`lific dump`](/docs/cli#dump). Lific's automatic backups already include these changes.
 
 #### Refresh MCP clients
 
@@ -105,13 +107,13 @@ Restart each client, or refresh its tool list. The [tool surface version](/docs/
 - **Review tool permissions.** If you allowed `edit_issue` but not `update_issue`, allowing `update_issue` also lets the agent change status, assignees and other fields. The same goes for `update_page`. New tools to allow or deny are `get_feature`, `manage_feature`, `get_milestone` and `manage_milestone`.
 - **Replacing a whole body needs the current revision.** `description` on `update_issue`, and `content` on `update_page` or `edit_comment`, are refused without `overwrite=true` and `expected_seq`. This includes calls from a client that still has the 3.1.1 tool list. Read the record first and send its `seq`. If someone changed it in the meantime, nothing is written. [Exact edits and overwrites](/docs/mcp/tools#exact-edits-and-overwrites) has the rules. The REST API still accepts a whole body without a revision.
 - **Fields a call can't use are errors.** Scripts that pass a field the resource type or action doesn't take, such as `status` when creating a label, used to have it ignored. The call is now refused and nothing is written. Remove the field the error names, or use the type or action it suggests. `delete` also refuses a `project` the record isn't in.
-- **`get_briefing` separates available work.** Issues an agent can pick up are in `todo`, unassigned and unblocked. Backlog issues are listed apart, and no longer appear in the agent queues on Home and Overview. Move an issue to `todo` when it is ready for an agent.
+- **`get_briefing` separates available work.** In a structured reply, `available` holds the unassigned, unblocked Todo issues an agent can pick up. `workable` holds the other workable issues. Backlog issues no longer appear in the agent queues on Home and Overview. Move an issue to `todo` when it is ready for an agent.
 - **Structured results changed shape.** This only matters to scripts that read `structuredContent` from `list_issues`, `search`, `list_resources` or `get_briefing`. Issue rows no longer have a `url`, and neither do the rows of `list_resources` or page and plan hits in `search`: build it from the pattern in `links`. In a briefing, issues have no `kind`, and an unassigned issue has no `assignees` instead of an empty list. Issues and projects no longer have an `id`; use the `identifier`. New fields carry claims, waits, snippets and the rest of the text. [Structured results](/docs/mcp/tools#structured-results) lists them.
 - **Multi-instance MCP:** the proxy refuses to start while its servers report different tool surface versions. Upgrade them all, then restart it.
 
 #### Check who your agents run as
 
-`lific connect --stdio` in 3.1.1 could write a client entry with no key. At most it printed a warning. Such an agent runs as the operator and can read and change every project. This happened in two cases:
+Check local agents set up by 3.1.1 **or earlier**. A stdio client with no key runs as the operator and can read and change every project. In 3.1.1, `lific connect --stdio` could write an entry like this with at most a warning in two cases:
 
 - The client was not Claude Code, Codex or OpenCode. For example, a stdio entry for Cursor never carried a key.
 - Lific could not tell which person should own the agent, or the name given to `--user` was wrong.

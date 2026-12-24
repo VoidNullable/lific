@@ -57,6 +57,8 @@ With permission to write, call `create_issue(project="EX", title="Check agent ac
 
 ## Upgrading from 3.1.1
 
+Check clients set up with earlier versions too. Older stdio entries can also lack a key.
+
 `lific connect --stdio` in 3.1.1 could write a client entry without a key, with at most a warning. It did this for every client except Claude Code, Codex and OpenCode, and for those three when it could not tell who should own the agent. An agent started from such an entry runs as the operator, with access to every project. V4 refuses to create these entries. It **doesn't repair existing files**, and `lific doctor` doesn't report them.
 
 1. Stop the affected clients.

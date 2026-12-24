@@ -1,114 +1,141 @@
 # Changelog
 
-## v4.0.0 (2026-12-22)
+## v4.0.0 (2026-12-24)
 
-![Lific 4](https://raw.githubusercontent.com/VoidNullable/lific/v4.0.0/docs/assets/brand/4.0/banner.png)
+![Lific 4, with Lizzy curled into a four in the moonlight](https://raw.githubusercontent.com/VoidNullable/lific/v4.0.0/docs/assets/brand/4.0/night.png)
 
-You can now agree on what a delivery has to prove, and Lific won't mark it complete until those checks pass. Milestones and features are optional: a project that ignores them works as it did. Agents edit text through fewer tools and can no longer replace a whole description or page without saying which revision they read. The web UI has new navigation and issue, page and Insights views. Commands take a quarter of the time, and a busy server gives its memory back. Read Before you upgrade first. A 3.1.1 binary can't open the upgraded database, and some agents connected by 3.1.1 have more access than you intended.
+**Before installing 4.0, stop Lific and your local agents and run `lific dump` with your current version.** The database upgrade is one-way. [Upgrade instructions](https://lific.dev/docs/upgrading#v40)
+
+Suppose your agent closes the last of five issues for a refunds pilot. Then it replays a refund and, on retry 63, one store gets paid twice.
+
+In Lific 4 you can make “one credit after 100 retries” a required check on a **milestone**. Record the failure and the milestone stays open, even with an empty board. A **feature** keeps the history of refunds across releases, from the first plan to the fix. Both are optional.
+
+Pin a project once and it's on your phone too. Issues open straight to the text. Your agent sees which tasks it can take next, and even with four new planning tools, the full set of definitions it reads costs **974 fewer tokens**. On a tracker with 3,600 issues, saving an issue took **1.7 ms**, down from 12.
+
+[Planning](#milestones-and-features) · [Performance](#lighter-and-faster) · [Agents](#agents-and-mcp) · [CLI](#cli) · [REST](#signing-in-and-the-rest-api) · [Web UI](#web-ui) · [Fixes](#fixes)
 
 ### Before you upgrade
 
-- Stop the server and every agent session that opens the database, then run `lific dump` **with 3.1.1**, before installing 4.0. Most 4.0 commands migrate the database as soon as they open it, and `lific dump` is one of them. That backup is the only way back to 3.1.1.
-- Upgrade every copy of Lific that opens the same database together, including the ones your agents launch. With multi-instance MCP, upgrade all the servers it connects to.
-- `edit_issue` and `edit_page` are gone. Use `update_issue` and `update_page` with `old_string` and `new_string`. Refresh your MCP clients' tool lists and review their tool permissions: an update tool can change status, assignment and other fields too.
-- Over MCP, replacing a whole issue description, page or comment now needs `overwrite=true` and the current `expected_seq`. REST and the ordinary CLI commands are unchanged.
-- 3.1.1 could set up a local agent without a key. That agent runs as the operator, with access to every project. 4.0 stops making these entries but doesn't repair old ones. [Check your clients](https://lific.dev/docs/agent-setup#upgrading-from-311).
+1. **Back up before replacing the binary**, including before a package manager upgrade. Stop every process that opens this database, including `lific mcp` sessions. An old process left running can keep writing. With the old version, run `lific dump --out ./lific-before-4.0.tar.gz` outside the rotating backup directory. Copy `lific.toml` separately. Keep earlier backups too: 3.1.1 didn't check its dumps for damage.
+2. **Upgrade all copies together.** Most 4.0 commands, including `lific dump`, migrate the database on opening it (schema 79 to 87 from 3.1.1). Going back requires restoring a usable pre-upgrade backup and loses changes made since. With Homebrew on Linux, run `lific service install` again after upgrading. A multi-instance MCP proxy won't start until its servers agree on the tool surface version.
+3. **Run `lific doctor` before resuming work.** If it reports a damaged search index, `lific doctor --repair` can rebuild it. Other database damage needs a restore.
+4. **Check local agent access.** In 3.1.1 and earlier, `lific connect --stdio` could set up an agent without a key. That agent runs as the operator, with access to every project. An ownerless key also gives full access. 4.0 prevents new keyless entries but leaves existing ones alone, and `doctor` doesn't flag them. [Check your clients](https://lific.dev/docs/agent-setup#upgrading-from-311).
+5. **Refresh MCP tools, prompts and permissions.** `edit_issue` and `edit_page` are gone. Use `update_issue` and `update_page` with `old_string` and `new_string`. Review grants before switching: an update tool can also change status, assignment and other fields. Over MCP, replacing a whole issue description, page or comment now needs `overwrite=true` and the current `expected_seq`. REST and the ordinary CLI commands are unchanged.
+6. Reload open Lific tabs. Close and reopen the installed phone app.
+
+### Backups and shared data
+
+- If a backup script copies `lific.db` alone, switch to `lific dump`. **Even after shutdown**, 4.0 can leave recent changes in `lific.db-wal`. Lific's own archives include those changes.
+- `lific dump` checks the database copy and fails without writing an archive if it finds damage. `--allow-damaged` preserves a copy for recovery by hand. `lific restore` refuses damaged backups.
 - In a published project, anyone can read its features and milestones, including failed checks, notes, evidence files and who recorded each result.
 - 4.0 writes project archives in format 4, which 3.x can't import. Archives from 2.9 through 3.1.1 still import into 4.0.
-- Reload open Lific tabs. Close and reopen the installed phone app.
-
-The [upgrade guide](https://lific.dev/docs/upgrading#v40) has the commands.
 
 ### Milestones and features
 
-- A milestone holds a goal and the issues you choose for it, directly or through a plan or feature. Activating it records the starting scope, so you can later see what was added, removed and delivered since.
-- Acceptance checks are separate from the work. Each result keeps its note, link or file, who recorded it and when. A failed check stays in the history after it passes. A milestone can't be completed while a required check is failed or pending, and its page names every check still in the way. Closing the last issue doesn't complete it.
-- A feature describes something your project does today and links the issues and plans that changed it, across modules.
+- A milestone holds a goal and the issues you choose for it. Add issues directly, pick them from a feature or take the issues a plan covers today. Later steps don't expand the commitment automatically. Activating the milestone records the starting scope, so you can see what changed and what shipped.
+- You or your agent run each acceptance check and record the result. Lific keeps the evidence, who recorded it and when. A later pass leaves the earlier failure in the history. Lific names every required check whose latest result is failed or pending and refuses to complete the milestone until they all pass.
+- Someone must explicitly complete the milestone. Open issues can remain. Completion or cancellation freezes the figures, including the open count.
+- A feature describes something your project does today and links the issues and plans that changed it, across modules in the same project. Give it an emoji or icon. Start from an issue or plan's menu, or create one under **Planning**.
+- Changing either record takes `maintainer` access. Deleting one skips the trash and removes its links and any check history. The issues and plans survive.
 - Both are available in the web UI, REST and MCP (`get_milestone`, `manage_milestone`, `get_feature`, `manage_feature`). Project archives carry them. An active milestone appears in Overview, Insights and `get_briefing`.
 
 ### Lighter and faster
 
-Both versions on the same computer, with a copy of a real tracker of 3,600 issues:
+Medians of five alternating runs per version on the same desktop. We used a copy of a 3,600-issue tracker except for the Board test, which used a small project in Chromium with 4× CPU slowdown, 1.6 Mbps and 150 ms latency.
 
 | | 3.1.1 | 4.0 |
 | --- | --- | --- |
-| A command, such as `lific issue get` | 17 ms | 3.8 ms |
-| Launching an agent's connection, up to its first briefing | 26 ms | 7.3 ms |
+| `lific issue get` | 17 ms | 3.8 ms |
+| Starting a local stdio connection through the first briefing | 26 ms | 7.3 ms |
 | Saving an issue | 12 ms | 1.7 ms |
 | Answering a request for Home | 16 ms | 2.3 ms |
-| First visit to the Board, on a slow phone and connection | 5.2 s | 2.9 s |
-| Server memory at rest | 28 MB | 19 MB |
-| Server memory a minute after heavy use | 184 MB | 47 MB |
-| Memory of one `lific mcp` after a briefing | 82 MB | 29 MB |
-| The program, Linux on x86_64 | 32.5 MB | 25.9 MB |
+| First visit to the Board, simulated slow phone | 5.2 s | 2.9 s |
+| Server memory at rest | 28 MiB | 19 MiB |
+| Server memory a minute after 4,000 requests | 184 MiB | 47 MiB |
+| Memory of one `lific mcp` after a briefing | 82 MiB | 29 MiB |
+| Uncompressed Linux binary, x86_64 | 32.5 MB | 25.9 MB |
 
-- On a Raspberry Pi 5, a command takes 9 ms instead of 41, and the server rests at 16 MB instead of 25.
-- Saving no longer slows down as a tracker grows. Each save used to read all of its text.
+- On a Raspberry Pi 5 with 100 issues, a command took 9 ms instead of 41, and the server rested at 16 MiB instead of 25.
+- A save used to read the whole tracker's text. It now updates just the affected search entries.
 - The server gives memory back after a busy spell, and a browser tab lets go of an issue or page you have left. Both used to hold on to it.
-- The web app starts with 404 kB of script instead of 2,356. It fetches the other views while nothing else is loading.
+- The web app starts with 404 kB of uncompressed script instead of 2,356 (105 kB instead of 570 compressed). It fetches the other views while nothing else is loading.
 - An issue stays still while it opens. Its links, its files and the editor used to arrive one after another and push the text down.
 - With many pictures attached, a backup takes about a third of the time.
-- When a quarter of the database file is empty space, Lific makes the file smaller after a backup. One went from 310 to 153 MB.
+- Lific can reclaim space after a backup, or on an hourly check with backups disabled. At least 16 MiB and a quarter of the file must be empty, with free disk space for three times the remaining data. On Windows the file can stay large until Lific closes it.
 - [See how Lific compares](https://lific.dev/benchmarks) with Pad, Beads, Vikunja, Gitea and Plane, or run the same test yourself.
 
 ### Agents and MCP
 
 - `get_briefing` separates issues an agent can pick up (Todo, unassigned and unblocked) from backlog ideas and work meant for a person. The agent queues on Home and Overview use the same rule, so backlog issues no longer appear in them.
-- Agents in Claude Code can now see who has claimed an issue, what it waits for, search snippets and your project's conventions. Claude Code passes on only the structured half of a reply, and in 3.x that half left these out of `get_briefing`, `list_issues`, `search` and `list_resources`. Scripts that read it need [small changes](https://lific.dev/docs/upgrading#v40), mostly for links.
-- `list_comments` shows each comment's ID and revision, which `edit_comment` needs. Issue and page edits report the new revision and how many matches were replaced.
-- The tool list is 34 tools and 7,067 tokens (`o200k_base`), down from 7,862 in 3.0.3, with four planning tools added and two edit tools removed. Checks on `dev.lific/toolSurface` should expect 6.
+- Claude Code can now see claims, waits, search snippets and project conventions. These were missing from the structured results it uses. A briefing can be longer as a result.
+- **For scripts reading `structuredContent`:** look in `available` for work to pick up. `workable` holds the rest of the workable issues. Issue and project rows use `identifier` in place of `id`. Briefing issues drop `kind`, and unassigned issues omit `assignees`. Build links from `links` instead of a `url` on each row. [Affected tools and fields](https://lific.dev/docs/upgrading#v40)
+- Over HTTP, issue lists, search, boards and briefings give the link pattern once instead of repeating links in the text.
+- `list_comments` shows the ID for an exact edit and the revision for replacing a whole comment. Issue and page edits report the new revision and how many matches were replaced.
+- Four planning tools joined and two edit tools folded into updates. With `o200k_base`, the names, descriptions and input schemas for all 34 tools take **5,776 tokens**, down from 6,750 for 32 tools in 3.1.1. The full `tools/list` reply fell from 7,862 to 7,067. Checks on `dev.lific/toolSurface` should expect 6.
 - An agent skill in the repository teaches claiming, handoffs and verification: `npx skills add VoidNullable/lific --skill lific`.
 - `list_resources` and `manage_resource` refuse fields that the type or action doesn't use, where they used to ignore them. So do the new feature and milestone tools. `delete` refuses a `project` the record isn't in. Nothing is written when a call is refused.
 - Listing pages with `list_resources` and no project returns every page you can read. It used to return only workspace pages.
+- `update_plan_step` rejects edits that change nothing and empty searches except when filling an empty description. A plan's last change now includes edits to its steps.
+- An exact edit leaves literal `\n` and `\t` elsewhere in the text alone. Blank optional parameters count as omitted. `lific mcp --remote` no longer retries a create with an empty `op_key` after a lost reply.
+- The MCP Registry setup now asks for `LIFIC_TOKEN`.
 
 ### CLI
 
 - `lific tool` calls any MCP tool from a shell, so scripts can reach plans, attachments, activity and boards. Local calls need no running server, and `--backend http` uses a remote one. (PR #131 by [@solar0x](https://github.com/solar0x))
-- `lific import beads` reads the file from `bd export` and brings over issues, comments, labels and blockers. A later export adds only what's new. [What maps to what](https://lific.dev/docs/cli#import-from-beads).
-- `lific connect --stdio` works with Claude Code, Codex and OpenCode, which can carry a key. It refuses other clients, and stops when it can't tell which person should own the agent. In a terminal, the menu lists only the clients that work with the connection you pick.
-- `lific connect --dry-run` shows just the Lific entry, with credentials hidden, and doesn't open the database. If a client file can't be written, the previous key keeps working.
+- Local `lific tool` calls run as the operator with access to every project unless you set `LIFIC_TOKEN` to an account's key. Local calls ignore `--api-key` and `LIFIC_API_KEY`.
+- `lific import beads` reads `bd export` and brings over issues, comments, labels, blockers, duplicates and related links. Later imports add new issues and their links. They leave earlier imports alone, including their comments. Deleted issues can come back. [What maps to what](https://lific.dev/docs/cli#import-from-beads)
+- `lific connect --stdio` offers only Claude Code, Codex and OpenCode, which can carry a key. It refuses other clients and stops when it can't tell which person should own the agent. `--user` must name an active person and can't be combined with `--key` or `--oauth`.
+- `lific connect --dry-run` shows just the Lific entry, with credentials hidden, and doesn't open the database. If a client file can't be written, the previous key keeps working. Setup continues for other clients and the command exits with an error.
 - `lific doctor` checks client configurations that are symlinks, contain comments or trailing commas, or start with a byte order mark, as some Windows editors save them. ([#133](https://github.com/VoidNullable/lific/issues/133), reported by [@jannschu](https://github.com/jannschu); PR #138 by [@mirfalltnixein](https://github.com/mirfalltnixein))
+- The connection guide explains [why `doctor` skips some client files](https://lific.dev/docs/connect). (PR #134 by [@alphan3231](https://github.com/alphan3231))
 
-### Signing in
+### Signing in and the REST API
 
-- MCP clients that listen on a different local port each time can sign in with OAuth. Lific ignores the port on `localhost`, `127.0.0.1` and `[::1]` redirects. The rest of the address must match the registered one character for character. (PR #139 by [@mirfalltnixein](https://github.com/mirfalltnixein))
+- MCP clients that listen on a different local port each time can sign in with OAuth. Lific ignores the port on **HTTP** redirects to `localhost`, `127.0.0.1` and `[::1]`. The rest of the address must match the registered one character for character. (PR #139 by [@mirfalltnixein](https://github.com/mirfalltnixein))
+- Project activity accepts `actor`. Files supports name search, and `include_comments=true` on an issue or page includes files from its discussion. The attention list sorts by priority before applying the limit and accepts `hide_blocked=true`.
+- Project Insights accepts `details=true`. The project index accepts `view=graph` or `view=overview` for relations and, on Overview, work and counts. An issue blocked by work you can't see can report `hidden_blocker: true` without naming that work.
 
 ### Web UI
 
 - Pinned projects sit in a dock that follows your account across browsers and devices. A project's views are grouped under Issues, Planning and Library. On a phone they are in a bar at the bottom of the screen.
+- On a phone, scroll the Board from anywhere, including a card. Hold briefly before moving a card to drag it. Tap a status above the Board to jump to that column. Drop highlights now line up with their column on every screen. (PR #137 by [@elvstejd](https://github.com/elvstejd))
 - Issue lists give titles more room, with editing controls on hover or in the row's menu. Graph now keeps your search and filters when you switch to it from List or Board. The statistics sidebar beside the list is gone.
 - Issues open with the text first and other fields under **Details**. Unfinished blockers appear below the title. The paperclip lists every file, including those in older comments. On a phone, you can reply from the top of a thread sorted latest first.
-- Pages have a centered writing column, a heading outline in the margin and comments in a side panel. The page list uses the full width, with `Space` for a preview.
+- Pages have a centered writing column, a heading outline in the margin and comments in a side panel. The page list now uses the whole width. The reading pane and activity sidebar are gone. Press `Space` to preview a page. Conventions lives under Pages.
 - Insights shows issues opened, done and cancelled each week and lists the issues behind each number. It also shows time to done, current blockers and how a milestone's scope changed.
 - **Hide blocked** in the Inbox leaves out issues another issue is holding up. On a phone, project, sort and grouping are behind one **Filter** button, so the first issue sits higher on the screen.
-- An unfinished new issue is saved as a draft for your account and project.
+- Open Insights from Overview. Projects with issues now show the work report in place of the ranking of people and agents.
+- An unfinished new issue stays in that browser tab, separately for each account and project. Discarding a draft offers Undo.
 - A module opens with its active issues first, then Todo and Backlog. Closed issues are folded.
 - Graph, Overview, label and module counts, and the totals shown before you archive or delete a project cover the whole project, however large.
-- On a phone, you can scroll the Board from anywhere, including a card. Hold a card briefly before moving it to drag. The strip above the Board names each column and jumps to the one you tap. Drop highlights now line up with their column on every screen. (PR #137 by [@elvstejd](https://github.com/elvstejd))
 - Selected text is highlighted inside inline code, issue references and attachments in the editor. (PR #136 by [@rthery](https://github.com/rthery))
 - Deleting a plan step asks first and says how many steps go with it. Steps can be moved up and down, and a failed edit keeps the plan and your text on screen.
 - Dependency lines in Graph go around cards they don't connect.
-- Files has a search by name and shows image previews in the list.
+- In Files, press `/` to search by name or `F` to filter. The list shows image previews and links back to the issues, pages and comments that use a file.
 - Filtering project activity by person or agent searches the whole history.
-- Type a view's name, such as `board` or `settings`, in the command palette to open it.
+- Type a view's name, such as `board` or `settings`, in the command palette to open it. File and comment matches are labeled and open the issue or page they belong to.
+- Keyboard focus returns after deleting a comment, choosing a property on a new issue or closing shortcut help or a Board preview. Graph zoom respects reduced motion. Tablet menus have larger tap targets.
+- Wide tables shade the edge where more columns are available.
+- Changing a project identifier asks for confirmation and explains which references will break.
 - Instance settings is one page with a section index. Opening sign-ups, skipping web sign-in or making someone an administrator asks you to confirm first.
 - Home puts urgent issues first in **Needs you**. Home, Assigned and the issue preview show what an issue is waiting on. The preview also shows assignees and the due date, and lists only unfinished blockers.
 
 ### Fixes
 
-- Two processes writing at the same moment, such as `lific mcp` beside a running server, could in rare cases damage the database. That was a [bug in SQLite](https://sqlite.org/wal.html#walresetbug), and 4.0 includes the fix (SQLite 3.53.2). `lific doctor` now checks for damage and can rebuild a damaged search index, so run it once after upgrading.
+- Two processes writing at the same moment, such as `lific mcp` beside a running server, could in rare cases damage the database. 4.0 bundles SQLite 3.53.2 with the [fix](https://sqlite.org/wal.html#walresetbug). Run `lific doctor` after upgrading to check for earlier damage.
 - A backup of a damaged database can no longer push out the good ones. Lific checks its copy first, and if that is damaged it keeps the backups you have and says so in the log and in `lific doctor`.
 - Coding tools that send Lific's tools straight to Google's Gemini work again. Since 2.11, an incomplete field in `create_issue` made Google refuse every request, not just the ones that used it. ([#140](https://github.com/VoidNullable/lific/issues/140), reported by [@SerVas333](https://github.com/SerVas333))
 - Several files added at once are all saved. All but one used to be refused, with a message that blamed a backup. Uploads now work during a backup too.
 - When agents write at the same moment, the history credits each change to the one that made it. In a stress test, about 1 change in 18 had the wrong name.
-- Editing a plan step, milestone or feature no longer replaces text someone else saved in the meantime. You see that it changed and choose which version to keep. Unsaved plan text is kept until you close the tab.
+- When the editor detects a newer version of a plan step, milestone or feature, you can choose which text to keep. Unsaved plan text stays until you close the tab.
+- On the Board, a second drag can finish while the first move is still saving. A page catches up on changes made while its live connection was opening.
 - Text you type while a comment is posting stays in the box, and typing right after a paste no longer lands in the wrong place.
 - Inbox shortcuts and bulk actions change only the issues on screen.
 - The command palette could break after you left an issue, page or plan before it had loaded.
 - Issues, Board, Pages and Modules show an error with **Try again** when a project can't load. They used to keep loading, or looked empty.
 - Every view of a published project has a **Sign in** button.
 - Agent activity no longer shows the new title of an issue that moved to a project you can't open. Found through PR #135 by [@ssalentin](https://github.com/ssalentin).
-- Sign-in refuses an address that hides its real host behind an `@`, such as `http://localhost:3000@example.com/`.
+- OAuth refuses redirect addresses with a username or password, including previously registered addresses such as `http://localhost:3000@example.com/`.
 - In the editor, the text cursor stays on its line when a picture loads, and pictures no longer blink as the cursor passes them.
 - The home-screen icon no longer cuts off the top of Lizzy's head on iPhone or shows a square inside itself on Android. Every Lific icon is redrawn and sharper.
 

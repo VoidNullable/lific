@@ -189,6 +189,8 @@ Project membership decides what everyone else sees. Every REST and MCP call chec
 
 ## Backups
 
+**Use the automatic archives or [`lific dump`](/docs/cli#dump) for a manual copy.** Since 4.0, even after every process exits, SQLite can leave recent changes in its write-ahead log (`lific.db-wal`). Copying `lific.db` alone can silently miss those changes. Leave the log in place. Both backup methods include the committed changes.
+
 Automatic backups are on by default:
 
 ```toml
