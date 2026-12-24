@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Retake every product image: the landing page, the README, the link preview
-# and the release images.
+# Retake every product image: lific.dev, the README, the link preview and the
+# release images.
 #
 #   LIFIC_BIN=target/debug/lific e2e/shots/all.sh
 #
@@ -27,7 +27,6 @@ picture() { # composition, file, options
   still "$1" "$file" "${@:3}"
   pngquant --force --speed 1 --quality 90-100 --output "$file" "$file"
 }
-tmp=$(mktemp -d)
 brand=docs/assets/brand
 
 # The README's, wide and for phones.
@@ -52,10 +51,4 @@ for card in Milestones Agents Insights Dock; do picture ${card}4 $brand/4.0/${ca
 remotion render Loop4 "$root/$brand/4.0/loop.mp4" --image-format=png --codec=h264 --crf=14 --pixel-format=yuv420p --color-space=bt709 --muted
 ffmpeg -v error -y -i $brand/4.0/loop.mp4 -vf "fps=30,scale=960:-1:flags=lanczos:in_color_matrix=bt709:in_range=tv,format=rgb24,split[a][b];[a]palettegen=max_colors=96:stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" $brand/4.0/loop.gif
 
-# The two terminal windows are drawn, not captured.
-still AgentsStill "$tmp/agents.png" --frame=150 --props='{"freeze":true}'
-magick "$tmp/agents.png" -crop 1400x270+36+30 +repage -quality 90 site/public/agents-session.webp
-still EveryoneSplit "$tmp/everyone.png" --frame=130 --props='{"freeze":true}'
-magick "$tmp/everyone.png" -crop 703x502+36+30 +repage -quality 90 site/public/everyone-agent.webp
-rm -r "$tmp"
 git status --short

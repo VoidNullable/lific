@@ -335,11 +335,6 @@ in
           exec = "bun run lint";
           after = [ "lific:install:promo" ];
         };
-        "lific:promo:render" = {
-          cwd = "${repoRoot}/promo";
-          exec = "bunx remotion render BoardLoop ${repoRoot}/site/public/board-loop.mp4";
-          after = [ "lific:promo:check" ];
-        };
       };
     };
     release-linux.module = {
