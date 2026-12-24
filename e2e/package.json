@@ -44,6 +44,7 @@
     "load-failures": "bun load-failures.ts",
     "live-updates": "bun live-updates.ts",
     "split-parts": "bun split-parts.ts",
+    "opening-still": "bun opening-still.ts",
     "detail-bar": "bun detail-bar.ts",
     "settings": "bun settings.ts",
     "instance-settings": "bun instance-settings.ts",

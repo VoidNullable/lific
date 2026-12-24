@@ -72,6 +72,7 @@
   import { safeLabelColor } from "../lib/labelColors";
   import { navLink } from "../lib/navLink";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte";
+  import { fetchFoldersAhead } from "../lib/pages/folders";
   import { isSignedOut } from "../lib/signedOut";
   import SignInButton from "../lib/SignInButton.svelte";
   import { startAutoRefresh } from "../lib/autoRefresh.svelte";
@@ -144,6 +145,7 @@
     if (!found) return fail(PROJECT_NOT_FOUND);
     if (initial) {
       loadProjectRole(found.id);
+      fetchFoldersAhead(found.id);
       visitSince = recordProjectVisit(found.id);
     }
     const since = visitSince === null ? null : new Date(visitSince).toISOString();

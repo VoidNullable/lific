@@ -16,8 +16,6 @@
     addMilestoneIssue,
     linkFeatureIssue,
     linkFeaturePlan,
-    listFeatures,
-    listMilestones,
     unlinkFeatureIssue,
     unlinkFeaturePlan,
     type Milestone,
@@ -28,11 +26,12 @@
   import RecordPicker from "./RecordPicker.svelte";
   import PlanScopeDialog from "./PlanScopeDialog.svelte";
   import { createFeatureNamed, createMilestoneNamed } from "./create";
-  import { ensurePresence, inUse, markPresent } from "./presence.svelte";
+  import { markPresent } from "./presence.svelte";
   import { MilestoneMark, milestoneStatus } from "./marks";
   import FeatureIcon from "../features/FeatureIcon.svelte";
   import { orderMilestones, type PickerRecord } from "./picker";
-  import { NO_LINKS, type LinkedRecord, type PlanningLinkState } from "./links";
+  import { fetchLinks, NO_LINKS, type LinkedRecord, type PlanningLinkState } from "./links";
+  import { answerFor } from "../../detail/ahead";
   import { featureRoute, milestoneRoute, type PlanningKind } from "./routes";
   import { X } from "lucide-svelte";
 
@@ -63,18 +62,8 @@
 
   let generation = 0;
 
-  // Only once the project is known to use a kind is it worth asking which
-  // records link this one.
-  $effect(() => {
-    void ensurePresence(subject.projectId);
-  });
-  let wantFeatures = $derived(inUse(subject.projectId, "feature"));
-  let wantMilestones = $derived(inUse(subject.projectId, "milestone"));
-
   $effect(() => {
     void subject.id;
-    void wantFeatures;
-    void wantMilestones;
     void load();
   });
 
@@ -92,11 +81,8 @@
 
   async function load() {
     const gen = ++generation;
-    const key = subject.kind === "issue" ? { issue_id: subject.id } : { plan_id: subject.id };
-    const [features, milestones] = await Promise.all([
-      wantFeatures ? listFeatures({ project_id: subject.projectId, ...key }) : null,
-      wantMilestones ? listMilestones({ project_id: subject.projectId, ...key }) : null,
-    ]);
+    const { kind, id, projectId } = subject;
+    const [features, milestones] = await answerFor(`links:${kind}:${id}`, () => fetchLinks(kind, id, projectId));
     if (gen !== generation) return;
     links = {
       features: features?.ok ? features.data.map(pick) : features ? links.features : [],

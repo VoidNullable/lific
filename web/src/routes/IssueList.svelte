@@ -85,6 +85,7 @@
   import { shortcutsSuppressed } from "../lib/shortcuts"; // LIF-245
   import { selectedIssueExport } from "../lib/issues/export";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
+  import { fetchFoldersAhead } from "../lib/pages/folders";
 
   const topbarCtx = getContext<{
     set: (s: import("svelte").Snippet | undefined) => void;
@@ -404,6 +405,7 @@
       return;
     }
     loadProjectRole(resolved.id); // LIF-234: prime role gating for this project
+    fetchFoldersAhead(resolved.id);
     view.hydrateIssueSubTab(String(resolved.id), { account: $currentUser?.id });
 
     // Modules and labels feed the filter/group dropdowns and are not part of

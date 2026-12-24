@@ -1,6 +1,9 @@
 <script lang="ts">
   import { LIKELY_NEXT, routePart, routeView } from "./lib/parts/routes";
   import { warm } from "./lib/parts/part";
+  import { whenQuiet } from "./lib/parts/quiet";
+  import { editorPart } from "./lib/editor/loadEditor";
+  import { projectRole } from "./lib/projectRole.svelte";
   import { openAfresh, reloadForNewBuild } from "./lib/parts/recover";
   import { toast } from "./lib/toast/toast.svelte";
   import { checkFromQuery, routeIdentifier } from "./lib/planning/shared/routes";
@@ -947,6 +950,15 @@
         reader === "account" || (reader === "public" ? SIGNED_OUT_PAGES.has(page) : page === "home"),
       ).map(routePart),
     );
+  });
+
+  // Whoever can edit a project's text will want the editor on the first issue
+  // they open. It is the largest part, so it comes after the issue page.
+  let editorAsked = false;
+  $effect(() => {
+    if (editorAsked || signedOut || !routeReady || !projectRole.known || !projectRole.canEdit) return;
+    editorAsked = true;
+    whenQuiet(() => void routePart("issue-detail").load().then(() => warm([editorPart]), () => {}));
   });
 
   // ── Document tab title ──────────────────────────────────
