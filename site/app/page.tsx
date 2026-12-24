@@ -27,7 +27,7 @@ export const metadata: Metadata = {
 
 // A phone's address bar takes the color of the page's top.
 export const viewport: Viewport = {
-  themeColor: "#57fa56",
+  themeColor: "#fafbf4",
 };
 
 // Structured data: tells crawlers this is a free developer application
@@ -104,7 +104,7 @@ const HEADLINE = new URL("@fontsource-variable/space-grotesk/files/space-grotesk
 export default function Home() {
   preload(HEADLINE.pathname, { as: "font", type: "font/woff2", crossOrigin: "anonymous" });
   return (
-    <div className="home">
+    <div className="home" id="top">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSONLD }} />
       <noscript>
         <style>{".needs-script{display:none!important}.home>header{position:absolute}"}</style>
@@ -113,18 +113,22 @@ export default function Home() {
       <SiteHeader page="home" />
 
       <main>
-        <section className="field green hero">
+        <section className="field hero">
           <div className="inner">
             <div className="hero-words">
-              <h1>An issue tracker for you and your prolific agents</h1>
+              <h1>
+                An issue tracker for you and your <span>prolific</span> agents
+              </h1>
               <p className="lead">
-                An agent claims an issue before it starts, and only one can hold it. Anything that
-                needs you waits in your Inbox.
+                Your coding agents can work in parallel without picking up the same issue. Their
+                questions land in your Inbox. Lific is free, open source and self-hosted.
               </p>
               <Install />
               <p className="note">
-                Or <a href={DOWNLOAD}>download it</a> for Linux, macOS or Windows. You host it yourself,
-                free and open source.
+                <a href={DOWNLOAD}>Download for Linux, macOS or Windows</a>
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M5 19 19 5M6 5h13v13" />
+                </svg>
               </p>
             </div>
             <div className="hero-app">

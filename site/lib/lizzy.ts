@@ -140,10 +140,12 @@ export interface Pose {
   poise?: number;
   /** 1 is open, 0 shut. */
   eye?: number;
+  /** Keep the same spacing when a moving bend becomes a straight line. */
+  uniform?: boolean;
 }
 
 /** The `d` of a path: her outline, with her eye cut out of it. */
-export function lizzy(track: Track, { size, length, at, wave = 0, phase = 0, poise = 1, eye = 1 }: Pose): string {
+export function lizzy(track: Track, { size, length, at, wave = 0, phase = 0, poise = 1, eye = 1, uniform = false }: Pose): string {
   const last = track.x.length - 1;
   // Past either end the line goes straight on.
   const point = (s: number): Point => {
@@ -192,7 +194,7 @@ export function lizzy(track: Track, { size, length, at, wave = 0, phase = 0, poi
     // Short steps where she bends or changes shape. Where she's straight they
     // add nothing, and a snake as long as the page stays a short path.
     let next = d < 1.4 * size ? 0.2 * size : 0.7 * size;
-    if (wave < 0.2 && d > 6 * size) {
+    if (!uniform && wave < 0.2 && d > 6 * size) {
       for (let more = size; more <= 40 * size && d + more < spine - TAPER * size && !bends(snout - d - more); more += size) next = more;
       if (bends(snout - d)) next = Math.min(next, 0.7 * size);
     }

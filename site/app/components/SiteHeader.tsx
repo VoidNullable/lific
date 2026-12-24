@@ -4,7 +4,6 @@ import { StarCount } from "./StarCount";
 import { VersionChip } from "./VersionChip";
 
 const GITHUB = "https://github.com/VoidNullable/lific";
-const CRATE = "https://crates.io/crates/lific";
 const DISCORD = "https://discord.gg/uWvaFC4f7D";
 
 export function SiteHeader({ page }: { page: "home" | "compare" | "guides" | "guide" | "benchmarks" }) {
@@ -17,18 +16,17 @@ export function SiteHeader({ page }: { page: "home" | "compare" | "guides" | "gu
     <header className="sticky top-3 z-30 mx-auto w-full max-w-5xl px-2.5 sm:px-6">
       <div className="flex items-center justify-between gap-1 rounded-xl border border-border bg-chrome px-1.5 py-2 shadow-lg sm:gap-2.5 sm:px-3">
         <a
-          href={home ? GITHUB : "/"}
+          href={home ? "#top" : "/"}
           className="group flex shrink-0 items-center gap-1.5 rounded-lg px-1 py-1 transition-colors hover:bg-bg-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:gap-2.5"
-          title={home ? "View Lific on GitHub" : "Lific home"}
+          title="Lific home"
         >
           {home ? (
-            // At the top of the home page only Lizzy shows; the tile fades in with the bar.
-            <svg viewBox="0 0 1024 1024" width={26} height={26} aria-hidden="true" className="shrink-0">
+            <svg viewBox="0 0 1024 1024" width={32} height={32} aria-hidden="true" className="shrink-0">
               <linearGradient id="tile" x2="1" y2="1">
                 <stop stopColor="#57fa56" />
                 <stop offset="1" stopColor="#4cd748" />
               </linearGradient>
-              <rect className="tile" width="1024" height="1024" rx="236" fill="url(#tile)" />
+              <rect width="1024" height="1024" rx="236" fill="url(#tile)" />
               <path d={LIZZY} fill="#fff" fillRule="evenodd" />
             </svg>
           ) : (
@@ -62,14 +60,6 @@ export function SiteHeader({ page }: { page: "home" | "compare" | "guides" | "gu
               </a>
             );
           })}
-          {home && (
-            <a
-              className="hidden h-7 items-center rounded-md px-2 text-caption font-medium text-text-muted transition-colors hover:bg-bg-subtle hover:text-text md:flex focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-              href={CRATE}
-            >
-              crates.io
-            </a>
-          )}
           <a
             className="hidden h-7 items-center rounded-md px-2 text-caption font-medium text-text-muted transition-colors hover:bg-bg-subtle hover:text-text sm:flex focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             href={DISCORD}
@@ -77,10 +67,11 @@ export function SiteHeader({ page }: { page: "home" | "compare" | "guides" | "gu
             Discord
           </a>
           <a
-            className="flex h-7 items-center rounded-md px-1.5 text-caption font-medium text-text-muted transition-colors hover:bg-bg-subtle hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:px-2"
+            className="repo flex h-7 items-center rounded-md px-1.5 text-caption font-medium text-text-muted transition-colors hover:bg-bg-subtle hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:px-2"
             href={GITHUB}
+            aria-label={home ? "Lific on GitHub" : undefined}
           >
-            <SiGithub size={16} className="min-[25rem]:hidden" aria-hidden />
+            <SiGithub size={home ? 18 : 16} className={home ? "repo-icon" : "min-[25rem]:hidden"} aria-hidden />
             <span className="max-[25rem]:sr-only">GitHub</span>
             <span className="hidden md:flex">
               <StarCount />
@@ -93,6 +84,11 @@ export function SiteHeader({ page }: { page: "home" | "compare" | "guides" | "gu
             href={home ? "#install" : "/#install"}
           >
             Install
+            {home && (
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 4v16m-7-7 7 7 7-7" />
+              </svg>
+            )}
           </a>
         </nav>
       </div>

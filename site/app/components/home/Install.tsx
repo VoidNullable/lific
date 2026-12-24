@@ -12,25 +12,47 @@ const WAYS = [
 export const COPIED = "lific:copied";
 
 function Copy({ text, name }: { text: string; name: string }) {
-  const [copied, setCopied] = useState(false);
+  const [status, setStatus] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  async function copy() {
+  async function copy(button: HTMLButtonElement) {
     try {
       await navigator.clipboard.writeText(text);
+      dispatchEvent(new Event(COPIED));
+      setStatus("Copied");
     } catch {
-      return; // No clipboard: the command is there to select.
+      // Clipboard access requires HTTPS. Leave the command selected on HTTP.
+      const range = document.createRange();
+      range.selectNodeContents(button.parentElement!.querySelector("code")!);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      setStatus("Copy the selected text");
     }
-    dispatchEvent(new Event(COPIED));
-    setCopied(true);
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), 1800);
+    timer.current = setTimeout(() => setStatus(""), 2000);
   }
 
   return (
-    <button type="button" className="install-copy needs-script" onClick={copy} aria-label={copied ? "Copied" : `Copy the ${name} command`}>
-      {copied ? "Copied" : "Copy"}
+    <button
+      type="button"
+      className="install-copy needs-script"
+      onClick={(e) => copy(e.currentTarget)}
+      aria-label={status || `Copy the ${name} command`}
+      title={status ? undefined : `Copy the ${name} command`}
+    >
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" strokeWidth="1.8" stroke="currentColor" fill="none" strokeLinecap="round" strokeLinejoin="round">
+        {status === "Copied" ? (
+          <path d="m4 12 5 5L20 6" />
+        ) : (
+          <>
+            <rect x="8" y="8" width="13" height="13" rx="3" />
+            <path d="M15 5a2 2 0 0 0-2-2H6a3 3 0 0 0-3 3v7a2 2 0 0 0 2 2" />
+          </>
+        )}
+      </svg>
+      <span role="status" hidden={!status}>{status}</span>
     </button>
   );
 }
@@ -60,12 +82,13 @@ export function Install() {
           <ol>
             <li>
               <code>{command}</code>
+              <Copy text={command} name={name} />
             </li>
             <li>
               <code>lific init</code>
+              <Copy text="lific init" name="lific init" />
             </li>
           </ol>
-          <Copy text={command} name={name} />
         </div>
       ))}
     </fieldset>
