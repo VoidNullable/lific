@@ -11,31 +11,37 @@ export interface Server {
 }
 
 /** One scale for every snake, on every screen: only the rows get shorter. */
-const PX_PER_MEBIBYTE = 2.5;
-const SIZE = 8.5;
-const PITCH = 29;
-const EDGE = 13;
+const PX_PER_MEBIBYTE = 1.25;
+const SIZE = 5.5;
+const PITCH = 18;
+const EDGE = 9;
 const SPEED = 900;
 /** The row widths drawn at build time. The stylesheet shows the one that fits. */
-const WIDTHS = [320, 640, 1056];
+const WIDTHS = [320, 640, 1008];
 
 /** Down the page in rows, from the left edge. */
 function rows(length: number, width: number): Track {
   const top = EDGE + SIZE * 0.8;
   const turn = PITCH / 2;
-  // Where the middle of her body is when she turns.
-  const [near, far] = [SIZE + 1, width - SIZE - 1];
-  const points: Point[] = [[0, top]];
-  let left = length;
-  for (let row = 0; left > 0; row++) {
-    const y = top + row * PITCH;
-    const right = row % 2 === 0;
-    if (row > 0) points.push([right ? near : far, y]);
-    // The last row runs on past the point where she stops.
-    points.push([right ? far : near, y]);
-    left -= far - (row === 0 ? turn : near + 2 * turn) + Math.PI * turn * (row === 0 ? 0.5 : 1);
+  const bend = Math.PI * turn;
+  // Where the middle of her body is at either end of a row.
+  const near = SIZE + 1;
+  let far = width - near;
+  let more: number;
+  for (; ; far--) {
+    const beyond = length - (far - turn);
+    const row = bend + far - near - 2 * turn;
+    more = Math.max(0, Math.ceil(beyond / row));
+    // Her head has to end up on a straight stretch. If that takes narrower rows, so be it.
+    if (more === 0 || beyond - (more - 1) * row >= bend + 6 * SIZE) break;
   }
-  return path(points, turn, 5);
+  const points: Point[] = [[0, top]];
+  for (let i = 0; i < more; i++) {
+    const x = i % 2 ? near : far;
+    points.push([x, top + i * PITCH], [x, top + (i + 1) * PITCH]);
+  }
+  points.push([more % 2 ? near : far, top + more * PITCH]);
+  return path(points, turn);
 }
 
 function Snake({ mebibytes, width }: { mebibytes: number; width: number }) {
@@ -47,6 +53,7 @@ function Snake({ mebibytes, width }: { mebibytes: number; width: number }) {
   // Where her snout is. Everything is in place until she comes into view.
   const at = useRef(length);
   const go = useRef(false);
+  const drawn = useRef("");
 
   useEffect(() => {
     if (still()) return;
@@ -56,7 +63,12 @@ function Snake({ mebibytes, width }: { mebibytes: number; width: number }) {
   useOnce(svg, 0.2, () => (go.current = true));
   useFrames(svg, (seconds, step) => {
     if (go.current) at.current = Math.min(length, at.current + SPEED * step);
-    svg.current?.firstElementChild?.setAttribute("d", pose(at.current, blink(seconds + mebibytes, 4.3)));
+    const eye = blink(seconds + mebibytes, 4.3);
+    // Lying there, she only has to be drawn again to blink.
+    const now = `${at.current} ${eye}`;
+    if (now === drawn.current) return;
+    drawn.current = now;
+    svg.current?.firstElementChild?.setAttribute("d", pose(at.current, eye));
   });
 
   const height = lines * PITCH + EDGE;
@@ -72,9 +84,8 @@ export function Memory({ servers }: { servers: Server[] }) {
     <ul className="memory">
       {servers.map(({ name, mebibytes }) => (
         <li key={name} data-name={name.toLowerCase()}>
-          <p>
-            <strong>{name}</strong> <span>{mebibytes.toLocaleString("en-US")} MiB</span>
-          </p>
+          <strong>{name}</strong>
+          <span>{mebibytes.toLocaleString("en-US")} MiB</span>
           <div>
             {WIDTHS.map((width) => (
               <Snake key={width} mebibytes={mebibytes} width={width} />

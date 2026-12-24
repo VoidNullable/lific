@@ -1,7 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 import type { Metadata } from "next";
 import { guidePath } from "@/lib/guides";
-import { lastMeasured, longDate, mcp, measuredOn, mebibytes, number, share, trackers } from "@/lib/weight";
+import { lastMeasured, longDate, mcp, measuredOn, mebibytes, number, otherServers, share, trackers } from "@/lib/weight";
 import { SiteHeader } from "../components/SiteHeader";
 
 const GITHUB = "https://github.com/VoidNullable/lific";
@@ -1012,8 +1012,7 @@ export default function Compare() {
                 body: (
                   <>
                     {mebibytes(trackers.lific.summary.busy_bytes.median)} MiB with 1,000
-                    issues. Pad takes {mebibytes(trackers.pad.summary.busy_bytes.median)} and
-                    Plane {mebibytes(trackers.plane.summary.busy_bytes.median)}.{" "}
+                    issues. The others take {otherServers}.{" "}
                     <Ext href="/benchmarks">See how we measured</Ext>.
                   </>
                 ),

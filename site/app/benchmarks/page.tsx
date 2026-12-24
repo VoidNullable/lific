@@ -1,8 +1,8 @@
 import results from "@/public/benchmarks/results.json";
 import { GuideFrame, guideMetadata } from "../guides/shared";
 import { Section } from "../guides/[slug]/article";
-import { mcp, mebibytes, number, trackers } from "@/lib/weight";
-import { variation, WeightChart, WeightTable } from "./weight";
+import { mcp, mebibytes, number, otherServers, trackers } from "@/lib/weight";
+import { ToolTable, variation, WeightChart, WeightTable } from "./weight";
 
 const { meta, summary, runs } = results;
 const { claims, pairs } = summary;
@@ -79,9 +79,8 @@ export default function Benchmarks() {
             <h1 className="text-[clamp(2.25rem,5vw,3.25rem)] leading-tight">Lific benchmarks</h1>
             <p className="mt-4 max-w-[46ch] text-lead leading-relaxed text-text-muted">
               After 1,000 new issues and 2,000 reads, Lific holds{" "}
-              <strong className="text-text">{mebibytes(lific.summary.busy_bytes.median)} MiB of memory</strong>,{" "}
-              Pad {mebibytes(pad.summary.busy_bytes.median)} and Plane’s {plane.summary.containers}{" "}
-              containers {mebibytes(plane.summary.busy_bytes.median)}.
+              <strong className="text-text">{mebibytes(lific.summary.busy_bytes.median)} MiB of memory</strong>.
+              The other servers hold {otherServers}.
             </p>
             <a className="mt-6 inline-block rounded-md bg-btn-success px-4 py-2.5 text-body-lg font-semibold text-btn-success-text hover:bg-btn-success-hover" href="#numbers">
               Compare all the numbers
@@ -115,6 +114,7 @@ export default function Benchmarks() {
             Once a client loads an MCP tool, the model reads its name, description and input
             schema. The whole list also has output schemas and annotations, which stay in the client.
           </p>
+          <ToolTable />
           <p>
             We tested {together && <>Lific {lific.version}, </>}Pad {pad.version}, Beads {beads.version},
             Vikunja {vikunja.version}, Gitea {gitea.version} and Plane {plane.version} on{" "}

@@ -2,7 +2,7 @@
 import type { Metadata, Viewport } from "next";
 import { preload } from "react-dom";
 import results from "@/public/benchmarks/results.json";
-import { mcp, mebibytes, number, trackers } from "@/lib/weight";
+import { all, mcp, mebibytes, number, trackers } from "@/lib/weight";
 import { Docked } from "./components/home/Docked";
 import { Inside, type View } from "./components/home/Inside";
 import { Install } from "./components/home/Install";
@@ -58,9 +58,9 @@ const JSONLD = JSON.stringify([
 
 const winners = results.runs.flatMap((run) => run.rounds.map(({ winner }) => Number(winner.replace("agent", ""))));
 
-const atRest = (name: keyof typeof trackers) => trackers[name].summary.rest_bytes.median;
-const servers = (["lific", "pad", "vikunja", "gitea", "plane"] as const)
-  .map((key) => ({ name: key[0].toUpperCase() + key.slice(1), mebibytes: Math.round(atRest(key) / 1024 ** 2) }))
+const servers = all
+  .map(({ name, summary }) => ({ name, mebibytes: Math.round(summary.rest_bytes.median / 1024 ** 2) }))
+  .filter((server) => server.mebibytes > 0)
   .sort((a, b) => a.mebibytes - b.mebibytes);
 
 const views: View[] = [
@@ -248,7 +248,7 @@ export default function Home() {
           <div className="inner">
             <div className="split">
               <h2>
-                It idles at {mebibytes(atRest("lific"))}&nbsp;MiB of&nbsp;memory
+                It idles at {mebibytes(trackers.lific.summary.rest_bytes.median)}&nbsp;MiB of&nbsp;memory
               </h2>
               <p className="lead">
                 Each snake is as long as its server’s memory at rest, all measured on the same
