@@ -108,15 +108,15 @@ export default function Home() {
               </a>{" "}
               (Linux and macOS, x86_64 and arm64, and Windows x86_64)
             </p>
-            <p className="mt-4 text-body text-text-muted">
+            <p className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-2 text-body text-text-muted sm:gap-x-3">
               <a className="text-text underline decoration-accent underline-offset-4 hover:text-success" href="/docs/agent-setup">
                 Set up a coding agent
               </a>
-              <span className="mx-3" aria-hidden>·</span>
+              <span className="hidden sm:inline" aria-hidden>·</span>
               <a className="underline decoration-border underline-offset-4 hover:text-success" href="/benchmarks">
                 Idles at {mebibytes(trackers.lific.summary.rest_bytes.median)} MiB of memory
               </a>
-              <span className="mx-3" aria-hidden>·</span>
+              <span className="hidden sm:inline" aria-hidden>·</span>
               <a className="underline decoration-border underline-offset-4 hover:text-success" href="/llms.txt">
                 Markdown index
               </a>
