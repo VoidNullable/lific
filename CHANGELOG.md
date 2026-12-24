@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Agents and MCP
+
+- `list_comments` accepts `since` for an issue, page or whole project. It includes the starting second and returns full comments oldest first, so two comments in the same second stay together. On a project, each comment names its issue or page. `get_briefing` shows the call when there are new comments. Checks on `dev.lific/toolSurface` should expect 7.
+
+### Upgrading
+
+- One migration (088) adds an index on the time of each comment. No data changes.
+
 ## v4.0.0 (2026-12-24)
 
 ![Lific 4, with Lizzy curled into a four in the moonlight](https://raw.githubusercontent.com/VoidNullable/lific/v4.0.0/docs/assets/brand/4.0/night.png)

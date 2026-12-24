@@ -150,6 +150,34 @@ impl CommentParent {
     }
 }
 
+/// Whose comments a listing reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommentScope {
+    Thread(CommentParent),
+    /// Every issue and page of a project, in one list.
+    Project(i64),
+}
+
+impl From<CommentParent> for CommentScope {
+    fn from(parent: CommentParent) -> Self {
+        Self::Thread(parent)
+    }
+}
+
+/// Which comments of a [`CommentScope`] a listing wants.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CommentFilter<'a> {
+    pub kind: Option<CommentKind>,
+    /// Exact username, in any case.
+    pub author: Option<&'a str>,
+    /// Written in this second or later, as
+    /// [`normalize_since`](super::activity::normalize_since) returns it. The
+    /// second itself counts: several comments often share one, and a caller
+    /// that passes the time of the last comment it read must not miss the
+    /// next.
+    pub since: Option<&'a str>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommentContext {
     parent: CommentParent,
@@ -373,11 +401,13 @@ pub fn decision_summaries(
     conn: &Connection,
     issue_id: i64,
 ) -> Result<DecisionSummaries, LificError> {
-    let total = count_comments_by_kind(
+    let total = count_matching(
         conn,
-        CommentParent::Issue(issue_id),
-        None,
-        Some(CommentKind::Decision),
+        CommentParent::Issue(issue_id).into(),
+        CommentFilter {
+            kind: Some(CommentKind::Decision),
+            ..Default::default()
+        },
     )?;
     let mut statement = conn.prepare_cached(
         "SELECT id, substr(content, 1, 4096)
@@ -439,44 +469,95 @@ pub fn count_comments(
     parent: CommentParent,
     author: Option<&str>,
 ) -> Result<i64, LificError> {
-    count_comments_by_kind(conn, parent, author, None)
+    count_matching(
+        conn,
+        parent.into(),
+        CommentFilter {
+            author,
+            ..Default::default()
+        },
+    )
 }
 
-pub fn count_comments_by_kind(
+fn count_matching(
     conn: &Connection,
-    parent: CommentParent,
-    author: Option<&str>,
-    kind: Option<CommentKind>,
+    scope: CommentScope,
+    filter: CommentFilter<'_>,
 ) -> Result<i64, LificError> {
-    let (parent_col, id) = match parent {
-        CommentParent::Issue(id) => ("c.issue_id", id),
-        CommentParent::Page(id) => ("c.page_id", id),
-    };
-    if let Some(username) = author {
-        conn.query_row_cached(
-            &format!(
-                "SELECT COUNT(*) FROM comments c
-                 LEFT JOIN users u ON u.id = c.user_id
-                 WHERE {parent_col} = ?1 AND c.deleted_at IS NULL
-                    AND COALESCE(c.imported_author, u.username) = ?2 COLLATE NOCASE
-                    AND (?3 IS NULL OR c.kind = ?3)"
-            ),
-            params![id, username, kind],
-            |row| row.get(0),
-        )
-        .map_err(Into::into)
-    } else {
-        conn.query_row_cached(
-            &format!(
-                "SELECT COUNT(*) FROM comments c
-                  WHERE {parent_col} = ?1 AND c.deleted_at IS NULL
-                    AND (?2 IS NULL OR c.kind = ?2)"
-            ),
-            params![id, kind],
-            |row| row.get(0),
-        )
-        .map_err(Into::into)
-    }
+    CommentQuery::build(&CommentScan {
+        filter,
+        ..CommentScan::new(scope)
+    })?
+    .count(conn)
+}
+
+/// One page of a thread or of a whole project, bounded by rows and bytes like
+/// [`list_comments_page`], and how many comments match `filter` in all.
+pub fn list_matching_comments(
+    conn: &Connection,
+    scope: CommentScope,
+    filter: CommentFilter<'_>,
+    order: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(CommentPage, i64), LificError> {
+    let page = scan_comments(
+        conn,
+        &CommentScan {
+            filter,
+            order: Some(order),
+            limit: Some(limit),
+            offset: Some(offset),
+            budget: Some(row_budget()),
+            ..CommentScan::new(scope)
+        },
+    )?;
+    Ok((page, count_matching(conn, scope, filter)?))
+}
+
+/// The issue or page a comment is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentSubject {
+    pub parent: CommentParent,
+    pub identifier: String,
+    pub title: String,
+}
+
+/// What each of `comments` is on, in the same order.
+pub fn comment_subjects(
+    conn: &Connection,
+    comments: &[Comment],
+) -> Result<Vec<CommentSubject>, LificError> {
+    let mut issue = conn.prepare_cached(
+        "SELECT p.identifier || '-' || i.sequence, i.title
+         FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?1",
+    )?;
+    let mut page = conn.prepare_cached(
+        "SELECT COALESCE(p.identifier || '-', '') || 'DOC-' || g.sequence, g.title
+         FROM pages g LEFT JOIN projects p ON p.id = g.project_id WHERE g.id = ?1",
+    )?;
+    comments
+        .iter()
+        .map(|comment| {
+            let (parent, statement, id) = match (comment.issue_id, comment.page_id) {
+                (Some(id), _) => (CommentParent::Issue(id), &mut issue, id),
+                (None, Some(id)) => (CommentParent::Page(id), &mut page, id),
+                (None, None) => {
+                    return Err(LificError::Internal(format!(
+                        "comment {} has no issue or page",
+                        comment.id
+                    )));
+                }
+            };
+            let (identifier, title) =
+                statement.query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(CommentSubject {
+                parent,
+                identifier,
+                title,
+            })
+        })
+        .collect()
 }
 
 /// Every comment the row bounds admit, with **no response-byte budget**.
@@ -503,14 +584,14 @@ pub fn list_comments_exhaustive(
     Ok(scan_comments(
         conn,
         &CommentScan {
-            parent,
-            kind: None,
-            author,
+            filter: CommentFilter {
+                author,
+                ..Default::default()
+            },
             order,
             limit,
             offset,
-            before: None,
-            budget: None,
+            ..CommentScan::new(parent.into())
         },
     )?
     .items)
@@ -575,15 +656,29 @@ pub struct CommentPage {
 /// signature that was already at the limit, and `Some(500), Some(0), None`
 /// tells a reader nothing about which knob is which.
 struct CommentScan<'a> {
-    parent: CommentParent,
-    kind: Option<CommentKind>,
-    author: Option<&'a str>,
+    scope: CommentScope,
+    filter: CommentFilter<'a>,
     order: Option<&'a str>,
     limit: Option<i64>,
     offset: Option<i64>,
     before: Option<&'a CommentCursor>,
     /// Response bytes this page may spend, or `None` for an exhaustive read.
     budget: Option<usize>,
+}
+
+impl CommentScan<'_> {
+    /// All of `scope`, oldest first and exhaustive.
+    fn new(scope: CommentScope) -> Self {
+        Self {
+            scope,
+            filter: CommentFilter::default(),
+            order: None,
+            limit: None,
+            offset: None,
+            before: None,
+            budget: None,
+        }
+    }
 }
 
 /// One page of comments for an issue or page, bounded by rows *and* bytes.
@@ -637,14 +732,17 @@ pub fn list_comments_by_kind(
     scan_comments(
         conn,
         &CommentScan {
-            parent,
-            kind,
-            author,
+            filter: CommentFilter {
+                kind,
+                author,
+                since: None,
+            },
             order,
             limit,
             offset,
             before,
             budget: Some(row_budget()),
+            ..CommentScan::new(parent.into())
         },
     )
 }
@@ -669,14 +767,15 @@ pub fn list_comments_page_within(
     scan_comments(
         conn,
         &CommentScan {
-            parent,
-            kind: None,
-            author,
+            filter: CommentFilter {
+                author,
+                ..Default::default()
+            },
             order,
             limit,
             offset,
-            before: None,
             budget: Some(budget),
+            ..CommentScan::new(parent.into())
         },
     )
 }
@@ -807,14 +906,17 @@ struct CommentPlan {
     budget_limited: bool,
 }
 
-/// One comment listing's `FROM`/`WHERE`/`ORDER BY`, ready to be run with
-/// either a metadata or a full column list.
+/// One comment listing's `WHERE` and `ORDER BY`, ready to be run as a count,
+/// or with either a metadata or a full column list.
 ///
 /// The two stages have to filter and order identically or the sizes measured
 /// would belong to different rows than the ones returned, so the predicate is
 /// built once and both stages borrow it.
 struct CommentQuery {
-    tail: String,
+    matching: String,
+    order_by: String,
+    /// Whether the predicate reads the author's name.
+    by_author: bool,
     values: Vec<Box<dyn rusqlite::types::ToSql>>,
     dir: &'static str,
     page_limit: i64,
@@ -844,23 +946,34 @@ impl CommentQuery {
                 ));
             }
         }
-        let (parent_col, id) = match scan.parent {
-            CommentParent::Issue(id) => ("c.issue_id", id),
-            CommentParent::Page(id) => ("c.page_id", id),
+        let (within, id) = match scan.scope {
+            CommentScope::Thread(CommentParent::Issue(id)) => ("c.issue_id = ?1", id),
+            CommentScope::Thread(CommentParent::Page(id)) => ("c.page_id = ?1", id),
+            // Each comment's own project, looked up. With the more obvious
+            // `IN (SELECT id FROM issues ...)` SQLite goes through every
+            // comment of the project and never uses the index on their time.
+            CommentScope::Project(id) => (
+                "?1 = CASE WHEN c.issue_id IS NOT NULL
+                      THEN (SELECT project_id FROM issues
+                            WHERE id = c.issue_id AND deleted_at IS NULL)
+                      ELSE (SELECT project_id FROM pages
+                            WHERE id = c.page_id AND deleted_at IS NULL)
+                      END",
+                id,
+            ),
         };
-        let mut tail = format!(
-            "FROM comments c
-             LEFT JOIN users u ON u.id = c.user_id
-             LEFT JOIN users o ON o.id = u.owner_id
-             WHERE {parent_col} = ?1 AND c.deleted_at IS NULL"
-        );
+        let mut matching = format!("WHERE {within} AND c.deleted_at IS NULL");
         let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(id)];
-        if let Some(kind) = scan.kind {
-            tail.push_str(&format!(" AND c.kind = ?{}", values.len() + 1));
+        if let Some(kind) = scan.filter.kind {
+            matching.push_str(&format!(" AND c.kind = ?{}", values.len() + 1));
             values.push(Box::new(kind));
         }
-        if let Some(username) = scan.author {
-            tail.push_str(&format!(
+        if let Some(since) = scan.filter.since {
+            matching.push_str(&format!(" AND c.created_at >= ?{}", values.len() + 1));
+            values.push(Box::new(since.to_string()));
+        }
+        if let Some(username) = scan.filter.author {
+            matching.push_str(&format!(
                 " AND COALESCE(c.imported_author, u.username) = ?{} COLLATE NOCASE",
                 values.len() + 1
             ));
@@ -870,7 +983,7 @@ impl CommentQuery {
             // Strictly older than the cursor under the same (created_at, id)
             // ordering the query sorts by. Both halves are bound parameters;
             // the cursor is caller-supplied and never reaches the SQL text.
-            tail.push_str(&format!(
+            matching.push_str(&format!(
                 " AND (c.created_at < ?{ts} OR (c.created_at = ?{ts} AND c.id < ?{id}))",
                 ts = values.len() + 1,
                 id = values.len() + 2
@@ -879,19 +992,43 @@ impl CommentQuery {
             values.push(Box::new(cursor.id));
         }
         // `dir` comes from the two-value whitelist above, never raw input.
-        tail.push_str(&format!(" ORDER BY c.created_at {dir}, c.id {dir}"));
+        let order_by = format!(" ORDER BY c.created_at {dir}, c.id {dir}");
 
         let (page_limit, start_offset) = match (scan.limit, scan.offset) {
             (None, None) => (super::NO_LIMIT, 0),
             _ => super::page_unbounded(scan.limit, scan.offset),
         };
         Ok(Self {
-            tail,
+            matching,
+            order_by,
+            by_author: scan.filter.author.is_some(),
             values,
             dir,
             page_limit,
             start_offset,
         })
+    }
+
+    /// Where a count or a measurement reads from: the author's name costs a
+    /// lookup per comment, so only a filter on it pays for that.
+    fn source(&self) -> &'static str {
+        if self.by_author {
+            "FROM comments c LEFT JOIN users u ON u.id = c.user_id"
+        } else {
+            "FROM comments c"
+        }
+    }
+
+    /// How many comments match, whatever the page.
+    fn count(&self, conn: &Connection) -> Result<i64, LificError> {
+        let bound: Vec<&dyn rusqlite::types::ToSql> =
+            self.values.iter().map(|value| value.as_ref()).collect();
+        conn.query_row_cached(
+            &format!("SELECT COUNT(*) {} {}", self.source(), self.matching),
+            bound.as_slice(),
+            |row| row.get(0),
+        )
+        .map_err(Into::into)
     }
 
     /// The row limit including the over-fetched lookahead row.
@@ -908,13 +1045,19 @@ impl CommentQuery {
         (clause, vec![Box::new(limit), Box::new(self.start_offset)])
     }
 
+    fn planning_sql(&self, limit_clause: &str) -> String {
+        format!(
+            "SELECT c.id, c.created_at, octet_length(c.content) {} {}{}{limit_clause}",
+            self.source(),
+            self.matching,
+            self.order_by
+        )
+    }
+
     /// Stage one: how big is each candidate row, without reading any of them.
     fn plan(&self, conn: &Connection, budget: usize) -> Result<CommentPlan, LificError> {
         let (limit_clause, extra) = self.bind(self.over_fetched_limit());
-        let sql = format!(
-            "SELECT c.id, c.created_at, octet_length(c.content) {}{limit_clause}",
-            self.tail
-        );
+        let sql = self.planning_sql(&limit_clause);
         let mut bound: Vec<&dyn rusqlite::types::ToSql> =
             self.values.iter().map(|value| value.as_ref()).collect();
         bound.extend(extra.iter().map(|value| &**value));
@@ -984,8 +1127,12 @@ impl CommentQuery {
         let sql = format!(
             "SELECT c.id, c.issue_id, c.page_id, COALESCE(c.user_id, -1),
                     COALESCE(c.imported_author, u.username), COALESCE(c.imported_author, u.display_name),
-                    c.content, c.created_at, c.updated_at, c.seq, c.kind, {AUTHOR_OWNER} {}{limit_clause}",
-            self.tail
+                    c.content, c.created_at, c.updated_at, c.seq, c.kind, {AUTHOR_OWNER}
+             FROM comments c
+             LEFT JOIN users u ON u.id = c.user_id
+             LEFT JOIN users o ON o.id = u.owner_id
+             {}{}{limit_clause}",
+            self.matching, self.order_by
         );
         let mut bound: Vec<&dyn rusqlite::types::ToSql> =
             self.values.iter().map(|value| value.as_ref()).collect();
@@ -3124,22 +3271,63 @@ mod tests {
         // The planner reads sizes, not bodies: the statement it runs never
         // names `c.content` except inside `length(...)`.
         let query = CommentQuery::build(&CommentScan {
-            kind: None,
-            parent: CommentParent::Issue(issue_id),
-            author: None,
             order: Some("asc"),
             limit: Some(50),
             offset: Some(0),
-            before: None,
             budget: Some(1024),
+            ..CommentScan::new(CommentParent::Issue(issue_id).into())
         })
         .unwrap();
         let (clause, _) = query.bind(1);
-        let planning_sql = format!(
-            "SELECT c.id, c.created_at, octet_length(c.content) {}{clause}",
-            query.tail
-        );
+        let planning_sql = query.planning_sql(&clause);
         assert!(!planning_sql.contains("c.content,"), "{planning_sql}");
+    }
+
+    /// Both have an index that fits. Swapped, a thread would walk the comments
+    /// of the whole database, and a project would sort all of its own.
+    #[test]
+    fn a_thread_is_found_by_its_issue_and_a_project_by_time() {
+        let (pool, issue_id, page_id, _) = setup();
+        let conn = pool.write().unwrap();
+        let project_id = super::super::get_issue(&conn, issue_id).unwrap().project_id;
+        let plan = |scope: CommentScope, since: Option<&str>| {
+            let query = CommentQuery::build(&CommentScan {
+                filter: CommentFilter {
+                    since,
+                    ..Default::default()
+                },
+                limit: Some(50),
+                offset: Some(0),
+                ..CommentScan::new(scope)
+            })
+            .unwrap();
+            let (clause, extra) = query.bind(50);
+            let bound: Vec<&dyn rusqlite::types::ToSql> = query
+                .values
+                .iter()
+                .chain(&extra)
+                .map(|value| &**value)
+                .collect();
+            conn.prepare(&format!(
+                "EXPLAIN QUERY PLAN {}",
+                query.planning_sql(&clause)
+            ))
+            .unwrap()
+            .query_map(bound.as_slice(), |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("; ")
+        };
+        for since in [None, Some("2026-01-01 00:00:00")] {
+            let issue = plan(CommentParent::Issue(issue_id).into(), since);
+            assert!(issue.contains("idx_comments_issue"), "{issue}");
+            let page = plan(CommentParent::Page(page_id).into(), since);
+            assert!(page.contains("idx_comments_page"), "{page}");
+            let project = plan(CommentScope::Project(project_id), since);
+            assert!(project.contains("idx_comments_created"), "{project}");
+            assert!(!project.contains("TEMP B-TREE"), "no sorting: {project}");
+        }
     }
 
     #[test]

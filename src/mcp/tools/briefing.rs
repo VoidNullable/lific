@@ -729,13 +729,20 @@ impl LificMcp {
         }));
         let (lines, items) = entries.into_iter().unzip();
 
-        let since = span.timestamp();
+        let since = format!("{}Z", span.timestamp().replace(' ', "T"));
+        // The lines below show how each comment begins. Nothing else in a
+        // briefing says how to read the rest of all of them.
+        let read_comments = if comments.is_empty() {
+            String::new()
+        } else {
+            format!(", in full: list_comments(identifier='{ident}', since='{since}')")
+        };
         Ok(Some(Section {
             key: "changes",
             items,
             heading: format!("Since {}", span.describe()),
             summary: Some(format!(
-                "Issues created {}, closed {}, otherwise moved {}. Pages edited {}. Comments {}.",
+                "Issues created {}, closed {}, otherwise moved {}. Pages edited {}. Comments {}{read_comments}.",
                 created.len(),
                 closed.len(),
                 moved.len(),
@@ -745,10 +752,7 @@ impl LificMcp {
             lines,
             total,
             total_is_floor: false,
-            more: format!(
-                "get_activity(identifier='{ident}', since='{}Z')",
-                since.replace(' ', "T")
-            ),
+            more: format!("get_activity(identifier='{ident}', since='{since}')"),
         }))
     }
 

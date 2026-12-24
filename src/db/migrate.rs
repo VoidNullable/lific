@@ -426,6 +426,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "status history index",
         include_str!("../../migrations/087_status_history_index.sql"),
     ),
+    (
+        88,
+        "comment time index",
+        include_str!("../../migrations/088_comment_time_index.sql"),
+    ),
 ];
 
 /// The migration whose data step runs in Rust: it rewrites stored page

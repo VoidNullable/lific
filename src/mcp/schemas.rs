@@ -484,8 +484,10 @@ pub struct AddCommentInput {
 #[serde(deny_unknown_fields)]
 pub struct ListCommentsInput {
     pub kind: Option<crate::db::models::CommentKind>,
-    #[schemars(description = "PRO-42, PRO-DOC-1 or DOC-1")]
+    #[schemars(description = "PRO-42, PRO-DOC-1, DOC-1 or PRO")]
     pub identifier: String,
+    #[schemars(description = "From this ISO date or datetime on, oldest first")]
+    pub since: Option<String>,
     pub author: Option<String>,
     #[schemars(description = "desc (default) or asc")]
     pub order: Option<String>,

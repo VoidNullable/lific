@@ -902,26 +902,70 @@ struct CommentLines<'a> {
 impl Display for CommentLines<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.comments.iter().try_for_each(|comment| {
-            write!(formatter, "[{}] ", comment.created_at)?;
-            if comment.kind == models::CommentKind::Verification {
-                formatter.write_str("[verification] ")?;
-            } else if comment.kind == models::CommentKind::Decision {
-                formatter.write_str("[decision] ")?;
-            }
-            writeln!(
+            write_comment_line(
                 formatter,
-                "{} ({}) | {} (seq: {}): {}",
-                comment.author,
-                comment.author_display_name,
+                comment,
                 reference_with_context(
                     self.context,
                     comment_reference_kind(self.parent_identifier, self.parent, comment.id),
                 ),
-                comment.seq,
-                comment.content
+                format_args!(""),
             )
         })
     }
+}
+
+/// Comments from all over a project. Each line says what it is on.
+struct ProjectCommentLines<'a> {
+    comments: &'a [models::Comment],
+    /// One for each comment, in the same order.
+    subjects: &'a [queries::comments::CommentSubject],
+    context: Option<&'a IssueLinkContext>,
+}
+
+impl Display for ProjectCommentLines<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.comments
+            .iter()
+            .zip(self.subjects)
+            .try_for_each(|(comment, subject)| {
+                write_comment_line(
+                    formatter,
+                    comment,
+                    reference_with_context(
+                        self.context,
+                        comment_reference_kind(&subject.identifier, subject.parent, comment.id),
+                    ),
+                    format_args!(
+                        " on {} ({})",
+                        subject.identifier,
+                        truncate_value(&subject.title, COMMENT_SUBJECT_CHARS)
+                    ),
+                )
+            })
+    }
+}
+
+/// Characters of an issue's or page's title beside a comment on it.
+const COMMENT_SUBJECT_CHARS: usize = 80;
+
+fn write_comment_line(
+    formatter: &mut fmt::Formatter<'_>,
+    comment: &models::Comment,
+    reference: Reference<'_>,
+    on: fmt::Arguments<'_>,
+) -> fmt::Result {
+    write!(formatter, "[{}] ", comment.created_at)?;
+    if comment.kind == models::CommentKind::Verification {
+        formatter.write_str("[verification] ")?;
+    } else if comment.kind == models::CommentKind::Decision {
+        formatter.write_str("[decision] ")?;
+    }
+    writeln!(
+        formatter,
+        "{} ({}) | {reference}{on} (seq: {}): {}",
+        comment.author, comment.author_display_name, comment.seq, comment.content
+    )
 }
 
 /// Render a plan + its step tree for get_plan output, with complete step
@@ -1511,6 +1555,38 @@ fn resolve_comment_parent(
     mcp.read(|conn| resolve_comment_parent_conn(conn, identifier))
 }
 
+/// The comments an identifier stands for: a thread, or a whole project.
+fn resolve_comment_scope(
+    mcp: &LificMcp,
+    identifier: &str,
+) -> Result<(queries::comments::CommentScope, String, Option<i64>), String> {
+    let missing = match resolve_comment_parent(mcp, identifier) {
+        Ok((parent, identifier, project_id)) => {
+            return Ok((parent.into(), identifier, project_id));
+        }
+        Err(missing) => missing,
+    };
+    mcp.read(|conn| {
+        let id = queries::resolve_project_identifier(conn, identifier)?;
+        queries::get_project(conn, id)
+    })
+    .map(|project| {
+        (
+            queries::comments::CommentScope::Project(project.id),
+            project.identifier,
+            Some(project.id),
+        )
+    })
+    // `PRO-999` can only be an issue, so its own error says more.
+    .map_err(|_| {
+        if identifier.contains('-') {
+            missing
+        } else {
+            unknown_identifier(identifier)
+        }
+    })
+}
+
 fn comment_updated_event(
     parent: queries::comments::CommentParent,
     project_id: Option<i64>,
@@ -2066,16 +2142,6 @@ impl LificMcp {
     fn empty_search_result(&self) -> String {
         self.no_projects_nudge()
             .unwrap_or_else(|| "No results found.".into())
-    }
-
-    /// LIF-583: reading a comment thread follows its parent's read access,
-    /// so a published project's comments are readable by every key.
-    fn require_comment_read_mcp(
-        &self,
-        parent: queries::comments::CommentParent,
-    ) -> Result<(), String> {
-        let project_id = self.read(|conn| parent.project_id(conn))?;
-        require_page_read_mcp(&self.db, project_id)
     }
 
     /// LIF-198: if `step_id` has a linked issue, require `min` role on that
@@ -5843,7 +5909,7 @@ No issues found."
 
     #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
-        description = "List comments on an issue or page."
+        description = "List comments on an issue, page or whole project."
     )]
     fn list_comments(&self, Parameters(input): Parameters<ListCommentsInput>) -> String {
         let mut log = ReadLog::new("list_comments");
@@ -5856,75 +5922,91 @@ No issues found."
         input: ListCommentsInput,
         log: &mut ReadLog,
     ) -> Result<String, String> {
-        let (parent, parent_identifier, parent_project) =
-            resolve_comment_parent(self, &input.identifier)?;
-        self.require_comment_read_mcp(parent)?;
-        match parent {
-            queries::comments::CommentParent::Issue(id) => {
-                log.entity(parent_project, "issue", id, parent_identifier.as_str());
+        use queries::comments::{CommentFilter, CommentParent, CommentScope};
+
+        let since = input
+            .since
+            .as_deref()
+            .map(queries::activity::normalize_since)
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let (scope, identifier, project_id) = resolve_comment_scope(self, input.identifier.trim())?;
+        // LIF-583: comments are as readable as what they are on, so a
+        // published project's are open to every key.
+        require_page_read_mcp(&self.db, project_id)?;
+        let (entity, id, reference) = match scope {
+            CommentScope::Thread(CommentParent::Issue(id)) => {
+                ("issue", id, ReferenceKind::Issue(&identifier))
             }
-            queries::comments::CommentParent::Page(id) => {
-                log.entity(parent_project, "page", id, parent_identifier.as_str());
+            CommentScope::Thread(CommentParent::Page(id)) => {
+                ("page", id, ReferenceKind::Page(&identifier, id))
             }
-        }
+            CommentScope::Project(id) => ("project", id, ReferenceKind::Project(&identifier)),
+        };
+        log.entity(project_id, entity, id, identifier.as_str());
 
         // An omitted limit means the shared default page, not the whole
         // thread: a comment body may be up to 256 KiB, so an unbounded read
         // is an unbounded bill against the agent's context window. An omitted
         // order means newest first for the same reason: if only one page of
         // a long thread survives the trip, it should be the page that carries
-        // the current state of the conversation.
+        // the current state of the conversation. A caller catching up from
+        // `since` wants the opposite: the order things were said in.
         let (limit, offset) = queries::page(input.limit, input.offset);
-        let order = input.order.as_deref().unwrap_or("desc");
+        let order = input
+            .order
+            .as_deref()
+            .unwrap_or_else(|| if since.is_some() { "asc" } else { "desc" });
         let link_context = current_issue_link_context();
-        let parent_kind = match parent {
-            queries::comments::CommentParent::Issue(_) => {
-                ReferenceKind::Issue(parent_identifier.as_str())
-            }
-            queries::comments::CommentParent::Page(page_id) => {
-                ReferenceKind::Page(parent_identifier.as_str(), page_id)
-            }
+        let context = link_context.as_deref();
+        let place = format!(
+            "{} {}{}",
+            if entity == "project" { "in" } else { "on" },
+            reference_with_context(context, reference),
+            since
+                .as_deref()
+                .map_or_else(String::new, |since| format!(" since {since} UTC")),
+        );
+        let same = if since.is_some() {
+            "since/kind/author/order/limit"
+        } else {
+            "kind/author/order/limit"
         };
 
-        let (page, total) = self.read(|conn| {
-            let comments = queries::comments::list_comments_by_kind(
+        let (page, total, subjects) = self.read(|conn| {
+            let (page, total) = queries::comments::list_matching_comments(
                 conn,
-                parent,
-                input.author.as_deref(),
-                Some(order),
-                Some(limit),
-                Some(offset),
-                None,
-                input.kind,
+                scope,
+                CommentFilter {
+                    kind: input.kind,
+                    author: input.author.as_deref(),
+                    since: since.as_deref(),
+                },
+                order,
+                limit,
+                offset,
             )?;
-            let total = queries::comments::count_comments_by_kind(
-                conn,
-                parent,
-                input.author.as_deref(),
-                input.kind,
-            )?;
-            Ok((comments, total))
+            let subjects = match scope {
+                CommentScope::Thread(_) => Vec::new(),
+                CommentScope::Project(_) => queries::comments::comment_subjects(conn, &page.items)?,
+            };
+            Ok((page, total, subjects))
         })?;
         let comments = page.items;
         if comments.is_empty() {
             return Ok(if total == 0 {
-                format!(
-                    "No comments on {}.",
-                    reference_with_context(link_context.as_deref(), parent_kind)
-                )
+                format!("No comments {place}.")
             } else {
-                format!(
-                    "No comments in this range on {} (offset {offset}, {total} total).",
-                    reference_with_context(link_context.as_deref(), parent_kind)
-                )
+                format!("No comments in this range {place} (offset {offset}, {total} total).")
             });
         }
         bounded_comment_response(
             comments.len(),
             || {
                 format!(
-                    "Comment #{} cannot fit the encoded response budget. To deliberately skip it, call list_comments with the same kind/author/order and offset={}.",
+                    "Comment #{} cannot fit the encoded response budget. To deliberately skip it, call list_comments with the same {} and offset={}.",
                     comments[0].id,
+                    same.trim_end_matches("/limit"),
                     offset + 1
                 )
             },
@@ -5944,59 +6026,60 @@ No issues found."
                             };
                             writeln!(
                                 output,
-                                "Showing {shown} {edge} of {total} comment(s) on {}:",
-                                reference_with_context(link_context.as_deref(), parent_kind)
+                                "Showing {shown} {edge} of {total} comment(s) {place}:"
                             )?;
                         }
                         (offset, _) if offset > 0 => {
                             writeln!(
                                 output,
-                                "Showing comments {}-{} of {total} on {} ({} first):",
+                                "Showing comments {}-{} of {total} {place} ({} first):",
                                 offset + 1,
                                 offset + shown,
-                                reference_with_context(link_context.as_deref(), parent_kind),
                                 if order == "desc" { "newest" } else { "oldest" }
                             )?;
                         }
                         _ => {
-                            writeln!(
-                                output,
-                                "{total} comment(s) on {}:",
-                                reference_with_context(link_context.as_deref(), parent_kind)
-                            )?;
+                            writeln!(output, "{total} comment(s) {place}:")?;
                         }
                     }
-                    write!(
-                        output,
-                        "{}",
-                        CommentLines {
-                            comments,
-                            parent_identifier: &parent_identifier,
-                            parent,
-                            context: link_context.as_deref(),
-                        }
-                    )?;
-                    has_more
-                .then(|| {
-                    // The continuation offset counts rows actually returned,
-                    // not the limit that was asked for. When the byte budget
-                    // cut the page short those two differ, and using the limit
-                    // would skip every row the budget refused to send.
-                    let remaining = total.saturating_sub(next_offset);
-                    if budget_limited {
-                        writeln!(
+                    match scope {
+                        CommentScope::Thread(parent) => write!(
                             output,
-                            "\n... {remaining} more comment(s): this page stopped at the response size budget, not the row limit; call again with the same kind/author/order/limit and offset={next_offset}"
-                        )
-                    } else {
-                        writeln!(
+                            "{}",
+                            CommentLines {
+                                comments,
+                                parent_identifier: &identifier,
+                                parent,
+                                context,
+                            }
+                        )?,
+                        CommentScope::Project(_) => write!(
                             output,
-                            "\n... {remaining} more comment(s): call again with the same kind/author/order/limit and offset={next_offset}"
-                        )
+                            "{}",
+                            ProjectCommentLines {
+                                comments,
+                                subjects: &subjects,
+                                context,
+                            }
+                        )?,
                     }
-                })
-                .transpose()
-                .map(|_| ())
+                    if has_more {
+                        // The continuation offset counts rows actually returned,
+                        // not the limit that was asked for. When the byte budget
+                        // cut the page short those two differ, and using the limit
+                        // would skip every row the budget refused to send.
+                        let remaining = total.saturating_sub(next_offset);
+                        let why = if budget_limited {
+                            " this page stopped at the response size budget, not the row limit;"
+                        } else {
+                            ""
+                        };
+                        writeln!(
+                            output,
+                            "\n... {remaining} more comment(s):{why} call again with the same {same} and offset={next_offset}"
+                        )?;
+                    }
+                    Ok(())
                 })
             },
         )
@@ -7554,6 +7637,8 @@ mod tests_blank_values;
 #[cfg(test)]
 mod tests_page_scope;
 
+#[cfg(test)]
+mod tests_comments_since;
 #[cfg(test)]
 mod tests_decisions;
 #[cfg(test)]
@@ -13193,6 +13278,7 @@ mod tests {
         }));
 
         let mine = m.list_comments(Parameters(ListCommentsInput {
+            since: None,
             kind: None,
             identifier: "PRJ-1".into(),
             author: Some("testuser".into()),
@@ -13203,6 +13289,7 @@ mod tests {
         assert!(mine.contains("Mine"), "got: {mine}");
 
         let ghost = m.list_comments(Parameters(ListCommentsInput {
+            since: None,
             kind: None,
             identifier: "PRJ-1".into(),
             author: Some("ghost".into()),
@@ -13235,6 +13322,7 @@ mod tests {
         // Same-second timestamps tiebreak on id, so desc puts the later
         // comment first.
         let listing = m.list_comments(Parameters(ListCommentsInput {
+            since: None,
             identifier: "PRJ-1".into(),
             author: None,
             order: Some("desc".into()),
@@ -13247,6 +13335,7 @@ mod tests {
         assert!(second < first, "desc must list newest first: {listing}");
 
         let bad = m.list_comments(Parameters(ListCommentsInput {
+            since: None,
             kind: None,
             identifier: "PRJ-1".into(),
             author: None,
