@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build && bun scripts/export-markdown.mjs && bun run check:exports",
     "check:exports": "bun scripts/check-exports.mjs",
+    "traffic": "bun scripts/traffic.mjs",
     "start": "next start",
     "deploy": "bun run build && wrangler deploy",
     "postinstall": "fumadocs-mdx"
