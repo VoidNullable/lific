@@ -212,14 +212,19 @@ export default function Home() {
             <div>
               <h2>Answer your agents from your phone</h2>
               <p className="lead">
-                An agent that needs a decision writes the choices in an issue and gives it to you.
-                Tick a date and see what it makes of it.
+                An agent that needs a decision leaves its issue waiting on you and takes another one.
+                Answer it, clear the wait, and it’s back in the queue for whichever agent looks next.
+              </p>
+            </div>
+            <Phone>
+              <p className="note">
+                Lific doesn’t wake an agent up. If your answer can’t wait, have a{" "}
+                <a href="/docs/rest-api/sync#webhooks">webhook</a> start one.
               </p>
               <p className="links">
                 <a href="/guides/mobile-issue-tracker">Open Lific on your phone</a>
               </p>
-            </div>
-            <Phone />
+            </Phone>
           </div>
         </section>
 
@@ -229,13 +234,13 @@ export default function Home() {
               <h2>Milestones stay open until their checks pass</h2>
               <p className="lead">
                 All five issues in this one are closed. But when an agent replayed each refund 100
-                times, one was paid out twice. Try to complete it anyway.
+                times, one was paid out twice, so it recorded that check as failed. Try to complete
+                the milestone anyway.
               </p>
             </div>
-            <Milestone />
-            <p className="links">
+            <Milestone>
               <a href="/docs/concepts/features-and-milestones">How milestones work</a>
-            </p>
+            </Milestone>
           </div>
         </section>
 
