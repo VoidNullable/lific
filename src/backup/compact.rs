@@ -88,12 +88,21 @@ pub(super) fn run(db_path: &Path) {
     let before = size(db_path);
     match shrink(db_path, &mut || {}) {
         Ok(Outcome::Shrunk(held)) => {
+            let after = size(db_path);
+            // A read that is still running can keep the file as long as it
+            // was, and on Windows any connection that maps it does. A later
+            // checkpoint without one cuts it, or new data fills the rest.
+            let done = if after < before {
+                "gave the database's empty space back to the disk"
+            } else {
+                "the database needs less space now, but an open connection keeps its file as large as it was"
+            };
             info!(
                 before_kb = before / 1024,
-                after_kb = size(db_path) / 1024,
+                after_kb = after / 1024,
                 seconds = started.elapsed().as_secs_f32(),
                 writes_waited_ms = held.as_millis(),
-                "gave the database's empty space back to the disk"
+                "{done}"
             );
         }
         Ok(Outcome::Unneeded | Outcome::Busy) => {}
@@ -410,7 +419,10 @@ mod tests {
 
         assert!(shrunk(shrink(&path, &mut || {})));
 
-        assert!(file_len(&path) < len / 2, "{} of {len}", file_len(&path));
+        // Windows can't shorten a file that a connection has mapped.
+        if !cfg!(windows) {
+            assert!(file_len(&path) < len / 2, "{} of {len}", file_len(&path));
+        }
         assert_eq!(file_len(&with_suffix(&path, "-wal")), 0);
         assert_eq!(contents(&pool.read().unwrap()), before);
         pool.write()
@@ -420,6 +432,13 @@ mod tests {
         assert_eq!(contents(&pool.read().unwrap()).0, before.0 + 1);
         assert_sound(&path);
         assert_eq!(shrink(&path, &mut || {}).unwrap(), Outcome::Unneeded);
+        drop(pool);
+        Connection::open(&path)
+            .unwrap()
+            .execute("INSERT INTO kept VALUES ('last', '')", [])
+            .unwrap();
+        assert!(file_len(&path) < len / 2, "{} of {len}", file_len(&path));
+        assert_sound(&path);
     }
 
     #[test]
