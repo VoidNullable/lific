@@ -7,14 +7,14 @@ import "./globals.css";
 export const metadata: Metadata = {
   metadataBase: new URL("https://lific.dev"),
   applicationName: "Lific",
-  title: "Lific · An issue tracker for you and your coding agents",
+  title: "Lific · An issue tracker for you and your prolific agents",
   description:
     "A free, self-hosted issue tracker built for coding agents. Single binary, native MCP. Plans and issues live on your server instead of in the context window, so work outlives the session.",
   // NOTE: no `alternates.canonical` here. Metadata is inherited by every
   // route; a site-wide canonical of "/" would tell crawlers all docs pages
   // are duplicates of the homepage. Each page sets its own canonical.
   openGraph: {
-    title: "Lific · An issue tracker for you and your coding agents",
+    title: "Lific · An issue tracker for you and your prolific agents",
     description:
       "An issue tracker built for coding agents. Plans and issues live on your server instead of in the context window, so work outlives the session.",
     url: "https://lific.dev",
@@ -25,13 +25,13 @@ export const metadata: Metadata = {
         url: "/og.png",
         width: 2400,
         height: 1260,
-        alt: "Lific, an issue tracker for you and your coding agents, beside a project's overview",
+        alt: "Lific, an issue tracker for you and your prolific agents, beside a project's overview",
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "Lific · An issue tracker for you and your coding agents",
+    title: "Lific · An issue tracker for you and your prolific agents",
     description:
       "An issue tracker built for coding agents. Plans and issues live on your server instead of in the context window.",
     images: ["/og.png"],

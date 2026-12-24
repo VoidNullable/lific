@@ -150,7 +150,7 @@ export const LinkPreview: React.FC = () => {
       <div style={{ position: "absolute", width: 1200, height: h, transform: `scale(${k})`, transformOrigin: "0 0" }}>
         <Lockup x={68} y={190 + dy} size={150} ink={INK} lizzy="#fff" />
         <Headline left={72} top={262 + dy} size={47} width={440}>
-          An issue tracker for you and your coding agents
+          An issue tracker for you and your prolific agents
         </Headline>
         <Headline left={72} top={h - 90} size={30}>
           lific.dev

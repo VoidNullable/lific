@@ -3,7 +3,7 @@ import { guidePath, guides, type GuideSlug } from "@/lib/guides";
 import { SiteHeader } from "../components/SiteHeader";
 
 export function guideMetadata(path: string, title: string, description: string): Metadata {
-  const images = [{ url: "/og.png", width: 2400, height: 1260, alt: "Lific, an issue tracker for you and your coding agents" }];
+  const images = [{ url: "/og.png", width: 2400, height: 1260, alt: "Lific, an issue tracker for you and your prolific agents" }];
   return {
     title: `${title} · Lific`,
     description,

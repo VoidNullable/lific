@@ -116,7 +116,7 @@ export default function Home() {
         <section className="field green hero">
           <div className="inner">
             <div className="hero-words">
-              <h1>An issue tracker for you and your coding agents</h1>
+              <h1>An issue tracker for you and your prolific agents</h1>
               <p className="lead">
                 An agent claims an issue before it starts, and only one can hold it. Anything that
                 needs you waits in your Inbox.

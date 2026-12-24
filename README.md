@@ -2,7 +2,7 @@
   <a href="https://lific.dev">
     <picture>
       <source media="(max-width: 600px)" srcset="docs/assets/readme-hero-phone.png">
-      <img src="docs/assets/readme-hero.png" alt="Lific, an issue tracker for you and your coding agents. The Home page lists three issues that need you, three that agents can take, and one that OpenCode holds for another hour.">
+      <img src="docs/assets/readme-hero.png" alt="Lific, an issue tracker for you and your prolific agents. The Home page lists three issues that need you, three that agents can take, and one that OpenCode holds for another hour.">
     </picture>
   </a>
 </p>

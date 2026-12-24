@@ -26,7 +26,7 @@ export const ReadmeHero: React.FC = () => (
     <Lockup x={72} y={176} size={148} ink={INK} lizzy="#fff" />
     {/* Level with the agents' column of the page below it. */}
     <Headline left={924} top={76} size={52} width={700}>
-      An issue tracker for you and your coding agents
+      An issue tracker for you and your prolific agents
     </Headline>
     <Crop src="v4/home.png" full={[1100, 700]} view={[0, 0, 1100, 560]} left={72} top={252} width={1536} radius={24} />
   </Rounded>
@@ -38,7 +38,7 @@ export const ReadmeHeroPhone: React.FC = () => (
   <Rounded tone="green" phone>
     <Lockup x={68} y={186} size={160} ink={INK} lizzy="#fff" />
     <Headline left={72} top={254} size={80} width={940}>
-      An issue tracker for you and your coding agents
+      An issue tracker for you and your prolific agents
     </Headline>
     <Crop src="v4/home-phone.png" full={[390, 1100]} view={[0, 0, 390, 700]} left={68} top={472} width={944} radius={36} />
   </Rounded>

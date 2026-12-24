@@ -33,7 +33,7 @@ export const metadata: Metadata = {
         url: "/og.png",
         width: 2400,
         height: 1260,
-        alt: "Lific, an issue tracker for you and your coding agents, beside a project's overview",
+        alt: "Lific, an issue tracker for you and your prolific agents, beside a project's overview",
       },
     ],
   },
