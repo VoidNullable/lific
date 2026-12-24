@@ -1547,6 +1547,846 @@
      "containers": 12
     }
    ]
+  },
+  "gitlab": {
+   "name": "GitLab",
+   "version": "19.7.0",
+   "date": "2026-12-24",
+   "source": "https://docs.gitlab.com/install/docker/installation/",
+   "images": {
+    "gitlab/gitlab-ce:19.7.0-ce.0": "sha256:ee679d1bf127f7494bf39b8028193b4fab2dc71705856c19fc6f78ef94fc3716"
+   },
+   "machine": {
+    "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+    "cores": "8-11,24-27",
+    "kernel": "7.3.5-2-cachyos",
+    "os": "CachyOS",
+    "docker": "29.10.0"
+   },
+   "summary": {
+    "download_bytes": 1325833490,
+    "installed_bytes": 3625026048,
+    "containers": 1,
+    "processes": {
+     "median": 83,
+     "min": 82,
+     "max": 83
+    },
+    "needs": [
+     "Docker"
+    ],
+    "rest_bytes": {
+     "median": 3828659200,
+     "min": 3820441600,
+     "max": 3852866560
+    },
+    "rest_private_bytes": {
+     "median": 3361492992,
+     "min": 3353346048,
+     "max": 3384987648
+    },
+    "busy_bytes": {
+     "median": 4620925952,
+     "min": 4600697856,
+     "max": 4637077504
+    },
+    "busy_private_bytes": {
+     "median": 4150964224,
+     "min": 4131217408,
+     "max": 4167004160
+    },
+    "after_bytes": {
+     "median": 4653758464,
+     "min": 4633257984,
+     "max": 4657203200
+    },
+    "after_private_bytes": {
+     "median": 4181979136,
+     "min": 4163710976,
+     "max": 4186935296
+    },
+    "data_bytes": {
+     "median": 426262528,
+     "min": 425205760,
+     "max": 426336256
+    }
+   },
+   "runs": [
+    {
+     "load": 8.5625,
+     "rest": {
+      "anon": 3205464064,
+      "shmem": 147881984,
+      "file": 294457344,
+      "swap": 0,
+      "cpu_us": 63999358,
+      "processes": 83,
+      "pss": 3820441600
+     },
+     "idle_cpu_ms_per_minute": 4715.820946612274,
+     "create_seconds": 68.80650060100015,
+     "read_seconds": 58.59850136004388,
+     "busy": {
+      "anon": 3974733824,
+      "shmem": 156483584,
+      "file": 351309824,
+      "swap": 0,
+      "cpu_us": 311250589,
+      "processes": 95,
+      "pss": 4600697856
+     },
+     "after": {
+      "anon": 4006981632,
+      "shmem": 156729344,
+      "file": 353325056,
+      "swap": 0,
+      "cpu_us": 315371366,
+      "processes": 95,
+      "pss": 4633257984
+     },
+     "start_seconds": [
+      36.18633062695153,
+      37.24498633702751
+     ],
+     "data_bytes": 426336256,
+     "containers": 1
+    },
+    {
+     "load": 7.5654296875,
+     "rest": {
+      "anon": 3213262848,
+      "shmem": 148230144,
+      "file": 294731776,
+      "swap": 0,
+      "cpu_us": 63762941,
+      "processes": 83,
+      "pss": 3828659200
+     },
+     "idle_cpu_ms_per_minute": 4285.353981421861,
+     "create_seconds": 68.00956836598925,
+     "read_seconds": 58.581005263957195,
+     "busy": {
+      "anon": 4010635264,
+      "shmem": 156368896,
+      "file": 351416320,
+      "swap": 0,
+      "cpu_us": 309738160,
+      "processes": 95,
+      "pss": 4637077504
+     },
+     "after": {
+      "anon": 4025290752,
+      "shmem": 156688384,
+      "file": 353497088,
+      "swap": 0,
+      "cpu_us": 313769229,
+      "processes": 95,
+      "pss": 4653758464
+     },
+     "start_seconds": [
+      36.8061793660745,
+      36.429353451007046
+     ],
+     "data_bytes": 426262528,
+     "containers": 1
+    },
+    {
+     "load": 7.82861328125,
+     "rest": {
+      "anon": 3237871616,
+      "shmem": 147116032,
+      "file": 293773312,
+      "swap": 0,
+      "cpu_us": 64882086,
+      "processes": 82,
+      "pss": 3852866560
+     },
+     "idle_cpu_ms_per_minute": 3926.8942717747555,
+     "create_seconds": 69.0712504030671,
+     "read_seconds": 57.35959312308114,
+     "busy": {
+      "anon": 3996311552,
+      "shmem": 154652672,
+      "file": 349040640,
+      "swap": 0,
+      "cpu_us": 307583809,
+      "processes": 90,
+      "pss": 4620925952
+     },
+     "after": {
+      "anon": 4031913984,
+      "shmem": 155021312,
+      "file": 351178752,
+      "swap": 0,
+      "cpu_us": 311728801,
+      "processes": 97,
+      "pss": 4657203200
+     },
+     "start_seconds": [
+      35.94173569208942,
+      36.29809216107242
+     ],
+     "data_bytes": 425205760,
+     "containers": 1
+    }
+   ]
+  },
+  "openproject": {
+   "name": "OpenProject",
+   "version": "18.0.3",
+   "date": "2026-12-24",
+   "source": "https://www.openproject.org/docs/installation-and-operations/installation/docker/",
+   "images": {
+    "openproject/openproject:18.0.3": "sha256:0fa5d6268bcd863f011ec204d56656b6df3fcee497983e79644234e4cec9bf40"
+   },
+   "machine": {
+    "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+    "cores": "8-11,24-27",
+    "kernel": "7.3.5-2-cachyos",
+    "os": "CachyOS",
+    "docker": "29.10.0"
+   },
+   "summary": {
+    "download_bytes": 755875118,
+    "installed_bytes": 2138315776,
+    "containers": 1,
+    "processes": {
+     "median": 31,
+     "min": 30,
+     "max": 31
+    },
+    "needs": [
+     "Docker"
+    ],
+    "rest_bytes": {
+     "median": 2134525952,
+     "min": 2034063360,
+     "max": 2205681664
+    },
+    "rest_private_bytes": {
+     "median": 1988403200,
+     "min": 1889406976,
+     "max": 2059509760
+    },
+    "busy_bytes": {
+     "median": 3232713728,
+     "min": 3225356288,
+     "max": 3319439360
+    },
+    "busy_private_bytes": {
+     "median": 3086286848,
+     "min": 3079897088,
+     "max": 3173212160
+    },
+    "after_bytes": {
+     "median": 3233086464,
+     "min": 3226506240,
+     "max": 3319877632
+    },
+    "after_private_bytes": {
+     "median": 3086598144,
+     "min": 3081003008,
+     "max": 3173482496
+    },
+    "data_bytes": {
+     "median": 119861248,
+     "min": 119640064,
+     "max": 119902208
+    }
+   },
+   "runs": [
+    {
+     "load": 8.38037109375,
+     "rest": {
+      "anon": 2036482048,
+      "shmem": 23027712,
+      "file": 23076864,
+      "swap": 0,
+      "cpu_us": 59387586,
+      "processes": 30,
+      "pss": 2205681664
+     },
+     "idle_cpu_ms_per_minute": 242.1537773186729,
+     "create_seconds": 81.26977147604339,
+     "read_seconds": 94.91940218501259,
+     "busy": {
+      "anon": 3131588608,
+      "shmem": 41623552,
+      "file": 71229440,
+      "swap": 0,
+      "cpu_us": 395119846,
+      "processes": 36,
+      "pss": 3319439360
+     },
+     "after": {
+      "anon": 3131822080,
+      "shmem": 41660416,
+      "file": 71483392,
+      "swap": 0,
+      "cpu_us": 395324824,
+      "processes": 36,
+      "pss": 3319877632
+     },
+     "start_seconds": [
+      41.19044115697034,
+      41.50862961506937
+     ],
+     "data_bytes": 119640064,
+     "containers": 1
+    },
+    {
+     "load": 8.63671875,
+     "rest": {
+      "anon": 1965379584,
+      "shmem": 23023616,
+      "file": 23072768,
+      "swap": 0,
+      "cpu_us": 59301436,
+      "processes": 31,
+      "pss": 2134525952
+     },
+     "idle_cpu_ms_per_minute": 219.21411718436312,
+     "create_seconds": 77.06218378897756,
+     "read_seconds": 99.87874450802337,
+     "busy": {
+      "anon": 3044560896,
+      "shmem": 41725952,
+      "file": 71479296,
+      "swap": 0,
+      "cpu_us": 384098041,
+      "processes": 35,
+      "pss": 3232713728
+     },
+     "after": {
+      "anon": 3044835328,
+      "shmem": 41762816,
+      "file": 71733248,
+      "swap": 0,
+      "cpu_us": 384298039,
+      "processes": 35,
+      "pss": 3233086464
+     },
+     "start_seconds": [
+      40.926118958042935,
+      41.475842769956216
+     ],
+     "data_bytes": 119861248,
+     "containers": 1
+    },
+    {
+     "load": 8.5576171875,
+     "rest": {
+      "anon": 1866358784,
+      "shmem": 23048192,
+      "file": 23097344,
+      "swap": 0,
+      "cpu_us": 60132044,
+      "processes": 31,
+      "pss": 2034063360
+     },
+     "idle_cpu_ms_per_minute": 199.73760101153343,
+     "create_seconds": 76.96481390297413,
+     "read_seconds": 90.1414363560034,
+     "busy": {
+      "anon": 3038179328,
+      "shmem": 41717760,
+      "file": 71553024,
+      "swap": 0,
+      "cpu_us": 381682542,
+      "processes": 35,
+      "pss": 3225356288
+     },
+     "after": {
+      "anon": 3039141888,
+      "shmem": 41861120,
+      "file": 71929856,
+      "swap": 0,
+      "cpu_us": 381926365,
+      "processes": 35,
+      "pss": 3226506240
+     },
+     "start_seconds": [
+      41.34258647193201,
+      40.98898513393942
+     ],
+     "data_bytes": 119902208,
+     "containers": 1
+    }
+   ]
+  },
+  "redmine": {
+   "name": "Redmine",
+   "version": "7.0.4",
+   "date": "2026-12-24",
+   "source": "https://hub.docker.com/_/redmine",
+   "images": {
+    "redmine:7.0.4-alpine": "sha256:f5141c9fa24e9fb539ff07bac99865379d503f4e4dd29cc058daeee3cb4b483e"
+   },
+   "machine": {
+    "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+    "cores": "8-11,24-27",
+    "kernel": "7.3.5-2-cachyos",
+    "os": "CachyOS",
+    "docker": "29.10.0"
+   },
+   "summary": {
+    "download_bytes": 229678343,
+    "installed_bytes": 515594752,
+    "containers": 1,
+    "processes": {
+     "median": 1,
+     "min": 1,
+     "max": 1
+    },
+    "needs": [
+     "Docker"
+    ],
+    "rest_bytes": {
+     "median": 221822976,
+     "min": 191275008,
+     "max": 233218048
+    },
+    "rest_private_bytes": {
+     "median": 203943936,
+     "min": 172994560,
+     "max": 214855680
+    },
+    "busy_bytes": {
+     "median": 218992640,
+     "min": 208799744,
+     "max": 219877376
+    },
+    "busy_private_bytes": {
+     "median": 198815744,
+     "min": 188919808,
+     "max": 199798784
+    },
+    "after_bytes": {
+     "median": 218873856,
+     "min": 208719872,
+     "max": 219758592
+    },
+    "after_private_bytes": {
+     "median": 198705152,
+     "min": 188829696,
+     "max": 199688192
+    },
+    "data_bytes": {
+     "median": 1445888,
+     "min": 1445888,
+     "max": 1445888
+    }
+   },
+   "runs": [
+    {
+     "load": 7.42431640625,
+     "rest": {
+      "anon": 214855680,
+      "shmem": 0,
+      "file": 65536,
+      "swap": 0,
+      "cpu_us": 3946258,
+      "processes": 1,
+      "pss": 233218048
+     },
+     "idle_cpu_ms_per_minute": 2.6579829950658858,
+     "create_seconds": 19.391051426995546,
+     "read_seconds": 23.856059600017034,
+     "busy": {
+      "anon": 198815744,
+      "shmem": 0,
+      "file": 4812800,
+      "swap": 0,
+      "cpu_us": 46549959,
+      "processes": 1,
+      "pss": 218992640
+     },
+     "after": {
+      "anon": 198705152,
+      "shmem": 0,
+      "file": 4812800,
+      "swap": 0,
+      "cpu_us": 46583182,
+      "processes": 1,
+      "pss": 218873856
+     },
+     "start_seconds": [
+      4.290676712989807,
+      4.16629208100494
+     ],
+     "data_bytes": 1445888,
+     "containers": 1
+    },
+    {
+     "load": 7.20751953125,
+     "rest": {
+      "anon": 172994560,
+      "shmem": 0,
+      "file": 65536,
+      "swap": 0,
+      "cpu_us": 4013795,
+      "processes": 1,
+      "pss": 191275008
+     },
+     "idle_cpu_ms_per_minute": 2.665980406374195,
+     "create_seconds": 19.802776571013965,
+     "read_seconds": 24.47172808495816,
+     "busy": {
+      "anon": 199798784,
+      "shmem": 0,
+      "file": 4812800,
+      "swap": 0,
+      "cpu_us": 47670417,
+      "processes": 1,
+      "pss": 219877376
+     },
+     "after": {
+      "anon": 199688192,
+      "shmem": 0,
+      "file": 4812800,
+      "swap": 0,
+      "cpu_us": 47704018,
+      "processes": 1,
+      "pss": 219758592
+     },
+     "start_seconds": [
+      4.282882921979763,
+      4.245588166988455
+     ],
+     "data_bytes": 1445888,
+     "containers": 1
+    },
+    {
+     "load": 7.49365234375,
+     "rest": {
+      "anon": 203943936,
+      "shmem": 0,
+      "file": 65536,
+      "swap": 0,
+      "cpu_us": 4014863,
+      "processes": 1,
+      "pss": 221822976
+     },
+     "idle_cpu_ms_per_minute": 2.6199814476501357,
+     "create_seconds": 19.179631487000734,
+     "read_seconds": 23.838571254047565,
+     "busy": {
+      "anon": 188919808,
+      "shmem": 0,
+      "file": 4812800,
+      "swap": 0,
+      "cpu_us": 46638450,
+      "processes": 1,
+      "pss": 208799744
+     },
+     "after": {
+      "anon": 188829696,
+      "shmem": 0,
+      "file": 4812800,
+      "swap": 0,
+      "cpu_us": 46671849,
+      "processes": 1,
+      "pss": 208719872
+     },
+     "start_seconds": [
+      4.216470549115911,
+      4.206288416986354
+     ],
+     "data_bytes": 1445888,
+     "containers": 1
+    }
+   ]
+  },
+  "taiga": {
+   "name": "Taiga",
+   "version": "6.10.2",
+   "date": "2026-12-24",
+   "source": "https://github.com/taigaio/taiga-docker/tree/e12c106b265ab8c51ee7e62b744ffddd0f0d9771",
+   "images": {
+    "nginx:1.19-alpine": "sha256:07ab71a2c8e4ecb19a5a5abcfb3a4f175946c001c8af288b1aa766d67b0d05d2",
+    "postgres:12.3": "sha256:a06e6e6e519b7a329c419f8221edec66cfc45511e8b80e262c12103ba745cf19",
+    "rabbitmq:3.8-management-alpine": "sha256:c3e526769bfd885c898d1132e1008b216800e8543619c30d5959b220285564ef",
+    "taigaio/taiga-back:6.10.2": "sha256:4beed8f62c9ffbbcea824aa01c48fa72a2c2f713be6732e2ee37d2e777843f51",
+    "taigaio/taiga-events:6.10.0": "sha256:92fc0822564f891700d74d23fa44951adf2845cf50c9e56bfd0ef29abdc1ab40",
+    "taigaio/taiga-front:6.10.3": "sha256:570c8792ce802ff803a2275967e1d593cdd7c748e2d63163c4dab35fe2d2d646",
+    "taigaio/taiga-protected:6.10.1": "sha256:fd4568a97a59225db90f422594cf0e05010be50c9a2a383c01477c5ee521d393"
+   },
+   "machine": {
+    "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+    "cores": "8-11,24-27",
+    "kernel": "7.3.5-2-cachyos",
+    "os": "CachyOS",
+    "docker": "29.10.0"
+   },
+   "summary": {
+    "download_bytes": 560297862,
+    "installed_bytes": 1570335744,
+    "containers": 9,
+    "processes": {
+     "median": 42,
+     "min": 42,
+     "max": 42
+    },
+    "needs": [
+     "PostgreSQL",
+     "RabbitMQ",
+     "Docker"
+    ],
+    "rest_bytes": {
+     "median": 1020721152,
+     "min": 1019082752,
+     "max": 1067154432
+    },
+    "rest_private_bytes": {
+     "median": 914661376,
+     "min": 912998400,
+     "max": 961929216
+    },
+    "busy_bytes": {
+     "median": 1058094080,
+     "min": 1054445568,
+     "max": 1104018432
+    },
+    "busy_private_bytes": {
+     "median": 961069056,
+     "min": 957526016,
+     "max": 1008173056
+    },
+    "after_bytes": {
+     "median": 1059972096,
+     "min": 1057099776,
+     "max": 1104040960
+    },
+    "after_private_bytes": {
+     "median": 965292032,
+     "min": 962617344,
+     "max": 1008087040
+    },
+    "data_bytes": {
+     "median": 1053126656,
+     "min": 909799424,
+     "max": 1053810688
+    }
+   },
+   "runs": [
+    {
+     "load": 7.72900390625,
+     "rest": {
+      "anon": 828641280,
+      "shmem": 84357120,
+      "file": 98168832,
+      "swap": 0,
+      "cpu_us": 17697320,
+      "processes": 42,
+      "pss": 1019082752
+     },
+     "idle_cpu_ms_per_minute": 1699.999374254708,
+     "create_seconds": 51.06447834998835,
+     "read_seconds": 15.180924943066202,
+     "busy": {
+      "anon": 867520512,
+      "shmem": 93548544,
+      "file": 130363392,
+      "swap": 0,
+      "cpu_us": 125478891,
+      "processes": 42,
+      "pss": 1058094080
+     },
+     "after": {
+      "anon": 871743488,
+      "shmem": 93548544,
+      "file": 130371584,
+      "swap": 0,
+      "cpu_us": 128156525,
+      "processes": 42,
+      "pss": 1059972096
+     },
+     "start_seconds": [
+      7.4797968899365515,
+      7.290157423005439
+     ],
+     "data_bytes": 909799424,
+     "containers": 9
+    },
+    {
+     "load": 8.58984375,
+     "rest": {
+      "anon": 830304256,
+      "shmem": 84357120,
+      "file": 98168832,
+      "swap": 0,
+      "cpu_us": 17567521,
+      "processes": 42,
+      "pss": 1020721152
+     },
+     "idle_cpu_ms_per_minute": 1703.1805983682455,
+     "create_seconds": 50.74733557901345,
+     "read_seconds": 14.844701183959842,
+     "busy": {
+      "anon": 863977472,
+      "shmem": 93548544,
+      "file": 130355200,
+      "swap": 0,
+      "cpu_us": 124374270,
+      "processes": 42,
+      "pss": 1054445568
+     },
+     "after": {
+      "anon": 869036032,
+      "shmem": 93581312,
+      "file": 130392064,
+      "swap": 0,
+      "cpu_us": 126942046,
+      "processes": 43,
+      "pss": 1057099776
+     },
+     "start_seconds": [
+      7.271128629916348,
+      7.09749544702936
+     ],
+     "data_bytes": 1053126656,
+     "containers": 9
+    },
+    {
+     "load": 8.35546875,
+     "rest": {
+      "anon": 877572096,
+      "shmem": 84357120,
+      "file": 98168832,
+      "swap": 0,
+      "cpu_us": 17724827,
+      "processes": 42,
+      "pss": 1067154432
+     },
+     "idle_cpu_ms_per_minute": 1689.6618174086414,
+     "create_seconds": 50.40110079094302,
+     "read_seconds": 14.871343272039667,
+     "busy": {
+      "anon": 914624512,
+      "shmem": 93548544,
+      "file": 130355200,
+      "swap": 0,
+      "cpu_us": 124426905,
+      "processes": 42,
+      "pss": 1104018432
+     },
+     "after": {
+      "anon": 914505728,
+      "shmem": 93581312,
+      "file": 130392064,
+      "swap": 0,
+      "cpu_us": 127107415,
+      "processes": 42,
+      "pss": 1104040960
+     },
+     "start_seconds": [
+      7.239027992007323,
+      7.2562223569257185
+     ],
+     "data_bytes": 1053810688,
+     "containers": 9
+    }
+   ]
+  },
+  "huly": {
+   "name": "Huly",
+   "version": "0.7.426",
+   "date": "2026-12-24",
+   "source": "https://github.com/hcengineering/huly-selfhost/tree/ca3808a57c83518b971343df7d073753f38796ed",
+   "images": {
+    "cockroachdb/cockroach:v24.2.10": "sha256:885d9b0e3243f262976763717e547dbbe75ca999548f7a4ea95fcd30a9aee66c",
+    "docker.redpanda.com/redpandadata/redpanda:v24.3.6": "sha256:04baa40ed34edf86028396f762be802f3b6b0acaab65e9de696a3f15d54c550f",
+    "elasticsearch:7.14.2": "sha256:f05ab7f4d2aa5040813a0ea4eb76fa99bb31459937a4539efe2f2c2dbb2109fb",
+    "hardcoreeng/account:v0.7.426": "sha256:a77b42617b7c88e886458966c0001952c22f882feb44f78e9f6f8d89d7e73c1c",
+    "hardcoreeng/collaborator:v0.7.426": "sha256:2747295c2cf5de05d6ea8ec90173891f28ede3064d45354a8069ebfe769f279f",
+    "hardcoreeng/front:v0.7.426": "sha256:96d5270cb1f46cbe2d67a9cee79a83f184bbf5b6daf02ee8e2cbbb2522ce759f",
+    "hardcoreeng/fulltext:v0.7.426": "sha256:e8670c41aab79b0e4e15230aad61e2e7e886e57cc83796e92ecb3c4d1f99209a",
+    "hardcoreeng/hulykvs:v0.7.426": "sha256:765ca15bb643e4f8d42dba9bc0bf0d0e668ee5ced8fb1c432abb142946b09d4f",
+    "hardcoreeng/rekoni-service:v0.7.426": "sha256:d148cefc5e55372a4d5d513626136618f814ee341eff1be9deffbeb74c8b5fed",
+    "hardcoreeng/stats:v0.7.426": "sha256:9a08a6ec7f80e13d3d3694247087751727227152bb23fdc88f53f8fae1a07183",
+    "hardcoreeng/transactor:v0.7.426": "sha256:4bbf156ff7ba06c665930d40bb577f6b549d1f9eeaa7270de5d98ac7fdd7465c",
+    "hardcoreeng/workspace:v0.7.426": "sha256:9a95e4fc7616fb427111400191a9cff42e5e8e56c893c61bfa15055b1bfadb53",
+    "nginx:1.21.3": "sha256:644a70516a26004c97d0d85c7fe1d0c3a67ea8ab7ddf4aff193d9f301670cf36",
+    "pgsty/silo:RELEASE.2026-12-16T00-00-00Z": "sha256:e4c99e238f95c277084ff4ea3d1767cda5cd53739d1405d86f5bb6cfa5022d8f"
+   },
+   "machine": {
+    "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+    "cores": "8-11,24-27",
+    "kernel": "7.3.5-2-cachyos",
+    "os": "CachyOS",
+    "docker": "29.10.0"
+   },
+   "summary": {
+    "download_bytes": 2671987744,
+    "installed_bytes": 6060385280,
+    "containers": 14,
+    "processes": {
+     "median": 18,
+     "min": 18,
+     "max": 18
+    },
+    "needs": [
+     "CockroachDB",
+     "Redpanda",
+     "Elasticsearch",
+     "S3 storage",
+     "Docker"
+    ],
+    "rest_bytes": {
+     "median": 3474739200,
+     "min": 3466440704,
+     "max": 3485656064
+    },
+    "rest_private_bytes": {
+     "median": 2881527808,
+     "min": 2875785216,
+     "max": 2894958592
+    }
+   },
+   "runs": [
+    {
+     "load": 9.10107421875,
+     "rest": {
+      "anon": 2894954496,
+      "shmem": 4096,
+      "file": 69779456,
+      "swap": 0,
+      "cpu_us": 30243514,
+      "processes": 18,
+      "pss": 3485656064
+     },
+     "idle_cpu_ms_per_minute": 2985.392693690193,
+     "containers": 14
+    },
+    {
+     "load": 7.0029296875,
+     "rest": {
+      "anon": 2881523712,
+      "shmem": 4096,
+      "file": 69660672,
+      "swap": 0,
+      "cpu_us": 31529551,
+      "processes": 18,
+      "pss": 3474739200
+     },
+     "idle_cpu_ms_per_minute": 3085.3930425928547,
+     "containers": 14
+    },
+    {
+     "load": 7.27392578125,
+     "rest": {
+      "anon": 2875781120,
+      "shmem": 4096,
+      "file": 69705728,
+      "swap": 0,
+      "cpu_us": 30898445,
+      "processes": 18,
+      "pss": 3466440704
+     },
+     "idle_cpu_ms_per_minute": 2956.9055352117916,
+     "containers": 14
+    }
+   ]
   }
  },
  "work": {
