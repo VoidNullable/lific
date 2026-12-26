@@ -559,4 +559,4 @@ Deletes the folder and the folders inside it. Their pages are kept and move to t
 
 ### GET `/api/milestones/{id}/activity`
 
-One item's history, newest first. A plan's feed includes its steps, and a milestone's includes its checks and results. **Viewer**, or administrator for a workspace page. Query: `limit` (default 50, at most 200) and `offset`. Returns `items` and `has_more`, in the shape described under [project activity](/docs/rest-api/projects#get-apiprojectsidactivity).
+One item's history, newest first. A plan's feed includes its steps, and a milestone's includes its checks and results. **Viewer**, or administrator for a workspace page. Query: `limit` (default 50, at most 200), `offset` and `after_id`, which returns only entries with a higher `id`, oldest first. Returns `items` and `has_more`, in the shape described under [project activity](/docs/rest-api/projects#get-apiprojectsidactivity).

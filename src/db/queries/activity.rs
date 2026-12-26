@@ -36,6 +36,20 @@ pub enum ActivityScope {
     Milestone(i64),
 }
 
+/// Where a feed starts, which also decides its order.
+#[derive(Debug, Clone, Copy)]
+pub enum ActivityStart<'a> {
+    /// At the newest entry, going back.
+    Newest,
+    /// Strictly after a time (already passed through [`normalize_since`]),
+    /// oldest first.
+    Since(&'a str),
+    /// After the entry with this id, in the order entries were recorded. Ids
+    /// only grow, so a reader that resumes here neither misses nor repeats
+    /// an entry, however many share a second.
+    AfterId(i64),
+}
+
 /// Activity caps lower than the shared 500: the feed is a rolling audit tail,
 /// and each row carries old/new value blobs. Public so a transport that has to
 /// compute its own paging hints clamps against this number rather than
@@ -147,7 +161,7 @@ pub fn list_activity_since(
         conn,
         scope,
         &ActivityAccess::default(),
-        since,
+        since.map_or(ActivityStart::Newest, ActivityStart::Since),
         limit,
         offset,
     )
@@ -406,7 +420,7 @@ pub fn list_activity_for(
     conn: &Connection,
     scope: ActivityScope,
     access: &ActivityAccess,
-    since: Option<&str>,
+    start: ActivityStart<'_>,
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> Result<ActivityFeed, LificError> {
@@ -467,17 +481,24 @@ pub fn list_activity_for(
         }
     };
 
-    // A cursor filters and orders on the timestamp it is compared against, so
-    // imported history (old `ts`, new `id`) still reads in time order.
-    let (where_clause, order) = match since {
-        Some(since) => {
+    let (where_clause, order) = match start {
+        // Filters and orders on the timestamp it is compared against, so
+        // imported history (old `ts`, new `id`) still reads in time order.
+        ActivityStart::Since(since) => {
             sp.push(Box::new(since.to_string()));
             (
                 format!("({where_clause}) AND a.ts > ?{}", sp.len()),
                 "a.ts ASC, a.id ASC",
             )
         }
-        None => (format!("({where_clause})"), "a.id DESC"),
+        ActivityStart::AfterId(id) => {
+            sp.push(Box::new(id));
+            (
+                format!("({where_clause}) AND a.id > ?{}", sp.len()),
+                "a.id ASC",
+            )
+        }
+        ActivityStart::Newest => (format!("({where_clause})"), "a.id DESC"),
     };
     let where_clause = format!("{where_clause}{access_filter}");
 
@@ -1396,12 +1417,19 @@ mod tests {
         )
         .unwrap();
         let read = |access: &ActivityAccess| {
-            list_activity_for(&conn, ActivityScope::Project(pid), access, None, None, None)
-                .unwrap()
-                .items
-                .into_iter()
-                .find(|a| a.entity_type == "issue" && a.action == "create")
-                .unwrap()
+            list_activity_for(
+                &conn,
+                ActivityScope::Project(pid),
+                access,
+                ActivityStart::Newest,
+                None,
+                None,
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|a| a.entity_type == "issue" && a.action == "create")
+            .unwrap()
         };
         let limited = read(&ActivityAccess {
             readable: Some(HashSet::from([pid])),

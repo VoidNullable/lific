@@ -87,6 +87,7 @@ Each entry records when it happened, who made the change, which interface it cam
 | `mcp` | An MCP request, over HTTP or stdio. |
 | `cli` | A local CLI command working on the database file. |
 | `system` | No caller, such as a migration. |
+| `imported` | History that came with a [project archive](/docs/project-archives#authors-and-history). |
 
 Writes by a connected agent are attributed to the agent, not to its owner, and the entry marks the actor as an agent.
 
@@ -106,7 +107,7 @@ An entry keeps a readable label such as `APP-42`, and module and folder changes 
 
 ### Reading it
 
-Activity can be read for an issue, a page, a plan or a whole project, newest first, by anyone who can read that thing. Over REST use the `/activity` endpoint under each (`GET /api/issues/{id}/activity`, and likewise for pages, plans and projects); over MCP, `get_activity` takes an issue, page or project identifier. The web UI shows it on each issue and page and in the project's **Activity** view.
+Activity can be read for an issue, a page, a plan or a whole project, newest first, by anyone who can read that thing. Over REST use the `/activity` endpoint under each (`GET /api/issues/{id}/activity`, and likewise for pages, plans and projects); over MCP, `get_activity` takes an issue, page or project identifier. To follow a feed, pass the id of the newest entry you have read as `after_id` on either: you get only what was recorded after it, oldest first. `get_activity` names that id at the end of its reply; over REST it is the highest `id` you have seen. The web UI shows it on each issue and page and in the project's **Activity** view.
 
 ### Retention
 

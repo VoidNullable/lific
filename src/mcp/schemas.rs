@@ -90,6 +90,10 @@ pub struct GetActivityInput {
     pub identifier: String,
     #[schemars(description = "After this ISO date or datetime, oldest first")]
     pub since: Option<String>,
+    #[schemars(description = "Entry ID to resume after, named by the last reply; oldest first")]
+    pub after_id: Option<i64>,
+    #[schemars(description = "Only this username, or system; projects only")]
+    pub actor: Option<String>,
     #[schemars(description = "Default 30, max 200")]
     pub limit: Option<i64>,
     pub offset: Option<i64>,

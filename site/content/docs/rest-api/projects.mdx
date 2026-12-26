@@ -231,13 +231,13 @@ The activity log records who changed what, through which interface. The per-issu
 
 ### GET `/api/projects/{id}/activity`
 
-The project's activity, newest first. **Viewer.** Query: `limit` (default 50, at most 200), `offset` and `actor`. Set `actor` to an `actor_user_id` from [the actors list](#get-apiprojectsidactivityactors) for one person or agent, or to `system` for changes made without a user. The filter applies before paging, so `offset` and `has_more` count only that actor's entries. Any other value is `400`.
+The project's activity, newest first. **Viewer.** Query: `limit` (default 50, at most 200), `offset`, `after_id` and `actor`. With `after_id`, only entries with a higher `id` are returned, oldest first. To follow the feed, read it once without `after_id` and keep the first item's `id`, the newest. Pass that, then the last item's `id` of each page you get. When `items` is empty, keep the `id` you have. `after_id=0` reads from the beginning. Set `actor` to an `actor_user_id` from [the actors list](#get-apiprojectsidactivityactors) for one person or agent, or to `system` for changes made without a user. The filter applies before paging, so `offset` and `has_more` count only that actor's entries. Any other value is `400`.
 
 Returns `items` and `has_more`. Each item has:
 
 - `id`, `ts`
 - `actor_user_id`, `actor_username`, `actor_display_name` (null once the account is gone), `actor_is_bot` and, for a connected agent, `actor_owner_username`
-- `transport`: `web`, `mcp`, `api`, `cli` or `system`
+- `transport`: `web`, `mcp`, `api`, `cli`, `system` or `imported`
 - `entity_type`, `entity_id`, `entity_label`, and `project_id`, `issue_id`, `page_id` where they apply
 - `entity_title`, when it still exists and you can open it: the current title of the issue, page, plan, feature or milestone. A step has its plan's title and a comment has its issue's or page's.
 - `plan_id`: the plan a step belongs to, or the plan a feature or milestone linked or unlinked, while it exists

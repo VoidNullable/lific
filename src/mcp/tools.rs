@@ -21,6 +21,7 @@ use super::outputs::{self, StructuredReply};
 use super::read_log::ReadLog;
 use super::schemas::*;
 use super::{LificMcp, current_issue_link_context, sanitize_error};
+use crate::db::queries::activity::ActivityStart;
 use crate::db::queries::op_keys::Written;
 
 mod text_change;
@@ -271,6 +272,38 @@ fn get_issue_comment_mode(mode: Option<&str>) -> Result<&str, String> {
 /// (their default is 50): its rows are one line each and it is the discovery
 /// call an agent makes first. The cap is the shared one.
 const LIST_RESOURCES_DEFAULT_LIMIT: i64 = 100;
+
+/// The account `get_activity`'s `actor` names. A leading `@` is optional, but a
+/// username can start with one, so the name as given comes first. Entries
+/// print display names, so an unknown one is answered with the usernames the
+/// caller's feed holds.
+fn activity_actor(
+    conn: &rusqlite::Connection,
+    project_id: i64,
+    access: &queries::activity::ActivityAccess,
+    name: &str,
+) -> Result<models::User, crate::error::LificError> {
+    use crate::error::LificError;
+    let mut found = queries::users::get_user_by_username(conn, name);
+    if let (Err(LificError::NotFound(_)), Some(bare)) = (&found, name.strip_prefix('@')) {
+        found = queries::users::get_user_by_username(conn, bare);
+    }
+    match found {
+        Err(LificError::NotFound(_)) => {
+            let known: Vec<String> = queries::activity::actor_stats(conn, project_id, access)?
+                .into_iter()
+                .filter_map(|stat| stat.username)
+                .take(10)
+                .collect();
+            let mut message = format!("no user named '{name}'; actor takes a username");
+            if !known.is_empty() {
+                message.push_str(&format!(", most active here: {}", known.join(", ")));
+            }
+            Err(LificError::BadRequest(message))
+        }
+        found => found,
+    }
+}
 
 /// The message a tool raises once it has tried every identifier shape it
 /// accepts (page, then issue, then project) and none of them resolved.
@@ -2337,6 +2370,17 @@ impl LificMcp {
             .map(queries::activity::normalize_since)
             .transpose()
             .map_err(|error| error.to_string())?;
+        let start = match (&since, input.after_id) {
+            (Some(_), Some(_)) => {
+                return Err("after_id and since both say where to start: pass one of them".into());
+            }
+            (_, Some(_)) if offset > 0 => {
+                return Err("after_id says where to start: leave offset out".into());
+            }
+            (_, Some(id)) => ActivityStart::AfterId(id),
+            (Some(since), None) => ActivityStart::Since(since),
+            (None, None) => ActivityStart::Newest,
+        };
 
         // Resolve the identifier shape: page → issue → project. Pages are
         // unambiguous (DOC segment); issue resolution requires a numeric
@@ -2394,6 +2438,35 @@ impl LificMcp {
         // LIF-198: resolve the scope's project (Viewer gate); workspace
         // pages (project_id None) fall back to admin-only.
         require_page_read_mcp(&self.db, project_id)?;
+        // LIF-583: only the rows of the feed this key may see.
+        let access = crate::authz::activity_access(&self.db, &super::current_identity(&self.db))
+            .map_err(|e| e.to_string())?;
+        // The filter as replies word it, so a quiet actor is not mistaken for
+        // a quiet project.
+        let mut by = String::new();
+        let scope = match (input.actor.as_deref(), scope) {
+            (None, scope) => scope,
+            (Some(actor), queries::activity::ActivityScope::Project(project)) => {
+                let name = actor.trim();
+                // Entries stored without an account: Lific's own, and imported
+                // history. A deleted account's entries keep its id, so they
+                // are not among these although they print as `system` too.
+                let actor = if name.trim_start_matches('@').eq_ignore_ascii_case("system") {
+                    by.push_str(" by system");
+                    None
+                } else {
+                    let user = self.read(|conn| activity_actor(conn, project, &access, name))?;
+                    by = format!(" by {}", user.username);
+                    Some(user.id)
+                };
+                queries::activity::ActivityScope::ProjectActor { project, actor }
+            }
+            (Some(_), _) => {
+                return Err(format!(
+                    "actor filters a whole project's activity: pass the project, not {ident}"
+                ));
+            }
+        };
         let (entity_type, entity_id) = match scope {
             queries::activity::ActivityScope::Issue(id) => ("issue", id),
             queries::activity::ActivityScope::Page(id) => ("page", id),
@@ -2425,30 +2498,32 @@ impl LificMcp {
             matches!(scope_reference.kind, ReferenceKind::Project(_))
                 .then_some(scope_identifier.as_str())
         });
-        // LIF-583: only the rows of the feed this key may see.
-        let access = crate::authz::activity_access(&self.db, &super::current_identity(&self.db))
-            .map_err(|e| e.to_string())?;
         let rendered = self.read(|conn| {
             let feed = queries::activity::list_activity_for(
                 conn,
                 scope,
                 &access,
-                since.as_deref(),
+                start,
                 Some(limit),
                 Some(offset),
             )?;
-            if feed.items.is_empty() {
-                return Ok((None, 0, feed.has_more));
-            }
+            let Some(last_id) = feed.items.iter().map(|activity| activity.id).max() else {
+                return Ok(None);
+            };
             let output = try_render(|output| {
                 write!(
                     output,
-                    "{} activity entries for {scope_reference}",
+                    "{} activity entries for {scope_reference}{by}",
                     feed.items.len()
                 )?;
-                match &since {
-                    Some(since) => writeln!(output, " after {since} UTC, oldest first:"),
-                    None => writeln!(output, ":"),
+                match start {
+                    ActivityStart::Since(since) => {
+                        writeln!(output, " after {since} UTC, oldest first:")
+                    }
+                    ActivityStart::AfterId(id) => {
+                        writeln!(output, " after entry {id}, oldest first:")
+                    }
+                    ActivityStart::Newest => writeln!(output, ":"),
                 }?;
                 feed.items.iter().try_for_each(|activity| {
                     writeln!(
@@ -2468,21 +2543,47 @@ impl LificMcp {
                     "failed to format activity response: {error}"
                 ))
             })?;
-            Ok((Some(output), feed.items.len(), feed.has_more))
+            Ok(Some((output, last_id, feed.has_more)))
         })?;
         Ok(match rendered {
-            (None, _, _) if offset == 0 => render_response(|output| match &since {
-                Some(since) => write!(
+            None if offset == 0 => render_response(|output| match start {
+                ActivityStart::Since(since) => write!(
                     output,
-                    "No activity for {scope_reference} after {since} UTC."
+                    "No activity for {scope_reference}{by} after {since} UTC."
                 ),
-                None => write!(output, "No recorded activity for {scope_reference} yet."),
+                ActivityStart::AfterId(id) => write!(
+                    output,
+                    "No activity for {scope_reference}{by} after entry {id}."
+                ),
+                // Nothing is recorded, so everything that comes is new.
+                ActivityStart::Newest => write!(
+                    output,
+                    "No recorded activity for {scope_reference}{by} yet.\n\nResume later with after_id=0"
+                ),
             }),
-            (Some(mut out), _, has_more) => {
-                let result = append_pagination_hint(&mut out, has_more, offset + limit);
+            Some((mut out, last_id, has_more)) => {
+                let result = match start {
+                    ActivityStart::AfterId(_) if has_more => writeln!(
+                        out,
+                        "\n... more results available — call again with after_id={last_id}"
+                    ),
+                    _ => append_pagination_hint(&mut out, has_more, offset + limit),
+                }
+                .and_then(|()| {
+                    // Only where nothing newer is left unread: on the newest
+                    // page, or at the end of a feed read forward.
+                    let caught_up = match start {
+                        ActivityStart::Newest => offset == 0,
+                        ActivityStart::Since(_) | ActivityStart::AfterId(_) => !has_more,
+                    };
+                    if caught_up {
+                        writeln!(out, "\nResume later with after_id={last_id}")?;
+                    }
+                    Ok(())
+                });
                 finish_response(out, result)
             }
-            (None, _, _) => "No activity entries in this range.".into(),
+            None => format!("No activity entries{by} in this range."),
         })
     }
 
@@ -14264,6 +14365,267 @@ mod tests {
         );
     }
 
+    /// The id a reply says to resume from, if it does.
+    fn resume_id(out: &str) -> Option<i64> {
+        let (_, id) = out.split_once("Resume later with after_id=")?;
+        Some(id.trim().parse().unwrap())
+    }
+
+    fn activity_lines(out: &str) -> Vec<String> {
+        out.lines()
+            .filter(|line| line.starts_with("- "))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Changes made back and forth within one second read alike and share
+    /// their time, so only the entry id can say where a reader stopped.
+    #[test]
+    fn get_activity_after_id_resumes_inside_a_second_without_loss_or_repeats() {
+        let (m, _guard) = mcp();
+        seed_project(&m, "Audit", "TST");
+        seed_issue(&m, "TST", "Flipped");
+        let read = |after_id, limit| {
+            m.get_activity(Parameters(GetActivityInput {
+                identifier: "TST-1".into(),
+                after_id,
+                limit,
+                ..Default::default()
+            }))
+        };
+        let start = resume_id(&read(None, None)).expect("the newest page says where to resume");
+        for priority in ["high", "low", "high", "low", "high"] {
+            m.update_issue(Parameters(UpdateIssueInput {
+                identifier: "TST-1".into(),
+                priority: Some(priority.into()),
+                ..Default::default()
+            }));
+        }
+        m.db.write()
+            .unwrap()
+            .execute("UPDATE audit_log SET ts = '2026-06-01 12:00:00'", [])
+            .unwrap();
+
+        let first = read(Some(start), Some(2));
+        assert!(
+            first.contains(&format!("after entry {start}, oldest first")),
+            "got: {first}"
+        );
+        assert_eq!(resume_id(&first), None, "more is waiting: {first}");
+        assert!(!first.contains("offset="), "got: {first}");
+        let (_, next) = first.split_once("call again with after_id=").unwrap();
+        let rest = read(Some(next.trim().parse().unwrap()), None);
+
+        let seen: Vec<String> = [activity_lines(&first), activity_lines(&rest)].concat();
+        let changes: Vec<&str> = seen
+            .iter()
+            .map(|line| line.split_once("priority: ").unwrap().1)
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                "none → high",
+                "high → low",
+                "low → high",
+                "high → low",
+                "low → high"
+            ]
+        );
+
+        let end = resume_id(&rest).expect("a feed read to its end says where to resume");
+        let nothing = read(Some(end), None);
+        assert_eq!(nothing, format!("No activity for TST-1 after entry {end}."));
+    }
+
+    #[test]
+    fn get_activity_names_a_resume_point_only_when_nothing_newer_is_unread() {
+        let (m, _guard) = mcp();
+        seed_project(&m, "Audit", "TST");
+        for i in 0..3 {
+            seed_issue(&m, "TST", &format!("issue {i}"));
+        }
+        let read = |since: Option<&str>, limit, offset| {
+            m.get_activity(Parameters(GetActivityInput {
+                identifier: "TST".into(),
+                since: since.map(Into::into),
+                limit: Some(limit),
+                offset,
+                ..Default::default()
+            }))
+        };
+        let newest = resume_id(&read(None, 1, None));
+        assert!(newest.is_some());
+        assert_eq!(resume_id(&read(None, 50, None)), newest, "a full page");
+        assert_eq!(resume_id(&read(None, 1, Some(1))), None, "an older page");
+        assert_eq!(resume_id(&read(Some("2020-01-01"), 1, None)), None);
+        assert_eq!(resume_id(&read(Some("2020-01-01"), 50, None)), newest);
+    }
+
+    #[test]
+    fn get_activity_refuses_two_starting_points() {
+        let (m, _guard) = mcp();
+        seed_project(&m, "Audit", "TST");
+        for (since, offset, named) in [
+            (Some("2020-01-01".to_owned()), None, "since"),
+            (None, Some(5), "offset"),
+        ] {
+            let out = m.get_activity(Parameters(GetActivityInput {
+                identifier: "TST".into(),
+                after_id: Some(1),
+                since,
+                offset,
+                ..Default::default()
+            }));
+            assert!(out.starts_with("Error") && out.contains(named), "{out}");
+        }
+    }
+
+    #[tokio::test]
+    async fn get_activity_filters_a_project_by_actor() {
+        let (m, _guard) = mcp();
+        seed_project(&m, "Audit", "TST");
+        let user = {
+            let conn = m.db.write().unwrap();
+            let user = queries::users::create_user(
+                &conn,
+                &crate::db::models::CreateUser {
+                    username: "ada".into(),
+                    email: "ada@test.local".into(),
+                    password: "testpassword1".into(),
+                    display_name: Some("Ada Lovelace".into()),
+                    is_admin: true,
+                    is_bot: false,
+                },
+            )
+            .unwrap();
+            crate::db::models::AuthUser {
+                id: user.id,
+                username: user.username,
+                display_name: user.display_name,
+                is_admin: true,
+            }
+        };
+        seed_issue(&m, "TST", "By nobody");
+        let quiet = m.get_activity(Parameters(GetActivityInput {
+            identifier: "TST".into(),
+            actor: Some("ada".into()),
+            ..Default::default()
+        }));
+        assert!(
+            quiet.starts_with("No recorded activity for TST by ada yet."),
+            "{quiet}"
+        );
+        assert_eq!(resume_id(&quiet), Some(0));
+        crate::mcp::with_request_user(Some(user), || async {
+            seed_issue(&m, "TST", "By Ada");
+        })
+        .await;
+        seed_issue(&m, "TST", "By nobody again");
+
+        let read = |identifier: &str, actor: &str, after_id| {
+            m.get_activity(Parameters(GetActivityInput {
+                identifier: identifier.into(),
+                actor: Some(actor.into()),
+                after_id,
+                ..Default::default()
+            }))
+        };
+        for name in ["ada", " @Ada "] {
+            for after_id in [None, Some(0)] {
+                let out = read("TST", name, after_id);
+                assert!(
+                    out.starts_with("1 activity entries for TST by ada"),
+                    "{out}"
+                );
+                assert!(out.contains("created issue TST-2"), "{out}");
+            }
+        }
+        let end = resume_id(&read("TST", "ada", None));
+        assert!(read("TST", "ada", end).starts_with("No activity for TST by ada after entry"));
+        for name in ["system", "System"] {
+            let system = read("TST", name, None);
+            assert!(
+                system.contains("TST-1") && system.contains("TST-3") && !system.contains("TST-2"),
+                "{system}"
+            );
+        }
+        // Entries print the display name, which is not what `actor` takes.
+        let unknown = read("TST", "Ada Lovelace", None);
+        assert!(
+            unknown.contains("no user named 'Ada Lovelace'")
+                && unknown.ends_with("most active here: ada"),
+            "{unknown}"
+        );
+        let issue = read("TST-1", "ada", None);
+        assert!(issue.contains("pass the project"), "{issue}");
+        let past_the_end = |actor: Option<&str>| {
+            m.get_activity(Parameters(GetActivityInput {
+                identifier: "TST".into(),
+                actor: actor.map(Into::into),
+                offset: Some(50),
+                ..Default::default()
+            }))
+        };
+        assert_eq!(
+            past_the_end(Some("ada")),
+            "No activity entries by ada in this range."
+        );
+        assert_eq!(past_the_end(None), "No activity entries in this range.");
+    }
+
+    /// A username may itself start with `@`, so every name the unknown-actor
+    /// error lists has to select that account.
+    #[test]
+    fn get_activity_actor_finds_a_username_that_starts_with_an_at_sign() {
+        let (m, _guard) = mcp();
+        seed_project(&m, "Audit", "TST");
+        let add = |username: &str| {
+            seed_issue(&m, "TST", username);
+            let conn = m.db.write().unwrap();
+            let user = queries::users::create_user(
+                &conn,
+                &crate::db::models::CreateUser {
+                    username: username.into(),
+                    email: format!("{}@test.local", username.replace('@', "at-")),
+                    password: "testpassword1".into(),
+                    display_name: None,
+                    is_admin: false,
+                    is_bot: false,
+                },
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE audit_log SET actor_user_id = ?1 WHERE new_value = ?2",
+                rusqlite::params![user.id, username],
+            )
+            .unwrap();
+        };
+        let read = |actor: &str| {
+            m.get_activity(Parameters(GetActivityInput {
+                identifier: "TST".into(),
+                actor: Some(actor.into()),
+                ..Default::default()
+            }))
+        };
+        add("grace");
+        assert!(read("@grace").contains("created issue TST-1"), "optional @");
+        add("@grace");
+        for (name, issue) in [
+            ("grace", "TST-1"),
+            ("@grace", "TST-2"),
+            ("@@grace", "TST-2"),
+        ] {
+            let out = read(name);
+            assert!(out.starts_with("1 activity entries"), "{name}: {out}");
+            assert!(
+                out.contains(&format!("created issue {issue}")),
+                "{name}: {out}"
+            );
+        }
+        let unknown = read("nobody");
+        assert!(unknown.contains("@grace, grace"), "{unknown}");
+    }
+
     #[test]
     fn get_activity_rejects_unknown_identifier() {
         let (m, _guard) = mcp();
@@ -18677,7 +19039,7 @@ mod authz_gating_tests {
     /// show; membership rows would show the roster.
     #[test]
     fn get_activity_shows_a_reader_only_what_they_may_read() {
-        let (m, _admin, _lead, maintainer, viewer, non_member, project_id, _guard) =
+        let (m, admin, lead, maintainer, viewer, non_member, project_id, _guard) =
             setup_membership_mcp();
         as_user(&maintainer, || {
             m.create_issue(Parameters(CreateIssueInput {
@@ -18718,24 +19080,46 @@ mod authz_gating_tests {
             )
             .unwrap();
             queries::link_issues(&conn, target, secret.id, "blocks").unwrap();
+            // Two actors who only show on rows some readers may not see.
+            for (actor, rows) in [
+                (
+                    lead.id,
+                    format!("project_id = {project_id} AND entity_type = 'member'"),
+                ),
+                (admin.id, format!("project_id = {}", private.id)),
+            ] {
+                let changed = conn
+                    .execute(
+                        &format!("UPDATE audit_log SET actor_user_id = ?1 WHERE {rows}"),
+                        [actor],
+                    )
+                    .unwrap();
+                assert!(changed > 0, "{rows}");
+            }
             conn.execute(
                 "UPDATE projects SET is_public = 1 WHERE id = ?1",
                 [project_id],
             )
             .unwrap();
         }
-        let feed = |user: &models::AuthUser, identifier: &str| {
+        let feed = |user: &models::AuthUser, identifier: &str, after_id| {
             as_user(user, || {
                 m.get_activity(Parameters(GetActivityInput {
                     identifier: identifier.into(),
+                    after_id,
                     limit: Some(200),
                     ..Default::default()
                 }))
             })
         };
         for user in [&non_member, &viewer] {
-            for identifier in ["MEM-1", "MEM"] {
-                let text = feed(user, identifier);
+            for (identifier, after_id) in [
+                ("MEM-1", None),
+                ("MEM", None),
+                ("MEM-1", Some(0)),
+                ("MEM", Some(0)),
+            ] {
+                let text = feed(user, identifier, after_id);
                 assert!(!is_forbidden(&text), "{identifier}: {text}");
                 for secret in ["PRIVATE", "PRIV-1", "PRIV-PLAN"] {
                     assert!(
@@ -18746,15 +19130,30 @@ mod authz_gating_tests {
                 }
             }
         }
-        let issue = feed(&non_member, "MEM-1");
-        assert!(issue.contains(queries::activity::HIDDEN_ISSUE), "{issue}");
-        // The roster stays with the members.
-        assert!(
-            !feed(&non_member, "MEM").contains("member"),
-            "non-member sees roster"
-        );
-        let member_view = feed(&viewer, "MEM");
-        assert!(member_view.contains("member"), "{member_view}");
+        for after_id in [None, Some(0)] {
+            let issue = feed(&non_member, "MEM-1", after_id);
+            assert!(issue.contains(queries::activity::HIDDEN_ISSUE), "{issue}");
+            // The roster stays with the members.
+            let outside = feed(&non_member, "MEM", after_id);
+            assert!(outside.contains("Published target"), "{outside}");
+            assert!(!outside.contains("member"), "{outside}");
+            let inside = feed(&viewer, "MEM", after_id);
+            assert!(inside.contains("member"), "{inside}");
+        }
+        // An unknown actor is answered only with names from that same view.
+        for (user, names) in [(&non_member, "maintainer"), (&viewer, "lead, maintainer")] {
+            let unknown = as_user(user, || {
+                m.get_activity(Parameters(GetActivityInput {
+                    identifier: "MEM".into(),
+                    actor: Some("nobody".into()),
+                    ..Default::default()
+                }))
+            });
+            assert!(
+                unknown.ends_with(&format!("most active here: {names}")),
+                "{unknown}"
+            );
+        }
     }
 
     fn text_of_result(result: &rmcp::model::CallToolResult) -> String {
