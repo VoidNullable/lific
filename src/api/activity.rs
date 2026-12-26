@@ -7,7 +7,7 @@ use axum::{
 };
 
 use crate::authz;
-use crate::db::queries::activity::{ActivityScope, actor_stats, list_activity_for};
+use crate::db::queries::activity::{ActivityScope, ActivityStart, actor_stats, list_activity_for};
 use crate::db::{
     DbPool,
     models::{ActivityFeed, ActorStat},
@@ -55,14 +55,19 @@ fn read_feed(
     q: &ActivityQuery,
 ) -> Result<Json<ActivityFeed>, LificError> {
     let access = authz::activity_access(db, identity)?;
+    let start = q
+        .after_id
+        .map_or(ActivityStart::Newest, ActivityStart::AfterId);
     with_read(db, |conn| {
-        list_activity_for(conn, scope, &access, None, q.limit, q.offset)
+        list_activity_for(conn, scope, &access, start, q.limit, q.offset)
     })
     .map(Json)
 }
 
 #[derive(Debug, serde::Deserialize)]
 pub(super) struct ActivityQuery {
+    /// Resume after the entry with this id, oldest first.
+    pub after_id: Option<i64>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -149,6 +154,7 @@ pub(super) async fn project_activity(
         },
     };
     let page = ActivityQuery {
+        after_id: q.after_id,
         limit: q.limit,
         offset: q.offset,
     };
@@ -157,6 +163,8 @@ pub(super) async fn project_activity(
 
 #[derive(Debug, serde::Deserialize)]
 pub(super) struct ProjectActivityQuery {
+    /// Resume after the entry with this id, oldest first.
+    pub after_id: Option<i64>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     /// A user id from the actors list, or `system` for writes without a user.
@@ -293,6 +301,120 @@ mod tests {
         // already seen.
         assert_eq!(rest["items"].as_array().unwrap().len(), 5);
         assert_eq!(rest["has_more"], false);
+    }
+
+    #[tokio::test]
+    async fn activity_after_an_id_reads_forward() {
+        let app = test_app();
+        let (project_id, _) = seed_project(&app).await;
+        let mut issue_id = 0;
+        for i in 0..4 {
+            let resp = json_post(
+                &app,
+                "/api/issues",
+                serde_json::json!({ "project_id": project_id, "title": format!("i{i}") }),
+            )
+            .await;
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            let issue: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            issue_id = issue["id"].as_i64().unwrap();
+        }
+        let ids = |feed: &serde_json::Value| -> Vec<i64> {
+            let items = feed["items"].as_array().unwrap();
+            items.iter().map(|a| a["id"].as_i64().unwrap()).collect()
+        };
+        let uri = |query: &str| format!("/api/projects/{project_id}/activity?{query}");
+
+        let mut oldest_first = ids(&get_json(&app, &uri("limit=200")).await);
+        oldest_first.reverse();
+        let from = oldest_first[1];
+        let page = get_json(&app, &uri(&format!("after_id={from}&limit=2"))).await;
+        assert_eq!(ids(&page), oldest_first[2..4]);
+        assert_eq!(page["has_more"], true);
+        let rest = get_json(&app, &uri(&format!("after_id={}", oldest_first[3]))).await;
+        assert_eq!(ids(&rest), oldest_first[4..]);
+        assert_eq!(rest["has_more"], false);
+
+        let last = oldest_first.last().unwrap();
+        let issue = |after: i64| format!("/api/issues/{issue_id}/activity?after_id={after}");
+        assert_eq!(ids(&get_json(&app, &issue(0)).await), [*last]);
+        assert!(ids(&get_json(&app, &issue(*last)).await).is_empty());
+        let resp = json_get(&app, &uri("after_id=x")).await;
+        assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    /// Two people's entries alternate, so a page that ignored `actor` would
+    /// return the other one's.
+    #[tokio::test]
+    async fn activity_after_an_id_keeps_to_the_actor() {
+        let (db, _, lead, maintainer, _, _, project_id) = setup_membership_test();
+        let app = app_as_user(db.clone(), &maintainer);
+        for i in 0..6 {
+            let resp = json_post(
+                &app,
+                "/api/issues",
+                serde_json::json!({ "project_id": project_id, "title": format!("i{i}") }),
+            )
+            .await;
+            assert!(resp.status().is_success());
+            let actor = if i % 2 == 0 { &lead } else { &maintainer };
+            db.write()
+                .unwrap()
+                .execute(
+                    "UPDATE audit_log SET actor_user_id = ?1 WHERE new_value = ?2",
+                    rusqlite::params![actor.id, format!("i{i}")],
+                )
+                .unwrap();
+        }
+        let base = format!(
+            "/api/projects/{project_id}/activity?actor={}",
+            maintainer.id
+        );
+        let all = get_json(&app, &base).await;
+        let labels = |feed: &serde_json::Value| -> Vec<String> {
+            let items = feed["items"].as_array().unwrap();
+            items.iter().map(|a| a["new_value"].to_string()).collect()
+        };
+        assert_eq!(labels(&all), ["\"i5\"", "\"i3\"", "\"i1\""]);
+
+        let first = &all["items"][2]["id"];
+        let page = get_json(&app, &format!("{base}&after_id={first}&limit=1")).await;
+        assert_eq!(labels(&page), ["\"i3\""]);
+        assert_eq!(page["has_more"], true);
+        let next = &page["items"][0]["id"];
+        let rest = get_json(&app, &format!("{base}&after_id={next}&limit=1")).await;
+        assert_eq!(labels(&rest), ["\"i5\""]);
+        assert_eq!(rest["has_more"], false);
+    }
+
+    #[tokio::test]
+    async fn every_item_feed_reads_after_an_id() {
+        let app = test_app();
+        let (project_id, _) = seed_project(&app).await;
+        for (route, body) in [
+            ("issues", serde_json::json!({ "title": "I" })),
+            ("pages", serde_json::json!({ "title": "P" })),
+            ("plans", serde_json::json!({ "title": "L", "steps": [] })),
+            ("features", serde_json::json!({ "title": "F" })),
+            ("milestones", serde_json::json!({ "title": "M" })),
+        ] {
+            let mut body = body;
+            body["project_id"] = project_id.into();
+            let resp = json_post(&app, &format!("/api/{route}"), body).await;
+            assert!(resp.status().is_success(), "{route}: {}", resp.status());
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let made: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let base = format!("/api/{route}/{}/activity", made["id"]);
+
+            let mut all = get_json(&app, &base).await["items"].clone();
+            let newest = all[0]["id"].clone();
+            assert!(newest.is_i64(), "{route} records its creation");
+            all.as_array_mut().unwrap().reverse();
+            let forward = get_json(&app, &format!("{base}?after_id=0")).await;
+            assert_eq!(forward["items"], all, "{route}");
+            let rest = get_json(&app, &format!("{base}?after_id={newest}")).await;
+            assert_eq!(rest["items"], serde_json::json!([]), "{route}");
+        }
     }
 
     #[tokio::test]

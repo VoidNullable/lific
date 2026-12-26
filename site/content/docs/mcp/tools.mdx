@@ -78,7 +78,7 @@ The `initialize` result says which version of this tool list the server has, so 
 "capabilities": {
   "experimental": {
     "dev.lific/toolSurface": {
-      "version": 6,
+      "version": 7,
       "fingerprint": "sha256:<64 hex digits>"
     }
   }
@@ -815,18 +815,24 @@ With `sort=relevance` in `fts` mode, a project's turned-on [conventions page](/d
 
 ### `get_activity`
 
-Reads the audit log for an issue, a page or a whole project, newest first, with old and new values. With `since`, it reads forward from a point in time instead.
+Reads the audit log for an issue, a page or a whole project, newest first, with old and new values. With `after_id` or `since`, it reads forward from an entry or a point in time instead.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `identifier` | `string` | Yes | An issue (`PRO-42`), a page (`PRO-DOC-3` or `DOC-3`), or a bare project identifier (`PRO`) for the project's whole feed. |
 | `since` | `string` | No | Only entries strictly after this ISO date or datetime, returned oldest first. |
+| `after_id` | `integer` | No | Only entries recorded after this one, oldest first. Not with `since` or `offset`. |
+| `actor` | `string` | No | Only entries by this username (see below), or `system`. Projects only. |
 | `limit` | `integer` | No | Default 30, capped at 200. |
 | `offset` | `integer` | No | Zero-based. |
 
-Audit timestamps are UTC with one-second resolution, and `since` is read on the same clock. A bare date such as `2026-06-01` means midnight UTC. A datetime without an offset is UTC, and one with `Z` or an offset such as `-05:00` is converted to UTC. Fractional seconds are dropped. Entries in the same second as the cursor are excluded, so to resume after the last entry you read without missing anything written later in its second, pass a cursor one second earlier and expect that second's entries to repeat. Anything else is an error.
+To follow a feed, use `after_id`. A reply that leaves nothing newer unread ends with `Resume later with after_id=1240`: pass that number next time and you get what was recorded since, however many entries share a second. While more is waiting, the reply names the `after_id` for the next page instead. When nothing is recorded yet, start from `after_id=0`; when nothing is new, repeat the call with the `after_id` or `since` you have. Imported history has old times but new ids, so it counts as new. After a restore from a backup, ids given out since that backup can be used again, so start over with a call without `after_id`.
 
-Each entry names the actor and the door the change came through: `mcp`, `web`, `api`, `cli` or `system`. Writes by a connected agent are attributed to the agent's own identity, not to the person who connected it.
+Audit timestamps are UTC with one-second resolution, and `since` is read on the same clock. A bare date such as `2026-06-01` means midnight UTC. A datetime without an offset is UTC, and one with `Z` or an offset such as `-05:00` is converted to UTC. Fractional seconds are dropped. Entries in the same second as the cursor are excluded, so resume with `after_id` rather than with the time of the last entry you read. Anything else is an error.
+
+Each entry names the actor and the door the change came through: `mcp`, `web`, `api`, `cli`, `system` or `imported`. Writes by a connected agent are attributed to the agent's own identity, not to the person who connected it.
+
+Entries show display names, while `actor` takes a username, with or without `@`. If you pass a name that is not one, the error lists the project's most active usernames. A person's agents have usernames of their own. `system` covers entries recorded without an account, which includes imported history. Entries of a deleted account also show as `system`, but no `actor` returns them.
 
 ### `export`
 

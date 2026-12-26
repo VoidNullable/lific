@@ -134,7 +134,7 @@ An unrecognized `resource_type` or `action` in `list_resources`, `manage_resourc
 
 ### Lists are paged
 
-`list_issues`, `list_comments`, `search`, `get_activity`, and `list_resources` for issues and pages return one page. When more rows exist, the output ends with a line naming the `offset` to pass next, such as `call again with offset=50`. Pass it back with the same filters. `get_attachment` pages a text file the same way, by line, and `export` pages a whole project by document. A `get_page` read cut at its size budget ends with the exact call, `offset` included, that continues it.
+`list_issues`, `list_comments`, `search`, `get_activity`, and `list_resources` for issues and pages return one page. When more rows exist, the output ends with a line naming the `offset` to pass next, such as `call again with offset=50`. Pass it back with the same filters. `get_activity` names an `after_id` instead when you read forward with one. `get_attachment` pages a text file the same way, by line, and `export` pages a whole project by document. A `get_page` read cut at its size budget ends with the exact call, `offset` included, that continues it.
 
 The plan listing in `list_resources` honors `limit` and `offset` but prints no hint, and `list_attachments` is not paged. The [agent guide](/docs/mcp/agents#page-through-lists) lists each tool's default and cap.
 

@@ -31,7 +31,7 @@ Pass comment, step and attachment ids as integers: for step `#18`, send `step_id
 
 Your first call in a session on a known project is `get_briefing(project='APP', since='last')`. It opens with the project's [conventions page](/docs/concepts/pages#conventions-page) when the project has one: the rules for working with its issues, pages and plans, up to 4,000 characters outside the briefing's budget. Follow them. The rest of the response, at most 6,000 characters, starts with the human queue (open issues assigned to a person in every project you can view, most blocking first), then gives active plans with their next step, date waits that have come due, blocked issues and what blocks them, the top workable and active issues (active ones with how long they have been idle, and a separate list of active issues nobody has touched in days), and the pages you name in `pages` (identifier, `seq` and size, never their bodies). It ends each cut section with the call that lists the rest.
 
-Lific remembers where each of your briefings of a project left off, so you carry no cursor between sessions. With `since='last'` the briefing adds a section on what was created, closed, moved, edited and commented on since your previous briefing of that project, and who did each. Every briefing moves that mark, with or without `since`. To look further back, pass a date instead, `since='2026-09-25T14:02:11Z'`. For the full record of changes, `get_activity(identifier='APP', since=...)` reads the audit log forward from a date, oldest first.
+Lific remembers where each of your briefings of a project left off, so you carry no cursor between sessions. With `since='last'` the briefing adds a section on what was created, closed, moved, edited and commented on since your previous briefing of that project, and who did each. Every briefing moves that mark, with or without `since`. To look further back, pass a date instead, `since='2026-09-25T14:02:11Z'`. For the full record of changes, `get_activity(identifier='APP', since=...)` reads the audit log forward from a date, oldest first. The last page ends with the `after_id` to resume from. If nothing was recorded since that date, there is none: ask again with the same date later.
 
 ## Find the work
 
@@ -134,7 +134,7 @@ Over stdio (`lific mcp`, `lific mcp --remote` or the multi-instance proxy), pass
 
 ## Page through lists
 
-Lists return one page, not the whole set, because a single comment can be 256 KiB. When more rows exist, the output ends with the `offset` for the next call. Pass it back with the same filters.
+Lists return one page, not the whole set, because a single comment can be 256 KiB. When more rows exist, the output ends with the `offset` for the next call. Pass it back with the same filters. `get_activity` read with `after_id` names the next `after_id` instead.
 
 | Tool | Default | Cap | Paging hint |
 | --- | --- | --- | --- |
