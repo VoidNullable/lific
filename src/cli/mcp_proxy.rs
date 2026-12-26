@@ -41,10 +41,11 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufRea
 use crate::mcp::INLINE_ATTACHMENT_HEADER;
 pub(crate) use crate::mcp::local_file::{inline_upload_path, tool_error_response};
 
-/// The largest file a proxy reads for `upload_attachment(path)`: the
-/// server's default attachment cap, which is what MCP uploads are held to.
-pub(crate) fn max_upload_bytes() -> usize {
-    crate::api::AttachmentConfig::default().max_bytes
+/// The largest file a proxy reads for `upload_attachment(path)`: the highest
+/// cap any server can be configured with. A proxy does not know its server's
+/// own cap, so the server is the one that enforces it.
+pub(crate) const fn max_upload_bytes() -> usize {
+    crate::config::MAX_FILE_SIZE_MB as usize * 1024 * 1024
 }
 
 /// Only attachment calls need the binary MCP result from an HTTP backend.
@@ -82,6 +83,17 @@ impl ForwardError {
         Self {
             transport: true,
             ..Self::unreachable(detail)
+        }
+    }
+
+    /// The request is over the server's body limit. Only an upload gets that
+    /// large in practice, and the limit follows the server's file size cap.
+    pub(crate) fn too_large() -> Self {
+        Self {
+            message: "the request is too large for this server (HTTP 413); a file must fit its \
+                      attachments.max_file_size_mb"
+                .into(),
+            transport: false,
         }
     }
 
@@ -269,6 +281,9 @@ impl Forwarder for HttpForwarder {
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             return Err(ForwardError::rejected(status));
+        }
+        if status == StatusCode::PAYLOAD_TOO_LARGE {
+            return Err(ForwardError::too_large());
         }
         if !status.is_success() {
             let detail = response.text().await.unwrap_or_default();

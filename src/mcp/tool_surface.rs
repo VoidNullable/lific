@@ -16,10 +16,10 @@ use rmcp::model::{ExperimentalCapabilities, JsonObject};
 use serde_json::Value;
 
 /// Bump by one whenever [`TOOL_SURFACE_FINGERPRINT`] changes.
-pub(crate) const TOOL_SURFACE_VERSION: u64 = 6;
+pub(crate) const TOOL_SURFACE_VERSION: u64 = 7;
 /// SHA-256 of the canonical `tools/list`; see [`fingerprint`].
 pub(crate) const TOOL_SURFACE_FINGERPRINT: &str =
-    "sha256:1138ad7f4672c0ac3d6d4dc6d53b846ae9c9bf63c8949d006f14b2a314e94d15";
+    "sha256:829defa5fcfc9d28aa265facfff2415bb98949902dae5bc383c9e8d083251436";
 /// Every released surface, oldest first. Append one entry per bump, so a
 /// fingerprint cannot change in place without the version moving too.
 #[cfg(test)]
@@ -57,6 +57,11 @@ const TOOL_SURFACE_HISTORY: &[(u64, &str)] = &[
     (
         6,
         "sha256:1138ad7f4672c0ac3d6d4dc6d53b846ae9c9bf63c8949d006f14b2a314e94d15",
+    ),
+    // upload_attachment says that a server may be configured with another size.
+    (
+        7,
+        "sha256:829defa5fcfc9d28aa265facfff2415bb98949902dae5bc383c9e8d083251436",
     ),
 ];
 

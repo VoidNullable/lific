@@ -6653,7 +6653,7 @@ No issues found."
             idempotent_hint = false,
             open_world_hint = false
         ),
-        description = "Upload a file with path, size or content_base64. Returns Markdown. Max 10 MiB. PNG, JPEG, GIF, WebP, SVG, PDF, plain text, ZIP, MP4, WebM, Ogg, MP3, SQLite, HWP."
+        description = "Upload a file with path, size or content_base64. Returns Markdown. Max 10 MiB unless the server is configured otherwise. PNG, JPEG, GIF, WebP, SVG, PDF, plain text, ZIP, MP4, WebM, Ogg, MP3, SQLite, HWP."
     )]
     fn upload_attachment(&self, Parameters(input): Parameters<UploadAttachmentInput>) -> String {
         self.upload_attachment_inner(input)
@@ -6673,9 +6673,9 @@ No issues found."
             return self.issue_upload_ticket(&input, entity, size);
         }
 
-        // The cap is REST's cap, read from the same type `server.rs` injects
-        // into the upload route, so the two transports can never drift.
-        let max_bytes = crate::api::AttachmentConfig::default().max_bytes;
+        // The cap is REST's cap: `server.rs` hands both transports the same
+        // configured value, so they can never drift.
+        let max_bytes = self.max_upload_bytes;
         let path = input
             .path
             .as_deref()
@@ -7179,7 +7179,7 @@ No issues found."
             return Err("filename is required with size".into());
         }
         let filename = crate::api::attachments::sanitize_filename(filename);
-        let max_bytes = crate::api::AttachmentConfig::default().max_bytes;
+        let max_bytes = self.max_upload_bytes;
         if size < 1 || usize::try_from(size).is_ok_and(|size| size > max_bytes) {
             return Err(format!("size must be 1 to {max_bytes} bytes"));
         }

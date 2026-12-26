@@ -58,6 +58,9 @@ use axum::{
 /// everything else stays capped at 2 MB.
 const UPLOAD_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
+// The largest configurable file still has to fit with its multipart framing.
+const _: () = assert!((crate::config::MAX_FILE_SIZE_MB as usize) * 1024 * 1024 < UPLOAD_BODY_LIMIT);
+
 // LIF-377: the cross-project read filter lives in authz, next to the
 // `visible_project_ids` that produces its input. Re-exported here so the
 // route modules keep reaching for it through `super::`.

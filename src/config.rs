@@ -109,6 +109,7 @@ pub struct Config {
     pub auth: AuthConfig,
     pub retention: RetentionConfig,
     pub webhooks: WebhookConfig,
+    pub attachments: AttachmentsConfig,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -359,6 +360,46 @@ fn removed_setting_present<'de, D: serde::Deserializer<'de>>(
 ) -> Result<bool, D::Error> {
     serde::de::IgnoredAny::deserialize(deserializer)?;
     Ok(true)
+}
+
+/// Limits for uploaded files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AttachmentsConfig {
+    /// Largest file an upload may carry, in MiB, from 1 to
+    /// [`MAX_FILE_SIZE_MB`]. Applies to REST, the web UI and MCP.
+    #[serde(deserialize_with = "max_file_size_mb")]
+    pub max_file_size_mb: u32,
+}
+
+/// Highest accepted `attachments.max_file_size_mb`. An upload request may be
+/// 64 MiB including its multipart framing, and a restore takes attachments up
+/// to 64 MiB, so a larger file could be neither sent nor restored.
+pub const MAX_FILE_SIZE_MB: u32 = 63;
+
+impl AttachmentsConfig {
+    pub fn max_file_bytes(&self) -> usize {
+        self.max_file_size_mb as usize * 1024 * 1024
+    }
+}
+
+impl Default for AttachmentsConfig {
+    fn default() -> Self {
+        Self {
+            max_file_size_mb: 10,
+        }
+    }
+}
+
+fn max_file_size_mb<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let value = u32::deserialize(deserializer)?;
+    if (1..=MAX_FILE_SIZE_MB).contains(&value) {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "max_file_size_mb must be from 1 to {MAX_FILE_SIZE_MB}, not {value}"
+        )))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1164,6 +1205,37 @@ enabled = false
         // And the value `lific init` writes round-trips.
         let written: Config = toml::from_str(&Config::default_toml()).unwrap();
         assert_eq!(written.server.rate_limits.repo_binding_changes_per_hour, 30);
+    }
+
+    #[test]
+    fn attachment_size_defaults_to_ten_mebibytes_and_parses_from_toml() {
+        assert_eq!(
+            Config::default().attachments.max_file_bytes(),
+            crate::api::attachments::DEFAULT_MAX_ATTACHMENT_BYTES
+        );
+
+        for size in [1, 40, MAX_FILE_SIZE_MB] {
+            let cfg: Config =
+                toml::from_str(&format!("[attachments]\nmax_file_size_mb = {size}\n")).unwrap();
+            assert_eq!(
+                cfg.attachments.max_file_bytes(),
+                size as usize * 1024 * 1024
+            );
+        }
+
+        let written: Config = toml::from_str(&Config::default_toml()).unwrap();
+        assert_eq!(written.attachments.max_file_size_mb, 10);
+    }
+
+    #[test]
+    fn attachment_size_outside_the_supported_range_is_refused() {
+        for size in [0, MAX_FILE_SIZE_MB + 1] {
+            let error =
+                toml::from_str::<Config>(&format!("[attachments]\nmax_file_size_mb = {size}\n"))
+                    .unwrap_err()
+                    .to_string();
+            assert!(error.contains("must be from 1 to 63"), "{error}");
+        }
     }
 
     #[test]

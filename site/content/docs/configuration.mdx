@@ -55,6 +55,9 @@ trusted_proxies = []
 [server.rate_limits]
 repo_binding_changes_per_hour = 30
 
+[attachments]
+max_file_size_mb = 10
+
 [database]
 path = "lific.db"
 
@@ -102,6 +105,14 @@ Ceilings for authenticated actions that are normally rare. They count per user i
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
 | `repo_binding_changes_per_hour` | integer | `30` | Repository binding changes allowed per user per hour. Set `0` to turn the ceiling off, for example while binding an existing instance's repositories during first setup. |
+
+## `[attachments]`
+
+| Key | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `max_file_size_mb` | integer, 1 to 63 | `10` | The largest file an upload may carry, in MiB, over REST, the web UI and MCP. A value outside the range stops the server from starting. |
+
+The server holds an upload in memory while it checks it, and every backup contains the attachments, so raise this only as far as you need. Restart the server after changing it. A reverse proxy in front of Lific may have a body limit of its own.
 
 ## `[database]`
 
