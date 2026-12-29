@@ -8,8 +8,8 @@
  *   2. counts, headings and rows agree, also for a module past the issue
  *      list's 500-row cap;
  *   3. a status change moves the issue to its new group without a reload;
- *   4. the list's one-line summary follows the selected tab, and cards show
- *      active and cancelled issues;
+ *   4. the list's one-line summary follows the selected tab, cards show
+ *      active and cancelled issues, and Overview shows the same progress;
  *   5. New issue keeps the module, a new module opens straight away, and an
  *      empty or finished module says so;
  *   6. viewers and signed-out readers see the same groups without controls.
@@ -124,7 +124,7 @@ try {
   await page.keyboard.press("Space");
   assert.deepEqual(await rows(page, "closed"), []);
   assert.ok(await fold.evaluate((el) => el === document.activeElement), "the fold keeps focus");
-  assert.match(await page.locator("main").innerText(), /1\/8 done\s+1 cancelled/);
+  assert.match(await page.locator("main").innerText(), /1\/7 done\s+1 cancelled/);
   ok("detail: Active, Todo, Backlog by priority then recency, closed folded");
 
   // A wait shows on its row.
@@ -163,23 +163,23 @@ try {
   assert.equal((await rows(page, "active")).length, 3, "the module's own status leaves its issues alone");
   ok("detail: a status change moves the issue to its new group");
 
-  // 4. The summary follows the tab. The fixture's four modules hold 11
-  //    issues, 1 done; Order adds 8 with 1 done, Empty adds none.
+  // 4. The summary follows the tab. Cancelled issues left out, the fixture's
+  //    four modules hold 10, 1 done; Order adds 7 with 1 done, Empty adds none.
   const summary = page.getByTestId("modules-summary");
   const tab = (name: string) => page.getByRole("tab", { name: new RegExp(`^${name}`) });
   await open(page, "/PAY/modules");
   await summary.waitFor();
   for (const [name, expected] of [
-    ["Active", "2 of 19 issues done in 6 modules"],
+    ["Active", "2 of 17 issues done in 6 modules"],
     ["Backlog", "700 of 1200 issues done in 1 module"],
     ["Archive", "1 of 1 issue done in 1 module"],
-    ["All", "703 of 1220 issues done in 8 modules"],
+    ["All", "703 of 1218 issues done in 8 modules"],
   ]) {
     await tab(name).click();
     assert.equal((await summary.innerText()).trim(), expected);
   }
   const card = page.locator("main button", { hasText: "Order" });
-  assert.match(await card.innerText(), /1\/8 done · 3 active · 1 cancelled/);
+  assert.match(await card.innerText(), /1\/7 done · 3 active · 1 cancelled/);
   assert.match(await page.locator("main button", { hasText: "Checkout" }).innerText(), /0\/2 done(?! ·)/);
   await shot(page, "list-all");
   const small = await context(f.token, 320, 640);
@@ -196,6 +196,13 @@ try {
   assert.ok((await target.boundingBox())!.height >= 44, "the fold is a 44px touch target");
   await small.context().close();
   ok("list: one-line summary follows the tab, cards show active and cancelled");
+
+  // 1 of 7: with the cancelled issue in the total it would read 13%.
+  await open(page, "/PAY/overview");
+  const overviewRow = page.getByTestId("overview-modules").getByRole("link", { name: /Order/ });
+  assert.match(await overviewRow.innerText(), /14%/);
+  await shot(page, "overview");
+  ok("overview: a cancelled issue stays out of a module's progress");
 
   // 5. Creation, empty and finished modules.
   await open(page, `/PAY/modules/${order}`);

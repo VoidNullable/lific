@@ -378,7 +378,8 @@
   const moduleRows = $derived.by(() => {
     const tally = new Map<number, { total: number; done: number; open: number; active: number }>();
     for (const i of issues) {
-      if (i.module_id === null) continue;
+      // Cancelled issues stay out of the total, as on the Modules pages.
+      if (i.module_id === null || i.status === "cancelled") continue;
       const t = tally.get(i.module_id) ?? { total: 0, done: 0, open: 0, active: 0 };
       t.total++;
       if (i.status === "done") t.done++;

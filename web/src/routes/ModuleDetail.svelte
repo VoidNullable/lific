@@ -648,20 +648,22 @@
             </div>
 
             <!-- Completion ring. The module's branding anchor: done ÷ total
-                 of its issues. Hidden for an empty module so the header
-                 doesn't show a meaningless 0%. Cancelled issues count in
-                 the total, so they are named. -->
-            {#if tally.total > 0}
+                 of its issues. Hidden without issues to count so the header
+                 doesn't show a meaningless 0%. Cancelled issues are left
+                 out of the total, so they are named, also on their own. -->
+            {#if tally.total > 0 || tally.cancelled > 0}
               <div class="shrink-0 flex flex-col items-center gap-1 @lg:pl-2">
-                <span class="contents @lg:hidden">
-                  <ProgressRing value={progressOf(tally)} size={48} stroke={4} color="var(--success)" />
-                </span>
-                <span class="hidden @lg:contents">
-                  <ProgressRing value={progressOf(tally)} size={56} stroke={5} color="var(--success)" />
-                </span>
-                <span class="text-micro text-[var(--text-muted)] tabular-nums">
-                  {tally.done}/{tally.total} done
-                </span>
+                {#if tally.total > 0}
+                  <span class="contents @lg:hidden">
+                    <ProgressRing value={progressOf(tally)} size={48} stroke={4} color="var(--success)" />
+                  </span>
+                  <span class="hidden @lg:contents">
+                    <ProgressRing value={progressOf(tally)} size={56} stroke={5} color="var(--success)" />
+                  </span>
+                  <span class="text-micro text-[var(--text-muted)] tabular-nums">
+                    {tally.done}/{tally.total} done
+                  </span>
+                {/if}
                 {#if tally.cancelled > 0}
                   <span class="text-micro text-[var(--text-muted)] tabular-nums">
                     {tally.cancelled} cancelled

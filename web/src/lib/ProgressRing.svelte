@@ -19,6 +19,7 @@
     label,
     showValue = true,
     animate = true,
+    decorative = false,
     class: className = "",
   }: {
     /** 0..1 completion fraction. */
@@ -31,6 +32,8 @@
     label?: import("svelte").Snippet;
     showValue?: boolean;
     animate?: boolean;
+    /** Hidden from assistive technology, for a ring that shows no figure. */
+    decorative?: boolean;
     class?: string;
   } = $props();
 
@@ -59,6 +62,7 @@
   aria-valuenow={pct}
   aria-valuemin={0}
   aria-valuemax={100}
+  aria-hidden={decorative || undefined}
 >
   <svg
     width={size}
