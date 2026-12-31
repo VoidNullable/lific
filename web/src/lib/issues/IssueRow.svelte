@@ -409,8 +409,8 @@
     >{ageLabel(daysSince(issue.updated_at))}</span>
   </div>
 
-  <!-- Quick edits and Preview. Labelled where the columns leave room;
-       icons with their names in the accessible label below that. -->
+  <!-- Status groups omit the status column. Keep status and Preview as
+       icons in that smaller space so the module name stays readable. -->
   <div
     class="row-tools absolute inset-0 flex items-center justify-end gap-0.5 @3xl:gap-1"
     data-row-tools
@@ -419,12 +419,15 @@
       <button
         class="{tool} shrink-0 hover:text-[var(--text)] hover:bg-[var(--surface)] {statusOpen ? 'bg-[var(--surface)] text-[var(--text)]' : ''}"
         aria-label={`Status: ${issue.status}`}
+        title={`Status: ${capitalize(issue.status)}`}
         aria-haspopup="menu"
         aria-expanded={statusOpen}
         onclick={(e) => { e.stopPropagation(); onToggleStatusDropdown(issue); }}
       >
         <StatusIcon status={issue.status} size={14} />
-        <span class="hidden @4xl:inline truncate capitalize">{issue.status}</span>
+        {#if showStatus}
+          <span class="hidden @4xl:inline truncate capitalize">{issue.status}</span>
+        {/if}
       </button>
       <button
         class="{tool} shrink-0 hover:text-[var(--text)] hover:bg-[var(--surface)] {priorityOpen ? 'bg-[var(--surface)] text-[var(--text)]' : ''}"
@@ -443,6 +446,7 @@
       <button
         class="{tool} min-w-0 hover:text-[var(--text)] hover:bg-[var(--surface)] {moduleOpen ? 'bg-[var(--surface)] text-[var(--text)]' : ''}"
         aria-label={`Module: ${mod ? mod.name : "none"}`}
+        title={mod?.name}
         aria-haspopup="menu"
         aria-expanded={moduleOpen}
         onclick={(e) => { e.stopPropagation(); onToggleModuleDropdown(issue); }}
@@ -458,7 +462,9 @@
       onclick={(e) => { e.stopPropagation(); onPeek(issue); }}
     >
       <PanelRight size={14} />
-      <span class="hidden @4xl:inline">Preview</span>
+      {#if showStatus || !editable}
+        <span class="hidden @4xl:inline">Preview</span>
+      {/if}
     </button>
   </div>
   </div>
