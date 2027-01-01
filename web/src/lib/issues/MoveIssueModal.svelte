@@ -15,6 +15,7 @@
   import { deriveCanEdit } from "../projectRole.svelte";
   import { filterTargets, moveTargets } from "./move";
   import ProjectIcon from "../ProjectIcon.svelte";
+  import OpenCountChip from "../OpenCountChip.svelte";
   import { ArrowRight, CornerDownLeft, Search, X } from "lucide-svelte";
   import { tick } from "svelte";
 
@@ -328,6 +329,7 @@
                 <span class="flex-1 min-w-0 text-body text-[var(--text)] truncate" title={project.name}>
                   {project.name}
                 </span>
+                <OpenCountChip projectId={project.id} />
                 <span class="font-mono text-micro text-[var(--text-faint)] shrink-0">
                   {project.identifier}
                 </span>

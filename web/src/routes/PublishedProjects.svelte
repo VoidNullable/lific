@@ -3,6 +3,8 @@
   // than one published project. With exactly one, App opens it instead; with
   // none, `/` is the login screen as it always was.
   import type { Project } from "../lib/api";
+  import OpenCountChip from "../lib/OpenCountChip.svelte";
+  import { refreshOpenCounts } from "../lib/openCounts.svelte";
   import ProjectIcon from "../lib/ProjectIcon.svelte";
   import SignInButton from "../lib/SignInButton.svelte";
   import { navLink } from "../lib/navLink";
@@ -22,6 +24,7 @@
   } | undefined>("lific:topbar");
 
   $effect(() => {
+    void refreshOpenCounts();
     topbarCtx?.set(topbarContent);
     return () => topbarCtx?.set(undefined);
   });
@@ -66,6 +69,7 @@
             <span class="flex items-baseline gap-2">
               <span class="min-w-0 line-clamp-2 [overflow-wrap:anywhere] text-body-lg font-medium leading-snug text-[var(--text)]">{project.name}</span>
               <span class="shrink-0 font-mono text-micro text-[var(--text-faint)]">{project.identifier}</span>
+              <OpenCountChip projectId={project.id} />
             </span>
             {#if project.description}
               <span class="mt-0.5 text-body-sm text-[var(--text-muted)] line-clamp-2 [overflow-wrap:anywhere]">

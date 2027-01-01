@@ -1193,6 +1193,18 @@ export interface IssueStatusCounts {
   total: number;
 }
 
+/** A project's open work. Projects with none have no row. */
+export interface ProjectOpenCount {
+  project_id: number;
+  /** Neither done nor cancelled. */
+  open: number;
+  active: number;
+}
+
+export async function listProjectOpenCounts() {
+  return request<ProjectOpenCount[]>("/projects/issue-counts");
+}
+
 export async function getIssueCounts(projectId: number) {
   return request<IssueStatusCounts>(`/projects/${projectId}/issue-counts`);
 }

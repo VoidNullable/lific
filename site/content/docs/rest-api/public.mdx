@@ -14,6 +14,7 @@ These answer `GET` with no credential. Every other route, and every other method
 | Route | Returns |
 | --- | --- |
 | `/api/projects` | The published projects. |
+| `/api/projects/issue-counts` | Open and active issue totals per published project. |
 | `/api/projects/{id}` | One published project. |
 | `/api/projects/{id}/index`, `/changes` | [Delta sync](/docs/rest-api/sync). The cursor counts only this project's writes. |
 | `/api/projects/{id}/pages/meta` | Page excerpts, authors and incoming links. |

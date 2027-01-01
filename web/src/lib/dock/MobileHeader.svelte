@@ -17,6 +17,7 @@
    * reader cannot change settings, so it is left out for them.
    */
   import { ChevronDown, Inbox, Search, Settings } from "lucide-svelte";
+  import OpenCountChip from "../OpenCountChip.svelte";
   import ProjectIcon from "../ProjectIcon.svelte";
   import { navLink } from "../navLink";
   import type { Project } from "../api";
@@ -109,6 +110,7 @@
           <span class="font-mono text-micro leading-none text-[var(--text-faint)]">{project.identifier}</span>
         {/if}
       </span>
+      <OpenCountChip projectId={project.id} />
     {:else}
       <img src="/logo.webp" alt="" width="20" height="20" class="header-icon rounded-md shrink-0" />
       <span

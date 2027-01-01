@@ -179,6 +179,7 @@ const ANONYMOUS_READS: &[&str] = &[
     "/api/projects/{n}/pages/meta",
     "/api/projects/{n}/changes",
     "/api/projects/{n}/board",
+    "/api/projects/issue-counts",
     "/api/projects/{n}/issue-counts",
     "/api/projects/{n}/planning-counts",
     "/api/projects/{n}/relations",

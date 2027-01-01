@@ -26,6 +26,7 @@
    * had nowhere to put a second level.
    */
   import GitHubLink from "./GitHubLink.svelte";
+  import OpenCountChip from "./OpenCountChip.svelte";
   import ProjectIcon from "./ProjectIcon.svelte";
   import { onMount, tick, untrack } from "svelte";
   import { mobileNavState } from "./mobileNavState.svelte";
@@ -811,6 +812,7 @@
                 {project.identifier}
               </span>
             </span>
+            <OpenCountChip projectId={project.id} />
           </a>
           <button
             class="size-11 shrink-0 grid place-items-center rounded-lg text-[var(--text-faint)] active:bg-[var(--bg-subtle)] transition-colors"
@@ -1025,6 +1027,7 @@
                   {project.identifier.slice(0, 2)}
                 </span>
               {/if}
+              <OpenCountChip projectId={project.id} corner />
             </span>
             <span class="mobile-pin-label font-mono">{project.identifier}</span>
           </a>

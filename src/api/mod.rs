@@ -164,6 +164,10 @@ fn router_impl(
         // but keeping it adjacent makes the intent obvious). LIF-233.
         .route("/api/projects/reorder", put(projects::reorder_projects))
         .route(
+            "/api/projects/issue-counts",
+            get(projects::all_issue_counts),
+        )
+        .route(
             "/api/projects/{id}",
             get(projects::get_project)
                 .put(projects::update_project)

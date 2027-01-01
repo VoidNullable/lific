@@ -11,6 +11,10 @@ A project holds everything else and is the unit of access. The [projects concept
 
 The projects you can read, as a `Project` array in your own sidebar order. A project you are not a member of is absent rather than an error. Administrators see every project.
 
+### GET `/api/projects/issue-counts`
+
+Open and active issue totals for every project you can read, as `{project_id, open, active}` rows in project id order. `open` counts `backlog`, `todo` and `active`. A project with no open issues is left out. Issues in the trash are not counted.
+
 ### POST `/api/projects`
 
 Creates a project. Any signed-in caller.
