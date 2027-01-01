@@ -69,6 +69,8 @@
   import { loginRouteFor } from "./loginRedirect";
   import { isSignedOut } from "./signedOut"; // LIF-583
   import { badgeCounts } from "./inbox/inbox";
+  import OpenCountChip from "./OpenCountChip.svelte";
+  import { refreshOpenCounts } from "./openCounts.svelte";
   import { loadHideBlocked, onHideBlocked } from "./inbox/store";
   import { ensureServerClock, serverDay } from "./serverClock.svelte";
   import {
@@ -761,6 +763,21 @@
       closeProjects(false);
       void refreshProjects();
       void refreshCounts();
+      void refreshOpenCounts();
+    });
+  });
+
+  // The chips count issues for signed-out readers too.
+  $effect(() => {
+    void refreshOpenCounts(true);
+    return startAutoRefresh({
+      refresh: () => refreshOpenCounts(true),
+      realtimeDebounceMs: 1_000,
+      realtimeMaxWaitMs: 5_000,
+      shouldRefresh: (event) =>
+        event.type === "resync.required" ||
+        event.type.startsWith("issue.") ||
+        event.type.startsWith("project."),
     });
   });
 
@@ -1531,6 +1548,7 @@
                 <span class="block truncate leading-tight">{project.name}</span>
                 <span class="project-identifier block font-mono font-normal text-micro">{project.identifier}</span>
               </span>
+              <OpenCountChip projectId={project.id} />
               </a>
               {#if !signedOut}
               <button class="switch-action" class:pinned={pinned.has(project.id)}

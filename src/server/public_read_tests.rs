@@ -304,6 +304,7 @@ impl Deployed {
             format!("/api/projects/{p}/pages/meta"),
             format!("/api/projects/{p}/changes"),
             format!("/api/projects/{p}/board"),
+            "/api/projects/issue-counts".into(),
             format!("/api/projects/{p}/issue-counts"),
             format!("/api/projects/{p}/planning-counts"),
             format!("/api/projects/{p}/relations"),

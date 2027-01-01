@@ -303,6 +303,7 @@ fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
         ),
         // ── Projects ──
         (("GET", "/api/projects"), Filtered),
+        (("GET", "/api/projects/issue-counts"), Filtered),
         (
             ("POST", "/api/projects"),
             Exempt(

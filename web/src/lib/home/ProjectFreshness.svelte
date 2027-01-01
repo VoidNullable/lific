@@ -3,6 +3,7 @@
   // project, as long as its open count and colored by freshness: days since
   // the project's last recorded change, in four bands.
   import type { Project, ProjectPulse } from "../api";
+  import OpenCountChip from "../OpenCountChip.svelte";
   import ProjectIcon from "../ProjectIcon.svelte";
   import { daysSince, ageLabel, stampMs } from "../issues/importance";
   import { now } from "../now.svelte";
@@ -83,10 +84,10 @@
             </span>
           {/if}
           <span class="truncate text-body-sm text-[var(--text)]">{row.project.name}</span>
+          <OpenCountChip projectId={row.project.id} fallbackOpen={row.open} />
         </span>
         <span class="flex items-center gap-2 min-w-0">
           <span class="block h-3.5" style="width: {(row.open / max) * 100}%; min-width: 3px; background: {b.color}"></span>
-          <span class="shrink-0 text-caption tabular-nums text-[var(--text)]">{row.open}</span>
         </span>
         <span class="text-caption tabular-nums text-[var(--text-muted)] text-right">
           {row.last === null ? "never" : ageLabel(row.last, now())}

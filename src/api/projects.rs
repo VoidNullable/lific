@@ -269,6 +269,39 @@ pub(super) async fn issue_counts(
     .map(Json)
 }
 
+/// How much open work a project holds, for the chip beside its name.
+#[derive(Debug, serde::Serialize)]
+pub(super) struct ProjectOpenCounts {
+    project_id: i64,
+    /// Issues that are neither done nor cancelled.
+    open: i64,
+    active: i64,
+}
+
+/// Open and active issue totals for every project the caller can read, in one
+/// request. Projects without open issues are left out. A cross-project read,
+/// so it is filtered like `list_projects` rather than gated.
+pub(super) async fn all_issue_counts(
+    State(db): State<DbPool>,
+    Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
+) -> Result<Json<Vec<ProjectOpenCounts>>, LificError> {
+    let visible = authz::readable_project_ids(&db, &identity)?;
+    let counts = with_read(&db, crate::db::queries::count_issues_by_status_all)?;
+    let mut rows: Vec<_> = counts
+        .into_iter()
+        .map(|(project_id, c)| ProjectOpenCounts {
+            project_id,
+            open: c.backlog + c.todo + c.active,
+            active: c.active,
+        })
+        .filter(|row| row.open > 0)
+        .collect();
+    rows.sort_by_key(|row| row.project_id);
+    Ok(Json(filter_visible(rows, &visible, |row| {
+        Some(row.project_id)
+    })))
+}
+
 /// Exact plan, module, feature and milestone totals for the navigation's
 /// Planning menu, every status included. Read-gated like `issue_counts`, so a
 /// published project answers anonymous callers and a private one does not.
@@ -710,6 +743,86 @@ mod tests {
         let board: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(board["todo"].as_array().unwrap().len(), 2);
         assert_eq!(board["active"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn all_issue_counts_reports_open_and_active_per_project() {
+        let app = test_app();
+        let (first, _) = seed_project(&app).await;
+        let mut others = Vec::new();
+        for (name, identifier) in [("Second", "SEC"), ("Finished", "FIN")] {
+            let body = serde_json::json!({ "name": name, "identifier": identifier });
+            let project = parse_json(json_post(&app, "/api/projects", body).await).await;
+            others.push(project["id"].as_i64().unwrap());
+        }
+        for (project_id, status) in [
+            (first, "active"),
+            (first, "todo"),
+            (first, "backlog"),
+            (first, "done"),
+            (others[0], "backlog"),
+            (others[1], "cancelled"),
+        ] {
+            let body =
+                serde_json::json!({ "project_id": project_id, "title": status, "status": status });
+            json_post(&app, "/api/issues", body).await;
+        }
+
+        let resp = json_get(&app, "/api/projects/issue-counts").await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            parse_json(resp).await,
+            serde_json::json!([
+                { "project_id": first, "open": 3, "active": 1 },
+                { "project_id": others[0], "open": 1, "active": 0 },
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn all_issue_counts_hides_private_projects_from_non_members() {
+        let (db, admin, _lead, _maintainer, _viewer, non_member, private_id) =
+            setup_membership_test();
+        let pub_id = {
+            let conn = db.write().unwrap();
+            let published = crate::db::queries::create_project(
+                &conn,
+                &CreateProject {
+                    name: "Public".into(),
+                    identifier: "PUB".into(),
+                    description: String::new(),
+                    emoji: None,
+                    lead_user_id: Some(admin.id),
+                    conventions: None,
+                },
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE projects SET is_public = 1 WHERE id = ?1",
+                [published.id],
+            )
+            .unwrap();
+            for pid in [published.id, private_id] {
+                crate::db::queries::create_issue(
+                    &conn,
+                    &CreateIssue {
+                        project_id: pid,
+                        title: "Open".into(),
+                        status: Status::Active,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
+            published.id
+        };
+        let app = app_as_user(db, &non_member);
+        let resp = json_get(&app, "/api/projects/issue-counts").await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            parse_json(resp).await,
+            serde_json::json!([{ "project_id": pub_id, "open": 1, "active": 1 }])
+        );
     }
 
     #[tokio::test]

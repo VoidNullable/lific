@@ -12,12 +12,14 @@
     PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Sun, UserCheck,
   } from "lucide-svelte";
   import type { AuthUser, Project } from "../api";
+  import OpenCountChip from "../OpenCountChip.svelte";
   import ProjectIcon from "../ProjectIcon.svelte";
   import { navLink } from "../navLink";
   import { portal } from "../actions/portal";
   import { loginRouteFor } from "../loginRedirect";
   import { themePreference, resolvedTheme } from "../theme";
   import { toggleShortcutHelp } from "../shortcutHelpState.svelte";
+  import { openCountOf } from "../openCounts.svelte";
   import { dockPress } from "./press";
   import { dockItems, dockSection, workspaceViews, type DockSection, type OpenDockMenu } from "./views";
 
@@ -107,6 +109,10 @@
     return n >= 50 ? "50+" : String(n);
   }
   let workspaceCounts = $derived({ home: null, inbox: inboxCount, assigned: assignedCount, agents: activeAgents });
+  function projectTip(p: Project): string {
+    const count = openCountOf(p.id);
+    return count ? `${p.name}, ${count.open} open${count.active > 0 ? `, ${count.active} active` : ""}` : p.name;
+  }
   function initials(name: string): string {
     return name.split(/[\s_-]+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
   }
@@ -323,12 +329,13 @@
       <nav class="dock-stack" aria-label="Projects">
         {#each shortcuts as p (p.id)}
           {@const current = project?.id === p.id}
-          <a href={`#${projectHref(p)}`} use:navLink={navigate} use:tip={p.name}
-            aria-label={p.name} aria-current={current ? "true" : undefined}
+          <a href={`#${projectHref(p)}`} use:navLink={navigate} use:tip={projectTip(p)}
+            aria-label={projectTip(p)} aria-current={current ? "true" : undefined}
             data-dock-project={p.id}
             class="dock-tile dock-project sidebar-destination"
             oncontextmenu={signedOut ? undefined : (e) => onProjectMenu(e, p)}>
             {@render projectMark(p, 20)}
+            <OpenCountChip projectId={p.id} corner />
           </a>
         {/each}
       </nav>
@@ -386,6 +393,7 @@
           {#if project}
             <span class="dock-switch-mark">{@render projectMark(project, 18)}</span>
             <span class="dock-switch-name">{project.name}</span>
+            <OpenCountChip projectId={project.id} />
           {:else}
             <span class="dock-switch-name dock-switch-empty">Choose a project</span>
           {/if}
@@ -426,6 +434,7 @@
                 oncontextmenu={signedOut ? undefined : (e) => onProjectMenu(e, p)}>
                 <span class="dock-row-mark">{@render projectMark(p, 16)}</span>
                 <span class="min-w-0 flex-1 truncate">{p.name}</span>
+                <OpenCountChip projectId={p.id} />
               </a>
             {:else}
               <p class="dock-empty">

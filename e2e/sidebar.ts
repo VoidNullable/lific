@@ -272,6 +272,9 @@ class API {
           if (method === "PATCH") Object.assign(this.user, body);
           data = this.user;
         } else if (path === "/projects" && method === "GET") data = this.projects;
+        else if (path === "/projects/issue-counts" && method === "GET") {
+          data = [{ project_id: 1, open: 7, active: 2 }];
+        }
         else if (path === "/project-groups/layout" && method === "GET") data = this.layout();
         else if (path === "/project-groups" && method === "GET") data = this.layout().groups;
         else if (path === "/project-groups/move" && method === "PUT") {
@@ -609,6 +612,10 @@ try {
     assert.ok(await aside.evaluate((el, p) => el.contains(p), await panel.elementHandle()), "The browser belongs to the desktop sidebar");
     // The current project is marked, and every project's views start folded.
     await attr(panel.locator('a[title="One"]'), "aria-current", "true");
+    const chip = panel.locator('[data-sidebar-project="1"] [data-open-count="7"]');
+    await chip.waitFor();
+    assert.equal(await chip.getAttribute("title"), "7 open, 2 active");
+    assert.equal(await panel.locator('[data-sidebar-project="2"] [data-open-count]').count(), 0);
     for (const id of [1, 2, 3, 4]) await attr(panel.locator(`#project-nav-${id}`), "hidden", "");
 
     // Search narrows the list; the first Escape clears it, Enter goes to the first match.

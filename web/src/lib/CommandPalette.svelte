@@ -53,6 +53,7 @@
   import { planningInUse } from "./planning/shared/presence.svelte";
   import { projectRole } from "./projectRole.svelte";
   import { currentUser } from "./userState";
+  import OpenCountChip from "./OpenCountChip.svelte";
   import { projectViews, settingsViews, workspaceViews, type NamedView } from "./dock/views";
   import { projectViewHits, viewScore } from "./dock/destinations";
   import {
@@ -2180,6 +2181,8 @@
         </span>
       {/if}
       {#if r.kind === "project" && r.identifier}
+        {@const listed = catalog.projects.find((p) => p.identifier === r.identifier)}
+        {#if listed}<OpenCountChip projectId={listed.id} />{/if}
         <span class="shrink-0 font-mono text-caption text-[var(--text-faint)]">{r.identifier}</span>
       {:else if r.project}
         <span class="hidden sm:block shrink-0 max-w-[9rem] truncate text-caption text-[var(--text-faint)]">
