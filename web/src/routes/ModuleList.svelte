@@ -579,6 +579,7 @@
                         size={ringSize}
                         stroke={isActive ? 5 : 4}
                         color="var(--success)"
+                        decorative={tally.total === 0}
                       >
                         {#snippet label()}
                           {#if tally.total > 0}
@@ -616,6 +617,8 @@
                         <p class="text-caption text-[var(--text-muted)] tabular-nums mt-1">
                           {#if tally.total > 0}
                             {tally.done}/{tally.total} done{#if tally.active > 0}{" · "}<span class="text-[var(--accent)]">{tally.active} active</span>{/if}{#if tally.cancelled > 0}{" · "}{tally.cancelled} cancelled{/if}
+                          {:else if tally.cancelled > 0}
+                            {tally.cancelled} cancelled
                           {:else}
                             No issues yet
                           {/if}

@@ -1,9 +1,10 @@
 // Issue counts per module, shared by the Modules list and Module detail.
-// Progress is done ÷ every issue in the module, cancelled ones included, the
-// same figure Overview shows. Pages that show it also name the cancelled
-// count, since those issues keep a finished module below 100%.
+// Cancelled issues stay out of the total, so a module whose dropped work was
+// cancelled can still reach 100%, as a plan can. The Modules pages name them
+// beside the figure instead.
 
 export interface ModuleTally {
+  /** Every issue except the cancelled ones. */
   total: number;
   done: number;
   active: number;
@@ -21,13 +22,13 @@ export function tallyByModule(
     if (module_id === null) continue;
     let tally = tallies.get(module_id);
     if (!tally) tallies.set(module_id, (tally = { ...EMPTY_TALLY }));
-    tally.total++;
+    if (status !== "cancelled") tally.total++;
     if (status === "done" || status === "active" || status === "cancelled") tally[status]++;
   }
   return tallies;
 }
 
-/** 0..1, and 0 for a module without issues. */
+/** 0..1, and 0 for a module with nothing to count. */
 export function progressOf(tally: Pick<ModuleTally, "done" | "total">): number {
   return tally.total > 0 ? tally.done / tally.total : 0;
 }
@@ -39,13 +40,15 @@ export function summaryLine(
 ): string {
   let done = 0;
   let total = 0;
+  let cancelled = 0;
   for (const { id } of modules) {
     const tally = tallies.get(id);
     done += tally?.done ?? 0;
     total += tally?.total ?? 0;
+    cancelled += tally?.cancelled ?? 0;
   }
   const n = modules.length;
   const scope = n === 1 ? "1 module" : `${n} modules`;
-  if (total === 0) return `No issues in ${scope} yet`;
+  if (total === 0) return cancelled > 0 ? `Only cancelled issues in ${scope}` : `No issues in ${scope} yet`;
   return `${done} of ${total} ${total === 1 ? "issue" : "issues"} done in ${scope}`;
 }
