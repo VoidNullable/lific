@@ -35,12 +35,52 @@ import type { Issue } from "../api";
 import type { IssueRow } from "./types";
 
 const adapted = new WeakMap<IssueRow, Issue>();
+const PREVIEW_CHARS = 200;
 
 /** The `-42` tail of `PRO-42`. Falls back to 0 for an unparseable
  *  identifier, which only affects the "number" sort's tie-breaking. */
 function sequenceOf(identifier: string): number {
   const match = /-(\d+)$/.exec(identifier);
   return match ? Number(match[1]) : 0;
+}
+
+/** First non-empty line of a description, trimmed and capped at 200 Unicode
+ *  code points — matching `db::queries::changes::preview_of` on the server. */
+export function previewOf(text: string | null | undefined): string {
+  if (!text) return "";
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line) return Array.from(line).slice(0, PREVIEW_CHARS).join("");
+  }
+  return "";
+}
+
+/** Convert a REST `Issue` (e.g. from `createIssue`) into the skinny `IssueRow`
+ *  the project read model stores. `seq` defaults to `0` so a provisional row
+ *  is always replaced by the next authoritative `/changes` delta without
+ *  advancing the replica cursor. */
+export function toIssueRow(issue: Issue, seq = 0): IssueRow {
+  return {
+    kind: "issue",
+    seq,
+    deleted: false,
+    id: issue.id,
+    identifier: issue.identifier,
+    title: issue.title,
+    status: issue.status,
+    priority: issue.priority,
+    module_id: issue.module_id ?? null,
+    sort_order: typeof issue.sort_order === "number" && Number.isFinite(issue.sort_order) ? issue.sort_order : 0,
+    start_date: issue.start_date ?? null,
+    target_date: issue.target_date ?? null,
+    created_at: issue.created_at,
+    updated_at: issue.updated_at,
+    preview: previewOf(issue.description),
+    labels: Array.isArray(issue.labels) ? [...issue.labels] : [],
+    ...(issue.waits?.length ? { waits: issue.waits } : {}),
+    needs_human: issue.needs_human ?? false,
+    ...(issue.assignees?.length ? { assignees: issue.assignees } : {}),
+  };
 }
 
 export function toIssue(row: IssueRow, projectId: number): Issue {

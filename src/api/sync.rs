@@ -13,6 +13,8 @@
 use axum::{
     Extension,
     extract::{Json, Path, Query, State},
+    http::{HeaderName, HeaderValue, header},
+    response::IntoResponse,
 };
 
 use crate::authz;
@@ -22,7 +24,7 @@ use crate::db::queries::changes::{
 use crate::db::queries::{self, home};
 use crate::db::{
     DbPool,
-    models::{ChangesPage, IndexSnapshot, IssueStatusCounts, ProjectRelation},
+    models::{IndexSnapshot, IssueStatusCounts, ProjectRelation},
 };
 use crate::error::LificError;
 
@@ -38,17 +40,21 @@ pub(super) struct ChangesQuery {
     pub limit: Option<i64>,
 }
 
+const NO_STORE: [(HeaderName, HeaderValue); 1] =
+    [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))];
+
 /// GET /api/projects/{id}/changes?since=N&limit=M
 pub(super) async fn project_changes(
     State(db): State<DbPool>,
     Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
     Path(id): Path<i64>,
     Query(q): Query<ChangesQuery>,
-) -> Result<Json<ChangesPage>, LificError> {
+) -> Result<impl IntoResponse, LificError> {
     authz::require_read(&db, &identity, id)?;
     let limit = clamp_changes_limit(q.limit);
     let since = q.since.unwrap_or(0);
-    with_read(&db, |conn| list_changes(conn, id, since, limit)).map(Json)
+    let page = with_read(&db, |conn| list_changes(conn, id, since, limit))?;
+    Ok((NO_STORE, Json(page)))
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -84,12 +90,12 @@ pub(super) async fn project_index(
     Extension(identity): Extension<Option<crate::resolve_caller::ResolvedIdentity>>,
     Path(id): Path<i64>,
     Query(q): Query<IndexQuery>,
-) -> Result<Json<ProjectIndex>, LificError> {
+) -> Result<impl IntoResponse, LificError> {
     authz::require_read(&db, &identity, id)?;
     // An anonymous reader gets the project's own watermark rather than the
     // instance-wide counter, so polling a published project cannot be used to
     // watch how often private projects are written to.
-    with_read(&db, |conn| {
+    let index = with_read(&db, |conn| {
         // A graph edit or status transition cannot land between the nodes,
         // edges and eligibility checks in this response.
         let tx = conn.unchecked_transaction()?;
@@ -116,8 +122,8 @@ pub(super) async fn project_index(
             work,
             counts,
         })
-    })
-    .map(Json)
+    })?;
+    Ok((NO_STORE, Json(index)))
 }
 
 #[cfg(test)]
@@ -599,6 +605,26 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0]["id"], after["id"]);
         assert!(changes[0]["seq"].as_i64().unwrap() > cursor);
+    }
+
+    #[tokio::test]
+    async fn sync_endpoints_disable_http_caching() {
+        let app = test_app();
+        let (project_id, _) = seed_project(&app).await;
+        for uri in [
+            format!("/api/projects/{project_id}/index"),
+            format!("/api/projects/{project_id}/changes?since=0"),
+        ] {
+            let resp = json_get(&app, &uri).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+            assert_eq!(
+                resp.headers()
+                    .get(axum::http::header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store"),
+                "{uri}"
+            );
+        }
     }
 }
 
