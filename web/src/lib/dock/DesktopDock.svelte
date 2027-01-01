@@ -684,6 +684,14 @@
   }
   .dock-switch-empty { color: var(--text-muted); font-weight: 500; }
   .dock-switch :global(.dock-switch-chevron) { color: var(--text-faint); transition: color 120ms ease-out; }
+  /* At the default width keep short names on one line beside the count.
+     On a narrower dock the project browser still shows each total. */
+  @container dock-column (max-width: 13rem) {
+    .dock-switch:has(:global([data-open-count])) { gap: 0.3125rem; }
+  }
+  @container dock-column (max-width: 10rem) {
+    .dock-switch :global([data-open-count]) { display: none; }
+  }
   /* Large text in a narrow column: the name needs the chevron's room more
      than the button needs the hint. It still reads as a menu on hover. */
   @container dock-column (max-width: 11rem) {
