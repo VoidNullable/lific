@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v4.1.0 (2027-01-01)
+
+Two people can update an issue in the same second. In Lific 4.1, an agent can pick up at the exact entry it last read. It can also catch up on comments across a project in one call.
+
+**Before upgrading**, stop the service and local agents and run `lific dump` with your current binary. [Upgrade instructions](https://lific.dev/docs/upgrading#v41)
 
 ### Agents and MCP
 
@@ -10,6 +14,18 @@
 ### Attachments
 
 - Set `max_file_size_mb` under `[attachments]` to allow files up to 63 MiB or lower the limit to 1 MiB. The default stays at 10 MiB ([#142](https://github.com/VoidNullable/lific/pull/142) by [@Dryadwoods](https://github.com/Dryadwoods)).
+
+### Web UI
+
+- The project switcher shows how many issues are open. A colored count means at least one is active. REST clients can get the same counts with `GET /api/projects/issue-counts` ([#148](https://github.com/VoidNullable/lific/pull/148) by [@davidsansome](https://github.com/davidsansome)).
+- Recent updates show their age in minutes or hours. Home sorts projects by the time of their last change ([#147](https://github.com/VoidNullable/lific/pull/147) by [@davidsansome](https://github.com/davidsansome)).
+- Cancelled issues no longer count toward module progress. A module with nine finished issues and one cancelled issue now reads 100% ([#143](https://github.com/VoidNullable/lific/pull/143) by [@solar0x](https://github.com/solar0x)).
+
+### Fixes
+
+- Create an issue, open it and go Back. The new row appears immediately, even when the list was already in memory ([#145](https://github.com/VoidNullable/lific/pull/145) by [@davidsansome](https://github.com/davidsansome)).
+- The inline composer accepts Cmd+Enter or Ctrl+Enter from the status button as well as the title. On Mac, the composer and Inbox show the Command shortcut ([#146](https://github.com/VoidNullable/lific/pull/146) by [@davidsansome](https://github.com/davidsansome)).
+- Grouping by status leaves more room for module names beside Preview. Home and Assigned show the full overdue date on narrow screens, including the year.
 
 ### Upgrading
 

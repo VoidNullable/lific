@@ -1,9 +1,9 @@
 ---
-title: Upgrade from 2.0 through 4.0
+title: Upgrade from 2.0 through 4.1
 description: Back up a Lific instance, read the notes for each newer version, replace the binary, and check the result.
 ---
 
-This guide covers upgrading an existing installation of Lific 2.0 or later to 4.0. You can go straight to the newest version: the new binary applies every pending database migration when it starts, so you do not need to install the versions in between. Upgrading from before 2.0 is not covered here.
+This guide covers upgrading an existing installation of Lific 2.0 or later to 4.1. You can go straight to the newest version: the new binary applies every pending database migration when it starts, so you do not need to install the versions in between. Upgrading from before 2.0 is not covered here.
 
 ## Upgrade procedure
 
@@ -75,6 +75,16 @@ Migrations run on this first start.
 ## Release notes
 
 Newest first. Each section lists what changed for someone upgrading past that version.
+
+### v4.1
+
+Follow the [backup procedure](#1-back-up) with your current binary. Migration 088 adds an index on comment times and leaves the comments unchanged. To go back to 4.0, restore the pre-upgrade backup with the old binary.
+
+Upgrade all backends behind a [multi-instance proxy](/docs/mcp/multi-instance) together. The proxy requires matching tool definitions. Refresh tool discovery after upgrading: `dev.lific/toolSurface` is now 9. Existing calls still work. Agents can use `after_id` to resume `get_activity` and `since` to read new comments across a project.
+
+Uploads still default to 10 MiB. To change the limit, set [`attachments.max_file_size_mb`](/docs/configuration#attachments) to an integer between 1 and 63. Remove the `[attachments]` section if you go back to an older binary.
+
+Module percentages may rise because cancelled issues now stay out of the total. The issues themselves keep their status.
 
 ### v4.0
 
