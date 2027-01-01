@@ -65,6 +65,10 @@
   } from "../lib/issues/BulkActionBar.svelte";
   import IssueRow from "../lib/issues/IssueRow.svelte";
   import { idColumnWidth } from "../lib/issues/idColumn";
+  import {
+    composerKeyboardAction,
+    composerOpenShortcutLabel,
+  } from "../lib/issues/composer";
   import Topbar from "../lib/issues/Topbar.svelte";
   import { openPeek, peekState, registerPeekSync, registerPeekSelect } from "../lib/issues/peek.svelte"; // LIF-244 / LIF-248
   import { MediaQuery } from "svelte/reactivity";
@@ -1409,6 +1413,24 @@
       return; // Swallow all other keys while a picker is open
     }
 
+    if (
+      inlineCreateActive &&
+      (e.target === document.body || e.target === document.documentElement) &&
+      composerKeyboardAction(e, {
+        target: "composer",
+        hasTitle: Boolean(inlineCreateTitle.trim()),
+        statusOpen: inlineCreateStatusOpen,
+      }) === "create-open"
+    ) {
+      e.preventDefault();
+      void submitInlineCreate(true);
+      return;
+    }
+
+    // Leave Enter and Space to native activation on inline-composer buttons.
+    if ((e.key === "Enter" || e.key === " ") && e.target instanceof Element &&
+      e.target.closest("[data-inline-composer] button")) return;
+
     // ── LIF-245: keyboard row-focus + row-mutation shortcuts are scoped to
     // list mode. Board cards have no visual "focused" state (drag-and-drop
     // + click-to-open/peek are its interaction model — see IssueCard.svelte)
@@ -1676,6 +1698,29 @@
     inlineCreateActive = false;
     inlineCreateStatusOpen = false;
     inlineCreateTitle = "";
+  }
+
+  const openShortcutLabel = composerOpenShortcutLabel();
+
+  function handleComposerKeydown(e: KeyboardEvent) {
+    const action = composerKeyboardAction(e, {
+      target: e.target === inlineCreateTitleEl ? "title" : "composer",
+      hasTitle: Boolean(inlineCreateTitle.trim()),
+      statusOpen: inlineCreateStatusOpen,
+    });
+    if (!action) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (action === "create-next") {
+      void submitInlineCreate(false);
+    } else if (action === "create-open") {
+      void submitInlineCreate(true);
+    } else if (action === "close-status") {
+      inlineCreateStatusOpen = false;
+      requestAnimationFrame(() => inlineCreateTitleEl?.focus());
+    } else if (action === "close") {
+      closeComposer();
+    }
   }
 
   // Empty-state CTA and the topbar's New button.
@@ -2355,12 +2400,15 @@
 <div class="h-full flex flex-col">
   <!-- Inline composer. A card rather than a tinted strip: it names where the
        new issue will land (status, and the group preset it came from), and
-       its footer says what Enter and Ctrl+Enter do. Enter keeps it open for
+       its footer says what Enter and ⌘/Ctrl+Enter do. Enter keeps it open for
        the next one. -->
   {#if inlineCreateActive}
     {@const presetModule = inlineCreateModuleId == null ? null : modules.find((m) => m.id === inlineCreateModuleId)}
     <div class="composer-in shrink-0 px-3 @lg:px-6 pt-3 pb-2 border-b border-[var(--border)] bg-[var(--bg)]">
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
+        data-inline-composer
+        onkeydown={handleComposerKeydown}
         class="rounded-xl border border-[var(--accent)] bg-[var(--surface)]
                shadow-[0_0_0_3px_var(--accent-subtle),0_4px_14px_rgba(0,0,0,0.08)]"
       >
@@ -2416,17 +2464,6 @@
             aria-label="New issue title"
             autofocus={!inlineCreateStatusOpen}
             readonly={inlineCreateSaving}
-            onkeydown={(e) => {
-              if (e.key === "Enter" && inlineCreateTitle.trim()) {
-                e.preventDefault();
-                submitInlineCreate(e.ctrlKey || e.metaKey);
-              }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                closeComposer();
-              }
-            }}
             onblur={() => {
               // Small delay so clicking the status picker doesn't close it,
               // and a refocus after a create doesn't either.
@@ -2459,7 +2496,7 @@
           {/if}
           <span class="flex-1"></span>
           <span class="hidden @lg:inline"><kbd class="composer-kbd">Enter</kbd> create &amp; next</span>
-          <span class="hidden @lg:inline"><kbd class="composer-kbd">Ctrl Enter</kbd> create &amp; open</span>
+          <span class="hidden @lg:inline"><kbd class="composer-kbd">{openShortcutLabel}</kbd> create &amp; open</span>
           <span><kbd class="composer-kbd">Esc</kbd> done</span>
         </div>
       </div>

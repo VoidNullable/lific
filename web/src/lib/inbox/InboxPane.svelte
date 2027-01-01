@@ -28,6 +28,7 @@
   import TimeAgo from "../TimeAgo.svelte";
   import CopyIdButton from "../CopyIdButton.svelte";
   import { toast } from "../toast/toast.svelte";
+  import { isMacPlatform } from "../issues/composer";
   import { describeWait } from "../issues/waits";
   import { projectCodeOf } from "../references";
   import { ownedName } from "../agentName";
@@ -59,6 +60,7 @@
   } = $props();
 
   const COMMENTS_SHOWN = 3;
+  const replyShortcutLabel = isMacPlatform() ? "⌘ Enter" : "Ctrl Enter";
 
   const issue = $derived<Issue>(entry.issue);
   const path = $derived(`/${projectCodeOf(issue.identifier)}/issues/${issue.identifier}`);
@@ -320,7 +322,7 @@
           }}
         ></textarea>
         <div class="flex items-center justify-between">
-          <span class="max-md:hidden pointer-coarse:hidden text-micro text-[var(--text-faint)]">Ctrl Enter to send</span>
+          <span class="max-md:hidden pointer-coarse:hidden text-micro text-[var(--text-faint)]">{replyShortcutLabel} to send</span>
           <button
             class="pane-btn pane-btn-primary ml-auto"
             disabled={!reply.trim() || sending}
