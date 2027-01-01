@@ -1,9 +1,11 @@
 <script lang="ts">
   // What the icon button opens. In a file of its own with the emoji names,
   // because most visits never open it (see IconPicker).
+  import { onDestroy } from "svelte";
   import { Icon as LucideIcon, type IconNode } from "lucide-svelte";
   import emoji from "virtual:emoji";
   import { portal } from "./actions/portal";
+  import { uploadIcon } from "./api";
 
   let {
     icons,
@@ -26,6 +28,27 @@
     onselect: (value: string) => void;
     close: (restoreFocus?: boolean) => void;
   } = $props();
+
+  // A picture of the project's own, such as its app icon. The server shrinks
+  // it and answers with the value to store.
+  let fileInput = $state<HTMLInputElement | null>(null);
+  let uploading = $state(false);
+  let uploadError = $state("");
+  let closed = false;
+  onDestroy(() => { closed = true; });
+  async function upload(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || uploading) return;
+    uploading = true;
+    uploadError = "";
+    const res = await uploadIcon(file);
+    if (closed) return;
+    uploading = false;
+    if (res.ok) onselect(res.data.emoji);
+    else uploadError = res.error;
+  }
 
   let search = $state("");
   let searchEl = $state<HTMLInputElement | null>(null);
@@ -328,6 +351,23 @@
           {/each}
         </div>
       {/if}
+    {/if}
+  </div>
+
+  <!-- Upload -->
+  <div class="border-t border-[var(--border)] p-2">
+    <input bind:this={fileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" onchange={upload} />
+    <button
+      type="button"
+      class="w-full text-body-sm text-[var(--text)] py-1.5
+             rounded-md hover:bg-[var(--bg-subtle)] transition-colors disabled:opacity-50"
+      disabled={uploading}
+      onclick={() => fileInput?.click()}
+    >
+      {uploading ? "Uploading…" : "Upload an image…"}
+    </button>
+    {#if uploadError}
+      <p role="alert" class="px-2 pt-1 text-caption text-[var(--error)]">{uploadError}</p>
     {/if}
   </div>
 

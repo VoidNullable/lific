@@ -327,6 +327,15 @@ pub(crate) fn build_app_with_store(
         .with_max_request_body_bytes(mcp::max_request_body_bytes(max_upload_bytes))
         .with_allowed_hosts(mcp_allowed_hosts.clone());
 
+    // LIF-262: attachment storage + upload guards. Bytes live in a
+    // sidecar dir next to the database (content-addressed); the upload
+    // routes and MCP upload_icon share one per-user limiter (30 / 10 min).
+    let attachment_config = api::AttachmentConfig {
+        max_bytes: max_upload_bytes,
+    };
+    let attachment_upload_limiter = Arc::new(api::AttachmentUploadLimiter::default());
+    let upload_limiter_for_mcp = attachment_upload_limiter.clone();
+
     // rmcp's `Service::call` clones the service on every request. Keep
     // the service behind an `Arc` so Axum's clone boundary does not copy the
     // host allowlist (the SDK's `handle` method only needs `&self`).
@@ -334,7 +343,8 @@ pub(crate) fn build_app_with_store(
         move || {
             Ok(
                 mcp::LificMcp::with_realtime(db_for_mcp.clone(), realtime_for_mcp.clone())
-                    .with_max_upload_bytes(max_upload_bytes),
+                    .with_max_upload_bytes(max_upload_bytes)
+                    .with_upload_limiter(upload_limiter_for_mcp.clone()),
             )
         },
         Arc::new(LocalSessionManager::default()),
@@ -345,16 +355,6 @@ pub(crate) fn build_app_with_store(
     let login_limiter = Arc::new(ratelimit::RateLimiter::new(
         5,
         std::time::Duration::from_secs(15 * 60),
-    ));
-
-    // LIF-262: attachment storage + upload guards. Bytes live in a
-    // sidecar dir next to the database (content-addressed); the upload
-    // route is rate-limited per user (30 uploads / 10 min).
-    let attachment_config = api::AttachmentConfig {
-        max_bytes: max_upload_bytes,
-    };
-    let attachment_upload_limiter = Arc::new(api::AttachmentUploadLimiter(
-        ratelimit::RateLimiter::new(30, std::time::Duration::from_secs(10 * 60)),
     ));
 
     // LIF-449: repo-binding mutations are capped per user. The ceiling is

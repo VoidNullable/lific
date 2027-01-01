@@ -7015,6 +7015,74 @@ No issues found."
     }
 
     #[tool(
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
+        description = "Upload a custom icon (PNG, JPEG, GIF, WebP) with path or content_base64. Max 5 MiB; resized to <=128px WebP. Returns image:<hash> for emoji on manage_resource or manage_feature."
+    )]
+    fn upload_icon(&self, Parameters(input): Parameters<UploadIconInput>) -> String {
+        self.upload_icon_inner(input).unwrap_or_else(error_response)
+    }
+
+    fn upload_icon_inner(&self, input: UploadIconInput) -> Result<String, String> {
+        let path = input
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty());
+        let encoded = input.content_base64.trim();
+        let has_base64 = !encoded.is_empty();
+        if path.is_some() && has_base64 {
+            return Err("pass path or content_base64, not both".into());
+        }
+        if path.is_none() && !has_base64 {
+            return Err("pass path or content_base64".into());
+        }
+        if path.is_some() && self.transport != super::McpTransport::Stdio {
+            return Err(ICON_PATH_UPLOAD_OVER_HTTP.into());
+        }
+
+        let identity = super::current_identity(&self.db);
+        crate::api::icons::check_upload_allowed(&identity, &self.upload_limiter)
+            .map_err(sanitize_error)?;
+
+        let max_bytes = crate::api::icons::MAX_ICON_UPLOAD_BYTES;
+        let bytes = if let Some(path) = path {
+            super::local_file::read_upload(path, max_bytes)?.bytes
+        } else {
+            let max_encoded = max_bytes.div_ceil(3) * 4;
+            if encoded.len() > max_encoded {
+                return Err(format!(
+                    "file too large: over {max_bytes} bytes (max {max_bytes})"
+                ));
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|error| format!("content_base64 is not valid base64: {error}"))?;
+            if bytes.is_empty() {
+                return Err("empty file".into());
+            }
+            if bytes.len() > max_bytes {
+                return Err(format!(
+                    "file too large: {} bytes (max {max_bytes})",
+                    bytes.len()
+                ));
+            }
+            bytes
+        };
+
+        let (hash, data) = crate::api::icons::encode_and_hash(&bytes).map_err(sanitize_error)?;
+        self.write(|conn| crate::api::icons::save(conn, &hash, &data))?;
+        let emoji = crate::api::icons::emoji_value(&hash);
+        Ok(format!(
+            "Icon uploaded: {emoji}\nUse emoji=\"{emoji}\" with manage_resource or manage_feature within 24h (unused uploads are pruned after a day)."
+        ))
+    }
+
+    #[tool(
         annotations(read_only_hint = true, open_world_hint = false),
         description = "Read attachment text, images or binary content."
     )]
@@ -7538,6 +7606,11 @@ const ATTACHMENT_TEXT_DEFAULT_LINES: i64 = 200;
 pub(crate) const PATH_UPLOAD_OVER_HTTP: &str = "path uploads need the file on this machine, and \
      this server is remote. Connect through the `lific mcp` stdio proxy, which reads the file \
      for you, or pass size instead for a one-time upload URL.";
+
+/// `upload_icon(path)` reaching the HTTP server (icons have no upload-ticket URL).
+pub(crate) const ICON_PATH_UPLOAD_OVER_HTTP: &str = "path uploads need the file on this machine, and \
+     this server is remote. Connect through the `lific mcp` stdio proxy, which reads the file \
+     for you, or pass content_base64 instead.";
 
 /// Render a byte count the way a person reads it. Sizes are informational
 /// (deciding whether to fetch a file), so one decimal place is plenty.
@@ -16811,6 +16884,260 @@ mod tests {
         );
     }
 
+    /// Pull `image:<hash>` out of an `upload_icon` receipt.
+    fn icon_emoji_from(receipt: &str) -> String {
+        receipt
+            .strip_prefix("Icon uploaded: ")
+            .and_then(|rest| rest.lines().next())
+            .filter(|emoji| emoji.starts_with("image:"))
+            .unwrap_or_else(|| panic!("no icon emoji in: {receipt}"))
+            .to_owned()
+    }
+
+    #[test]
+    fn upload_icon_stores_resized_webp_and_deduplicates() {
+        let (m, _guard) = mcp();
+        let _identity = first_admin_guard();
+        let encoded = base64::engine::general_purpose::STANDARD
+            .encode(crate::storage::fixtures::png_image(512, 512));
+
+        let first = m.upload_icon(Parameters(UploadIconInput {
+            content_base64: encoded.clone(),
+            path: None,
+        }));
+        let emoji = icon_emoji_from(&first);
+        let hash = emoji.strip_prefix("image:").unwrap();
+        assert!(first.contains("24h"), "{first}");
+
+        let stored: Vec<u8> = m
+            .read(|conn| {
+                conn.query_row("SELECT data FROM icons WHERE hash = ?1", [hash], |row| {
+                    row.get(0)
+                })
+                .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(crate::storage::image_dimensions(&stored), Some((128, 128)));
+
+        let second = m.upload_icon(Parameters(UploadIconInput {
+            content_base64: encoded.clone(),
+            path: None,
+        }));
+        assert_eq!(icon_emoji_from(&second), emoji);
+
+        // Re-uploading an aged unused icon refreshes created_at so the next
+        // upload does not prune it.
+        m.write(|conn| {
+            conn.execute(
+                "UPDATE icons SET created_at = datetime('now', '-2 days') WHERE hash = ?1",
+                [hash],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let refreshed = m.upload_icon(Parameters(UploadIconInput {
+            content_base64: encoded,
+            path: None,
+        }));
+        assert_eq!(icon_emoji_from(&refreshed), emoji);
+        let other = base64::engine::general_purpose::STANDARD
+            .encode(crate::storage::fixtures::png_image(24, 24));
+        m.upload_icon(Parameters(UploadIconInput {
+            content_base64: other,
+            path: None,
+        }));
+        let kept: bool = m
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM icons WHERE hash = ?1)",
+                    [hash],
+                    |row| row.get(0),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap();
+        assert!(kept, "re-uploaded icon should stay past GC");
+
+        let count: i64 = m
+            .read(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM icons", [], |row| row.get(0))
+                    .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn upload_icon_works_with_manage_resource_and_manage_feature_and_gc() {
+        let (m, _guard) = mcp();
+        let _identity = first_admin_guard();
+        seed_project(&m, "Icons", "ICO");
+
+        let icon = |color_edge: u32| {
+            let encoded = base64::engine::general_purpose::STANDARD
+                .encode(crate::storage::fixtures::png_image(color_edge, color_edge));
+            let receipt = m.upload_icon(Parameters(UploadIconInput {
+                content_base64: encoded,
+                path: None,
+            }));
+            icon_emoji_from(&receipt)
+        };
+        let proj_icon = icon(32);
+        let mod_icon = icon(48);
+        let feat_icon = icon(64);
+        let unused_icon = icon(80);
+
+        let updated_proj = m.manage_resource(Parameters(ManageResourceInput {
+            resource_type: "project".into(),
+            action: "update".into(),
+            project: Some("ICO".into()),
+            emoji: Some(proj_icon.clone()),
+            ..Default::default()
+        }));
+        assert!(
+            updated_proj.starts_with("Updated project"),
+            "{updated_proj}"
+        );
+
+        let created_mod = m.manage_resource(Parameters(ManageResourceInput {
+            resource_type: "module".into(),
+            action: "create".into(),
+            project: Some("ICO".into()),
+            name: Some("UI".into()),
+            emoji: Some(mod_icon.clone()),
+            ..Default::default()
+        }));
+        assert!(created_mod.starts_with("Created module"), "{created_mod}");
+
+        let created_feat = m.manage_feature(Parameters(planning::ManageFeatureInput {
+            action: "create".into(),
+            project: Some("ICO".into()),
+            title: Some("Themes".into()),
+            emoji: Some(feat_icon.clone()),
+            ..Default::default()
+        }));
+        assert!(
+            created_feat.starts_with("Created ICO-FEAT-1"),
+            "{created_feat}"
+        );
+        assert!(created_feat.contains(&feat_icon), "{created_feat}");
+
+        // Age all uploads past the 1-day grace period, then trigger GC via a
+        // fresh upload. Referenced icons survive; unused ones are pruned.
+        m.write(|conn| {
+            conn.execute(
+                "UPDATE icons SET created_at = datetime('now', '-2 days')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let fresh_icon = icon(96);
+
+        let remaining: Vec<String> = m
+            .read(|conn| {
+                conn.prepare("SELECT 'image:' || hash FROM icons ORDER BY hash")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(Into::into)
+            })
+            .unwrap();
+        for expected in [&proj_icon, &mod_icon, &feat_icon, &fresh_icon] {
+            assert!(
+                remaining.contains(expected),
+                "missing {expected} in {remaining:?}"
+            );
+        }
+        assert!(
+            !remaining.contains(&unused_icon),
+            "unused icon {unused_icon} should have been pruned: {remaining:?}"
+        );
+    }
+
+    #[test]
+    fn upload_icon_supports_local_path_on_stdio_and_refuses_it_on_http() {
+        let (m, _guard) = mcp();
+        let _identity = first_admin_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("icon.png");
+        std::fs::write(&file, crate::storage::fixtures::png_image(40, 40)).unwrap();
+
+        let receipt = m.upload_icon(Parameters(UploadIconInput {
+            content_base64: String::new(),
+            path: Some(file.to_string_lossy().into_owned()),
+        }));
+        let emoji = icon_emoji_from(&receipt);
+        let hash = emoji.strip_prefix("image:").unwrap();
+        let exists: bool = m
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM icons WHERE hash = ?1)",
+                    [hash],
+                    |row| row.get(0),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap();
+        assert!(exists, "{receipt}");
+
+        let http = LificMcp::with_realtime((*m.db).clone(), crate::realtime::RealtimeHub::new());
+        let refused = http.upload_icon(Parameters(UploadIconInput {
+            content_base64: String::new(),
+            path: Some(file.to_string_lossy().into_owned()),
+        }));
+        assert_eq!(refused, format!("Error: {ICON_PATH_UPLOAD_OVER_HTTP}"));
+    }
+
+    #[test]
+    fn upload_icon_validates_inputs_and_payload() {
+        let (m, _guard) = mcp();
+        let _identity = first_admin_guard();
+        let valid = base64::engine::general_purpose::STANDARD
+            .encode(crate::storage::fixtures::png_image(16, 16));
+
+        let missing = m.upload_icon(Parameters(UploadIconInput::default()));
+        assert_eq!(missing, "Error: pass path or content_base64");
+
+        let both = m.upload_icon(Parameters(UploadIconInput {
+            content_base64: valid,
+            path: Some("/tmp/icon.png".into()),
+        }));
+        assert_eq!(both, "Error: pass path or content_base64, not both");
+
+        let bad_b64 = m.upload_icon(Parameters(UploadIconInput {
+            content_base64: "not!base64".into(),
+            path: None,
+        }));
+        assert!(
+            bad_b64.starts_with("Error: content_base64 is not valid base64:"),
+            "{bad_b64}"
+        );
+
+        let svg = m.upload_icon(Parameters(UploadIconInput {
+            content_base64: base64::engine::general_purpose::STANDARD
+                .encode(b"<svg onload='x()'/>"),
+            path: None,
+        }));
+        assert!(
+            svg.starts_with("Error: Bad request: undecodable image:"),
+            "{svg}"
+        );
+
+        let exact_over = base64::engine::general_purpose::STANDARD.encode(vec![
+            0u8;
+            crate::api::icons::MAX_ICON_UPLOAD_BYTES
+                + 1
+        ]);
+        let too_large = m.upload_icon(Parameters(UploadIconInput {
+            content_base64: exact_over,
+            path: None,
+        }));
+        assert!(
+            too_large.starts_with("Error: file too large:"),
+            "{too_large}"
+        );
+    }
+
     // ── LIF-451: implicit project from the session's repository binding ──
     //
     // The bound project only ever fills in for an omitted `project` that
@@ -19243,6 +19570,94 @@ mod authz_gating_tests {
                 "{unknown}"
             );
         }
+    }
+
+    #[test]
+    fn upload_icon_requires_identity_and_enforces_per_user_rate_limit() {
+        let db = crate::db::open_memory().unwrap();
+        let unauthenticated = LificMcp::new(db);
+        let _guard = acquire_test_guard();
+        let encoded = base64::engine::general_purpose::STANDARD
+            .encode(crate::storage::fixtures::png_image(16, 16));
+        let denied = unauthenticated.upload_icon(Parameters(UploadIconInput {
+            content_base64: encoded.clone(),
+            path: None,
+        }));
+        assert_eq!(denied, "Error: Forbidden: authentication required");
+
+        drop(_guard);
+        let (m, _admin, lead, _maintainer, viewer, non_member, _project_id, _guard) =
+            setup_membership_mcp();
+        let limiter = Arc::new(crate::api::AttachmentUploadLimiter(
+            crate::ratelimit::RateLimiter::new(1, std::time::Duration::from_secs(60)),
+        ));
+        let m = m.with_upload_limiter(limiter);
+
+        // Any signed-in user may upload within their budget.
+        let first = as_user(&non_member, || {
+            m.upload_icon(Parameters(UploadIconInput {
+                content_base64: encoded.clone(),
+                path: None,
+            }))
+        });
+        assert!(first.starts_with("Icon uploaded: image:"), "{first}");
+        let emoji = first
+            .strip_prefix("Icon uploaded: ")
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned();
+
+        // A second upload by the same user hits the per-user rate limit.
+        let limited = as_user(&non_member, || {
+            m.upload_icon(Parameters(UploadIconInput {
+                content_base64: encoded.clone(),
+                path: None,
+            }))
+        });
+        assert!(
+            limited.starts_with("Error: Forbidden: upload rate limit exceeded"),
+            "{limited}"
+        );
+
+        // A different user keeps an independent rate-limit bucket.
+        let other_user = as_user(&viewer, || {
+            m.upload_icon(Parameters(UploadIconInput {
+                content_base64: encoded,
+                path: None,
+            }))
+        });
+        assert!(
+            other_user.starts_with("Icon uploaded: image:"),
+            "{other_user}"
+        );
+
+        // Uploading grants no permission to attach the icon to a project.
+        let forbidden_apply = as_user(&non_member, || {
+            m.manage_resource(Parameters(ManageResourceInput {
+                resource_type: "project".into(),
+                action: "update".into(),
+                project: Some("MEM".into()),
+                emoji: Some(emoji.clone()),
+                ..Default::default()
+            }))
+        });
+        assert!(is_forbidden(&forbidden_apply), "{forbidden_apply}");
+
+        let allowed_apply = as_user(&lead, || {
+            m.manage_resource(Parameters(ManageResourceInput {
+                resource_type: "project".into(),
+                action: "update".into(),
+                project: Some("MEM".into()),
+                emoji: Some(emoji),
+                ..Default::default()
+            }))
+        });
+        assert!(
+            allowed_apply.starts_with("Updated project"),
+            "{allowed_apply}"
+        );
     }
 
     fn text_of_result(result: &rmcp::model::CallToolResult) -> String {

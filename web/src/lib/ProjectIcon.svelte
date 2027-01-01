@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Icon as LucideIcon, Folder } from "lucide-svelte";
-  import { projectIcon } from "./projectIcons";
+  import { iconImage, projectIcon } from "./projectIcons";
 
   let {
     value,
@@ -13,6 +13,9 @@
   } = $props();
 
   let icon = $derived(projectIcon(value));
+  let image = $derived(iconImage(value));
+  // A picture that is gone draws as a folder, like an unknown icon name.
+  let missing = $state<string | null>(null);
 </script>
 
 {#if icon === "lific:logo"}
@@ -22,6 +25,18 @@
     class="{className} object-contain inline-block"
     style="width: {size}px; height: {size}px;"
   />
+{:else if image}
+  {#if missing === image}
+    <Folder {size} class={className} />
+  {:else}
+    <img
+      src={image}
+      alt=""
+      class="{className} inline-block shrink-0 object-contain"
+      style="width: {size}px; height: {size}px; border-radius: 22%;"
+      onerror={() => (missing = image)}
+    />
+  {/if}
 {:else if typeof icon === "string"}
   <!-- Emoji ink can extend past the em square. Center the font's natural
        line box without clipping it to the space reserved for the icon. -->

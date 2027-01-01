@@ -486,6 +486,9 @@ pub struct LificMcp {
     store: AttachmentStore,
     /// Largest file `upload_attachment` accepts, the same cap REST enforces.
     max_upload_bytes: usize,
+    /// Shared per-user upload rate limiter (same instance REST uses on HTTP),
+    /// checked by `upload_icon`.
+    upload_limiter: Arc<crate::api::AttachmentUploadLimiter>,
     tool_router: &'static ToolRouter<Self>,
     transport: McpTransport,
     /// Present only for a stdio session launched with a `LIFIC_TOKEN`. `None`
@@ -530,6 +533,7 @@ impl LificMcp {
             realtime,
             store,
             max_upload_bytes: crate::api::AttachmentConfig::default().max_bytes,
+            upload_limiter: Arc::new(crate::api::AttachmentUploadLimiter::default()),
             tool_router: Self::shared_tool_router(),
             transport: McpTransport::Http,
             stdio_auth: None,
@@ -537,6 +541,17 @@ impl LificMcp {
             stdio_worker: None,
             early_reader: None,
         }
+    }
+
+    /// Share an upload rate limiter across transports (used by `server.rs` so
+    /// REST `/api/icons`, `/api/attachments`, and MCP `upload_icon` share one
+    /// per-user budget).
+    pub(crate) fn with_upload_limiter(
+        mut self,
+        upload_limiter: Arc<crate::api::AttachmentUploadLimiter>,
+    ) -> Self {
+        self.upload_limiter = upload_limiter;
+        self
     }
 
     /// LIF-451: point this server at the project the session's repository is

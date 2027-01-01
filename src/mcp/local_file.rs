@@ -54,9 +54,9 @@ pub(crate) fn read_upload(path: &str, max_bytes: usize) -> Result<LocalFile, Str
     Ok(LocalFile { name, bytes })
 }
 
-/// Rewrite an outbound `upload_attachment` call that names a `path` into one
-/// that carries the file as `content_base64`, so a proxy can send the bytes
-/// without the model ever emitting them.
+/// Rewrite an outbound `upload_attachment` or `upload_icon` call that names a
+/// `path` into one that carries the file as `content_base64`, so a proxy can
+/// send the bytes without the model ever emitting them.
 ///
 /// `None` leaves the message untouched: another method or tool, or no `path`.
 /// `Some(Err)` is a tool error for the caller; the call is not forwarded.
@@ -68,9 +68,14 @@ pub(crate) fn inline_upload_path(
         return None;
     }
     let params = message.get("params")?;
-    if params.get("name").and_then(Value::as_str) != Some("upload_attachment") {
-        return None;
-    }
+    let (limit, sets_filename) = match params.get("name").and_then(Value::as_str)? {
+        "upload_attachment" => (max_bytes, true),
+        "upload_icon" => (
+            max_bytes.min(crate::api::icons::MAX_ICON_UPLOAD_BYTES),
+            false,
+        ),
+        _ => return None,
+    };
     let arguments = params.get("arguments")?.as_object()?;
     let path = match arguments.get("path") {
         None | Some(Value::Null) => return None,
@@ -84,7 +89,7 @@ pub(crate) fn inline_upload_path(
     {
         return Some(Err("pass path or content_base64, not both".into()));
     }
-    let file = match read_upload(path, max_bytes) {
+    let file = match read_upload(path, limit) {
         Ok(file) => file,
         Err(error) => return Some(Err(error)),
     };
@@ -99,12 +104,14 @@ pub(crate) fn inline_upload_path(
         "content_base64".into(),
         Value::String(base64::engine::general_purpose::STANDARD.encode(&file.bytes)),
     );
-    let named = arguments
-        .get("filename")
-        .and_then(Value::as_str)
-        .is_some_and(|name| !name.trim().is_empty());
-    if !named {
-        arguments.insert("filename".into(), Value::String(file.name));
+    if sets_filename {
+        let named = arguments
+            .get("filename")
+            .and_then(Value::as_str)
+            .is_some_and(|name| !name.trim().is_empty());
+        if !named {
+            arguments.insert("filename".into(), Value::String(file.name));
+        }
     }
     Some(Ok(patched))
 }
@@ -222,5 +229,46 @@ mod tests {
         .unwrap()
         .unwrap_err();
         assert_eq!(error, "pass path or content_base64, not both");
+    }
+
+    #[test]
+    fn an_icon_path_upload_inlines_without_adding_filename_and_enforces_icon_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("icon.png");
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\nicon").unwrap();
+        let message = serde_json::json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": {"name": "upload_icon", "arguments": {"path": file.to_str().unwrap()}}
+        });
+
+        let patched =
+            inline_upload_path(&message, crate::api::AttachmentConfig::default().max_bytes)
+                .unwrap()
+                .unwrap();
+        let arguments = &patched["params"]["arguments"];
+        assert!(arguments.get("path").is_none(), "{patched}");
+        assert!(
+            arguments.get("filename").is_none(),
+            "upload_icon rejects unknown filename field: {patched}"
+        );
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(arguments["content_base64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(bytes, b"\x89PNG\r\n\x1a\nicon");
+
+        let oversized = dir.path().join("huge.png");
+        std::fs::write(
+            &oversized,
+            vec![0u8; crate::api::icons::MAX_ICON_UPLOAD_BYTES + 1],
+        )
+        .unwrap();
+        let too_big = serde_json::json!({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": {"name": "upload_icon", "arguments": {"path": oversized.to_str().unwrap()}}
+        });
+        let error = inline_upload_path(&too_big, crate::api::AttachmentConfig::default().max_bytes)
+            .unwrap()
+            .unwrap_err();
+        assert!(error.starts_with("file too large:"), "{error}");
     }
 }

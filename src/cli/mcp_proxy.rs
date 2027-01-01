@@ -1357,6 +1357,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_path_icon_upload_reaches_the_remote_server_through_the_proxy() {
+        let served = server::test_server::serve("Icon proxy", "IPR").await;
+        let forwarder = HttpForwarder::new(
+            reqwest::Client::new(),
+            served.endpoint.clone(),
+            Some(served.key.clone()),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("app-icon.png");
+        let png = crate::storage::fixtures::png_image(256, 256);
+        std::fs::write(&file, &png).unwrap();
+
+        let line = call(
+            "upload_icon",
+            serde_json::json!({"path": file.to_str().unwrap()}),
+        );
+        let mut stdout = Vec::new();
+        pump(
+            BufReader::new(line.as_bytes()),
+            &mut stdout,
+            &forwarder,
+            None,
+        )
+        .await
+        .unwrap();
+        let reply: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        let hash = text
+            .strip_prefix("Icon uploaded: image:")
+            .and_then(|rest| rest.lines().next())
+            .unwrap_or_else(|| panic!("expected icon emoji in: {text}"));
+        let stored: Vec<u8> = served
+            .pool
+            .read()
+            .unwrap()
+            .query_row("SELECT data FROM icons WHERE hash = ?1", [hash], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(crate::storage::image_dimensions(&stored), Some((128, 128)));
+    }
+
+    #[tokio::test]
     async fn a_path_the_proxy_cannot_read_answers_a_tool_error_without_forwarding() {
         let forwarder = MockForwarder::replying(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
         let line = call(

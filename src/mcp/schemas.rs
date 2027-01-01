@@ -440,7 +440,7 @@ pub struct ManageResourceInput {
     pub status: Option<String>,
     #[schemars(description = "Label, like #EF4444")]
     pub color: Option<String>,
-    #[schemars(description = "Emoji or lucide:Name; \"\" clears")]
+    #[schemars(description = "Emoji, lucide:Name or image:<hash> from upload_icon; \"\" clears")]
     pub emoji: Option<String>,
     #[schemars(
         description = "Project template: empty (default), ai_managed (agents write and close), human_managed (people write, agents close) or human_owned (people do both). On update, adds a missing conventions page; none stops the reminder"
@@ -639,6 +639,15 @@ pub struct UploadAttachmentInput {
     pub comment_id: Option<i64>,
     #[schemars(description = "Max 1000 characters")]
     pub alt_text: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UploadIconInput {
+    #[serde(default)]
+    pub content_base64: String,
+    #[schemars(description = "Local file, stdio only")]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]

@@ -3,7 +3,7 @@ title: MCP tools
 description: Every MCP tool Lific exposes, with each parameter, its default and its limits.
 ---
 
-Lific exposes 34 MCP tools. This page lists each tool's parameters. "Yes" means the call always requires that parameter. Some combinations require additional fields, such as [whole-body replacements](#exact-edits-and-overwrites). [MCP](/docs/mcp) covers transports, errors and paging, and [Working with Lific as an agent](/docs/mcp/agents) covers how the tools fit together.
+Lific exposes 35 MCP tools. This page lists each tool's parameters. "Yes" means the call always requires that parameter. Some combinations require additional fields, such as [whole-body replacements](#exact-edits-and-overwrites). [MCP](/docs/mcp) covers transports, errors and paging, and [Working with Lific as an agent](/docs/mcp/agents) covers how the tools fit together.
 
 Arguments are checked against the schema before a tool runs. A missing required parameter, a value of the wrong type, or a parameter the tool does not declare is rejected as a failed tool result (`isError: true`), and the tool never runs. Unknown parameters are refused on every tool, so a misspelled optional parameter cannot be dropped while the tool answers a different question. The message names the unknown key, suggests the closest valid name when one is close, and lists the valid ones:
 
@@ -32,9 +32,9 @@ Every tool carries MCP annotations, so a client can decide which calls to run wi
 | Annotation | Tools |
 | --- | --- |
 | `readOnlyHint: true` | `export`, `get_activity`, `get_attachment`, `get_board`, `get_briefing`, `get_feature`, `get_issue`, `get_milestone`, `get_page`, `get_plan`, `list_attachments`, `list_comments`, `list_issues`, `list_resources`, `search` |
-| `destructiveHint: false` (additive writes) | `add_comment`, `create_issue`, `create_page`, `create_plan`, `link_issues`, `upload_attachment` |
+| `destructiveHint: false` (additive writes) | `add_comment`, `create_issue`, `create_page`, `create_plan`, `link_issues`, `upload_attachment`, `upload_icon` |
 | `destructiveHint: true` | every other tool, including `delete`, the `edit_*` and `update_*` tools, `bulk_update`, `manage_feature`, `manage_milestone`, `manage_resource`, `move_issue` and `unlink_issues` |
-| `idempotentHint: true` | `bulk_update`, `delete`, `delete_comment`, `link_issues`, `unlink_issues` |
+| `idempotentHint: true` | `bulk_update`, `delete`, `delete_comment`, `link_issues`, `unlink_issues`, `upload_icon` |
 
 `get_briefing(since='last')` stores where you left off, and every read is counted on the Agent activity page; neither changes your issues or pages, so the reads stay read-only.
 
@@ -78,7 +78,7 @@ The `initialize` result says which version of this tool list the server has, so 
 "capabilities": {
   "experimental": {
     "dev.lific/toolSurface": {
-      "version": 9,
+      "version": 10,
       "fingerprint": "sha256:<64 hex digits>"
     }
   }
@@ -421,7 +421,7 @@ Creates or updates a project, module, label or folder. Deletion is `delete`.
 | `description` | `string` | No | Project or module description. |
 | `status` | `string` | No | Modules only: `backlog`, `planned`, `active` (default on create), `paused`, `done` or `cancelled`. |
 | `color` | `string` | No | Labels only: hex color, e.g. `#EF4444`. Defaults to `#6B7280` on create. |
-| `emoji` | `string` | No | Project or module icon: `lucide:<Name>` or a literal emoji. Omit to leave it unchanged; pass `""` to clear it. |
+| `emoji` | `string` | No | Project or module icon: `lucide:<Name>`, `image:<hash>` from `upload_icon`, or a literal emoji. Omit to leave it unchanged; pass `""` to clear it. |
 | `conventions` | `string` | No | Projects only. The [conventions page](/docs/concepts/pages#conventions-page) template: `empty` (default on create), `ai_managed`, `human_managed` or `human_owned`. On update, also `none`. |
 
 | Resource and action | Required | Fields applied |
@@ -630,7 +630,7 @@ Creates, updates, links or unlinks a feature. Takes `maintainer`. The reply repo
 | `identifier` | `string` | Unless creating | Feature identifier. |
 | `project` | `string` | On create | Project identifier. Falls back to the repository binding. |
 | `title` | `string` | On create | The capability's name. |
-| `emoji` | `string` | No | Icon: a literal emoji or `lucide:<Name>`. Omit it on `update` to leave the icon unchanged; pass `""` to clear it. |
+| `emoji` | `string` | No | Icon: a literal emoji, `lucide:<Name>`, or `image:<hash>` from `upload_icon`. Omit it on `update` to leave the icon unchanged; pass `""` to clear it. |
 | `description` | `string` | No | What it does today, in Markdown. |
 | `module` | `string` | No | Home module name. `""` clears it. Linked issues keep their own modules. |
 | `status` | `string` | No | `active` or `archived`. |
@@ -904,3 +904,14 @@ Lists the attachments on one issue or page, or across a whole project. Each row 
 | `project` | `string` | Depends | A project identifier, e.g. `APP`. |
 
 Pass exactly one of `entity` and `project`. Either takes `viewer` on the project involved. The list is not paged.
+
+### `upload_icon`
+
+Uploads a custom raster icon (PNG, JPEG, GIF or WebP, up to 5 MiB), shrinks it to fit 128 pixels and stores it as lossless WebP, returning `image:<hash>` to pass in `emoji` on `manage_resource` or `manage_feature`.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `content_base64` | `string` | One of these two | The image, base64-encoded. At most 5 MiB decoded. |
+| `path` | `string` | One of these two | A file on the agent's machine, absolute or relative to where `lific mcp` started. Stdio connections (including `lific mcp` proxies) only. |
+
+Any signed-in caller may upload, subject to the shared per-user upload rate limit (30 uploads per 10 minutes). An uploaded icon appears nowhere until a project, module or feature the caller may edit stores its `image:<hash>` value. Unused uploads are pruned after 24 hours; re-uploading the same image returns the same `image:<hash>` and refreshes its retention window.

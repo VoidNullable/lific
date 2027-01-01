@@ -57,7 +57,7 @@ pub struct ManageFeatureInput {
     #[schemars(description = "Required on create")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(description = "Emoji or lucide:Name; \"\" clears")]
+    #[schemars(description = "Emoji, lucide:Name or image:<hash> from upload_icon; \"\" clears")]
     pub emoji: Option<String>,
     #[schemars(description = "Current behavior")]
     pub description: Option<String>,
