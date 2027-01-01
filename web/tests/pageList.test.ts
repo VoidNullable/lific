@@ -208,7 +208,7 @@ describe("time", () => {
   });
 
   test("draft age and quiet pages", () => {
-    expect(draftAge(local(26, 9), now)).toBe("Started today");
+    expect(draftAge(local(26, 9), now)).toBe("Started 6h ago");
     expect(draftAge(local(14), now)).toBe("Draft for 12 days");
     const old = page({ status: "active", updated_at: "2026-08-01T00:00:00" });
     const draft = page({ status: "draft", updated_at: "2026-08-01T00:00:00" });

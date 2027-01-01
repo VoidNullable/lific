@@ -76,12 +76,6 @@ export function stampDay(ts: string, year = false) {
   });
 }
 
-/** Whole calendar days from a server timestamp to `now`, in local time. */
-function daysAgo(ts: string, now: Date) {
-  const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  return Math.max(0, Math.round((midnight(now) - midnight(parseServerTime(ts))) / 86_400_000));
-}
-
 export function weekEnd(start: string, through: string) {
   const date = new Date(`${start}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + 6);
@@ -272,8 +266,7 @@ export function currentWork(data: InsightsReport, now = new Date()) {
     if (i.needs_human) hints.push(describeAssignment({ needs_human: true, assignees: i.assignees }));
     if (i.target_date && isUnresolved(i.status)) hints.push(`Due ${utcDay(i.target_date, true)}`);
     if (!hints.length) {
-      const age = daysAgo(i.updated_at, now);
-      hints.push(age ? `Updated ${ageLabel(age)} ago` : "Updated today");
+      hints.push(`Updated ${ageLabel(i.updated_at, now.getTime())} ago`);
     }
     return hints.join(" · ");
   };

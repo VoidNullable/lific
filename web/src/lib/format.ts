@@ -23,6 +23,13 @@ export function formatDateTime(iso: string): string {
   return formatDate(iso);
 }
 
+/** A compact span under a day: "1m", "4m", "1h", "23h". Anything shorter than
+ *  a minute counts as one. */
+export function shortSpan(ms: number): string {
+  const mins = Math.max(1, Math.floor(ms / 60000));
+  return mins < 60 ? `${mins}m` : `${Math.floor(mins / 60)}h`;
+}
+
 export function formatRelative(iso: string): string {
   const d = new Date(iso + "Z");
   const now = new Date();

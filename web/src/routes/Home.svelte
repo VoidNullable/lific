@@ -667,18 +667,18 @@
                     <span class="text-body-sm text-[var(--text)] truncate flex-1 min-w-0">{issue.title}</span>
                     <PriorityIcon priority={issue.priority} size={15} />
                     <span class="q-age shrink-0 w-[60px] text-right text-micro tabular-nums text-[var(--text-faint)]">
-                      {ageLabel(daysSince(issue.created_at))} old
+                      {ageLabel(issue.created_at, activityNow)} old
                     </span>
                     {#if idle >= 14}
                       <span
                         class="q-idle shrink-0 text-micro tabular-nums px-1.5 py-0.5 rounded-full
                                text-[var(--warn)] bg-[color-mix(in_oklab,var(--warn)_14%,transparent)]"
                       >
-                        idle {ageLabel(idle)}
+                        idle {ageLabel(issue.updated_at, activityNow)}
                       </span>
                     {:else}
                       <span class="q-idle shrink-0 text-micro tabular-nums px-1.5 py-0.5 text-[var(--text-faint)]">
-                        idle {ageLabel(idle)}
+                        idle {ageLabel(issue.updated_at, activityNow)}
                       </span>
                     {/if}
                   </button>

@@ -10,6 +10,7 @@
   import { copyToClipboard } from "../clipboard";
   import { sheetDrag } from "../actions/sheetdrag";
   import { safeLabelColor } from "../labelColors";
+  import { now } from "../now.svelte";
   import EditorMark from "./EditorMark.svelte";
   import { describeLength, describeLinks, draftAge, folderPathLabel, personLabel, STATUS_LABEL, type ListPage } from "./list";
 
@@ -179,7 +180,7 @@
         <span>Updated <TimeAgo date={row.updated_at} /></span>
       {/if}
       {#if length}<span>{length}</span>{/if}
-      {#if row.status === "draft"}<span>{draftAge(row.created_at)}</span>{/if}
+      {#if row.status === "draft"}<span>{draftAge(row.created_at, new Date(now()))}</span>{/if}
     </div>
 
     <div class="mt-3 flex flex-wrap items-center gap-1.5">

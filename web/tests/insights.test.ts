@@ -288,7 +288,7 @@ describe("dates around the reader's midnight", () => {
         const data = report();
         data.details.issues[3].updated_at = before;
         data.details.work[4].blocked = false;
-        expect(currentWork(data, now).note(data.details.issues[3])).toBe(day === "Dec 22" ? "Updated today" : "Updated 1d ago");
+        expect(currentWork(data, now).note(data.details.issues[3])).toBe("Updated 1m ago");
       }
       // Sunday 23:59:59 and Monday 00:00 UTC keep their weeks in every zone.
       const data = report();

@@ -62,7 +62,8 @@
   import { PROJECT_NOT_FOUND, isGone, projectFailure } from "../lib/sync/failure";
   import Skeleton from "../lib/Skeleton.svelte";
   import Mascot from "../lib/Mascot.svelte";
-  import { ageLabel, daysSince } from "../lib/issues/importance";
+  import { ageLabel, daysSince, stampMs } from "../lib/issues/importance";
+  import { now } from "../lib/now.svelte";
   import type { IssueRow } from "../lib/sync/types";
   import { idColumnWidth } from "../lib/issues/idColumn";
   import { ASSIGNEE_FILTER_HUMAN } from "../lib/issues/assignees";
@@ -360,12 +361,21 @@
   });
   const closedWeeks = $derived(insights?.closed_per_week ?? []);
   const closedRecent = $derived(closedWeeks.slice(-4).reduce((n, w) => n + w.count, 0));
-  const longestIdle = $derived(
-    work.progress.reduce((m, s) => Math.max(m, daysSince(s.issue.updated_at)), 0),
-  );
+  const longestIdle = $derived.by(() => {
+    let oldest: string | null = null;
+    let oldestMs = Infinity;
+    for (const s of work.progress) {
+      const t = stampMs(s.issue.updated_at);
+      if (!Number.isNaN(t) && t < oldestMs) {
+        oldestMs = t;
+        oldest = s.issue.updated_at;
+      }
+    }
+    return oldest ? ageLabel(oldest, now()) : "";
+  });
   const workNote = $derived(
     workTab === "progress" && work.progress.length > 0
-      ? `${WORK_NOTES.progress} The longest has sat ${ageLabel(longestIdle)}.`
+      ? `${WORK_NOTES.progress} The longest has sat ${longestIdle}.`
       : WORK_NOTES[workTab],
   );
   const total = $derived(counts?.total ?? 0);
@@ -813,7 +823,7 @@
             weekDelta === null ? "Open issues" : weekDelta === 0 ? "Open issues, no change this week" : "Open issues, and the change this week", openDelta)}
           <span class="ov-sep" aria-hidden="true">·</span>
           {@render stat(work.progress.length, "in progress", () => showWork("progress"), "pulse-progress",
-            work.progress.length === 0 ? "Nothing active" : `Longest untouched ${ageLabel(longestIdle)}`)}
+            work.progress.length === 0 ? "Nothing active" : `Longest untouched ${longestIdle}`)}
           <span class="ov-sep" aria-hidden="true">·</span>
           {@render stat(closedRecent, "closed in 4 weeks", () => openInList({ filterStatus: ["done"] }), "pulse-closed", "Closed in the last 4 weeks")}
           <span class="ov-sep" aria-hidden="true">·</span>
@@ -1011,12 +1021,12 @@
                       <AssigneeMarker {issue} />
                       <PriorityIcon priority={issue.priority} size={15} />
                       <span class="work-age shrink-0 items-center gap-1.5 text-micro tabular-nums whitespace-nowrap">
-                        <span class="w-[4.5em] text-right text-[var(--text-faint)]">{ageLabel(daysSince(issue.created_at))} old</span>
+                        <span class="w-[4.5em] text-right text-[var(--text-faint)]">{ageLabel(issue.created_at, now())} old</span>
                         <span class="w-[5.75em] flex justify-end">
                           {#if idle >= 14}
-                            <span class="px-1.5 py-0.5 rounded-full text-[var(--warn-text)] bg-[color-mix(in_oklab,var(--warn)_14%,transparent)]">idle {ageLabel(idle)}</span>
+                            <span class="px-1.5 py-0.5 rounded-full text-[var(--warn-text)] bg-[color-mix(in_oklab,var(--warn)_14%,transparent)]">idle {ageLabel(issue.updated_at, now())}</span>
                           {:else}
-                            <span class="px-1.5 py-0.5 text-[var(--text-faint)]">idle {ageLabel(idle)}</span>
+                            <span class="px-1.5 py-0.5 text-[var(--text-faint)]">idle {ageLabel(issue.updated_at, now())}</span>
                           {/if}
                         </span>
                       </span>

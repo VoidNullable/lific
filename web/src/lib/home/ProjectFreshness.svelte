@@ -4,7 +4,8 @@
   // the project's last recorded change, in four bands.
   import type { Project, ProjectPulse } from "../api";
   import ProjectIcon from "../ProjectIcon.svelte";
-  import { daysSince, ageLabel } from "../issues/importance";
+  import { daysSince, ageLabel, stampMs } from "../issues/importance";
+  import { now } from "../now.svelte";
 
   let {
     pulses,
@@ -37,12 +38,17 @@
     const byId = new Map(projects.map((p) => [p.id, p]));
     return pulses
       .filter((p) => p.open > 0 && byId.has(p.project_id))
-      .map((p) => ({
-        project: byId.get(p.project_id)!,
-        open: p.open,
-        days: p.last_activity ? daysSince(p.last_activity) : null,
-      }))
-      .sort((a, b) => (a.days ?? Infinity) - (b.days ?? Infinity));
+      .map((p) => {
+        const ms = p.last_activity ? stampMs(p.last_activity) : Number.NaN;
+        return {
+          project: byId.get(p.project_id)!,
+          open: p.open,
+          last: p.last_activity,
+          lastMs: Number.isNaN(ms) ? -Infinity : ms,
+          days: p.last_activity ? daysSince(p.last_activity, now()) : null,
+        };
+      })
+      .sort((a, b) => b.lastMs - a.lastMs);
   });
   let max = $derived(Math.max(1, ...rows.map((r) => r.open)));
   let shown = $derived(expanded ? rows : rows.slice(0, CAP));
@@ -63,7 +69,7 @@
       <button
         class="freshness-row items-center gap-3 py-2 text-left border-b border-[var(--border)] hover:bg-[var(--chart-hover)] transition-colors"
         onclick={() => navigate(`/${row.project.identifier}/overview`)}
-        title="{row.project.name}: {row.open} open, last change {row.days === null ? 'never' : `${ageLabel(row.days)} ago`}"
+        title="{row.project.name}: {row.open} open, last change {row.last === null ? 'never' : `${ageLabel(row.last, now())} ago`}"
       >
         <span class="flex items-center gap-2.5 min-w-0">
           {#if row.project.emoji}
@@ -83,7 +89,7 @@
           <span class="shrink-0 text-caption tabular-nums text-[var(--text)]">{row.open}</span>
         </span>
         <span class="text-caption tabular-nums text-[var(--text-muted)] text-right">
-          {row.days === null ? "never" : ageLabel(row.days)}
+          {row.last === null ? "never" : ageLabel(row.last, now())}
         </span>
       </button>
     {/each}
