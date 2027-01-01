@@ -23,6 +23,7 @@
 // gaps are impossible because the cursor only ever moves by applying rows.
 
 import { getProjectChanges, getProjectIndex, type Issue, type Project } from "../api";
+import { toIssueRow } from "./adapt";
 import type { ChangesPage, IssueRow, PageRow, SyncEvent } from "./types";
 import type { Folder } from "../api";
 import { failureOf, isGone, type LoadFailure } from "./failure";
@@ -275,6 +276,11 @@ export class ProjectReadModel {
       await this.bootstrap();
       return;
     }
+    if (!this.inScope()) return;
+    if (this.pullTimer) {
+      clearTimeout(this.pullTimer);
+      this.pullTimer = null;
+    }
     if (this.pullRun) {
       // The running pull may have read its page before the caller's write.
       // Queue another round; the run loops until the queue is drained.
@@ -282,7 +288,6 @@ export class ProjectReadModel {
       while (this.pullRun) await this.pullRun;
       return;
     }
-    if (!this.inScope()) return;
     this.pullRun = this.drain();
     await this.pullRun;
   }
@@ -376,6 +381,25 @@ export class ProjectReadModel {
     this.issues = new Map(this.issues).set(row.id, { ...row, status, priority, module_id, updated_at });
   }
 
+  /** Fold a newly created issue into a warm replica without advancing
+   *  `cursor`. The provisional row carries `seq: 0` so the next `/changes`
+   *  delta replaces it with the server's authoritative row (and advances
+   *  `cursor` in stream order). Cold or loading models ignore this so they
+   *  never leave `coldStart` with a single partial row before `/index` lands,
+   *  and an existing row (e.g. from a delta that raced ahead) is never
+   *  downgraded. */
+  acknowledgeCreated(issue: Issue): void {
+    if (!this.inScope() || this.status !== "ready") return;
+    if (issue.project_id !== this.projectId) return;
+    if (this.issues.has(issue.id)) return;
+    // If the cursor has already passed this issue's creation seq, a later
+    // delta already applied (and possibly deleted or moved) it; don't resurrect
+    // a ghost row with seq 0.
+    if (typeof issue.seq === "number" && issue.seq <= this.cursor) return;
+    const row = toIssueRow(issue, 0);
+    this.issues = new Map(this.issues).set(row.id, row);
+  }
+
   /** Handle one realtime envelope. Returns whether it scheduled a pull, so
    *  callers can reason about (and test) the duplicate-suppression path. */
   handleEvent(event: SyncEvent): boolean {
@@ -445,6 +469,14 @@ export function ensureProjectModel(projectId: number): ProjectReadModel {
 
 export function setActiveProject(projectId: number | null): void {
   activeProjectId = projectId;
+}
+
+/** Fold a newly created issue into its project's warm read model, if one is
+ *  already loaded in memory, without creating a cold model. Passing
+ *  `expectedScope` drops late responses after a sign-in or sign-out. */
+export function acknowledgeCreatedIssue(issue: Issue, expectedScope?: string): void {
+  if (expectedScope !== undefined && readModelScope() !== expectedScope) return;
+  peekProjectModel(issue.project_id)?.acknowledgeCreated(issue);
 }
 
 /** Force an immediate reconcile for one project — used by routes right

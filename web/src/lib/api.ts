@@ -3511,7 +3511,7 @@ export async function deleteSavedView(projectId: number, viewId: number) {
 /** Cold-start snapshot: every live issue and page in the project, skinny,
  *  plus the cursor to resume `/changes` from. */
 export async function getProjectIndex(projectId: number) {
-  return request<IndexSnapshot>(`/projects/${projectId}/index`);
+  return request<IndexSnapshot>(`/projects/${projectId}/index`, { cache: "no-store" });
 }
 
 /** Point-in-time additions to the index. Never persist these in sync
@@ -3539,7 +3539,9 @@ export async function getProjectChanges(
 ) {
   const params = new URLSearchParams({ since: String(since) });
   if (limit !== undefined) params.set("limit", String(limit));
-  return request<ChangesPage>(`/projects/${projectId}/changes?${params}`);
+  return request<ChangesPage>(`/projects/${projectId}/changes?${params}`, {
+    cache: "no-store",
+  });
 }
 
 // ── Agent activity (LIF-542) ─────────────────────────────────

@@ -30,6 +30,7 @@
   // LIF-442: rows come from the per-project delta read model, not from a
   // per-route fetch + poll. No autoRefresh, no lific:realtime listener here.
   import {
+    acknowledgeCreatedIssue,
     cacheProjects,
     cachedProject,
     ensureProjectModel,
@@ -37,6 +38,7 @@
     setActiveProject,
     type ProjectReadModel,
   } from "../lib/sync/readModel.svelte";
+  import { readModelScope } from "../lib/sync/account";
   import { toIssue } from "../lib/sync/adapt";
   import { compareIssues as compareIssuesPure } from "../lib/issues/sort";
   import { computeSearchResult, RESULT_CAP } from "../lib/issues/search";
@@ -1696,6 +1698,7 @@
   async function submitInlineCreate(open = false) {
     if (!project || !inlineCreateTitle.trim() || inlineCreateSaving) return;
     inlineCreateSaving = true;
+    const scope = readModelScope();
     const input: Parameters<typeof createIssue>[0] = {
       project_id: project.id,
       title: inlineCreateTitle.trim(),
@@ -1711,9 +1714,14 @@
       return;
     }
     const created = res.data;
+    // Update the warm read model before navigating away so returning via Back
+    // paints the new issue on the first frame (and the unmount pruneSeen pass
+    // keeps its seen mark). Reconcile in the background to advance the cursor.
+    acknowledgeCreatedIssue(created, scope);
     // You made it, so it isn't news to you: no "updated" dot or chip.
     markIssueSeen(created);
     if (open) {
+      if (readModelScope() === scope) refreshProjectModel(created.project_id);
       closeComposer();
       navigate(`/${projectIdentifier}/issues/${created.identifier}`);
       return;
