@@ -20,6 +20,7 @@
   import { createComposerAttachments } from "../lib/attachments/composer.svelte";
   import { getContext, onDestroy, tick } from "svelte";
   import { readModelScope } from "../lib/sync/account";
+  import { acknowledgeCreatedIssue, refreshProjectModel } from "../lib/sync/readModel.svelte";
   import { projectRole, loadProjectRole } from "../lib/projectRole.svelte"; // LIF-234
   import { toast } from "../lib/toast/toast.svelte";
 
@@ -291,7 +292,11 @@
     if (res.ok) {
       draftFor = null;
       if (JSON.stringify(readDraft(projectId)) === submitted) writeDraft(projectId, null);
-      if (!disposed && readModelScope() === account) navigate(`/${projectIdentifier}/issues/${res.data.identifier}`);
+      if (readModelScope() === account) {
+        acknowledgeCreatedIssue(res.data, account);
+        refreshProjectModel(res.data.project_id);
+        if (!disposed) navigate(`/${projectIdentifier}/issues/${res.data.identifier}`);
+      }
     } else {
       error = res.error;
       saving = false;
