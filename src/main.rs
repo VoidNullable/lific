@@ -1073,6 +1073,7 @@ async fn run(
 
             let server = mcp::LificMcp::for_stdio(pool, stdio_auth)
                 .with_bound_project(bound_project)
+                .with_max_upload_bytes(cfg.attachments.max_file_bytes())
                 .with_early_reader();
 
             info!("lific MCP server started (stdio)");
@@ -1183,8 +1184,9 @@ async fn cmd_tool(
         let pool = db::open(&cfg.database.path)?;
         let (token_user, stdio_auth) = stdio_identity(&pool)?;
         let bound_project = stdio_bound_project(&pool, token_user.as_ref(), repository);
-        let server =
-            mcp::LificMcp::for_cli(pool.clone(), stdio_auth).with_bound_project(bound_project);
+        let server = mcp::LificMcp::for_cli(pool.clone(), stdio_auth)
+            .with_bound_project(bound_project)
+            .with_max_upload_bytes(cfg.attachments.max_file_bytes());
         // A panic in a tool ends only the task that ran it, so its call
         // would never be answered and this run would wait for good. The
         // process has nothing else to do: end it with the panic's message.

@@ -3,7 +3,7 @@ title: Limits
 description: Every fixed limit in Lific that a person, script or agent can run into, what it applies to, and what happens when it is exceeded.
 ---
 
-Lific bounds anything a caller controls: request sizes, page sizes, how fast one address can try passwords, how much an archive may expand to. The numbers are built into the binary and cannot be changed in `lific.toml`. This page lists them so that a refusal is never a surprise.
+Lific bounds anything a caller controls: request sizes, page sizes, how fast one address can try passwords, how much an archive may expand to. Except for the attachment file size and the rate of repository binding changes, the numbers are built into the binary and cannot be changed in [`lific.toml`](/docs/configuration). This page lists them so that a refusal is never a surprise.
 
 Some limits refuse the request with an error that names the limit. Others quietly clamp the value you asked for, which is noted where it happens. A `429` or `503` from Lific carries a `Retry-After` header unless the table says otherwise.
 
@@ -12,11 +12,11 @@ Some limits refuse the request with an error that names the limit. Others quietl
 | Limit | Value | Applies to | When exceeded |
 | --- | --- | --- | --- |
 | Request body | 2 MiB | Every REST request, unless listed below | `413` |
-| Attachment upload request | 64 MiB | `POST /api/attachments` (the file itself is limited to 10 MiB, see [Attachments](#attachments)) | `413` |
+| Attachment upload request | 64 MiB | `POST /api/attachments` (the file itself is limited to 10 MiB by default, see [Attachments](#attachments)) | `413` |
 | Project archive upload request | 129 MiB | `POST /api/project-archives` | `413` |
 | GitHub import request | 16 KiB | `POST /api/projects/{id}/import/github` | `413` |
 | OAuth request body | 64 KiB | `/oauth/*` routes | `413` |
-| MCP request body | About 14.3 MiB, enough for a 10 MiB file sent base64-encoded to `upload_attachment` | `POST /mcp` | `413`, before any tool runs |
+| MCP request body | About 14.3 MiB by default, enough for a 10 MiB file sent base64-encoded to `upload_attachment`. It grows with `max_file_size_mb` | `POST /mcp` | `413`, before any tool runs |
 
 The 2 MiB ceiling also decides the largest issue description or page you can save over REST, since the text travels in the request body.
 
@@ -101,7 +101,7 @@ Lific keeps recent versions of each page's content so `get_page(since_seq=...)` 
 
 | Limit | Value | Applies to | When exceeded |
 | --- | --- | --- | --- |
-| File size | 10 MiB | Uploads over REST, the web UI and the MCP `upload_attachment` tool | `400` (MCP: `Error:` text) |
+| File size | 10 MiB by default, up to 63 MiB with [`max_file_size_mb`](/docs/configuration#attachments) | Uploads over REST, the web UI and the MCP `upload_attachment` tool | `400` (MCP: `Error:` text) |
 | Upload rate | 30 uploads per 10 minutes per user | REST uploads, including the web UI, and imports of a pasted image URL | `403` |
 | Image URL import | 10 seconds to fetch, public addresses only, no redirects, an image within the file size limit | `POST /api/attachments/import`, used when you paste an image URL into the web UI | The import fails and the pasted URL is kept as text |
 | MCP upload ticket | One `PUT` of the declared size, within 10 minutes | `upload_attachment` with `size` and no content, over HTTP MCP | The ticket expires and a new one is needed |

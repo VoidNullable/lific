@@ -45,8 +45,8 @@ use super::{require_user, with_read, with_write};
 
 /// Runtime config for the upload endpoint. Injected as an `Extension` so it can
 /// be tuned per instance without threading through every call. `max_bytes`
-/// defaults to 10 MB (see `main.rs`); the global 2 MB body limit is raised for
-/// the upload route specifically to this value.
+/// comes from `attachments.max_file_size_mb` and defaults to 10 MiB; the global
+/// 2 MB body limit is raised for the upload route separately.
 #[derive(Debug, Clone)]
 pub struct AttachmentConfig {
     pub max_bytes: usize,

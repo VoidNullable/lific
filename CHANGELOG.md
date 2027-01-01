@@ -7,10 +7,15 @@
 - `list_comments` accepts `since` for an issue, page or whole project. It includes the starting second and returns full comments oldest first, so two comments in the same second stay together. On a project, each comment names its issue or page. `get_briefing` shows the call when there are new comments.
 - `get_activity` can resume after an entry with `after_id`, even when several changes share a timestamp. Use `actor` to follow one account in a project. REST activity feeds also accept `after_id` ([#141](https://github.com/VoidNullable/lific/pull/141) by [@solar0x](https://github.com/solar0x)).
 
+### Attachments
+
+- Set `max_file_size_mb` under `[attachments]` to allow files up to 63 MiB or lower the limit to 1 MiB. The default stays at 10 MiB ([#142](https://github.com/VoidNullable/lific/pull/142) by [@Dryadwoods](https://github.com/Dryadwoods)).
+
 ### Upgrading
 
 - One migration (088) adds an index on the time of each comment. No data changes.
-- Checks on `dev.lific/toolSurface` should expect 8.
+- Checks on `dev.lific/toolSurface` should expect 9. Upgrade all servers behind a multi-instance proxy together. The proxy requires matching tool definitions.
+- Older versions reject the `[attachments]` section. Remove it before reusing the configuration with an older binary.
 
 ## v4.0.0 (2026-12-24)
 

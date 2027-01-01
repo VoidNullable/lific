@@ -78,7 +78,7 @@ The `initialize` result says which version of this tool list the server has, so 
 "capabilities": {
   "experimental": {
     "dev.lific/toolSurface": {
-      "version": 8,
+      "version": 9,
       "fingerprint": "sha256:<64 hex digits>"
     }
   }
@@ -89,7 +89,7 @@ The `initialize` result says which version of this tool list the server has, so 
 
 The [multi-instance proxy](/docs/mcp/multi-instance) compares these versions before it compares definitions, and relays the shared version and fingerprint in its own `initialize`. Those describe the servers' tools before the proxy adds the `instance` argument and `list_instances`.
 
-**Version 8** adds `after_id` and `actor` to `get_activity`. Version 7 added `since` to `list_comments` and let it take a project. Calls written for version 6 work as before.
+**Version 9** updates `upload_attachment` to describe the configurable file size limit. Version 8 added `after_id` and `actor` to `get_activity`. Version 7 added `since` to `list_comments` and let it take a project. Calls written for version 6 work with the default settings.
 
 **Migrating to version 6:** Refresh tool discovery. Change `edit_issue` calls to `update_issue` and `edit_page` calls to `update_page`, keeping the exact-edit arguments. The old names return a migration hint without writing. Review tool permissions: allowing an update tool also allows metadata changes and explicit overwrites. Check scripts that send whole bodies against the rules below. `lific tool call` follows the same rules.
 
@@ -857,7 +857,7 @@ Issue frontmatter lists relations (`blocks`, `blocked_by`, `relates_to`, `duplic
 
 ## Attachments
 
-Uploads share the REST limits: 10 MiB per file, and a type allowlist decided from the bytes. The allowlist is PNG, JPEG, GIF, WebP, SVG, PDF, ZIP, plain text, MP4, WebM video and audio, Ogg audio, MP3, SQLite databases and legacy HWP. The filename's extension decides the type only for formats with no signature of their own: `.svg` is SVG, `.txt`, `.log`, `.md`, `.csv` and `.json` are plain text, and `.hwp` marks a file with the OLE compound-document signature as HWP. Everything else is read from its magic bytes, so a renamed executable is refused.
+Uploads share the REST limits: 10 MiB per file unless [`max_file_size_mb`](/docs/configuration#attachments) is set, and a type allowlist decided from the bytes. The allowlist is PNG, JPEG, GIF, WebP, SVG, PDF, ZIP, plain text, MP4, WebM video and audio, Ogg audio, MP3, SQLite databases and legacy HWP. The filename's extension decides the type only for formats with no signature of their own: `.svg` is SVG, `.txt`, `.log`, `.md`, `.csv` and `.json` are plain text, and `.hwp` marks a file with the OLE compound-document signature as HWP. Everything else is read from its magic bytes, so a renamed executable is refused.
 
 ### `upload_attachment`
 
@@ -866,7 +866,7 @@ Uploads a file and returns its id and a Markdown snippet to embed: `![name](/api
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `filename` | `string` | With `content_base64` or `size` | File name, e.g. `crash-log.txt`. With `path`, defaults to the file's own name. |
-| `content_base64` | `string` | One of these three | The file, base64-encoded. At most 10 MiB decoded. |
+| `content_base64` | `string` | One of these three | The file, base64-encoded. At most 10 MiB decoded, by default. |
 | `path` | `string` | One of these three | A file on the agent's machine, absolute or relative to where `lific mcp` started. Stdio connections only. |
 | `size` | `integer` | One of these three | The file's size in bytes, with no content: returns a one-time upload URL instead. HTTP connections only. |
 | `entity` | `string` | No | Link the upload to this issue (`APP-42`) or page (`APP-DOC-3`, `DOC-3`). |

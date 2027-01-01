@@ -35,8 +35,9 @@ pub(crate) const INLINE_ATTACHMENT_HEADER: &str = "x-lific-mcp-inline-attachment
 /// Largest `/mcp` request body: a maximum-size `upload_attachment`, whose
 /// file arrives base64-encoded, plus room for the JSON around it. rmcp
 /// refuses anything larger with 413 before parsing it.
-pub(crate) const MAX_REQUEST_BODY_BYTES: usize =
-    crate::api::attachments::DEFAULT_MAX_ATTACHMENT_BYTES.div_ceil(3) * 4 + 1024 * 1024;
+pub(crate) const fn max_request_body_bytes(max_upload_bytes: usize) -> usize {
+    max_upload_bytes.div_ceil(3) * 4 + 1024 * 1024
+}
 
 /// Direct-call tests still use process-wide context; production HTTP requests
 /// carry their context through rmcp's request extensions instead.
@@ -483,6 +484,8 @@ pub struct LificMcp {
     /// resolution `server.rs` uses for REST's store, so both transports hit
     /// one content-addressed directory.
     store: AttachmentStore,
+    /// Largest file `upload_attachment` accepts, the same cap REST enforces.
+    max_upload_bytes: usize,
     tool_router: &'static ToolRouter<Self>,
     transport: McpTransport,
     /// Present only for a stdio session launched with a `LIFIC_TOKEN`. `None`
@@ -526,6 +529,7 @@ impl LificMcp {
             db: Arc::new(db),
             realtime,
             store,
+            max_upload_bytes: crate::api::AttachmentConfig::default().max_bytes,
             tool_router: Self::shared_tool_router(),
             transport: McpTransport::Http,
             stdio_auth: None,
@@ -541,6 +545,13 @@ impl LificMcp {
     /// pre-binding behavior exactly.
     pub fn with_bound_project(mut self, project: Option<String>) -> Self {
         self.bound_project = project;
+        self
+    }
+
+    /// Accept uploads up to the instance's `attachments.max_file_size_mb`.
+    /// Without this the built-in default applies.
+    pub fn with_max_upload_bytes(mut self, max_upload_bytes: usize) -> Self {
+        self.max_upload_bytes = max_upload_bytes;
         self
     }
 

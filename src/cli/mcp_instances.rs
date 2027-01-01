@@ -42,10 +42,10 @@ use crate::mcp::tool_surface::TOOL_SURFACE_CAPABILITY;
 
 /// Largest response body accepted from a backend, per request.
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-/// The largest attachment, base64-encoded, plus the normal budget for the
-/// surrounding JSON-RPC envelope and metadata text.
+/// The largest attachment any server allows, base64-encoded, plus the normal
+/// budget for the surrounding JSON-RPC envelope and metadata text.
 const MAX_ATTACHMENT_RESPONSE_BYTES: usize =
-    crate::api::attachments::DEFAULT_MAX_ATTACHMENT_BYTES.div_ceil(3) * 4 + MAX_RESPONSE_BYTES;
+    max_upload_bytes().div_ceil(3) * 4 + MAX_RESPONSE_BYTES;
 /// Largest single JSON-RPC line accepted from the client on stdin.
 const MAX_REQUEST_LINE_BYTES: usize = 1024 * 1024;
 /// Largest instances config file.
@@ -551,6 +551,9 @@ impl HttpBackends {
         }
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             return Err(ForwardError::rejected(status));
+        }
+        if status == StatusCode::PAYLOAD_TOO_LARGE {
+            return Err(ForwardError::too_large());
         }
         if !status.is_success() {
             let detail = read_capped(response, MAX_RESPONSE_BYTES)

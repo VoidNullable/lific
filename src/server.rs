@@ -303,6 +303,8 @@ pub(crate) fn build_app_with_store(
         required: cfg.auth.required,
     };
 
+    let max_upload_bytes = cfg.attachments.max_file_bytes();
+
     // MCP StreamableHTTP service
     let db_for_mcp = pool.clone();
     let realtime_for_mcp = realtime.clone();
@@ -322,7 +324,7 @@ pub(crate) fn build_app_with_store(
     let mcp_config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        .with_max_request_body_bytes(mcp::MAX_REQUEST_BODY_BYTES)
+        .with_max_request_body_bytes(mcp::max_request_body_bytes(max_upload_bytes))
         .with_allowed_hosts(mcp_allowed_hosts.clone());
 
     // rmcp's `Service::call` clones the service on every request. Keep
@@ -330,10 +332,10 @@ pub(crate) fn build_app_with_store(
     // host allowlist (the SDK's `handle` method only needs `&self`).
     let mcp_service = Arc::new(StreamableHttpService::new(
         move || {
-            Ok(mcp::LificMcp::with_realtime(
-                db_for_mcp.clone(),
-                realtime_for_mcp.clone(),
-            ))
+            Ok(
+                mcp::LificMcp::with_realtime(db_for_mcp.clone(), realtime_for_mcp.clone())
+                    .with_max_upload_bytes(max_upload_bytes),
+            )
         },
         Arc::new(LocalSessionManager::default()),
         mcp_config,
@@ -348,7 +350,9 @@ pub(crate) fn build_app_with_store(
     // LIF-262: attachment storage + upload guards. Bytes live in a
     // sidecar dir next to the database (content-addressed); the upload
     // route is rate-limited per user (30 uploads / 10 min).
-    let attachment_config = api::AttachmentConfig::default();
+    let attachment_config = api::AttachmentConfig {
+        max_bytes: max_upload_bytes,
+    };
     let attachment_upload_limiter = Arc::new(api::AttachmentUploadLimiter(
         ratelimit::RateLimiter::new(30, std::time::Duration::from_secs(10 * 60)),
     ));
@@ -2248,6 +2252,14 @@ pub(crate) mod test_server {
     }
 
     pub(crate) async fn serve(project_name: &str, identifier: &str) -> Served {
+        serve_with(project_name, identifier, Config::default()).await
+    }
+
+    pub(crate) async fn serve_with(
+        project_name: &str,
+        identifier: &str,
+        mut config: Config,
+    ) -> Served {
         let temp = tempfile::tempdir().unwrap();
         let db_path = temp.path().join("lific.db");
         let pool = db::open(&db_path).unwrap();
@@ -2269,7 +2281,6 @@ pub(crate) mod test_server {
             .unwrap();
         }
         let key = auth::create_api_key(&pool, "owner", Some(1)).unwrap();
-        let mut config = Config::default();
         config.database.path = db_path.clone();
         config.auth.required = true;
         config.server.host = "127.0.0.1".into();
@@ -2304,7 +2315,7 @@ pub(crate) mod test_server {
 
 #[cfg(test)]
 mod mcp_http_upload_tests {
-    use super::test_server::{Served, serve};
+    use super::test_server::{Served, serve, serve_with};
     use super::*;
     use base64::Engine;
 
@@ -2363,9 +2374,61 @@ mod mcp_http_upload_tests {
     }
 
     #[tokio::test]
+    async fn the_configured_file_size_applies_to_every_upload_path() {
+        const MIB: usize = 1024 * 1024;
+        for size_mb in [1, 12] {
+            let mut config = Config::default();
+            config.attachments.max_file_size_mb = size_mb;
+            let served = serve_with("Limit project", "LIM", config).await;
+            let max = size_mb as usize * MIB;
+
+            for (len, accepted) in [(max, true), (max + 1, false)] {
+                let mut form = b"--b\r\nContent-Disposition: form-data; name=\"file\"; \
+                    filename=\"rest.png\"\r\n\r\n"
+                    .to_vec();
+                form.extend(png(len));
+                form.extend(b"\r\n--b--\r\n");
+                let res = reqwest::Client::new()
+                    .post(served.endpoint.replace("/mcp", "/api/attachments"))
+                    .bearer_auth(&served.key)
+                    .header("content-type", "multipart/form-data; boundary=b")
+                    .body(form)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(res.status().is_success(), accepted, "REST, {len} bytes");
+
+                let encoded = base64::engine::general_purpose::STANDARD.encode(png(len));
+                let arguments =
+                    serde_json::json!({"filename": "mcp.png", "content_base64": encoded});
+                let (status, text) =
+                    call(&served, &tool_call("upload_attachment", arguments)).await;
+                assert_eq!(status, StatusCode::OK, "{text}");
+                assert_eq!(
+                    !text.contains("file too large"),
+                    accepted,
+                    "MCP, {len} bytes: {text}"
+                );
+
+                let arguments = serde_json::json!({"filename": "ticket.png", "size": len});
+                let (status, text) =
+                    call(&served, &tool_call("upload_attachment", arguments)).await;
+                assert_eq!(status, StatusCode::OK, "{text}");
+                assert_eq!(
+                    !text.contains("size must be 1 to"),
+                    accepted,
+                    "ticket, {len} bytes: {text}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn an_oversized_body_is_refused_before_any_tool_runs() {
         let served = serve("Limit project", "LIM").await;
-        let padding = "x".repeat(mcp::MAX_REQUEST_BODY_BYTES);
+        let padding = "x".repeat(mcp::max_request_body_bytes(
+            api::attachments::DEFAULT_MAX_ATTACHMENT_BYTES,
+        ));
         let (status, text) = call(
             &served,
             &tool_call(

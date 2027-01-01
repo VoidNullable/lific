@@ -13,7 +13,7 @@ An attachment is a file uploaded to Lific, such as a screenshot, a log or a repr
 | MCP | `upload_attachment` with a local `path` over stdio, a `size` over HTTP for a one-time upload URL, or the file base64-encoded. It returns the Markdown to embed. |
 | REST | `POST /api/attachments` as a multipart form. |
 
-A file can be up to 10 MiB, and each account can upload 30 files per 10 minutes. Any signed-in user can upload. An upload can also be linked to an issue, page or comment in the same request, which takes `maintainer` on the project for an issue or page, and `viewer` for a comment.
+A file can be up to 10 MiB, unless the server's [`max_file_size_mb`](/docs/configuration#attachments) says otherwise, and each account can upload 30 files per 10 minutes. Any signed-in user can upload. An upload can also be linked to an issue, page or comment in the same request, which takes `maintainer` on the project for an issue or page, and `viewer` for a comment.
 
 Lific decides a file's type from its contents, not from its name or the type the client claims, and accepts only these:
 
