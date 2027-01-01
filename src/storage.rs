@@ -1440,6 +1440,57 @@ pub fn generate_thumbnail(bytes: &[u8]) -> Result<Option<Vec<u8>>, LificError> {
     Ok(Some(out))
 }
 
+/// Long edge of an uploaded project, module or feature icon. Twice the largest
+/// size the UI draws it at, so retina displays stay sharp.
+pub const ICON_MAX_EDGE: u32 = 128;
+
+/// Turn an uploaded raster image into a stored icon: lossless WebP that fits
+/// [`ICON_MAX_EDGE`]. Always re-encoded, so only pixels are kept.
+pub fn generate_icon(bytes: &[u8]) -> Result<Vec<u8>, LificError> {
+    use image::ImageDecoder as _;
+
+    let undecodable =
+        |e: image::ImageError| LificError::BadRequest(format!("undecodable image: {e}"));
+    let (w, h) = reader_for(bytes)
+        .map_err(undecodable)?
+        .into_dimensions()
+        .map_err(undecodable)?;
+    let pixels = u64::from(w) * u64::from(h);
+    if pixels > MAX_DECODE_PIXELS {
+        return Err(LificError::BadRequest(
+            "image is too large for an icon".into(),
+        ));
+    }
+
+    let _room = DECODING.take(pixels);
+    let mut decoder = reader_for(bytes)
+        .and_then(|r| r.into_decoder())
+        .map_err(undecodable)?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut image = image::DynamicImage::from_decoder(decoder).map_err(undecodable)?;
+    image.apply_orientation(orientation);
+    if image.width().max(image.height()) > ICON_MAX_EDGE {
+        image = image.resize(
+            ICON_MAX_EDGE,
+            ICON_MAX_EDGE,
+            image::imageops::FilterType::Lanczos3,
+        );
+    }
+    let rgba = image.to_rgba8();
+    let mut out = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(std::io::Cursor::new(&mut out))
+        .encode(
+            rgba.as_raw(),
+            rgba.width(),
+            rgba.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|e| LificError::Internal(format!("encode icon: {e}")))?;
+    Ok(out)
+}
+
 /// Long edge of the image `get_attachment` sends to a model. Providers
 /// downscale anything larger before the model sees it, so extra pixels cost
 /// bytes and buy nothing.

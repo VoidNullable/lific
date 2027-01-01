@@ -102,7 +102,7 @@ To make your agents work this way without being told:
 - Write your rules on the project's [Conventions page](https://lific.dev/docs/concepts/pages#conventions-page). Every briefing starts with them.
 
 <details>
-<summary>All 34 MCP tools</summary>
+<summary>All 35 MCP tools</summary>
 
 | Task | Tools |
 | --- | --- |
@@ -113,7 +113,7 @@ To make your agents work this way without being told:
 | Track features and milestones (optional) | `get_feature` · `manage_feature` · `get_milestone` · `manage_milestone` |
 | Write pages | `get_page` · `create_page` · `update_page` |
 | Discuss work | `add_comment` · `list_comments` · `edit_comment` · `delete_comment` |
-| Attach files | `upload_attachment` · `get_attachment` · `list_attachments` |
+| Attach files | `upload_attachment` · `get_attachment` · `list_attachments` · `upload_icon` |
 | Manage the project | `list_resources` · `manage_resource` · `delete` · `export` |
 
 A model reads their names, descriptions and input schemas in about 5,700 tokens, counted with tiktoken's `o200k_base` encoding. Clients that load tools on demand start with less.

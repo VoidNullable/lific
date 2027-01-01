@@ -232,6 +232,19 @@ fn rest_manifest() -> HashMap<(&'static str, &'static str), Classification> {
         // the saved-views entries above).
         (("PUT", "/api/comments/{id}"), Gated(Viewer)),
         (("DELETE", "/api/comments/{id}"), Gated(Viewer)),
+        // ── Uploaded icons ──
+        (
+            ("POST", "/api/icons"),
+            Exempt(
+                "any authenticated user may store a picture (per-user rate-limited); it shows nowhere until a project, module or feature they may edit names it",
+            ),
+        ),
+        (
+            ("GET", "/api/icons/{hash}"),
+            Exempt(
+                "content-addressed: a signed-in caller needs the hash, a signed-out one only gets icons a published project uses, see api::icons::is_published",
+            ),
+        ),
         // ── Attachments (LIF-262) ──
         // The list endpoint gates on the owning entity's project at Viewer.
         (("GET", "/api/attachments"), Gated(Read)),
@@ -699,11 +712,12 @@ fn rest_manifest_has_no_stale_entries() {
 fn the_anonymous_allowlist_holds_only_read_gated_routes() {
     // Exempt routes whose handler is still a read gate, spelled out rather
     // than inferred from the reason text.
-    const DYNAMIC_READS: [&str; 5] = [
+    const DYNAMIC_READS: [&str; 6] = [
         "/api/attachments/{}",
         "/api/attachments/{}/thumbnail",
         "/api/attachments/{}/preview",
         "/api/attachments/{}/links",
+        "/api/icons/{}",
         "/api/clock",
     ];
     let shape = |path: &str| {
@@ -835,6 +849,14 @@ fn mcp_manifest() -> HashMap<&'static str, Classification> {
             ),
         ),
         ("list_attachments", Gated(Read)),
+        (
+            "upload_icon",
+            Exempt(
+                "any authenticated user may store a picture (per-user rate-limited); it shows \
+                 nowhere until a project, module or feature they may edit names it. Mirrors REST \
+                 POST /api/icons",
+            ),
+        ),
         ("create_plan", Gated(Maintainer)),
         ("get_plan", Gated(Read)),
         ("edit_plan_step", Gated(Maintainer)),

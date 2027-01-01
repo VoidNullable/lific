@@ -86,11 +86,17 @@ export async function allIcons(): Promise<Icons> {
 const EMOJI =
   /^(?![\d#*]$)(?:\p{RI}\p{RI}|\p{Emoji}(?:\p{EMod}|\uFE0F\u20E3?|[\u{E0020}-\u{E007E}]+\u{E007F})?(?:\u200D\p{Emoji}(?:\p{EMod}|\uFE0F)?)*)$/u;
 
-/** What to draw for a stored icon: its shape, an emoji, null when it names
+/** Where an uploaded picture is served from, or null for any other icon. */
+export function iconImage(value: string | null | undefined): string | null {
+  const hash = value?.match(/^image:([0-9a-f]{64})$/)?.[1];
+  return hash ? `/api/icons/${hash}` : null;
+}
+
+/** What to draw for a stored icon: a picture, its shape, an emoji, null when it names
  *  nothing, or undefined while the file that would say is on its way. */
 export function projectIcon(value: string | null | undefined): IconNode | string | null | undefined {
   if (!value) return null;
-  if (value === "lific:logo") return value;
+  if (value === "lific:logo" || iconImage(value)) return value;
   const name = iconName(value);
   if (name === null) return EMOJI.test(value) ? value : null;
   const n = iconShard(name);

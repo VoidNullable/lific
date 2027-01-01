@@ -2066,6 +2066,16 @@ export async function getAttachmentLinks(id: number) {
 
 // ── Attachment viewers (LIF-418) ─────────────────────────────
 
+/** Store a picture to use as an icon. Answers with the `emoji` value that
+ *  names it, which the project, module or feature then saves. */
+export async function uploadIcon(file: Blob) {
+  return request<{ emoji: string }>("/icons", {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: file,
+  });
+}
+
 /** Raw bytes URL. Safe to use directly as an `<img>`/`<video>`/`<audio>` src:
  *  the browser sends the session cookie with the load like any other
  *  same-origin request. */

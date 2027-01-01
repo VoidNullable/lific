@@ -1552,6 +1552,14 @@ fn authorize_delete(
 /// from the login/OAuth limiters that share the same `RateLimiter` shape.
 pub struct AttachmentUploadLimiter(pub RateLimiter);
 
+impl Default for AttachmentUploadLimiter {
+    /// 30 uploads per 10 minutes per user (shared across REST attachments,
+    /// REST icons, and MCP icon uploads).
+    fn default() -> Self {
+        Self(RateLimiter::new(30, Duration::from_secs(10 * 60)))
+    }
+}
+
 // ── Filename / header hygiene ────────────────────────────────
 
 /// Strip path components and control characters from a client-supplied

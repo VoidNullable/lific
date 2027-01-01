@@ -21,6 +21,7 @@ mod export;
 mod features;
 mod git_hook;
 mod home;
+pub(crate) mod icons;
 /// `pub(crate)` for the header names the global CORS layer allows and exposes.
 pub(crate) mod idempotency;
 mod insights;
@@ -576,6 +577,11 @@ fn attachment_routes(store: Option<crate::storage::AttachmentStore>) -> Router<D
                 .post(attachments::upload_attachment)
                 .layer(DefaultBodyLimit::max(UPLOAD_BODY_LIMIT)),
         )
+        .route(
+            "/api/icons",
+            post(icons::upload_icon).layer(DefaultBodyLimit::max(icons::MAX_ICON_UPLOAD_BYTES)),
+        )
+        .route("/api/icons/{hash}", get(icons::get_icon))
         .route(
             "/api/attachments/import",
             post(attachment_import::import_attachment),

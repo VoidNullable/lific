@@ -431,6 +431,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "comment time index",
         include_str!("../../migrations/088_comment_time_index.sql"),
     ),
+    (
+        89,
+        "uploaded icons",
+        include_str!("../../migrations/089_icons.sql"),
+    ),
 ];
 
 /// The migration whose data step runs in Rust: it rewrites stored page

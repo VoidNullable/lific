@@ -66,6 +66,20 @@ Brings the project back from its file. **Administrator** only. Returns `{"projec
 
 Sets your own sidebar order. Other people's order is unaffected. Body: `ids`, the project ids in the order you want. Ids you leave out keep their relative order after the ones you list. A duplicate or an id you cannot see is `400`. Returns the reordered `Project` array.
 
+## Icons
+
+A project, module or feature's `emoji` can also be an uploaded picture, written `image:` followed by the picture's hash.
+
+### POST `/api/icons`
+
+Send the picture itself as the request body: PNG, JPEG, WebP or GIF (its first frame), up to 5 MB. Any signed-in user can upload. It is shrunk to fit 128 pixels and stored as WebP. Returns `{"emoji": "image:..."}`; save that value on the project, module or feature. A picture nothing uses is removed after a day.
+
+### GET `/api/icons/{hash}`
+
+The picture, as WebP. Signed-out callers can read the icons of [published](/docs/rest-api/public) projects.
+
+Project archives keep the `emoji` value but not the picture bytes: an archived project's own icon stays on the same server, while module and feature icons unused elsewhere are pruned after a day, and restoring on another server shows a plain folder until you upload the picture again.
+
 ## Sidebar folders
 
 Folders (the routes still say groups) are private to the person who made them. Every route here works only on your own folders; another person's folder answers `404`. Filing a project in a folder changes nothing about the project.

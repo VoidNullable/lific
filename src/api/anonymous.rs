@@ -221,6 +221,7 @@ const ANONYMOUS_READS: &[&str] = &[
     "/api/attachments/{n}/thumbnail",
     "/api/attachments/{n}/preview",
     "/api/attachments/{n}/links",
+    "/api/icons/{s}",
     "/api/search",
     "/api/clock",
 ];
