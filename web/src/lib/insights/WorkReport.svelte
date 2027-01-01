@@ -3,6 +3,7 @@
   import type { InsightsReport } from "../api";
   import type { IssueRow } from "../sync/types";
   import { navLink } from "../navLink";
+  import { now } from "../now.svelte";
   import { count, currentWork, groupings, issueRow, workGroups, type Grouping, type Inspect } from "./report";
 
   let { data, project, inspect, navigate }: {
@@ -12,7 +13,7 @@
     navigate: (path: string) => void;
   } = $props();
 
-  const work = $derived(currentWork(data));
+  const work = $derived(currentWork(data, new Date(now())));
   const hasModules = $derived(data.module_counts.some(m => m.module_id !== null));
   let choice = $state<Grouping | null>(null);
   const by = $derived(choice ?? (hasModules ? "module" : "status"));

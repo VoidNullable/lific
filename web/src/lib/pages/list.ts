@@ -3,6 +3,7 @@
 // here is a plain function of its inputs so it can be tested without a DOM.
 
 import type { Folder, PageMeta, PageMetaPerson } from "../api";
+import { shortSpan } from "../format";
 
 /** The fields of a page row this module reads. */
 export interface ListPage {
@@ -373,10 +374,10 @@ export function daysSince(iso: string, now: Date = new Date()): number {
   return Math.max(0, Math.floor((now.getTime() - parseStamp(iso).getTime()) / 86_400_000));
 }
 
-/** "Draft for 12 days", "Draft since today". */
+/** "Draft for 12 days", "Started 4m ago". */
 export function draftAge(createdAt: string, now: Date = new Date()): string {
   const d = daysSince(createdAt, now);
-  if (d === 0) return "Started today";
+  if (d === 0) return `Started ${shortSpan(now.getTime() - parseStamp(createdAt).getTime())} ago`;
   if (d === 1) return "Draft for 1 day";
   return `Draft for ${d} days`;
 }

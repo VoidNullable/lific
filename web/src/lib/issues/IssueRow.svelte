@@ -30,7 +30,8 @@
   import { copyToClipboard } from "../clipboard";
   import { projectCodeOf } from "../references"; // LIF-248
   import { formatDate } from "../format";
-  import { ageLabel, daysSince } from "./importance";
+  import { ageLabel } from "./importance";
+  import { now } from "../now.svelte";
   import { capitalize } from "./state.svelte";
   import WaitChip from "./WaitChip.svelte"; // LIF-485
   import AssigneeMarker from "./AssigneeMarker.svelte"; // LIF-147
@@ -406,7 +407,7 @@
     <span
       class="hidden @4xl:block w-9 text-right tabular-nums text-[var(--text-faint)]"
       title="Updated {formatDate(issue.updated_at)}"
-    >{ageLabel(daysSince(issue.updated_at))}</span>
+    >{ageLabel(issue.updated_at, now())}</span>
   </div>
 
   <!-- Status groups omit the status column. Keep status and Preview as
