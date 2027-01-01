@@ -344,8 +344,10 @@ async function main(): Promise<number> {
     ok("the activation preview counts a cancelled Issue, as the recorded starting scope does");
 
     // ── Two people on one Milestone ──
+    // The date notice includes the year only outside the browser's current year.
+    const nextYear = await page.evaluate(() => new Date().getFullYear() + 1);
     const shared = await api("POST", "/milestones", {
-      project_id: pilotProject.id, title: "Shared", goal: "First goal.", target_date: "2027-03-01", issue_ids: [cutA.id],
+      project_id: pilotProject.id, title: "Shared", goal: "First goal.", target_date: `${nextYear}-03-01`, issue_ids: [cutA.id],
     });
     const stored = () => api("GET", `/milestones/${shared.id}`);
     const elsewhere = (body: unknown) => api("PUT", `/milestones/${shared.id}`, body);
@@ -377,13 +379,13 @@ async function main(): Promise<number> {
     assert.equal((await stored()).title, "Theirs");
     await page.locator('[data-date-trigger="target_date"]').click();
     const date = page.locator('[data-date-input="target_date"]');
-    await elsewhere({ target_date: "2027-04-02" });
-    await date.fill("2027-05-03");
-    await notice.getByText("Apr 2, 2027").waitFor();
-    assert.equal(await date.inputValue(), "2027-05-03", "the picked date stays");
+    await elsewhere({ target_date: `${nextYear}-04-02` });
+    await date.fill(`${nextYear}-05-03`);
+    await notice.getByText(`Apr 2, ${nextYear}`, { exact: true }).waitFor();
+    assert.equal(await date.inputValue(), `${nextYear}-05-03`, "the picked date stays");
     await notice.getByRole("button", { name: "Save mine" }).click();
     await date.waitFor({ state: "detached" });
-    assert.equal((await stored()).target_date, "2027-05-03");
+    assert.equal((await stored()).target_date, `${nextYear}-05-03`);
     ok("a goal, name or date changed elsewhere mid-edit is shown, never replaced unseen");
 
     await page.getByText("My goal.").click();
