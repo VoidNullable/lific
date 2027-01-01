@@ -7,6 +7,7 @@ export const routeParts = {
   signup: part(() => import("../../routes/Signup.svelte")),
   home: part(() => import("../../routes/Home.svelte")),
   inbox: part(() => import("../../routes/Inbox.svelte")),
+  "all-issues": part(() => import("../../routes/AllIssues.svelte")),
   assigned: part(() => import("../../routes/Assigned.svelte")),
   agents: part(() => import("../../routes/AgentActivity.svelte")),
   settings: part(() => import("../../routes/Settings.svelte")),
@@ -53,7 +54,7 @@ export function routeView<K extends RoutePart>(page: K) {
 /** Pages worth having before they are asked for, most likely first. The graph
  *  waits for a hover: it brings a drawing library few people open. */
 export const LIKELY_NEXT: RoutePart[] = [
-  "issues", "issue-detail", "home", "inbox", "pages", "page-detail", "project-overview", "plan-detail", "plans",
+  "issues", "issue-detail", "home", "all-issues", "inbox", "pages", "page-detail", "project-overview", "plan-detail", "plans",
   "modules", "module-detail", "milestones", "milestone-detail", "features", "feature-detail", "assigned", "activity",
   "issue-new", "files", "insights", "agents", "conventions", "project-settings", "settings", "project-new",
   "instance-settings", "project-import",

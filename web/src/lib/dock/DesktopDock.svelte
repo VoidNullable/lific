@@ -8,7 +8,7 @@
   // flyout and every other menu this opens.
   import { untrack, type Snippet } from "svelte";
   import {
-    Bot, ChevronRight, ChevronsUpDown, Ellipsis, HelpCircle, Home, Inbox, LogIn, Monitor, Moon,
+    Bot, ChevronRight, ChevronsUpDown, Ellipsis, HelpCircle, Home, Inbox, ListTodo, LogIn, Monitor, Moon,
     PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Sun, UserCheck,
   } from "lucide-svelte";
   import type { AuthUser, Project } from "../api";
@@ -108,7 +108,7 @@
   function countLabel(n: number): string {
     return n >= 50 ? "50+" : String(n);
   }
-  let workspaceCounts = $derived({ home: null, inbox: inboxCount, assigned: assignedCount, agents: activeAgents });
+  let workspaceCounts = $derived({ home: null, "all-issues": null, inbox: inboxCount, assigned: assignedCount, agents: activeAgents });
   function projectTip(p: Project): string {
     const count = openCountOf(p.id);
     return count ? `${p.name}, ${count.open} open${count.active > 0 ? `, ${count.active} active` : ""}` : p.name;
@@ -299,6 +299,7 @@
           use:tip={`Search · ${modKey} K`} aria-label="Search or jump to" data-dock-search>
           <Search size={18} />
         </button>
+        {@render stripLink("/issues", "All issues", ListTodo, path === "/issues", null, false, "all-issues")}
         {@render stripLink("/inbox", "Inbox", Inbox, path === "/inbox", inboxCount, true, "inbox")}
         {@render stripLink("/assigned", "Assigned to me", UserCheck, path === "/assigned", assignedCount, false, "assigned")}
         {@render stripLink("/agents", "Agent activity", Bot, path === "/agents", activeAgents, true, "agents")}

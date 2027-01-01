@@ -1384,6 +1384,7 @@
   );
   let mobileSection = $derived.by(() => {
     if (route === "/") return "Home";
+    if (route === "/issues") return "All issues";
     if (route === "/inbox") return "Inbox";
     if (route === "/assigned") return "Assigned to me";
     if (route === "/agents") return "Agent activity";

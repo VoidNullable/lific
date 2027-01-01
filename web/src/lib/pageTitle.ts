@@ -89,6 +89,8 @@ export function routePageTitle(p: RouteTitleInput): string {
       return pageTitle("Home");
     case "inbox":
       return pageTitle("Inbox");
+    case "all-issues":
+      return pageTitle("All issues");
     case "assigned":
       return pageTitle("Assigned to me");
     case "agents":

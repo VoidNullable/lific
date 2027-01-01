@@ -1,6 +1,6 @@
 import {
   Bot, ChartColumn, ChartGantt, CircleUserRound, FileText, History, Home, Inbox, Layers,
-  LayoutDashboard, LayoutGrid, Library, List, ListChecks, Paperclip, ScrollText, Server,
+  LayoutDashboard, LayoutGrid, Library, List, ListChecks, ListTodo, Paperclip, ScrollText, Server,
   Settings, UserCheck, Waypoints,
 } from "lucide-svelte";
 import type { Project } from "../api";
@@ -80,6 +80,7 @@ export const projectViews: readonly NamedView[] = [
 /** The workspace pages the sidebar lists, in its order. */
 export const workspaceViews = [
   { slug: "home", path: "/", label: "Home", icon: Home },
+  { slug: "all-issues", path: "/issues", label: "All issues", icon: ListTodo, also: ["open issues", "every issue"] },
   { slug: "inbox", path: "/inbox", label: "Inbox", icon: Inbox },
   { slug: "assigned", path: "/assigned", label: "Assigned to me", icon: UserCheck, also: ["my issues"] },
   { slug: "agents", path: "/agents", label: "Agent activity", icon: Bot, also: ["agents"] },

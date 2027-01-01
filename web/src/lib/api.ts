@@ -1178,6 +1178,22 @@ export async function listIssues(filters: IssueFilters) {
   return request<Issue[]>(`/issues?${params}`);
 }
 
+/** The list endpoint's maximum page size. */
+const ISSUE_PAGE = 500;
+
+/** Every issue the filters match, read a page at a time. Ordering by creation
+ *  keeps most edits from shuffling page boundaries; a deletion or status change
+ *  during pagination is reconciled on the caller's next refresh. */
+export async function listEveryIssue(filters: Omit<IssueFilters, "limit" | "offset" | "order_by" | "order">) {
+  const all = new Map<number, Issue>();
+  for (let offset = 0; ; offset += ISSUE_PAGE) {
+    const res = await listIssues({ ...filters, order_by: "created", order: "asc", limit: ISSUE_PAGE, offset });
+    if (!res.ok) return res;
+    for (const issue of res.data) all.set(issue.id, issue);
+    if (res.data.length < ISSUE_PAGE) return { ...res, data: [...all.values()] };
+  }
+}
+
 export async function getIssue(id: number) {
   return request<Issue>(`/issues/${id}`);
 }
