@@ -4,11 +4,13 @@
 
 ### Agents and MCP
 
-- `list_comments` accepts `since` for an issue, page or whole project. It includes the starting second and returns full comments oldest first, so two comments in the same second stay together. On a project, each comment names its issue or page. `get_briefing` shows the call when there are new comments. Checks on `dev.lific/toolSurface` should expect 7.
+- `list_comments` accepts `since` for an issue, page or whole project. It includes the starting second and returns full comments oldest first, so two comments in the same second stay together. On a project, each comment names its issue or page. `get_briefing` shows the call when there are new comments.
+- `get_activity` can resume after an entry with `after_id`, even when several changes share a timestamp. Use `actor` to follow one account in a project. REST activity feeds also accept `after_id` ([#141](https://github.com/VoidNullable/lific/pull/141) by [@solar0x](https://github.com/solar0x)).
 
 ### Upgrading
 
 - One migration (088) adds an index on the time of each comment. No data changes.
+- Checks on `dev.lific/toolSurface` should expect 8.
 
 ## v4.0.0 (2026-12-24)
 

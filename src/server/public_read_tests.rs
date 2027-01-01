@@ -1018,7 +1018,8 @@ impl Deployed {
 #[tokio::test]
 async fn activity_never_shows_another_projects_private_history() {
     let d = deploy();
-    for uri in d.activity_feeds() {
+    let forward = d.activity_feeds().map(|uri| format!("{uri}&after_id=0"));
+    for uri in d.activity_feeds().into_iter().chain(forward) {
         for (reader, body) in d.feeds_as_readers(&uri).await {
             assert!(body.starts_with("{\"items\""), "{reader} {uri}: {body}");
             for secret in PRIVATE_HISTORY {
@@ -1095,22 +1096,24 @@ async fn an_actor_filter_keeps_the_readers_access_and_matches_the_counts() {
             let actor = stat["actor_user_id"]
                 .as_i64()
                 .map_or_else(|| "system".to_string(), |id| id.to_string());
-            let uri = format!("{base}?limit=200&actor={actor}");
-            let (_, body) = d.feeds_as_readers(&uri).await.swap_remove(index);
-            let feed: serde_json::Value = serde_json::from_str(&body).unwrap();
-            let items = feed["items"].as_array().unwrap();
-            assert_eq!(stat["actions"], items.len(), "{reader} {actor}: {body}");
-            assert!(
-                items
-                    .iter()
-                    .all(|row| row["actor_user_id"] == stat["actor_user_id"]),
-                "{reader} {actor}"
-            );
-            for secret in PRIVATE_HISTORY {
-                assert!(!body.contains(secret), "{reader} {actor} leaks {secret}");
-            }
-            if reader != "PUB viewer" {
-                assert!(!body.contains("\"entity_type\":\"member\""), "{reader}");
+            for start in ["", "&after_id=0"] {
+                let uri = format!("{base}?limit=200&actor={actor}{start}");
+                let (_, body) = d.feeds_as_readers(&uri).await.swap_remove(index);
+                let feed: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let items = feed["items"].as_array().unwrap();
+                assert_eq!(stat["actions"], items.len(), "{reader} {uri}: {body}");
+                assert!(
+                    items
+                        .iter()
+                        .all(|row| row["actor_user_id"] == stat["actor_user_id"]),
+                    "{reader} {uri}"
+                );
+                for secret in PRIVATE_HISTORY {
+                    assert!(!body.contains(secret), "{reader} {uri} leaks {secret}");
+                }
+                if reader != "PUB viewer" {
+                    assert!(!body.contains("\"entity_type\":\"member\""), "{reader}");
+                }
             }
         }
     }

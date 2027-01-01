@@ -618,7 +618,7 @@ fn edits_and_links_are_audited_on_the_feature() {
             readable: None,
             members_of: None,
         },
-        None,
+        queries::activity::ActivityStart::Newest,
         None,
         None,
     )

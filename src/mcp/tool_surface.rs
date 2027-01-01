@@ -16,10 +16,10 @@ use rmcp::model::{ExperimentalCapabilities, JsonObject};
 use serde_json::Value;
 
 /// Bump by one whenever [`TOOL_SURFACE_FINGERPRINT`] changes.
-pub(crate) const TOOL_SURFACE_VERSION: u64 = 7;
+pub(crate) const TOOL_SURFACE_VERSION: u64 = 8;
 /// SHA-256 of the canonical `tools/list`; see [`fingerprint`].
 pub(crate) const TOOL_SURFACE_FINGERPRINT: &str =
-    "sha256:38f944a1084294f57ed40c79cb674c205e97f844ac27fd823ead731d0355f9ef";
+    "sha256:66d77c255760671d2e39c6cf4f8106b9da020dcc45ac9af7becbc0430f847c69";
 /// Every released surface, oldest first. Append one entry per bump, so a
 /// fingerprint cannot change in place without the version moving too.
 #[cfg(test)]
@@ -62,6 +62,11 @@ const TOOL_SURFACE_HISTORY: &[(u64, &str)] = &[
     (
         7,
         "sha256:38f944a1084294f57ed40c79cb674c205e97f844ac27fd823ead731d0355f9ef",
+    ),
+    // get_activity resumes with after_id and filters a project by actor.
+    (
+        8,
+        "sha256:66d77c255760671d2e39c6cf4f8106b9da020dcc45ac9af7becbc0430f847c69",
     ),
 ];
 
