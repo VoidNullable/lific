@@ -81,12 +81,12 @@
         <span class="@md:hidden min-w-0 max-w-[12rem] truncate" title={projectName ?? projectCodeOf(issue.identifier)}>· {projectName ?? projectCodeOf(issue.identifier)}</span>
         <span class="@md:hidden shrink-0 tabular-nums">· <TimeAgo date={issue.updated_at.replace(" ", "T")} /></span>
         {#if issue.waits?.length}
-          <span class="ws-wait flex min-w-0"><WaitChip waits={issue.waits} /></span>
+          <span class="ws-wait flex min-w-0"><WaitChip waits={issue.waits} fullDate /></span>
         {/if}
       </span>
     </span>
     {#if issue.waits?.length}
-      <span class="hidden @2xl:flex shrink-0 -my-0.5"><WaitChip waits={issue.waits} /></span>
+      <span class="hidden @2xl:flex shrink-0 -my-0.5"><WaitChip waits={issue.waits} fullDate /></span>
     {/if}
     <span class="hidden @md:block shrink-0 max-w-[6rem] @2xl:max-w-[160px] truncate text-caption text-[var(--text-faint)]" title={projectName ?? projectCodeOf(issue.identifier)}>
       {projectName ?? projectCodeOf(issue.identifier)}

@@ -594,7 +594,7 @@
                             <span class="block text-caption leading-5 text-[var(--text-muted)] line-clamp-2 break-words">{myWait.note}</span>
                           {/if}
                           {#if waits.length}
-                            <span class="wait-below mt-1"><WaitChip {waits} /></span>
+                            <span class="wait-below mt-1"><WaitChip {waits} fullDate /></span>
                           {/if}
                         </span>
                         {#if changed}
@@ -608,7 +608,7 @@
                           </span>
                         {/if}
                         {#if waits.length}
-                          <span class="wait-beside h-5 items-center shrink-0"><WaitChip {waits} /></span>
+                          <span class="wait-beside h-5 items-center shrink-0"><WaitChip {waits} fullDate /></span>
                         {/if}
                         <span class="h-5 flex items-center shrink-0"><PriorityIcon priority={issue.priority} size={15} /></span>
                       </button>

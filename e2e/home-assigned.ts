@@ -81,7 +81,9 @@ try {
   const dated = await create(POPULATED, "Check the provider's answer about duplicate refund requests", { priority: "high" });
   await api("POST", `/issues/${dated.id}/waits`, { from: day(20), until: day(20) });
   const late = await create(POPULATED, "Chase the signed agreement with the payment provider", { priority: "urgent" });
-  await api("POST", `/issues/${late.id}/waits`, { from: day(-12), until: day(-11) });
+  // Keep the year visible year-round, including during the first days of January.
+  const previousYear = new Date().getFullYear() - 1;
+  await api("POST", `/issues/${late.id}/waits`, { from: `${previousYear}-12-20`, until: `${previousYear}-12-21` });
   await api("POST", `/issues/${late.id}/waits`, { user: "max" });
   // Waits on ada and on max: under "Waiting on you" only max is news.
   const asked = await create(POPULATED, "Choose the date the pilot opens to every store", { priority: "low", assignees: [] });
@@ -119,7 +121,7 @@ try {
   const month = "[A-Z][a-z]{2} \\d{1,2}(, \\d{4})?";
   const waits: [string, RegExp][] = [
     [both.identifier, /^@max \+1$/],
-    [late.identifier, new RegExp(`^overdue ${month} \\+1$`)],
+    [late.identifier, new RegExp(`^overdue Dec 22, ${previousYear} \\+1$`)],
     [fixture.ids.issues.pilot.identifier, /^@max$/],
     [dated.identifier, new RegExp(`^until ${month}$`)],
   ];

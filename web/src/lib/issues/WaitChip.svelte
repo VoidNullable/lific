@@ -10,7 +10,7 @@
   import { summarizeWaits } from "./waits";
   import { ensureServerClock, serverDay } from "../serverClock.svelte";
 
-  let { waits }: { waits: IssueWait[] | undefined } = $props();
+  let { waits, fullDate = false }: { waits: IssueWait[] | undefined; fullDate?: boolean } = $props();
 
   // Rides the shared clock so a card left open across the server's midnight
   // moves from "until" to "due" without a refetch. The day is the server's.
@@ -29,7 +29,8 @@
 {#if summary}
   <Tooltip content={summary.title}>
     <span
-      class="wait-chip inline-flex items-center gap-1 max-w-[96px] sm:max-w-[140px] shrink-0
+      class="wait-chip inline-flex items-center gap-1 shrink-0
+             {fullDate && summary.wait.kind !== 'user' ? 'max-w-full' : 'max-w-[96px] sm:max-w-[140px]'}
              text-micro font-medium px-1.5 py-0.5 rounded-full {TONE[summary.state]}"
       data-wait-state={summary.state}
       aria-label={summary.title}
@@ -43,10 +44,17 @@
       {:else}
         <CalendarClock size={11} class="shrink-0" />
       {/if}
-      <span class="truncate">{summary.label}</span>
+      <span class="truncate" class:wrap-date={fullDate && summary.wait.kind !== "user"}>{summary.label}</span>
       {#if summary.more > 0}
         <span class="shrink-0 opacity-70">+{summary.more}</span>
       {/if}
     </span>
   </Tooltip>
 {/if}
+
+<style>
+  .wrap-date {
+    white-space: normal;
+    text-wrap: balance;
+  }
+</style>
