@@ -36,6 +36,7 @@ describe("routePageTitle", () => {
 
   it("maps top-level pages without a project", () => {
     expect(routePageTitle({ type: "app", page: "home" })).toBe("Home · Lific");
+    expect(routePageTitle({ type: "app", page: "all-issues" })).toBe("All issues · Lific");
     expect(routePageTitle({ type: "app", page: "settings" })).toBe("Settings · Lific");
     expect(routePageTitle({ type: "app", page: "instance-settings" })).toBe("Instance settings · Lific");
     expect(routePageTitle({ type: "app", page: "project-new" })).toBe("New project · Lific");

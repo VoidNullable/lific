@@ -45,6 +45,7 @@
     Moon,
     Monitor,
     Ellipsis,
+    ListTodo,
     Folder,
     FolderOpen,
     Inbox,
@@ -752,6 +753,7 @@
         {/snippet}
         <div class="grid grid-cols-2 gap-1 border-b border-[var(--border)] pb-2">
           {@render workspaceRow("/", "Home", Home, null, "plain")}
+          {@render workspaceRow("/issues", "All issues", ListTodo, null, "plain")}
           {@render workspaceRow("/inbox", "Inbox", Inbox, inboxCount, "accent")}
           {@render workspaceRow("/assigned", "Assigned", UserCheck, assignedCount, "plain")}
           {@render workspaceRow("/agents", "Agents", Bot, null, "plain")}

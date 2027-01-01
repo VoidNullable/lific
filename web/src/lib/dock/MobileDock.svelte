@@ -9,7 +9,7 @@
    * direct link) and Issues, Planning and Library, which each open a small
    * menu just above the tab (Layout mounts it). Those three carry an up
    * caret beside their mark so they read as menus, not destinations. In the
-   * workspace the rest are Home, Inbox, Assigned and Agents; a signed-out
+   * workspace the rest are Home, All issues, Inbox, Assigned and Agents; a signed-out
    * reader has no inbox, assignments or agents, so only Home remains.
    *
    * Two states stay apart: the filled pill marks where you are (the route),
@@ -19,7 +19,7 @@
    * when the keyboard is up or on wider screens). At 0 the dock collapses
    * and goes inert so its links leave the tab order too.
    */
-  import { Bot, ChevronUp, FolderKanban, Home, Inbox, UserCheck } from "lucide-svelte";
+  import { Bot, ChevronUp, FolderKanban, Home, Inbox, ListTodo, UserCheck } from "lucide-svelte";
   import { navLink } from "../navLink";
   import type { Project } from "../api";
   import { dockPress } from "./press";
@@ -79,6 +79,7 @@
     if (signedOut) return [home];
     return [
       home,
+      { id: "issues", label: "Issues", href: "/issues", icon: ListTodo },
       { id: "inbox", label: "Inbox", href: "/inbox", icon: Inbox, count: inboxCount, tone: "accent" },
       { id: "assigned", label: "Assigned", href: "/assigned", icon: UserCheck, count: assignedCount, tone: "plain" },
       { id: "agents", label: "Agents", href: "/agents", icon: Bot, live: activeAgents },
@@ -95,7 +96,7 @@
     // A bare project route ("/LIF") lands on Overview.
     if (project) return inProject ? (dockSection(route) ?? (/^\/[^/?#]+\/?(?:[?#]|$)/.test(route) ? "overview" : null)) : null;
     if (route === "/" || route === "") return "home";
-    for (const id of ["inbox", "assigned", "agents"]) if (under(`/${id}`)) return id;
+    for (const id of ["issues", "inbox", "assigned", "agents"]) if (under(`/${id}`)) return id;
     return null;
   });
 

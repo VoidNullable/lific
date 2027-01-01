@@ -681,6 +681,7 @@
   type ParsedRoute =
     | { type: "auth"; page: "login" | "signup" }
     | { type: "app"; page: "home" }
+    | { type: "app"; page: "all-issues" }
     | { type: "app"; page: "inbox" }
     | { type: "app"; page: "assigned" }
     | { type: "app"; page: "agents" }
@@ -745,6 +746,9 @@
     // collide with a project route, which always has a second segment.
     if (r === "/inbox") {
       return { type: "app", page: "inbox" };
+    }
+    if (r === "/issues") {
+      return { type: "app", page: "all-issues" };
     }
     if (r === "/assigned") {
       return { type: "app", page: "assigned" };
@@ -1102,6 +1106,9 @@
     {:else if parsed.page === "inbox"}
       {@const Inbox = routeView("inbox")}
       <Inbox {navigate} />
+    {:else if parsed.page === "all-issues"}
+      {@const AllIssues = routeView("all-issues")}
+      <AllIssues {navigate} />
     {:else if parsed.page === "assigned"}
       {@const Assigned = routeView("assigned")}
       <Assigned {navigate} />

@@ -35,7 +35,7 @@ describe("signed-out state", () => {
       "files", "conventions"]) {
       expect(SIGNED_OUT_PAGES.has(page)).toBe(true);
     }
-    for (const page of ["home", "inbox", "assigned", "agents", "settings", "instance-settings",
+    for (const page of ["home", "all-issues", "inbox", "assigned", "agents", "settings", "instance-settings",
       "project-new", "project-import", "issue-new", "project-settings"]) {
       expect(SIGNED_OUT_PAGES.has(page)).toBe(false);
     }
