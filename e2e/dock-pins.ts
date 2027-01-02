@@ -205,8 +205,6 @@ async function switchAccount(page: Page, origin: string, token: string) {
   release();
 }
 
-/** What tells similar projects and bare icons apart: identifiers under the
- *  names in the browser, and a title on menus opened from the narrow rail. */
 async function checkNames(page: Page, origin: string, project: Project) {
   await page.goto(`${origin}/#/${project.identifier}/issues`);
   await page.locator("[data-dock-switch]").getByText(project.name).waitFor();
@@ -224,22 +222,29 @@ async function checkNames(page: Page, origin: string, project: Project) {
   const dock = page.locator("[data-dock]");
   const title = page.locator("[data-dock-menu-title]");
   const sections = { issues: "Issues", planning: "Planning", library: "Library" };
-  for (const rail of [false, true]) {
-    if (rail) await dock.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
-    for (const [section, label] of Object.entries(sections)) {
-      const trigger = dock.locator(`[data-dock-menu-trigger="${section}"]`);
-      await trigger.click();
-      const menu = page.locator(`[data-dock-menu="${section}"].is-placed`);
-      await menu.waitFor();
-      assert.deepEqual(await title.allInnerTexts(), rail ? [label] : [], `${section} menu title, rail ${rail}`);
-      const [t, row] = [(await trigger.boundingBox())!, (await menu.locator("[data-dock-leaf]").first().boundingBox())!];
-      assert.ok(Math.abs(t.y + t.height / 2 - row.y - row.height / 2) <= 0.5, `the first ${section} choice lines up with its trigger`);
-      await page.keyboard.press("Escape");
-      await page.locator(".dock-flyout").waitFor({ state: "detached" });
-    }
+  await page.locator('#dock-group-issues [data-dock-leaf="issues"][aria-current="page"]').waitFor();
+  const groupLabels = await dock.locator("[data-dock-group]").allInnerTexts();
+  assert.deepEqual(groupLabels.map((x) => x.trim()), Object.values(sections));
+  assert.equal(await page.locator("[data-dock-menu]").count(), 0, "Expanded groups are inline, not flyouts");
+  await dock.locator('[data-dock-group="library"]').click();
+  assert.equal(await dock.locator('[data-dock-group="library"]').getAttribute("aria-expanded"), "false");
+  assert.equal(await dock.locator("#dock-group-library [data-dock-leaf]").count(), 0);
+  await dock.locator('[data-dock-group="library"]').click();
+  assert.equal(await dock.locator('[data-dock-group="library"]').getAttribute("aria-expanded"), "true");
+  await dock.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
+  for (const [section, label] of Object.entries(sections)) {
+    const trigger = dock.locator(`[data-dock-menu-trigger="${section}"]`);
+    await trigger.click();
+    const menu = page.locator(`[data-dock-menu="${section}"].is-placed`);
+    await menu.waitFor();
+    assert.deepEqual(await title.allInnerTexts(), [label], `${section} rail menu title`);
+    const [t, row] = [(await trigger.boundingBox())!, (await menu.locator("[data-dock-leaf]").first().boundingBox())!];
+    assert.ok(Math.abs(t.y + t.height / 2 - row.y - row.height / 2) <= 0.5, `the first ${section} choice lines up with its trigger`);
+    await page.keyboard.press("Escape");
+    await page.locator(".dock-flyout").waitFor({ state: "detached" });
   }
   await dock.getByRole("button", { name: "Expand sidebar", exact: true }).click();
-  console.log("ok   the browser shows each identifier under its name, and only rail menus carry a title");
+  console.log("ok   the browser shows each identifier under its name; labels are inline and only rail menus carry a title");
 }
 
 async function exercise(browser: Browser, f: Fixture) {

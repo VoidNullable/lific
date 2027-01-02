@@ -24,24 +24,56 @@ function controls(page: Page, phone: boolean) {
     await page.locator(`[data-dock-menu="${name}"]:not([aria-busy=true])`).waitFor();
   };
   const choose = async (section: string, name: string) => {
-    await open(section);
+    if (phone) await open(section);
     await click(leaf(name));
-    await page.locator("[data-dock-menu]").waitFor({ state: "detached" });
-    await dock.locator(`[data-dock-menu-trigger="${section}"][aria-current=page]`).waitFor();
+    if (phone) {
+      await page.locator("[data-dock-menu]").waitFor({ state: "detached" });
+      await dock.locator(`[data-dock-menu-trigger="${section}"][aria-current=page]`).waitFor();
+    } else {
+      await dock.locator(`[data-dock-group="${section}"][data-current]`).waitFor();
+      await dock.locator(`#dock-group-${section} [data-dock-leaf="${name}"][aria-current="page"]`).waitFor();
+    }
   };
   return { open, choose, click, leaf };
+}
+
+async function attr(el: Locator, name: string, value: string | null) {
+  await el.evaluate((node, args) => new Promise<void>((resolve, reject) => {
+    const end = performance.now() + 4000;
+    function check() {
+      if (node.getAttribute(args.name) === args.value) resolve();
+      else if (performance.now() > end) reject(new Error(`${args.name}: expected ${args.value}, got ${node.getAttribute(args.name)}`));
+      else requestAnimationFrame(check);
+    }
+    check();
+  }), { name, value });
 }
 
 async function desktopMenus(page: Page, base: string) {
   const { open, leaf } = controls(page, false);
   await page.goto(`${base}/#/PAY/issues`);
   const dock = page.locator("[data-dock]");
-  const planning = dock.locator('[data-dock-menu-trigger="planning"]');
-  const menu = page.locator("[data-dock-menu]");
   const settle = (node: Locator) => node.evaluate(async el => {
     const finite = el.getAnimations({ subtree: true }).filter(a => Number.isFinite(a.effect?.getComputedTiming().endTime));
     await Promise.allSettled(finite.map(a => a.finished));
   });
+
+  const planningGroup = dock.locator('[data-dock-group="planning"]');
+  await planningGroup.waitFor();
+  await attr(planningGroup, "aria-expanded", "true");
+  await dock.locator('#dock-group-planning [data-dock-leaf="plans"]').waitFor();
+  assert.equal(await page.locator("[data-dock-menu]").count(), 0, "Expanded groups open inline");
+  await planningGroup.click();
+  await attr(planningGroup, "aria-expanded", "false");
+  assert.equal(await dock.locator("#dock-group-planning [data-dock-leaf]").count(), 0, "A collapsed group hides its rows");
+  await planningGroup.click();
+  await attr(planningGroup, "aria-expanded", "true");
+  await dock.locator('#dock-group-planning [data-dock-leaf="plans"]').waitFor();
+  assert.equal(new URL(page.url()).hash, "#/PAY/issues", "Toggling a group never navigates");
+
+  await dock.locator("[data-dock-toggle]").click();
+  const planning = dock.locator('[data-dock-menu-trigger="planning"]');
+  const menu = page.locator("[data-dock-menu]");
   const artwork = () => planning.evaluate(el => {
     const box = el.getBoundingClientRect();
     const paths = [...el.querySelectorAll(".dock-mark path")].map(path => path.getBoundingClientRect());
@@ -54,43 +86,38 @@ async function desktopMenus(page: Page, base: string) {
     };
   });
 
-  for (const collapsed of [false, true]) {
-    if (collapsed) await dock.locator("[data-dock-toggle]").click();
-    const before = await artwork();
-    assert.ok(Math.abs(before.offset) < 0.5, "Visible icon and arrow share the center of the trigger");
-    await planning.hover();
-    await page.mouse.down();
-    await settle(planning);
-    assert.deepEqual((await artwork()).arrow, before.arrow, "The arrow stays still during a press");
-    await page.mouse.up();
-    await page.locator('[data-dock-menu="planning"]:not([aria-busy=true])').waitFor();
-    await settle(planning);
-    const opened = await artwork();
-    assert.deepEqual(opened.arrow, before.arrow, "The arrow stays still while open");
-    assert.notDeepEqual(opened.bars, before.bars, "The bars inside the Planning icon move");
-    assert.ok(Math.abs(opened.offset) < 0.5);
+  const before = await artwork();
+  assert.ok(Math.abs(before.offset) < 0.5, "Visible icon and arrow share the center of the trigger");
+  await planning.hover();
+  await page.mouse.down();
+  await settle(planning);
+  assert.deepEqual((await artwork()).arrow, before.arrow, "The arrow stays still during a press");
+  await page.mouse.up();
+  await page.locator('[data-dock-menu="planning"]:not([aria-busy=true])').waitFor();
+  await settle(planning);
+  const opened = await artwork();
+  assert.deepEqual(opened.arrow, before.arrow, "The arrow stays still while open");
+  assert.notDeepEqual(opened.bars, before.bars, "The bars inside the Planning icon move");
+  assert.ok(Math.abs(opened.offset) < 0.5);
 
-    // Leave the mouse over Features. Dismissal can expose a list row there,
-    // and reopening moves the flyout under the same stationary pointer.
-    await leaf("features").hover();
-    assert.ok(await leaf("features").evaluate(el => el === document.activeElement));
-    for (const key of ["Enter", "Space"]) {
-      await page.keyboard.press("Escape");
-      await page.locator(".dock-flyout").waitFor({ state: "detached" });
-      assert.ok(await planning.evaluate(el => el === document.activeElement));
-      await page.keyboard.press(key);
-      await menu.waitFor();
-      await settle(menu);
-      assert.ok(await leaf("plans").evaluate(el => el === document.activeElement), `${key} returns to the first choice`);
-      assert.equal(new URL(page.url()).hash, "#/PAY/issues");
-    }
-    await page.keyboard.press("Escape");
-    await open("issues");
-    await open("library");
-    assert.equal(await page.locator(".dock-flyout").count(), 1, "A new menu replaces any departing one");
+  await leaf("features").hover();
+  assert.ok(await leaf("features").evaluate(el => el === document.activeElement));
+  for (const key of ["Enter", "Space"]) {
     await page.keyboard.press("Escape");
     await page.locator(".dock-flyout").waitFor({ state: "detached" });
+    assert.ok(await planning.evaluate(el => el === document.activeElement));
+    await page.keyboard.press(key);
+    await menu.waitFor();
+    await settle(menu);
+    assert.ok(await leaf("plans").evaluate(el => el === document.activeElement), `${key} returns to the first choice`);
+    assert.equal(new URL(page.url()).hash, "#/PAY/issues");
   }
+  await page.keyboard.press("Escape");
+  await open("issues");
+  await open("library");
+  assert.equal(await page.locator(".dock-flyout").count(), 1, "A new menu replaces any departing one");
+  await page.keyboard.press("Escape");
+  await page.locator(".dock-flyout").waitFor({ state: "detached" });
 }
 
 async function issueViews(page: Page, base: string, phone: boolean) {
@@ -134,7 +161,8 @@ async function issueViews(page: Page, base: string, phone: boolean) {
   await choose("library", "pages");
   await click(page.getByTestId("conventions-entry"));
   await page.waitForURL("**/#/PAY/conventions");
-  await page.locator('[data-dock-menu-trigger="library"][aria-current=page]:visible').waitFor();
+  if (phone) await page.locator('[data-dock-menu-trigger="library"][aria-current=page]:visible').waitFor();
+  else await page.locator('#dock-group-library [data-dock-leaf="pages"][aria-current="page"]:visible').waitFor();
   await page.close();
 }
 
@@ -249,9 +277,10 @@ try {
     const reader = await browser.newPage();
     const read = controls(reader, false);
     await reader.goto(`${base}/#/PAY/overview`);
-    await read.open("planning");
-    assert.equal(await reader.locator("a[data-dock-leaf]").count(), 4);
-    assert.equal(await reader.locator("button[data-dock-leaf]").count(), 0);
+    const readerPlanning = reader.locator("#dock-group-planning");
+    await readerPlanning.locator('[data-dock-leaf="plans"]').waitFor();
+    assert.equal(await readerPlanning.locator("a[data-dock-leaf]").count(), 4);
+    assert.equal(await readerPlanning.locator("button[data-dock-leaf]").count(), 0);
     await read.click(read.leaf("plans"));
     await reader.waitForURL("**/#/PAY/plans");
     assert.deepEqual(errors, []);

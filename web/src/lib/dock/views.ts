@@ -6,6 +6,7 @@ import {
 import type { Project } from "../api";
 import { inUse } from "../planning/shared/presence.svelte";
 import { FeatureMark, MilestoneMark } from "../planning/shared/marks";
+import type { SidebarGroup } from "./sidebarGroups";
 
 interface Destination {
   slug: string;
@@ -118,6 +119,14 @@ export function dockSection(route: string): DockItem | null {
     if (slug !== "overview" && menus[slug].some((item) => item.slug === leaf)) return slug;
   }
   return null;
+}
+
+/** The inline sidebar group a route lands in, or null outside a project or outside the three groups. */
+export function groupForRoute(route: string, identifier: string): SidebarGroup | null {
+  const id = route.split(/[/?#]/, 3)[1] ?? "";
+  if (id.toLowerCase() !== identifier.toLowerCase()) return null;
+  const section = dockSection(route);
+  return section && section !== "overview" ? section : null;
 }
 
 // The Projects switcher can jump straight into another project's views.
