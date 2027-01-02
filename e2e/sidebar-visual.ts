@@ -77,9 +77,8 @@ export async function checkSidebarContrast(page: Page, directory: string) {
   const results = [];
   const dock = "aside.desktop-sidebar [data-dock]";
   const panel = "[data-project-switcher]";
-  // The current destination may be a link (Overview) or a menu button.
-  const selected = page.locator(`${dock} [data-dock-view][aria-current="page"]`);
-  const neutral = page.locator(`${dock} [data-dock-view="library"]`);
+  const selected = page.locator(`${dock} .dock-views [aria-current="page"]`);
+  const neutral = page.locator(`${dock} [data-dock-group="library"]`);
   for (const theme of ["light", "dark"]) for (const accent of accents) {
     await appearance(page, theme, accent);
     await neutral.hover();
@@ -110,9 +109,9 @@ export async function checkSidebarContrast(page: Page, directory: string) {
   }
   await page.keyboard.press("Escape");
   await page.locator(panel).waitFor({ state: "hidden" });
-  const menus = await checkMenuContrast(page, `${dock} [data-dock-menu-trigger]`);
+  const groups = await checkGroupContrast(page, dock);
   await Bun.write(resolve(directory, "sidebar-contrast.json"), JSON.stringify(results, null, 2));
-  await Bun.write(resolve(directory, "sidebar-menu-contrast.json"), JSON.stringify(menus, null, 2));
+  await Bun.write(resolve(directory, "sidebar-group-contrast.json"), JSON.stringify(groups, null, 2));
   console.table(results.map(({ theme, accent, minimumText, selectedText, avatarText, marker }) =>
     ({ theme, accent, minimumText: minimumText.toFixed(2), selectedText: selectedText?.toFixed(2), avatarText: avatarText?.toFixed(2), marker: marker.toFixed(2) })));
 }
@@ -120,6 +119,40 @@ export async function checkSidebarContrast(page: Page, directory: string) {
 /** Text contrast of one element's own text, its weakest run. */
 function textContrast(page: Page, selector: string) {
   return sidebarContrast(page, selector).then(r => r.minimumText);
+}
+
+/** The expanded dock's inline groups in every theme and accent: readable
+ *  rows, a readable current leaf, and Planning's populated rows set apart
+ *  from unused ones. Groups open by default. */
+export async function checkGroupContrast(page: Page, dock: string, themes = ["light", "dark"], accentList = accents) {
+  const results = [];
+  for (const theme of themes) for (const accent of accentList) {
+    await appearance(page, theme, accent);
+    for (const section of ["issues", "planning", "library"]) {
+      const selector = `#dock-group-${section}`;
+      if (section === "planning") await page.waitForFunction(() =>
+        document.querySelector('#dock-group-planning [data-dock-leaf="features"]')?.tagName === "BUTTON");
+      await page.mouse.move(1, 1);
+      await page.waitForTimeout(180);
+      const result: Record<string, unknown> = { theme, accent, section, ...await sidebarContrast(page, selector) };
+      assert.ok((result.minimumText as number) >= 4.5, JSON.stringify(result));
+      const current = page.locator(`${selector} [data-dock-leaf][aria-current="page"]`);
+      if (await current.count()) {
+        const id = await current.getAttribute("data-dock-leaf");
+        result.current = await textContrast(page, `${selector} [data-dock-leaf="${id}"]`);
+        assert.ok((result.current as number) >= 4.5, JSON.stringify(result));
+      }
+      if (section === "planning") {
+        result.populated = await textContrast(page, `${selector} [data-dock-leaf="plans"]`);
+        result.unused = await textContrast(page, `${selector} [data-dock-leaf="features"]`);
+        assert.ok((result.unused as number) >= 4.5, `Unused rows stay readable: ${JSON.stringify(result)}`);
+        assert.ok((result.populated as number) > (result.unused as number), `Populated rows stand out from unused ones: ${JSON.stringify(result)}`);
+      }
+      results.push(result);
+    }
+  }
+  assert.ok(await page.locator(`${dock} .dock-views`).count() > 0, "The expanded dock renders inline groups");
+  return results;
 }
 
 /** Every dock menu in every theme and accent: readable rows, a readable
@@ -196,25 +229,34 @@ export async function desktopScreenshots(page: Page, directory: string, widths: 
       await appearance(page, theme);
     }
   }
-  // Each dock menu, open beside its row and beside the collapsed strip.
-  for (const collapsed of [false, true]) {
-    if (collapsed) await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
-    for (const theme of ["light", "dark"]) {
-      await appearance(page, theme);
-      for (const section of ["issues", "planning", "library"]) {
-        await page.locator(`aside.desktop-sidebar [data-dock-menu-trigger="${section}"]`).click();
-        const menu = page.locator(`[data-dock-menu="${section}"]`);
-        await menu.waitFor();
-        await page.mouse.move(900, 100);
-        await page.waitForTimeout(180);
-        await page.screenshot({ path: resolve(directory, `desktop-menu-${collapsed ? "strip" : "column"}-${section}-${theme}.png`) });
-        assert.deepEqual(await noSidewaysScroll(page, `[data-dock-menu="${section}"]`), [], "Menus must not scroll horizontally");
-        await page.keyboard.press("Escape");
-        await menu.waitFor({ state: "hidden" });
-      }
+  for (const theme of ["light", "dark"]) {
+    await appearance(page, theme);
+    for (const section of ["issues", "planning", "library"]) {
+      const group = page.locator(`aside.desktop-sidebar [data-dock-group="${section}"]`);
+      await group.click();
+      await group.click();
+      await page.mouse.move(900, 100);
+      await page.waitForTimeout(180);
+      await page.screenshot({ path: resolve(directory, `desktop-group-column-${section}-${theme}.png`) });
+      assert.deepEqual(await noSidewaysScroll(page, "aside.desktop-sidebar"), [], "Inline groups must not scroll horizontally");
     }
-    if (collapsed) await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
   }
+  await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
+  for (const theme of ["light", "dark"]) {
+    await appearance(page, theme);
+    for (const section of ["issues", "planning", "library"]) {
+      await page.locator(`aside.desktop-sidebar [data-dock-menu-trigger="${section}"]`).click();
+      const menu = page.locator(`[data-dock-menu="${section}"]`);
+      await menu.waitFor();
+      await page.mouse.move(900, 100);
+      await page.waitForTimeout(180);
+      await page.screenshot({ path: resolve(directory, `desktop-menu-strip-${section}-${theme}.png`) });
+      assert.deepEqual(await noSidewaysScroll(page, `[data-dock-menu="${section}"]`), [], "Menus must not scroll horizontally");
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+    }
+  }
+  await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
   await appearance(page, "light");
   // The project browser over the dock, with several projects expanded.
   await page.locator("aside.desktop-sidebar [data-dock-switch]").click();

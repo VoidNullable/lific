@@ -1,11 +1,4 @@
 <script lang="ts">
-  // LIF-552, LIF-574: the desktop Dock. A fixed icon strip (workspace and
-  // project shortcuts) beside a column of the current project's four
-  // destinations: Overview links straight to its page, while Issues, Planning
-  // and Library are buttons that ask Layout to open their flyout menu.
-  // Collapsed, the column folds into the strip, so every destination stays
-  // one click away. Layout owns the aside, its width, the resize handle, the
-  // flyout and every other menu this opens.
   import { untrack, type Snippet } from "svelte";
   import {
     Bot, ChevronRight, ChevronsUpDown, Ellipsis, HelpCircle, Home, Inbox, LogIn, Monitor, Moon,
@@ -21,6 +14,7 @@
   import { toggleShortcutHelp } from "../shortcutHelpState.svelte";
   import { openCountOf } from "../openCounts.svelte";
   import { dockPress } from "./press";
+  import SidebarProjectNav from "./SidebarProjectNav.svelte";
   import { dockItems, dockSection, workspaceViews, type DockSection, type OpenDockMenu } from "./views";
 
   let {
@@ -235,43 +229,31 @@
   {/if}
 {/snippet}
 
-<!-- Overview navigates; the other three open their menu. Buttons, not links,
-     so a click never moves the page and the mouse never has to hover. -->
-{#snippet destination(item: DockItem, p: Project, tile: boolean)}
+{#snippet destination(item: DockItem, p: Project)}
   {@const current = section === item.slug}
   {#if item.slug !== "overview"}
     {@const s = item.slug}
     {@const expanded = openMenu === s}
     <button type="button"
-      class={tile ? "dock-tile dock-menu-tile sidebar-destination" : "dock-row dock-menu-row sidebar-destination"}
+      class="dock-tile dock-menu-tile sidebar-destination"
       data-dock-view={s} data-dock-menu-trigger={s}
       aria-haspopup="menu" aria-expanded={expanded}
       aria-current={current ? "page" : undefined}
-      aria-label={tile ? item.label : undefined}
+      aria-label={item.label}
       data-open={expanded || undefined}
-      use:tip={tile ? item.label : ""}
+      use:tip={item.label}
       onclick={(e) => openSection(e, s)}>
-      <item.icon size={tile ? 18 : 16} class="dock-mark shrink-0" aria-hidden="true" />
-      {#if tile}
-        <ChevronRight size={10} strokeWidth={2.5} class="dock-tile-caret" aria-hidden="true" />
-      {:else}
-        <span class="min-w-0 flex-1 truncate">{item.label}</span>
-        <ChevronRight size={14} class="dock-row-caret shrink-0" aria-hidden="true" />
-      {/if}
+      <item.icon size={18} class="dock-mark shrink-0" aria-hidden="true" />
+      <ChevronRight size={10} strokeWidth={2.5} class="dock-tile-caret" aria-hidden="true" />
     </button>
   {:else}
     {@const href = viewHref(p, item.slug)}
     <a href={`#${href}`} use:navLink={navigate}
-      class={tile ? "dock-tile sidebar-destination" : "dock-row sidebar-destination"}
+      class="dock-tile sidebar-destination"
       data-dock-view={item.slug} aria-current={current ? "page" : undefined}
-      aria-label={tile ? item.label : undefined}
-      use:tip={tile ? item.label : ""}>
-      {#if tile}
-        <item.icon size={18} />
-      {:else}
-        <item.icon size={16} class="shrink-0" />
-        <span class="min-w-0 flex-1 truncate">{item.label}</span>
-      {/if}
+      aria-label={item.label}
+      use:tip={item.label}>
+      <item.icon size={18} />
     </a>
   {/if}
 {/snippet}
@@ -312,7 +294,7 @@
       {#if collapsed && project}
         <!-- The column, folded: the current project's views as icons. -->
         <nav class="dock-stack" aria-label={`${project.name} views`}>
-          {#each dockItems as item (item.slug)}{@render destination(item, project, true)}{/each}
+          {#each dockItems as item (item.slug)}{@render destination(item, project)}{/each}
           {#if !signedOut}
             <span class="dock-gap" aria-hidden="true"></span>
             {@const href = `/${project.identifier}/settings`}
@@ -407,9 +389,7 @@
 
       <div class="dock-scroll">
         {#if project}
-          <nav class="dock-views" aria-label={`${project.name} views`}>
-            {#each dockItems as item (item.slug)}{@render destination(item, project, false)}{/each}
-          </nav>
+          <SidebarProjectNav {project} {route} {navigate} {signedOut} />
           {#if recents}{@render recents()}{/if}
         {:else}
           {#if !signedOut}
@@ -734,13 +714,11 @@
   .dock-row > :global(svg) { color: var(--text-faint); }
   .dock .dock-row[aria-current="page"] { color: var(--sidebar-accent); font-weight: 600; }
   .dock .dock-row[aria-current="page"] > :global(svg) { color: var(--sidebar-accent); }
-  .dock-views { padding-top: 0.125rem; }
   /* Trim the chevron's SVG padding so the visible strokes stay centered
      together. Both SVGs keep their pixel sizes at every text scale. */
   .dock-menu-tile { display: flex; align-items: center; justify-content: center; }
   .dock-menu-tile > :global(.dock-tile-caret) { margin-inline: -1px; }
-  .dock-menu-row > :global(.dock-row-caret) { margin-inline-end: -3px; }
-  .dock [data-dock-menu-trigger] > :global(:is(.dock-row-caret, .dock-tile-caret)) {
+  .dock [data-dock-menu-trigger] > :global(.dock-tile-caret) {
     color: var(--text-faint);
     transition: color 120ms ease-out;
   }
