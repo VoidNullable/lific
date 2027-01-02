@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::models::{
     Comment, Folder, Issue, Label, Module, Page, Priority, Project, SearchResult, Status,
 };
+use crate::db::queries::clip_prefix;
 
 /// What a `delete` prints under `--json`.
 ///
@@ -273,12 +274,7 @@ pub fn page_list(pages: &[Page]) -> String {
         let preview = if page.content.is_empty() {
             "(empty)".to_string()
         } else {
-            let first_line = page.content.lines().next().unwrap_or("");
-            if first_line.len() > 60 {
-                format!("{}...", &first_line[..60])
-            } else {
-                first_line.to_string()
-            }
+            clip_prefix(page.content.lines().next().unwrap_or(""), 60)
         };
         w!(
             out,
@@ -340,12 +336,7 @@ pub fn search_results(results: &[SearchResult]) -> String {
         );
         if !result.snippet.is_empty() {
             // Clean up snippet for terminal display
-            let snippet = result.snippet.replace("**", "").replace('\n', " ");
-            let snippet = if snippet.len() > 80 {
-                format!("{}...", &snippet[..80])
-            } else {
-                snippet
-            };
+            let snippet = clip_prefix(&result.snippet.replace("**", "").replace('\n', " "), 80);
             w!(out, "              {}", snippet);
         }
     }
@@ -725,6 +716,67 @@ mod tests {
         assert_eq!(
             issue_relations(&one),
             "Relations of TST-1: Fix the bug\n  Relates:  TST-4\n"
+        );
+    }
+
+    #[test]
+    fn cuts_previews_between_characters() {
+        let page = |content: String| Page {
+            id: 1,
+            project_id: Some(1),
+            sequence: Some(1),
+            identifier: "TST-DOC-1".into(),
+            folder_id: None,
+            title: "Notes".into(),
+            content,
+            sort_order: 0.0,
+            status: "draft".into(),
+            pinned: false,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            seq: 1,
+            labels: Vec::new(),
+            conventions: false,
+            conventions_enabled: true,
+        };
+        let result = |snippet: String| SearchResult {
+            result_type: "issue".into(),
+            id: 1,
+            identifier: Some("TST-1".into()),
+            title: "Fix the bug".into(),
+            snippet,
+            project_id: Some(1),
+            parent_page_id: None,
+            partial_match: false,
+        };
+
+        // The "ü" takes bytes 59..61 and 79..81, across the cut.
+        assert_eq!(
+            page_list(&[
+                page("a".repeat(60)),
+                page("a".repeat(61)),
+                page(format!("{}ü{}", "a".repeat(59), "b".repeat(20))),
+            ]),
+            format!(
+                "3 page(s):\n\n  TST-DOC-1    Notes - {0}\n  TST-DOC-1    Notes - {0}...\n  \
+                 TST-DOC-1    Notes - {1}...\n",
+                "a".repeat(60),
+                "a".repeat(59)
+            )
+        );
+        assert_eq!(
+            search_results(&[
+                result("a".repeat(80)),
+                result("a".repeat(81)),
+                result(format!("{}ü{}", "a".repeat(79), "b".repeat(20))),
+            ]),
+            format!(
+                "3 result(s):\n\n  TST-1        [issue] Fix the bug\n              {0}\n  \
+                 TST-1        [issue] Fix the bug\n              {0}...\n  \
+                 TST-1        [issue] Fix the bug\n              {1}...\n",
+                "a".repeat(80),
+                "a".repeat(79)
+            )
         );
     }
 }

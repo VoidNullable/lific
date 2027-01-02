@@ -1164,8 +1164,8 @@ fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
 }
 
 /// Clip a string to at most `max` bytes on a char boundary, adding a trailing
-/// `...` if clipped. Fallback preview only.
-fn clip_prefix(s: &str, max: usize) -> String {
+/// `...` if clipped.
+pub(crate) fn clip_prefix(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }
